@@ -35,25 +35,17 @@ namespace ui_sdl {
     // and the cell the observer is (it holds the event type the notification queues; the host's
     // heap keeps it in place).
     struct MacosWatch {
-        objc: ?*mut u8, cf: ?*mut u8,
-        get_class: ?ObjcGetClass, get_selector: ?SelRegisterName, send: ?*mut u8,
-        get_center: ?CfGetCenter, make_string: ?CfMakeString, add_observer: ?CfAddObserver,
-        remove_observer: ?CfRemoveObserver, release: ?CfRelease,
-        center: ?*mut u8, name: ?*mut u8, cell: ?*mut u32,
-    }
-
-    fn make_macos_watch {} -> MacosWatch {
-        return MacosWatch{
-            objc = null, cf = null, get_class = null, get_selector = null, send = null,
-            get_center = null, make_string = null, add_observer = null, remove_observer = null, release = null,
-            center = null, name = null, cell = null,
-        }
+        objc: ?*mut u8 = null, cf: ?*mut u8 = null,
+        get_class: ?ObjcGetClass = null, get_selector: ?SelRegisterName = null, send: ?*mut u8 = null,
+        get_center: ?CfGetCenter = null, make_string: ?CfMakeString = null, add_observer: ?CfAddObserver = null,
+        remove_observer: ?CfRemoveObserver = null, release: ?CfRelease = null,
+        center: ?*mut u8 = null, name: ?*mut u8 = null, cell: ?*mut u32 = null,
     }
 
     // Opens the libraries, registers the event type the notification queues (into `cell`), and
     // observes the notification.
     fn start_macos_watch { mut sdl: Sdl, cell: *mut u32 } -> MacosWatch {
-        let mut w = make_macos_watch{}
+        let mut w = MacosWatch{ .. }
         w.objc = SDL_LoadObject{ &sdl, file = "/usr/lib/libobjc.A.dylib" }
         if let lib = w.objc {
             if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "objc_getClass" } { w.get_class = @cast(ObjcGetClass, f) }
@@ -94,7 +86,7 @@ namespace ui_sdl {
         }
         if let lib = watch.objc { SDL_UnloadObject{ &sdl, handle = lib } }
         if let lib = watch.cf { SDL_UnloadObject{ &sdl, handle = lib } }
-        watch = make_macos_watch{}
+        watch = MacosWatch{ .. }
     }
 
     // CoreFoundation's call for the notification: queues an event of the type in the observer's

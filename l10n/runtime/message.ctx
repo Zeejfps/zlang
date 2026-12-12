@@ -6,6 +6,7 @@
 // every message has and which is the table's first language.
 
 use std::{fmt, slice}
+use std::math as libm
 
 namespace l10n {
     enum PieceKind: u8 {
@@ -132,7 +133,7 @@ namespace l10n {
         let mut buf: [400]u8
         let category = match arg {
             int{ v } => select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_int{ n = v, opts = piece.opts, into = buf[..] } } }
-            float{ v } => if is_finite{ x = v } { select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_float{ x = v, opts = piece.opts, into = buf[..] } } } } else { Plural::other }
+            float{ v } => if libm::is_finite{ x = v } { select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_float{ x = v, opts = piece.opts, into = buf[..] } } } } else { Plural::other }
             text => Plural::other
         }
         for v at i in variants {

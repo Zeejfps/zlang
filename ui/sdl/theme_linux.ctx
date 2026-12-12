@@ -53,27 +53,18 @@ namespace ui_sdl {
 
     // What the host keeps on Linux: libdbus, its calls, and the host's connection.
     struct LinuxWatch {
-        lib: ?*mut u8, connection: ?*mut u8,
-        error_init: ?DbusErrorInit, error_free: ?DbusErrorFree, close: ?DbusClose, unref_connection: ?DbusUnref,
-        new_call: ?DbusNewCall, unref: ?DbusUnref, init_append: ?DbusInitAppend, append: ?DbusAppendText,
-        call: ?DbusCallBlocking, iter_init: ?DbusIterInit, iter_kind: ?DbusIterKind, recurse: ?DbusIterRecurse,
-        next: ?DbusIterNext, get_u32: ?DbusIterGetU32, get_text: ?DbusIterGetText,
-        read_write: ?DbusReadWrite, pop: ?DbusPop, is_signal: ?DbusIsSignal,
-    }
-
-    fn make_linux_watch {} -> LinuxWatch {
-        return LinuxWatch{
-            lib = null, connection = null, error_init = null, error_free = null, close = null, unref_connection = null,
-            new_call = null, unref = null, init_append = null, append = null, call = null, iter_init = null,
-            iter_kind = null, recurse = null, next = null, get_u32 = null, get_text = null,
-            read_write = null, pop = null, is_signal = null,
-        }
+        lib: ?*mut u8 = null, connection: ?*mut u8 = null,
+        error_init: ?DbusErrorInit = null, error_free: ?DbusErrorFree = null, close: ?DbusClose = null, unref_connection: ?DbusUnref = null,
+        new_call: ?DbusNewCall = null, unref: ?DbusUnref = null, init_append: ?DbusInitAppend = null, append: ?DbusAppendText = null,
+        call: ?DbusCallBlocking = null, iter_init: ?DbusIterInit = null, iter_kind: ?DbusIterKind = null, recurse: ?DbusIterRecurse = null,
+        next: ?DbusIterNext = null, get_u32: ?DbusIterGetU32 = null, get_text: ?DbusIterGetText = null,
+        read_write: ?DbusReadWrite = null, pop: ?DbusPop = null, is_signal: ?DbusIsSignal = null,
     }
 
     // Opens libdbus and a private connection to the session bus that hears the portal's
     // SettingChanged for the appearance. Without either, the watch has no connection: light.
     fn start_linux_watch { mut sdl: Sdl } -> LinuxWatch {
-        let mut w = make_linux_watch{}
+        let mut w = LinuxWatch{ .. }
         let lib = SDL_LoadObject{ &sdl, file = "libdbus-1.so.3" } ifnull { return w }
         w.lib = lib
         if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_error_init" } { w.error_init = @cast(DbusErrorInit, f) }
@@ -121,7 +112,7 @@ namespace ui_sdl {
             if let unref = watch.unref_connection { unref{ &sdl, object = c } }
         }
         if let lib = watch.lib { SDL_UnloadObject{ &sdl, handle = lib } }
-        watch = make_linux_watch{}
+        watch = LinuxWatch{ .. }
     }
 
     // Whether the portal says the user prefers dark. Light without a portal, or when it does not

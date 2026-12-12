@@ -7,7 +7,7 @@
 // ["en-XA"] }`. A message without variables is wrapped and padded there; one with variables as
 // it is written (`write_message`), padded by the length of the text its selects took.
 
-use std::{fmt, utf8}
+use std::{ascii, fmt, utf8}
 
 namespace l10n {
     const PSEUDO_TAG: []u8 = "en-XA"
@@ -24,7 +24,7 @@ namespace l10n {
     fn write_pseudo(E: error) { put: fmt::Put(E), text: []u8 } -> E! {
         let mut from: usize = 0
         for c at i in text {
-            let accented = if c >= 'A' and c <= 'Z' { PSEUDO_UPPER[c - 'A'] } else if c >= 'a' and c <= 'z' { PSEUDO_LOWER[c - 'a'] } else { continue }
+            let accented = if ascii::is_upper{ c } { PSEUDO_UPPER[c - 'A'] } else if ascii::is_lower{ c } { PSEUDO_LOWER[c - 'a'] } else { continue }
             if i > from { try put{ bytes = text[from..i] } }
             try put{ bytes = accented }
             from = i + 1
@@ -49,7 +49,7 @@ namespace l10n {
         let mut at: usize = 0
         for k in 1..count {
             let mut next = at + 1
-            while next < filler.len and filler[next] >= 128 and filler[next] < 192 { next = next + 1 }
+            while next < filler.len and utf8::is_cont{ b = filler[next] } { next = next + 1 }
             let piece = filler[at..next]
             try put{ bytes = if k == count - 1 and piece == " " { "ŝ" } else { piece } }
             at = if next >= filler.len { 0 } else { next }

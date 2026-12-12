@@ -39,17 +39,13 @@ namespace ui_sdl {
 
     // What the host keeps on Windows: the two libraries and their calls, null where one is missing.
     struct WindowsWatch {
-        advapi: ?*mut u8, dwm: ?*mut u8,
-        read_value: ?RegGetValueW, set_attribute: ?DwmSetWindowAttribute,
-    }
-
-    fn make_windows_watch {} -> WindowsWatch {
-        return WindowsWatch{ advapi = null, dwm = null, read_value = null, set_attribute = null }
+        advapi: ?*mut u8 = null, dwm: ?*mut u8 = null,
+        read_value: ?RegGetValueW = null, set_attribute: ?DwmSetWindowAttribute = null,
     }
 
     // Opens the libraries and starts SDL's window messages through the filter.
     fn start_windows_watch { mut sdl: Sdl } -> WindowsWatch {
-        let mut w = make_windows_watch{}
+        let mut w = WindowsWatch{ .. }
         w.advapi = SDL_LoadObject{ &sdl, file = "advapi32.dll" }
         if let lib = w.advapi {
             if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegGetValueW" } { w.read_value = @cast(RegGetValueW, f) }
@@ -68,7 +64,7 @@ namespace ui_sdl {
         SDL_SetEventFilter{ &sdl, filter = null, data = null }
         if let lib = watch.advapi { SDL_UnloadObject{ &sdl, handle = lib } }
         if let lib = watch.dwm { SDL_UnloadObject{ &sdl, handle = lib } }
-        watch = make_windows_watch{}
+        watch = WindowsWatch{ .. }
     }
 
     // Whether the system's apps are dark: AppsUseLightTheme is 0. Light when it cannot be read.

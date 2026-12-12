@@ -52,7 +52,7 @@ namespace l10n_tests {
     }
 
     fn write_number_in { mut heap: Heap, tag: []u8, n: i64 } -> []u8 {
-        return take{ &heap, text = l10n::write_number{ lang = pick_one{ tag }, n, _ } }
+        return take{ &heap, text = l10n::write_number{ lang = l10n::pick_tag{ tag }, n, _ } }
     }
 
     #test
@@ -79,8 +79,8 @@ namespace l10n_tests {
     #test
     fn rounds_floats_by_the_options { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try make_heap{ &mem }
-        let en = pick_one{ tag = "en" }
-        let de = pick_one{ tag = "de" }
+        let en = l10n::pick_tag{ tag = "en" }
+        let de = l10n::pick_tag{ tag = "de" }
         @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = en, x = 3.14159, opts = l10n::NumberOpts{ max_fraction = 2, .. }, _ } } == "3.14")
         @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = en, x = 2.5, opts = l10n::NumberOpts{ min_fraction = 2, .. }, _ } } == "2.50")
         @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = de, x = 1234.5, opts = l10n::NumberOpts{ .. }, _ } } == "1.234,5")
@@ -113,7 +113,7 @@ namespace l10n_tests {
     }
 
     fn write_decimal_in { mut heap: Heap, x: f64, opts: l10n::NumberOpts } -> []u8 {
-        return take{ &heap, text = l10n::write_decimal{ lang = pick_one{ tag = "en" }, x, opts, _ } }
+        return take{ &heap, text = l10n::write_decimal{ lang = l10n::pick_tag{ tag = "en" }, x, opts, _ } }
     }
 
     #test

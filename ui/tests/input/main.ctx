@@ -724,8 +724,7 @@ fn leaves_strokes_for_shortcuts { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 
     // In the test language (ui/strings/en.ftl turned by its rule): each shortcut one message, a
     // key's name a message inside it.
-    let tags: [1][]u8 = ["en-XA"]
-    ui.lang = l10n::pick{ tags = tags[..] }
+    ui_check::set_test_language{ &ui }
     ui::begin_frame{ &ui, frame = d.info }
     let xa = ui.lang
     ui::write_fmt{ &ui, text = @fmt("{}|{}", ui::write_shortcut{ lang = xa, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },

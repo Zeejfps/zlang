@@ -189,7 +189,9 @@ open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are ask
 demo_gl has neither, tasks has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
 
 tasks takes the same options but `--page` (its `--size` default is 520x620), and `--fallback PATH`
-(a face for the characters the font lacks, added before the platform's). Both add the platform's
+(a face for the characters the font lacks, added before the platform's). Both add the font with
+`ui_fonts::add_text_face{ &lib, path }` (the `--font` path, else the platform's), take `--lang`
+through `l10n::pick_tag` and `--theme` through `ui::find_theme_choice`, and add the platform's
 fallback faces after the font, `ui_fonts::add_fallback_files{ &lib, script }`: the CJK faces with
 the language's first (`l10n::get_script_for`), then a face of symbols that has en-XA's `⟦ ⟧`.
 
@@ -350,7 +352,7 @@ ui/
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
     theme.ctx   make_dark_theme, make_light_theme, set_theme (the one place derive_theme runs), derive_theme,
                 the derived roles' get_* (get_control_hovered, get_success_surface, get_diff_added, get_mark_fill,
-                ...), ThemeChoice, is_choice_dark, mix_color, get_accent_pressed, get_border_strong,
+                ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
                 find_low_contrast (PLAN.md section 12.1)
     icons.ctx   Icon, paint_icon (the stock marks as lines), get_mark_stroke
@@ -400,7 +402,9 @@ ui/
                                    a font with OpenType features from make_font_with, describe_face_with
                                    (Feature, make_tag: a style of the face, its runs cached apart);
                                    fallback.ctx: list_fallback_files, add_fallback_files (the platform's
-                                   CJK faces, the language's first, and a face of symbols)
+                                   CJK faces, the language's first, and a face of symbols);
+                                   text_face.ctx: add_text_face (a `--font` path, else the platform's
+                                   text font)
   shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
                                    of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend

@@ -55,7 +55,7 @@ namespace ui_sdl {
 
     // What the host keeps to follow the system's theme: one platform's part is used, the others
     // stay empty. `dark` is the last answer, which a change is told against.
-    struct SystemWatch { windows: WindowsWatch, macos: MacosWatch, linux: LinuxWatch, dark: bool }
+    struct SystemWatch { windows: WindowsWatch = WindowsWatch{ .. }, macos: MacosWatch = MacosWatch{ .. }, linux: LinuxWatch = LinuxWatch{ .. }, dark: bool = false }
 
     // Opens a window of `width` by `height` (window coordinates) with an OpenGL 4.1 core,
     // forward-compatible context current on this thread, 8-bit RGBA, double-buffered, no depth.
@@ -111,7 +111,7 @@ namespace ui_sdl {
     // ---- the system's theme
 
     fn start_watch { mut sdl: Sdl, cell: *mut u32 } -> SystemWatch {
-        let mut w = SystemWatch{ windows = make_windows_watch{}, macos = make_macos_watch{}, linux = make_linux_watch{}, dark = false }
+        let mut w = SystemWatch{ .. }
         match target::OS {
             windows => { w.windows = start_windows_watch{ &sdl } }
             macos => { w.macos = start_macos_watch{ &sdl, cell } }
@@ -144,8 +144,7 @@ namespace ui_sdl {
     // opened with a literal in place of. Text past 255 bytes is cut, at a character.
     fn set_window_title { mut sdl: Sdl, host: Host, title: []u8 } {
         let mut buf: [256]u8
-        let mut n = @min(title.len, buf.len - 1)
-        while n > 0 and n < title.len and title[n] >= 128 and title[n] < 192 { n = n - 1 }
+        let n = fit_utf8{ text = title, room = buf.len - 1 }
         slice::copy(u8){ dst = buf[..n], src = title[..n] }
         buf[n] = 0
         SDL_SetWindowTitle{ &sdl, window = host.window, title = &buf[0] }

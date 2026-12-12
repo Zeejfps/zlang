@@ -49,6 +49,12 @@ namespace l10n {
         return lang
     }
 
+    // The chain for one tag (a program's `--lang`, the test language): `pick` of it alone.
+    fn pick_tag { tag: []u8 } -> Lang {
+        let tags: [1][]u8 = [tag]
+        return pick{ tags = tags[..] }
+    }
+
     // The tag at i of the chain (i below lang.count), as text.
     fn get_tag { lang: *Lang, i: usize } -> []u8 {
         return lang.tags[i].bytes[..lang.tags[i].len]

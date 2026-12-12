@@ -21,7 +21,8 @@
 //  - `font` is not set by either palette: the program registers its font and assigns it
 //    (`ui.theme.font`), and `set_theme` keeps it when the program switches palettes.
 //  - `ThemeChoice` is a program's setting of three: dark, light, or what the system chose
-//    (`ui_sdl::get_system_theme` and `ui_sdl::Event::theme_changed` on SDL).
+//    (`ui_sdl::get_system_theme` and `ui_sdl::Event::theme_changed` on SDL); `find_theme_choice`
+//    reads one by its name.
 //
 // The widgets read the theme when each is recorded, so assigning a field in the middle of a frame
 // changes what comes after. There is no style stack: one widget's look is changed through its
@@ -137,6 +138,14 @@ namespace ui {
     // Whether `choice` is the dark palette, `system_dark` being what the system chose.
     fn is_choice_dark { choice: ThemeChoice, system_dark: bool } -> bool {
         return match choice { dark => true, light => false, system => system_dark }
+    }
+
+    // A choice by its name, `dark`, `light` or `system` (a program's `--theme`), or null.
+    fn find_theme_choice { name: []u8 } -> ?ThemeChoice {
+        if name == "dark" { return ThemeChoice::dark }
+        if name == "light" { return ThemeChoice::light }
+        if name == "system" { return ThemeChoice::system }
+        return null
     }
 
     // The metrics both built-in themes share, in logical units: text 14 units high, controls 28
@@ -262,9 +271,7 @@ namespace ui {
     fn get_contrast { a: Color, b: Color } -> f32 {
         let la = get_luminance{ c = a }
         let lb = get_luminance{ c = b }
-        let hi = if la > lb { la } else { lb }
-        let lo = if la > lb { lb } else { la }
-        return (hi + 0.05) / (lo + 0.05)
+        return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05)
     }
 
     // A colour's relative luminance (WCAG 2): its sRGB channels made linear, weighted.

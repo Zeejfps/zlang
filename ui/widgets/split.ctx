@@ -182,7 +182,7 @@ namespace ui {
                 let lo = @as(i64, least[k])
                 let hi = pair - @as(i64, least[k + 1])
                 if lo <= hi {
-                    let at = if wanted < lo { lo } else if wanted > hi { hi } else { wanted }
+                    let at = @clamp(wanted, lo, hi)
                     if at != @as(i64, split.pixels[k]) {
                         split.pixels[k] = hold_pixels{ v = at }
                         split.pixels[k + 1] = hold_pixels{ v = pair - at }
@@ -329,36 +329,36 @@ namespace ui {
         }
         if kept + shared_least <= r {
             // The kept parts their sizes, the shares what is left.
-            let mut ids: [8]usize = [0; 8]
-            let mut m: usize = 0
-            for k in 0..n {
-                if sizes[k] is share{ fraction } {
-                    ids[m] = k
-                    weights[m] = get_split_weight{ fraction }
-                    mins[m] = least[k]
-                    m = m + 1
-                }
-            }
-            let mut out: [8]i32 = [0; 8]
-            spread_pixels{ room = r - kept, weights = weights[..m], least = mins[..m], pixels = out[..m] }
-            for j in 0..m { pixels[ids[j]] = out[j] }
+            spread_kind{ sizes, least, room = r - kept, keeping = false, pixels }
             return
         }
         // The shares at their least, the kept parts giving up room in proportion to their sizes.
-        let mut ids: [8]usize = [0; 8]
-        let mut m: usize = 0
         for k in 0..n {
-            if sizes[k] is keep {
-                ids[m] = k
-                weights[m] = @as(f64, pixels[k])
-                mins[m] = least[k]
-                m = m + 1
-            } else {
-                pixels[k] = least[k]
+            if sizes[k] is share { pixels[k] = least[k] }
+        }
+        spread_kind{ sizes, least, room = r - shared_least, keeping = true, pixels }
+    }
+
+    // `room` among the parts of one kind, by spread_pixels, into their `pixels`: the kept parts
+    // (`keeping`) weighed by the pixels they have, or those that share by their fractions. The
+    // other parts' pixels are left as they are.
+    fn spread_kind { sizes: []SplitSize, least: []i32, room: i64, keeping: bool, pixels: []mut i32 } {
+        let mut ids: [8]usize = [0; 8]
+        let mut weights: [8]f64 = [0.0; 8]
+        let mut mins: [8]i32 = [0; 8]
+        let mut m: usize = 0
+        for s at k in sizes {
+            let weight = match s {
+                keep => if keeping { @as(f64, pixels[k]) } else { continue }
+                share{ fraction } => if keeping { continue } else { get_split_weight{ fraction } }
             }
+            ids[m] = k
+            weights[m] = weight
+            mins[m] = least[k]
+            m = m + 1
         }
         let mut out: [8]i32 = [0; 8]
-        spread_pixels{ room = r - shared_least, weights = weights[..m], least = mins[..m], pixels = out[..m] }
+        spread_pixels{ room, weights = weights[..m], least = mins[..m], pixels = out[..m] }
         for j in 0..m { pixels[ids[j]] = out[j] }
     }
 

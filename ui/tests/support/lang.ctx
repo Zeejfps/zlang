@@ -4,7 +4,6 @@
 
 namespace ui_check {
     fn set_test_language { mut ui: ui::Ui } {
-        let tags: [1][]u8 = [l10n::PSEUDO_TAG]
-        ui.lang = l10n::pick{ tags = tags[..] }
+        ui.lang = l10n::pick_tag{ tag = l10n::PSEUDO_TAG }
     }
 }

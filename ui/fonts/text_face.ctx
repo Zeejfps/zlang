@@ -1,0 +1,36 @@
+// ui_fonts: a program's text face, from the file its `--font` names or else the platform's own
+// (Segoe UI on Windows, SF on macOS, DejaVu or Noto Sans on Linux), as the samples and zultree's
+// desktop add it:
+//
+//   let font = ui_fonts::add_text_face{ &lib, path = opts.font }
+//   let face = font.face ifnull { ...say which file, by font.path and font.missing... }
+
+use std::target
+
+namespace ui_fonts {
+    const TEXT_FONTS_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
+    const TEXT_FONTS_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
+    const TEXT_FONTS_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
+
+    // A face added from a font file: `path` is its file. With no face, `path` is the one tried (the
+    // first of the platform's when none was given) and `missing` says whether it was not there, or
+    // was there and not a font the library reads.
+    struct TextFace { path: []u8, face: ?Face, missing: bool }
+
+    // Adds the face of the file at `path`, or with no path the first of the platform's text fonts
+    // that adds (add_face_file: the file is mapped, never read by the program).
+    fn add_text_face { mut lib: Library, path: ?[]u8 } -> TextFace {
+        if let p = path {
+            let face = add_face_file{ &lib, path = p, index = 0 } iferr err{ error } {
+                return TextFace{ path = p, face = null, missing = error is no_file | bad_path }
+            }
+            return TextFace{ path = p, face, missing = false }
+        }
+        let defaults: [][]u8 = match target::OS { windows => TEXT_FONTS_WINDOWS[..], macos => TEXT_FONTS_MACOS[..], linux => TEXT_FONTS_LINUX[..] }
+        for p in defaults {
+            let face = add_face_file{ &lib, path = p, index = 0 } iferr { continue }
+            return TextFace{ path = p, face, missing = false }
+        }
+        return TextFace{ path = defaults[0], face = null, missing = true }
+    }
+}

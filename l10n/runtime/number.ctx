@@ -82,9 +82,8 @@ namespace l10n {
     // does not lower, as NUMBER takes them), rounded to nearest and a halfway case away from zero
     // (ECMA-402's halfExpand, Fluent's), trailing zeros dropped down to min_fraction.
     fn format_float { x: f64, opts: NumberOpts, into: []mut u8 } -> []u8 {
-        if x != x { return "NaN" }
-        if x > MAX_F64 { return "∞" }
-        if x < -MAX_F64 { return "-∞" }
+        if libm::is_nan{ x } { return "NaN" }
+        if libm::is_inf{ x } { return if x > 0.0 { "∞" } else { "-∞" } }
         let most = @min(@max(opts.max_fraction, opts.min_fraction), MAX_FRACTION)
         let least = @min(opts.min_fraction, most)
         let text = write_fixed{ x, digits = most, into }
@@ -108,11 +107,6 @@ namespace l10n {
         return text[..end]
     }
 
-    const MAX_F64: f64 = 1.7976931348623157e308
-
-    fn is_finite { x: f64 } -> bool {
-        return x == x and x <= MAX_F64 and x >= -MAX_F64
-    }
 
     // A finite x with `digits` digits after the point, rounded half away from zero. The fixed
     // writer rounds a halfway case to the even digit, so a value exactly halfway is written with
@@ -203,7 +197,7 @@ namespace l10n {
         let mut i: usize = 0
         while i < digits.len {
             let mut j = i + 1
-            while j < digits.len and digits[j] >= 128 and digits[j] < 192 { j = j + 1 }
+            while j < digits.len and utf8::is_cont{ b = digits[j] } { j = j + 1 }
             if k == d { return digits[i..j] }
             k = k + 1
             i = j
