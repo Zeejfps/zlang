@@ -12,7 +12,7 @@ namespace gallery {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [518]l10n::Piece = [
+        const PIECES: [544]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "ui gallery", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦ûî ĝåļļéŕý ŏñé ţŵŏ ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Gallery", .. },
@@ -61,6 +61,8 @@ namespace gallery {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţîţļéŝ ŏñé ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Motion", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ṁöţîöñ ŏñé ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Split", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝþļîţ ŏñéŝ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Buttons", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ɓûţţöñŝ ŏñé ţŵ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Save", .. },
@@ -531,6 +533,30 @@ namespace gallery {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Å çöļöûŕ ţĥåţ ƒöļļöŵŝ îţŝ ţåŕĝéţ ŏñé ţŵŏ ţĥŕé⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Warm", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŵåŕɱ ŏñé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Drag a bar between two panels, double-click it to put it back, or reach it with Tab and move it with the arrow keys.", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ðŕåĝ å ƀåŕ ƀéţŵééñ ţŵö þåñéļŝ, ðöûƀļé-çļîçķ îţ ţö þûţ îţ ƀåçķ, öŕ ŕéåçĥ îţ ŵîţĥ Ţåƀ åñð ɱöṽé îţ ŵîţĥ ţĥé åŕŕöŵ ķéýŝ. ŏñé ţŵŏ ţĥŕéé ƒöûŕ ƒîṽé ŝîẋ ŝéṽéñ éîĝĥţ ñîñé ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Files", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ƒîļéŝ ŏñéŝ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Keeps its width when the window is resized; at least 120 wide.", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ķééþŝ îţŝ ŵîðţĥ ŵĥéñ ţĥé ŵîñðöŵ îŝ ŕéŝîžéð; åţ ļéåŝţ 120 ŵîðé. ŏñé ţŵŏ ţĥŕéé ƒöûŕ ƒîṽéŝ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Editor", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Éðîţöŕ ŏñé ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Shares the height with the output; each at least 60 high.", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝĥåŕéŝ ţĥé ĥéîĝĥţ ŵîţĥ ţĥé öûţþûţ; éåçĥ åţ ļéåŝţ 60 ĥîĝĥ. ŏñé ţŵŏ ţĥŕéé ƒöûŕ ƒîṽ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Output", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Öûţþûţ ŏñé ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "The rest of the height.", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţĥé ŕéŝţ öƒ ţĥé ĥéîĝĥţ. ŏñé ţŵŏ ţĥŕéé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Side panel ", .. },
+            l10n::Piece{ kind = l10n::PieceKind::number, arg = 0, opts = l10n::NumberOpts{ min_fraction = 0, max_fraction = 0, grouping = true }, .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = " units wide; editor ", .. },
+            l10n::Piece{ kind = l10n::PieceKind::number, arg = 1, opts = l10n::NumberOpts{ min_fraction = 0, max_fraction = 0, grouping = true }, .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = " % of the height", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Ŝîðé þåñéļ ", .. },
+            l10n::Piece{ kind = l10n::PieceKind::number, arg = 0, opts = l10n::NumberOpts{ min_fraction = 0, max_fraction = 0, grouping = true }, .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = " ûñîţŝ ŵîðé; éðîţöŕ ", .. },
+            l10n::Piece{ kind = l10n::PieceKind::number, arg = 1, opts = l10n::NumberOpts{ min_fraction = 0, max_fraction = 0, grouping = true }, .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = " % öƒ ţĥé ĥéîĝĥţ", .. },
         ]
 
         const VARIANTS: [1]l10n::Variant = [
@@ -629,1059 +655,1107 @@ namespace gallery {
         }
         const SPANS_16: [2]l10n::Span = [l10n::Span{ first = 46, count = 1, present = true }, l10n::Span{ first = 47, count = 1, present = true }]
 
-        fn basic_buttons { lang: l10n::Lang } -> []u8 {
+        fn page_split { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_17[..] }
         }
         const SPANS_17: [2]l10n::Span = [l10n::Span{ first = 48, count = 1, present = true }, l10n::Span{ first = 49, count = 1, present = true }]
 
-        fn basic_save { lang: l10n::Lang } -> []u8 {
+        fn basic_buttons { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_18[..] }
         }
         const SPANS_18: [2]l10n::Span = [l10n::Span{ first = 50, count = 1, present = true }, l10n::Span{ first = 51, count = 1, present = true }]
 
-        fn basic_save_tip { lang: l10n::Lang } -> []u8 {
+        fn basic_save { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_19[..] }
         }
         const SPANS_19: [2]l10n::Span = [l10n::Span{ first = 52, count = 1, present = true }, l10n::Span{ first = 53, count = 1, present = true }]
 
-        fn basic_cancel { lang: l10n::Lang } -> []u8 {
+        fn basic_save_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_20[..] }
         }
         const SPANS_20: [2]l10n::Span = [l10n::Span{ first = 54, count = 1, present = true }, l10n::Span{ first = 55, count = 1, present = true }]
 
-        fn basic_disabled { lang: l10n::Lang } -> []u8 {
+        fn basic_cancel { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_21[..] }
         }
         const SPANS_21: [2]l10n::Span = [l10n::Span{ first = 56, count = 1, present = true }, l10n::Span{ first = 57, count = 1, present = true }]
 
+        fn basic_disabled { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_22[..] }
+        }
+        const SPANS_22: [2]l10n::Span = [l10n::Span{ first = 58, count = 1, present = true }, l10n::Span{ first = 59, count = 1, present = true }]
+
         fn basic_clicked(E: error) { put: fmt::Put(E), lang: l10n::Lang, clicks: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = clicks }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_22[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_23[..], args = args[..] }
         }
-        const SPANS_22: [2]l10n::Span = [l10n::Span{ first = 58, count = 3, present = true }, l10n::Span{ first = 61, count = 3, present = true }]
+        const SPANS_23: [2]l10n::Span = [l10n::Span{ first = 60, count = 3, present = true }, l10n::Span{ first = 63, count = 3, present = true }]
 
         fn basic_grows { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_23[..] }
-        }
-        const SPANS_23: [2]l10n::Span = [l10n::Span{ first = 64, count = 1, present = true }, l10n::Span{ first = 65, count = 1, present = true }]
-
-        // The close button's tooltip; the button shows an `x`.
-        fn basic_close { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_24[..] }
         }
         const SPANS_24: [2]l10n::Span = [l10n::Span{ first = 66, count = 1, present = true }, l10n::Span{ first = 67, count = 1, present = true }]
 
-        fn basic_choices { lang: l10n::Lang } -> []u8 {
+        // The close button's tooltip; the button shows an `x`.
+        fn basic_close { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_25[..] }
         }
         const SPANS_25: [2]l10n::Span = [l10n::Span{ first = 68, count = 1, present = true }, l10n::Span{ first = 69, count = 1, present = true }]
 
-        fn basic_notifications { lang: l10n::Lang } -> []u8 {
+        fn basic_choices { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_26[..] }
         }
         const SPANS_26: [2]l10n::Span = [l10n::Span{ first = 70, count = 1, present = true }, l10n::Span{ first = 71, count = 1, present = true }]
 
-        fn basic_autosave { lang: l10n::Lang } -> []u8 {
+        fn basic_notifications { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_27[..] }
         }
         const SPANS_27: [2]l10n::Span = [l10n::Span{ first = 72, count = 1, present = true }, l10n::Span{ first = 73, count = 1, present = true }]
 
-        fn basic_autosave_tip { lang: l10n::Lang } -> []u8 {
+        fn basic_autosave { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_28[..] }
         }
         const SPANS_28: [2]l10n::Span = [l10n::Span{ first = 74, count = 1, present = true }, l10n::Span{ first = 75, count = 1, present = true }]
 
-        fn basic_remember { lang: l10n::Lang } -> []u8 {
+        fn basic_autosave_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_29[..] }
         }
         const SPANS_29: [2]l10n::Span = [l10n::Span{ first = 76, count = 1, present = true }, l10n::Span{ first = 77, count = 1, present = true }]
 
-        fn basic_small { lang: l10n::Lang } -> []u8 {
+        fn basic_remember { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_30[..] }
         }
         const SPANS_30: [2]l10n::Span = [l10n::Span{ first = 78, count = 1, present = true }, l10n::Span{ first = 79, count = 1, present = true }]
 
-        fn basic_medium { lang: l10n::Lang } -> []u8 {
+        fn basic_small { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_31[..] }
         }
         const SPANS_31: [2]l10n::Span = [l10n::Span{ first = 80, count = 1, present = true }, l10n::Span{ first = 81, count = 1, present = true }]
 
-        fn basic_large { lang: l10n::Lang } -> []u8 {
+        fn basic_medium { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_32[..] }
         }
         const SPANS_32: [2]l10n::Span = [l10n::Span{ first = 82, count = 1, present = true }, l10n::Span{ first = 83, count = 1, present = true }]
 
-        fn basic_huge { lang: l10n::Lang } -> []u8 {
+        fn basic_large { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_33[..] }
         }
         const SPANS_33: [2]l10n::Span = [l10n::Span{ first = 84, count = 1, present = true }, l10n::Span{ first = 85, count = 1, present = true }]
 
-        fn basic_marks { lang: l10n::Lang } -> []u8 {
+        fn basic_huge { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_34[..] }
         }
         const SPANS_34: [2]l10n::Span = [l10n::Span{ first = 86, count = 1, present = true }, l10n::Span{ first = 87, count = 1, present = true }]
 
-        fn basic_roles { lang: l10n::Lang } -> []u8 {
+        fn basic_marks { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_35[..] }
         }
         const SPANS_35: [2]l10n::Span = [l10n::Span{ first = 88, count = 1, present = true }, l10n::Span{ first = 89, count = 1, present = true }]
 
-        fn basic_passed { lang: l10n::Lang } -> []u8 {
+        fn basic_roles { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_36[..] }
         }
         const SPANS_36: [2]l10n::Span = [l10n::Span{ first = 90, count = 1, present = true }, l10n::Span{ first = 91, count = 1, present = true }]
 
-        fn basic_waiting { lang: l10n::Lang } -> []u8 {
+        fn basic_passed { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_37[..] }
         }
         const SPANS_37: [2]l10n::Span = [l10n::Span{ first = 92, count = 1, present = true }, l10n::Span{ first = 93, count = 1, present = true }]
 
-        fn basic_note { lang: l10n::Lang } -> []u8 {
+        fn basic_waiting { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_38[..] }
         }
         const SPANS_38: [2]l10n::Span = [l10n::Span{ first = 94, count = 1, present = true }, l10n::Span{ first = 95, count = 1, present = true }]
 
-        fn basic_failed { lang: l10n::Lang } -> []u8 {
+        fn basic_note { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_39[..] }
         }
         const SPANS_39: [2]l10n::Span = [l10n::Span{ first = 96, count = 1, present = true }, l10n::Span{ first = 97, count = 1, present = true }]
 
-        // After a diff's counts: the file it changed.
-        fn basic_diff_file { lang: l10n::Lang } -> []u8 {
+        fn basic_failed { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_40[..] }
         }
         const SPANS_40: [2]l10n::Span = [l10n::Span{ first = 98, count = 1, present = true }, l10n::Span{ first = 99, count = 1, present = true }]
 
+        // After a diff's counts: the file it changed.
+        fn basic_diff_file { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_41[..] }
+        }
+        const SPANS_41: [2]l10n::Span = [l10n::Span{ first = 100, count = 1, present = true }, l10n::Span{ first = 101, count = 1, present = true }]
+
         // A mark's name: one of the eight colours a program tells things apart by.
         fn basic_agent(E: error) { put: fmt::Put(E), lang: l10n::Lang, number: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = number }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_41[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_42[..], args = args[..] }
         }
-        const SPANS_41: [2]l10n::Span = [l10n::Span{ first = 100, count = 2, present = true }, l10n::Span{ first = 102, count = 2, present = true }]
+        const SPANS_42: [2]l10n::Span = [l10n::Span{ first = 102, count = 2, present = true }, l10n::Span{ first = 104, count = 2, present = true }]
 
         fn basic_values { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_42[..] }
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_43[..] }
         }
-        const SPANS_42: [2]l10n::Span = [l10n::Span{ first = 104, count = 1, present = true }, l10n::Span{ first = 105, count = 1, present = true }]
+        const SPANS_43: [2]l10n::Span = [l10n::Span{ first = 106, count = 1, present = true }, l10n::Span{ first = 107, count = 1, present = true }]
 
         fn basic_volume(E: error) { put: fmt::Put(E), lang: l10n::Lang, volume: f64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::float{ v = volume }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_43[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_44[..], args = args[..] }
         }
-        const SPANS_43: [2]l10n::Span = [l10n::Span{ first = 106, count = 3, present = true }, l10n::Span{ first = 109, count = 3, present = true }]
+        const SPANS_44: [2]l10n::Span = [l10n::Span{ first = 108, count = 3, present = true }, l10n::Span{ first = 111, count = 3, present = true }]
 
         fn basic_volume_tip { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_44[..] }
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_45[..] }
         }
-        const SPANS_44: [2]l10n::Span = [l10n::Span{ first = 112, count = 1, present = true }, l10n::Span{ first = 113, count = 1, present = true }]
+        const SPANS_45: [2]l10n::Span = [l10n::Span{ first = 114, count = 1, present = true }, l10n::Span{ first = 115, count = 1, present = true }]
 
         fn basic_brightness(E: error) { put: fmt::Put(E), lang: l10n::Lang, brightness: f64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::float{ v = brightness }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_45[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_46[..], args = args[..] }
         }
-        const SPANS_45: [2]l10n::Span = [l10n::Span{ first = 114, count = 2, present = true }, l10n::Span{ first = 116, count = 2, present = true }]
+        const SPANS_46: [2]l10n::Span = [l10n::Span{ first = 116, count = 2, present = true }, l10n::Span{ first = 118, count = 2, present = true }]
 
         fn basic_balance { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_46[..] }
-        }
-        const SPANS_46: [2]l10n::Span = [l10n::Span{ first = 118, count = 1, present = true }, l10n::Span{ first = 119, count = 1, present = true }]
-
-        fn basic_volume_level_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_47[..] }
         }
         const SPANS_47: [2]l10n::Span = [l10n::Span{ first = 120, count = 1, present = true }, l10n::Span{ first = 121, count = 1, present = true }]
 
-        fn basic_pictures { lang: l10n::Lang } -> []u8 {
+        fn basic_volume_level_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_48[..] }
         }
         const SPANS_48: [2]l10n::Span = [l10n::Span{ first = 122, count = 1, present = true }, l10n::Span{ first = 123, count = 1, present = true }]
 
-        fn basic_picture_tip { lang: l10n::Lang } -> []u8 {
+        fn basic_pictures { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_49[..] }
         }
         const SPANS_49: [2]l10n::Span = [l10n::Span{ first = 124, count = 1, present = true }, l10n::Span{ first = 125, count = 1, present = true }]
 
-        fn basic_spacer { lang: l10n::Lang } -> []u8 {
+        fn basic_picture_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_50[..] }
         }
         const SPANS_50: [2]l10n::Span = [l10n::Span{ first = 126, count = 1, present = true }, l10n::Span{ first = 127, count = 1, present = true }]
 
-        fn basic_to_the_end { lang: l10n::Lang } -> []u8 {
+        fn basic_spacer { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_51[..] }
         }
         const SPANS_51: [2]l10n::Span = [l10n::Span{ first = 128, count = 1, present = true }, l10n::Span{ first = 129, count = 1, present = true }]
 
-        fn text_fields { lang: l10n::Lang } -> []u8 {
+        fn basic_to_the_end { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_52[..] }
         }
         const SPANS_52: [2]l10n::Span = [l10n::Span{ first = 130, count = 1, present = true }, l10n::Span{ first = 131, count = 1, present = true }]
 
-        fn text_name { lang: l10n::Lang } -> []u8 {
+        fn text_fields { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_53[..] }
         }
         const SPANS_53: [2]l10n::Span = [l10n::Span{ first = 132, count = 1, present = true }, l10n::Span{ first = 133, count = 1, present = true }]
 
-        fn text_name_hint { lang: l10n::Lang } -> []u8 {
+        fn text_name { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_54[..] }
         }
         const SPANS_54: [2]l10n::Span = [l10n::Span{ first = 134, count = 1, present = true }, l10n::Span{ first = 135, count = 1, present = true }]
 
-        fn text_name_tip { lang: l10n::Lang } -> []u8 {
+        fn text_name_hint { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_55[..] }
         }
         const SPANS_55: [2]l10n::Span = [l10n::Span{ first = 136, count = 1, present = true }, l10n::Span{ first = 137, count = 1, present = true }]
 
-        fn text_email { lang: l10n::Lang } -> []u8 {
+        fn text_name_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_56[..] }
         }
         const SPANS_56: [2]l10n::Span = [l10n::Span{ first = 138, count = 1, present = true }, l10n::Span{ first = 139, count = 1, present = true }]
 
-        fn text_email_hint { lang: l10n::Lang } -> []u8 {
+        fn text_email { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_57[..] }
         }
         const SPANS_57: [2]l10n::Span = [l10n::Span{ first = 140, count = 1, present = true }, l10n::Span{ first = 141, count = 1, present = true }]
 
-        fn text_email_tip { lang: l10n::Lang } -> []u8 {
+        fn text_email_hint { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_58[..] }
         }
         const SPANS_58: [2]l10n::Span = [l10n::Span{ first = 142, count = 1, present = true }, l10n::Span{ first = 143, count = 1, present = true }]
 
-        fn text_password { lang: l10n::Lang } -> []u8 {
+        fn text_email_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_59[..] }
         }
         const SPANS_59: [2]l10n::Span = [l10n::Span{ first = 144, count = 1, present = true }, l10n::Span{ first = 145, count = 1, present = true }]
 
-        fn text_password_hint { lang: l10n::Lang } -> []u8 {
+        fn text_password { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_60[..] }
         }
         const SPANS_60: [2]l10n::Span = [l10n::Span{ first = 146, count = 1, present = true }, l10n::Span{ first = 147, count = 1, present = true }]
 
-        fn text_pin { lang: l10n::Lang } -> []u8 {
+        fn text_password_hint { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_61[..] }
         }
         const SPANS_61: [2]l10n::Span = [l10n::Span{ first = 148, count = 1, present = true }, l10n::Span{ first = 149, count = 1, present = true }]
 
-        fn text_pin_hint { lang: l10n::Lang } -> []u8 {
+        fn text_pin { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_62[..] }
         }
         const SPANS_62: [2]l10n::Span = [l10n::Span{ first = 150, count = 1, present = true }, l10n::Span{ first = 151, count = 1, present = true }]
 
-        fn text_pin_tip { lang: l10n::Lang } -> []u8 {
+        fn text_pin_hint { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_63[..] }
         }
         const SPANS_63: [2]l10n::Span = [l10n::Span{ first = 152, count = 1, present = true }, l10n::Span{ first = 153, count = 1, present = true }]
 
-        fn text_read_only { lang: l10n::Lang } -> []u8 {
+        fn text_pin_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_64[..] }
         }
         const SPANS_64: [2]l10n::Span = [l10n::Span{ first = 154, count = 1, present = true }, l10n::Span{ first = 155, count = 1, present = true }]
 
-        // The read-only field's text.
-        fn text_read_only_text { lang: l10n::Lang } -> []u8 {
+        fn text_read_only { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_65[..] }
         }
         const SPANS_65: [2]l10n::Span = [l10n::Span{ first = 156, count = 1, present = true }, l10n::Span{ first = 157, count = 1, present = true }]
 
-        // The name field's starting text: a person's name.
-        fn text_start_name { lang: l10n::Lang } -> []u8 {
+        // The read-only field's text.
+        fn text_read_only_text { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_66[..] }
         }
         const SPANS_66: [2]l10n::Span = [l10n::Span{ first = 158, count = 1, present = true }, l10n::Span{ first = 159, count = 1, present = true }]
 
-        // The password field's starting text, shown masked.
-        fn text_start_secret { lang: l10n::Lang } -> []u8 {
+        // The name field's starting text: a person's name.
+        fn text_start_name { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_67[..] }
         }
         const SPANS_67: [2]l10n::Span = [l10n::Span{ first = 160, count = 1, present = true }, l10n::Span{ first = 161, count = 1, present = true }]
 
-        // The long field's starting text, which runs past the field.
-        fn text_start_long { lang: l10n::Lang } -> []u8 {
+        // The password field's starting text, shown masked.
+        fn text_start_secret { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_68[..] }
         }
         const SPANS_68: [2]l10n::Span = [l10n::Span{ first = 162, count = 1, present = true }, l10n::Span{ first = 163, count = 1, present = true }]
 
+        // The long field's starting text, which runs past the field.
+        fn text_start_long { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_69[..] }
+        }
+        const SPANS_69: [2]l10n::Span = [l10n::Span{ first = 164, count = 1, present = true }, l10n::Span{ first = 165, count = 1, present = true }]
+
         fn text_entered(E: error) { put: fmt::Put(E), lang: l10n::Lang, name: []u8 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::text{ s = name }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_69[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_70[..], args = args[..] }
         }
-        const SPANS_69: [2]l10n::Span = [l10n::Span{ first = 164, count = 2, present = true }, l10n::Span{ first = 166, count = 2, present = true }]
+        const SPANS_70: [2]l10n::Span = [l10n::Span{ first = 166, count = 2, present = true }, l10n::Span{ first = 168, count = 2, present = true }]
 
         fn text_press_enter { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_70[..] }
-        }
-        const SPANS_70: [2]l10n::Span = [l10n::Span{ first = 168, count = 1, present = true }, l10n::Span{ first = 169, count = 1, present = true }]
-
-        fn text_long { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_71[..] }
         }
         const SPANS_71: [2]l10n::Span = [l10n::Span{ first = 170, count = 1, present = true }, l10n::Span{ first = 171, count = 1, present = true }]
 
+        fn text_long { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_72[..] }
+        }
+        const SPANS_72: [2]l10n::Span = [l10n::Span{ first = 172, count = 1, present = true }, l10n::Span{ first = 173, count = 1, present = true }]
+
         fn text_bytes_used(E: error) { put: fmt::Put(E), lang: l10n::Lang, used: i64, size: i64 } -> E! {
             let args: [2]l10n::Arg = [l10n::Arg::int{ v = used }, l10n::Arg::int{ v = size }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_72[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_73[..], args = args[..] }
         }
-        const SPANS_72: [2]l10n::Span = [l10n::Span{ first = 172, count = 4, present = true }, l10n::Span{ first = 176, count = 4, present = true }]
+        const SPANS_73: [2]l10n::Span = [l10n::Span{ first = 174, count = 4, present = true }, l10n::Span{ first = 178, count = 4, present = true }]
 
         fn text_numbers { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_73[..] }
-        }
-        const SPANS_73: [2]l10n::Span = [l10n::Span{ first = 180, count = 1, present = true }, l10n::Span{ first = 181, count = 1, present = true }]
-
-        fn text_count { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_74[..] }
         }
         const SPANS_74: [2]l10n::Span = [l10n::Span{ first = 182, count = 1, present = true }, l10n::Span{ first = 183, count = 1, present = true }]
 
-        fn text_count_tip { lang: l10n::Lang } -> []u8 {
+        fn text_count { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_75[..] }
         }
         const SPANS_75: [2]l10n::Span = [l10n::Span{ first = 184, count = 1, present = true }, l10n::Span{ first = 185, count = 1, present = true }]
 
-        fn text_price { lang: l10n::Lang } -> []u8 {
+        fn text_count_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_76[..] }
         }
         const SPANS_76: [2]l10n::Span = [l10n::Span{ first = 186, count = 1, present = true }, l10n::Span{ first = 187, count = 1, present = true }]
 
-        fn text_scale { lang: l10n::Lang } -> []u8 {
+        fn text_price { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_77[..] }
         }
         const SPANS_77: [2]l10n::Span = [l10n::Span{ first = 188, count = 1, present = true }, l10n::Span{ first = 189, count = 1, present = true }]
 
+        fn text_scale { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_78[..] }
+        }
+        const SPANS_78: [2]l10n::Span = [l10n::Span{ first = 190, count = 1, present = true }, l10n::Span{ first = 191, count = 1, present = true }]
+
         fn text_count_price(E: error) { put: fmt::Put(E), lang: l10n::Lang, count: f64, price: f64 } -> E! {
             let args: [2]l10n::Arg = [l10n::Arg::float{ v = count }, l10n::Arg::float{ v = price }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_78[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_79[..], args = args[..] }
         }
-        const SPANS_78: [2]l10n::Span = [l10n::Span{ first = 190, count = 4, present = true }, l10n::Span{ first = 194, count = 4, present = true }]
+        const SPANS_79: [2]l10n::Span = [l10n::Span{ first = 192, count = 4, present = true }, l10n::Span{ first = 196, count = 4, present = true }]
 
         fn windows_menus { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_79[..] }
-        }
-        const SPANS_79: [2]l10n::Span = [l10n::Span{ first = 198, count = 1, present = true }, l10n::Span{ first = 199, count = 1, present = true }]
-
-        fn windows_file { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_80[..] }
         }
         const SPANS_80: [2]l10n::Span = [l10n::Span{ first = 200, count = 1, present = true }, l10n::Span{ first = 201, count = 1, present = true }]
 
-        fn windows_new { lang: l10n::Lang } -> []u8 {
+        fn windows_file { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_81[..] }
         }
         const SPANS_81: [2]l10n::Span = [l10n::Span{ first = 202, count = 1, present = true }, l10n::Span{ first = 203, count = 1, present = true }]
 
-        fn windows_open { lang: l10n::Lang } -> []u8 {
+        fn windows_new { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_82[..] }
         }
         const SPANS_82: [2]l10n::Span = [l10n::Span{ first = 204, count = 1, present = true }, l10n::Span{ first = 205, count = 1, present = true }]
 
-        fn windows_opened { lang: l10n::Lang } -> []u8 {
+        fn windows_open { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_83[..] }
         }
         const SPANS_83: [2]l10n::Span = [l10n::Span{ first = 206, count = 1, present = true }, l10n::Span{ first = 207, count = 1, present = true }]
 
-        fn windows_open_recent { lang: l10n::Lang } -> []u8 {
+        fn windows_opened { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_84[..] }
         }
         const SPANS_84: [2]l10n::Span = [l10n::Span{ first = 208, count = 1, present = true }, l10n::Span{ first = 209, count = 1, present = true }]
 
-        fn windows_older { lang: l10n::Lang } -> []u8 {
+        fn windows_open_recent { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_85[..] }
         }
         const SPANS_85: [2]l10n::Span = [l10n::Span{ first = 210, count = 1, present = true }, l10n::Span{ first = 211, count = 1, present = true }]
 
-        fn windows_open_notes { lang: l10n::Lang } -> []u8 {
+        fn windows_older { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_86[..] }
         }
         const SPANS_86: [2]l10n::Span = [l10n::Span{ first = 212, count = 1, present = true }, l10n::Span{ first = 213, count = 1, present = true }]
 
-        fn windows_open_plan { lang: l10n::Lang } -> []u8 {
+        fn windows_open_notes { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_87[..] }
         }
         const SPANS_87: [2]l10n::Span = [l10n::Span{ first = 214, count = 1, present = true }, l10n::Span{ first = 215, count = 1, present = true }]
 
-        fn windows_open_2023 { lang: l10n::Lang } -> []u8 {
+        fn windows_open_plan { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_88[..] }
         }
         const SPANS_88: [2]l10n::Span = [l10n::Span{ first = 216, count = 1, present = true }, l10n::Span{ first = 217, count = 1, present = true }]
 
-        fn windows_autosave { lang: l10n::Lang } -> []u8 {
+        fn windows_open_2023 { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_89[..] }
         }
         const SPANS_89: [2]l10n::Span = [l10n::Span{ first = 218, count = 1, present = true }, l10n::Span{ first = 219, count = 1, present = true }]
 
-        fn windows_close_windows { lang: l10n::Lang } -> []u8 {
+        fn windows_autosave { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_90[..] }
         }
         const SPANS_90: [2]l10n::Span = [l10n::Span{ first = 220, count = 1, present = true }, l10n::Span{ first = 221, count = 1, present = true }]
 
-        fn windows_edit { lang: l10n::Lang } -> []u8 {
+        fn windows_close_windows { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_91[..] }
         }
         const SPANS_91: [2]l10n::Span = [l10n::Span{ first = 222, count = 1, present = true }, l10n::Span{ first = 223, count = 1, present = true }]
 
-        fn windows_undo { lang: l10n::Lang } -> []u8 {
+        fn windows_edit { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_92[..] }
         }
         const SPANS_92: [2]l10n::Span = [l10n::Span{ first = 224, count = 1, present = true }, l10n::Span{ first = 225, count = 1, present = true }]
 
-        fn windows_nothing_to_undo { lang: l10n::Lang } -> []u8 {
+        fn windows_undo { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_93[..] }
         }
         const SPANS_93: [2]l10n::Span = [l10n::Span{ first = 226, count = 1, present = true }, l10n::Span{ first = 227, count = 1, present = true }]
 
-        fn windows_cut { lang: l10n::Lang } -> []u8 {
+        fn windows_nothing_to_undo { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_94[..] }
         }
         const SPANS_94: [2]l10n::Span = [l10n::Span{ first = 228, count = 1, present = true }, l10n::Span{ first = 229, count = 1, present = true }]
 
-        fn windows_copy { lang: l10n::Lang } -> []u8 {
+        fn windows_cut { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_95[..] }
         }
         const SPANS_95: [2]l10n::Span = [l10n::Span{ first = 230, count = 1, present = true }, l10n::Span{ first = 231, count = 1, present = true }]
 
-        fn windows_paste { lang: l10n::Lang } -> []u8 {
+        fn windows_copy { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_96[..] }
         }
         const SPANS_96: [2]l10n::Span = [l10n::Span{ first = 232, count = 1, present = true }, l10n::Span{ first = 233, count = 1, present = true }]
 
-        fn windows_view { lang: l10n::Lang } -> []u8 {
+        fn windows_paste { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_97[..] }
         }
         const SPANS_97: [2]l10n::Span = [l10n::Span{ first = 234, count = 1, present = true }, l10n::Span{ first = 235, count = 1, present = true }]
 
-        fn windows_word_wrap { lang: l10n::Lang } -> []u8 {
+        fn windows_view { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_98[..] }
         }
         const SPANS_98: [2]l10n::Span = [l10n::Span{ first = 236, count = 1, present = true }, l10n::Span{ first = 237, count = 1, present = true }]
 
-        fn windows_show_grid { lang: l10n::Lang } -> []u8 {
+        fn windows_word_wrap { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_99[..] }
         }
         const SPANS_99: [2]l10n::Span = [l10n::Span{ first = 238, count = 1, present = true }, l10n::Span{ first = 239, count = 1, present = true }]
 
-        fn windows_tasks_window { lang: l10n::Lang } -> []u8 {
+        fn windows_show_grid { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_100[..] }
         }
         const SPANS_100: [2]l10n::Span = [l10n::Span{ first = 240, count = 1, present = true }, l10n::Span{ first = 241, count = 1, present = true }]
 
-        fn windows_notes_window { lang: l10n::Lang } -> []u8 {
+        fn windows_tasks_window { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_101[..] }
         }
         const SPANS_101: [2]l10n::Span = [l10n::Span{ first = 242, count = 1, present = true }, l10n::Span{ first = 243, count = 1, present = true }]
 
+        fn windows_notes_window { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_102[..] }
+        }
+        const SPANS_102: [2]l10n::Span = [l10n::Span{ first = 244, count = 1, present = true }, l10n::Span{ first = 245, count = 1, present = true }]
+
         fn windows_last_picked(E: error) { put: fmt::Put(E), lang: l10n::Lang, last: []u8 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::text{ s = last }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_102[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_103[..], args = args[..] }
         }
-        const SPANS_102: [2]l10n::Span = [l10n::Span{ first = 244, count = 2, present = true }, l10n::Span{ first = 246, count = 2, present = true }]
+        const SPANS_103: [2]l10n::Span = [l10n::Span{ first = 246, count = 2, present = true }, l10n::Span{ first = 248, count = 2, present = true }]
 
         // What the status line says before anything was picked.
         fn windows_none_yet { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_103[..] }
-        }
-        const SPANS_103: [2]l10n::Span = [l10n::Span{ first = 248, count = 1, present = true }, l10n::Span{ first = 249, count = 1, present = true }]
-
-        fn windows_controls { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_104[..] }
         }
         const SPANS_104: [2]l10n::Span = [l10n::Span{ first = 250, count = 1, present = true }, l10n::Span{ first = 251, count = 1, present = true }]
 
-        fn windows_tasks_tip { lang: l10n::Lang } -> []u8 {
+        fn windows_controls { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_105[..] }
         }
         const SPANS_105: [2]l10n::Span = [l10n::Span{ first = 252, count = 1, present = true }, l10n::Span{ first = 253, count = 1, present = true }]
 
-        fn windows_open_dialog { lang: l10n::Lang } -> []u8 {
+        fn windows_tasks_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_106[..] }
         }
         const SPANS_106: [2]l10n::Span = [l10n::Span{ first = 254, count = 1, present = true }, l10n::Span{ first = 255, count = 1, present = true }]
 
-        fn windows_open_dialog_tip { lang: l10n::Lang } -> []u8 {
+        fn windows_open_dialog { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_107[..] }
         }
         const SPANS_107: [2]l10n::Span = [l10n::Span{ first = 256, count = 1, present = true }, l10n::Span{ first = 257, count = 1, present = true }]
 
-        fn windows_combos { lang: l10n::Lang } -> []u8 {
+        fn windows_open_dialog_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_108[..] }
         }
         const SPANS_108: [2]l10n::Span = [l10n::Span{ first = 258, count = 1, present = true }, l10n::Span{ first = 259, count = 1, present = true }]
 
-        fn windows_fruit { lang: l10n::Lang } -> []u8 {
+        fn windows_combos { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_109[..] }
         }
         const SPANS_109: [2]l10n::Span = [l10n::Span{ first = 260, count = 1, present = true }, l10n::Span{ first = 261, count = 1, present = true }]
 
-        fn windows_fruit_tip { lang: l10n::Lang } -> []u8 {
+        fn windows_fruit { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_110[..] }
         }
         const SPANS_110: [2]l10n::Span = [l10n::Span{ first = 262, count = 1, present = true }, l10n::Span{ first = 263, count = 1, present = true }]
 
-        fn windows_size { lang: l10n::Lang } -> []u8 {
+        fn windows_fruit_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_111[..] }
         }
         const SPANS_111: [2]l10n::Span = [l10n::Span{ first = 264, count = 1, present = true }, l10n::Span{ first = 265, count = 1, present = true }]
 
-        fn windows_disabled { lang: l10n::Lang } -> []u8 {
+        fn windows_size { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_112[..] }
         }
         const SPANS_112: [2]l10n::Span = [l10n::Span{ first = 266, count = 1, present = true }, l10n::Span{ first = 267, count = 1, present = true }]
 
-        fn windows_small { lang: l10n::Lang } -> []u8 {
+        fn windows_disabled { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_113[..] }
         }
         const SPANS_113: [2]l10n::Span = [l10n::Span{ first = 268, count = 1, present = true }, l10n::Span{ first = 269, count = 1, present = true }]
 
-        fn windows_medium { lang: l10n::Lang } -> []u8 {
+        fn windows_small { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_114[..] }
         }
         const SPANS_114: [2]l10n::Span = [l10n::Span{ first = 270, count = 1, present = true }, l10n::Span{ first = 271, count = 1, present = true }]
 
-        fn windows_large { lang: l10n::Lang } -> []u8 {
+        fn windows_medium { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_115[..] }
         }
         const SPANS_115: [2]l10n::Span = [l10n::Span{ first = 272, count = 1, present = true }, l10n::Span{ first = 273, count = 1, present = true }]
 
-        fn windows_context { lang: l10n::Lang } -> []u8 {
+        fn windows_large { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_116[..] }
         }
         const SPANS_116: [2]l10n::Span = [l10n::Span{ first = 274, count = 1, present = true }, l10n::Span{ first = 275, count = 1, present = true }]
 
-        fn windows_right_click { lang: l10n::Lang } -> []u8 {
+        fn windows_context { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_117[..] }
         }
         const SPANS_117: [2]l10n::Span = [l10n::Span{ first = 276, count = 1, present = true }, l10n::Span{ first = 277, count = 1, present = true }]
 
-        fn windows_copy_context { lang: l10n::Lang } -> []u8 {
+        fn windows_right_click { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_118[..] }
         }
         const SPANS_118: [2]l10n::Span = [l10n::Span{ first = 278, count = 1, present = true }, l10n::Span{ first = 279, count = 1, present = true }]
 
-        fn windows_paste_context { lang: l10n::Lang } -> []u8 {
+        fn windows_copy_context { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_119[..] }
         }
         const SPANS_119: [2]l10n::Span = [l10n::Span{ first = 280, count = 1, present = true }, l10n::Span{ first = 281, count = 1, present = true }]
 
-        fn windows_more { lang: l10n::Lang } -> []u8 {
+        fn windows_paste_context { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_120[..] }
         }
         const SPANS_120: [2]l10n::Span = [l10n::Span{ first = 282, count = 1, present = true }, l10n::Span{ first = 283, count = 1, present = true }]
 
-        fn windows_rename { lang: l10n::Lang } -> []u8 {
+        fn windows_more { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_121[..] }
         }
         const SPANS_121: [2]l10n::Span = [l10n::Span{ first = 284, count = 1, present = true }, l10n::Span{ first = 285, count = 1, present = true }]
 
-        fn windows_rename_context { lang: l10n::Lang } -> []u8 {
+        fn windows_rename { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_122[..] }
         }
         const SPANS_122: [2]l10n::Span = [l10n::Span{ first = 286, count = 1, present = true }, l10n::Span{ first = 287, count = 1, present = true }]
 
-        fn windows_delete { lang: l10n::Lang } -> []u8 {
+        fn windows_rename_context { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_123[..] }
         }
         const SPANS_123: [2]l10n::Span = [l10n::Span{ first = 288, count = 1, present = true }, l10n::Span{ first = 289, count = 1, present = true }]
 
-        fn windows_delete_context { lang: l10n::Lang } -> []u8 {
+        fn windows_delete { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_124[..] }
         }
         const SPANS_124: [2]l10n::Span = [l10n::Span{ first = 290, count = 1, present = true }, l10n::Span{ first = 291, count = 1, present = true }]
 
-        fn windows_drag { lang: l10n::Lang } -> []u8 {
+        fn windows_delete_context { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_125[..] }
         }
         const SPANS_125: [2]l10n::Span = [l10n::Span{ first = 292, count = 1, present = true }, l10n::Span{ first = 293, count = 1, present = true }]
 
-        fn windows_basket { lang: l10n::Lang } -> []u8 {
+        fn windows_drag { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_126[..] }
         }
         const SPANS_126: [2]l10n::Span = [l10n::Span{ first = 294, count = 1, present = true }, l10n::Span{ first = 295, count = 1, present = true }]
 
-        fn windows_crate { lang: l10n::Lang } -> []u8 {
+        fn windows_basket { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_127[..] }
         }
         const SPANS_127: [2]l10n::Span = [l10n::Span{ first = 296, count = 1, present = true }, l10n::Span{ first = 297, count = 1, present = true }]
 
-        fn windows_empty_bins { lang: l10n::Lang } -> []u8 {
+        fn windows_crate { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_128[..] }
         }
         const SPANS_128: [2]l10n::Span = [l10n::Span{ first = 298, count = 1, present = true }, l10n::Span{ first = 299, count = 1, present = true }]
 
-        fn windows_dropped_basket { lang: l10n::Lang } -> []u8 {
+        fn windows_empty_bins { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_129[..] }
         }
         const SPANS_129: [2]l10n::Span = [l10n::Span{ first = 300, count = 1, present = true }, l10n::Span{ first = 301, count = 1, present = true }]
 
-        fn windows_dropped_crate { lang: l10n::Lang } -> []u8 {
+        fn windows_dropped_basket { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_130[..] }
         }
         const SPANS_130: [2]l10n::Span = [l10n::Span{ first = 302, count = 1, present = true }, l10n::Span{ first = 303, count = 1, present = true }]
 
-        fn windows_tasks { lang: l10n::Lang } -> []u8 {
+        fn windows_dropped_crate { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_131[..] }
         }
         const SPANS_131: [2]l10n::Span = [l10n::Span{ first = 304, count = 1, present = true }, l10n::Span{ first = 305, count = 1, present = true }]
 
-        fn windows_list { lang: l10n::Lang } -> []u8 {
+        fn windows_tasks { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_132[..] }
         }
         const SPANS_132: [2]l10n::Span = [l10n::Span{ first = 306, count = 1, present = true }, l10n::Span{ first = 307, count = 1, present = true }]
 
-        fn windows_check_all { lang: l10n::Lang } -> []u8 {
+        fn windows_list { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_133[..] }
         }
         const SPANS_133: [2]l10n::Span = [l10n::Span{ first = 308, count = 1, present = true }, l10n::Span{ first = 309, count = 1, present = true }]
 
-        fn windows_clear_all { lang: l10n::Lang } -> []u8 {
+        fn windows_check_all { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_134[..] }
         }
         const SPANS_134: [2]l10n::Span = [l10n::Span{ first = 310, count = 1, present = true }, l10n::Span{ first = 311, count = 1, present = true }]
 
+        fn windows_clear_all { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_135[..] }
+        }
+        const SPANS_135: [2]l10n::Span = [l10n::Span{ first = 312, count = 1, present = true }, l10n::Span{ first = 313, count = 1, present = true }]
+
         fn windows_task_number(E: error) { put: fmt::Put(E), lang: l10n::Lang, number: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = number }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_135[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_136[..], args = args[..] }
         }
-        const SPANS_135: [2]l10n::Span = [l10n::Span{ first = 312, count = 2, present = true }, l10n::Span{ first = 314, count = 2, present = true }]
+        const SPANS_136: [2]l10n::Span = [l10n::Span{ first = 314, count = 2, present = true }, l10n::Span{ first = 316, count = 2, present = true }]
 
         fn windows_notes { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_136[..] }
-        }
-        const SPANS_136: [2]l10n::Span = [l10n::Span{ first = 316, count = 1, present = true }, l10n::Span{ first = 317, count = 1, present = true }]
-
-        fn windows_fits { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_137[..] }
         }
         const SPANS_137: [2]l10n::Span = [l10n::Span{ first = 318, count = 1, present = true }, l10n::Span{ first = 319, count = 1, present = true }]
 
-        fn windows_press_forward { lang: l10n::Lang } -> []u8 {
+        fn windows_fits { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_138[..] }
         }
         const SPANS_138: [2]l10n::Span = [l10n::Span{ first = 320, count = 1, present = true }, l10n::Span{ first = 321, count = 1, present = true }]
 
-        fn windows_confirm_something { lang: l10n::Lang } -> []u8 {
+        fn windows_press_forward { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_139[..] }
         }
         const SPANS_139: [2]l10n::Span = [l10n::Span{ first = 322, count = 1, present = true }, l10n::Span{ first = 323, count = 1, present = true }]
 
-        fn windows_close_question { lang: l10n::Lang } -> []u8 {
+        fn windows_confirm_something { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_140[..] }
         }
         const SPANS_140: [2]l10n::Span = [l10n::Span{ first = 324, count = 1, present = true }, l10n::Span{ first = 325, count = 1, present = true }]
 
-        fn windows_both_close { lang: l10n::Lang } -> []u8 {
+        fn windows_close_question { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_141[..] }
         }
         const SPANS_141: [2]l10n::Span = [l10n::Span{ first = 326, count = 1, present = true }, l10n::Span{ first = 327, count = 1, present = true }]
 
-        fn windows_cancel { lang: l10n::Lang } -> []u8 {
+        fn windows_both_close { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_142[..] }
         }
         const SPANS_142: [2]l10n::Span = [l10n::Span{ first = 328, count = 1, present = true }, l10n::Span{ first = 329, count = 1, present = true }]
 
-        fn windows_close_them { lang: l10n::Lang } -> []u8 {
+        fn windows_cancel { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_143[..] }
         }
         const SPANS_143: [2]l10n::Span = [l10n::Span{ first = 330, count = 1, present = true }, l10n::Span{ first = 331, count = 1, present = true }]
 
-        fn windows_closed { lang: l10n::Lang } -> []u8 {
+        fn windows_close_them { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_144[..] }
         }
         const SPANS_144: [2]l10n::Span = [l10n::Span{ first = 332, count = 1, present = true }, l10n::Span{ first = 333, count = 1, present = true }]
 
-        fn fruit_apple { lang: l10n::Lang } -> []u8 {
+        fn windows_closed { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_145[..] }
         }
         const SPANS_145: [2]l10n::Span = [l10n::Span{ first = 334, count = 1, present = true }, l10n::Span{ first = 335, count = 1, present = true }]
 
-        fn fruit_apricot { lang: l10n::Lang } -> []u8 {
+        fn fruit_apple { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_146[..] }
         }
         const SPANS_146: [2]l10n::Span = [l10n::Span{ first = 336, count = 1, present = true }, l10n::Span{ first = 337, count = 1, present = true }]
 
-        fn fruit_banana { lang: l10n::Lang } -> []u8 {
+        fn fruit_apricot { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_147[..] }
         }
         const SPANS_147: [2]l10n::Span = [l10n::Span{ first = 338, count = 1, present = true }, l10n::Span{ first = 339, count = 1, present = true }]
 
-        fn fruit_blueberry { lang: l10n::Lang } -> []u8 {
+        fn fruit_banana { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_148[..] }
         }
         const SPANS_148: [2]l10n::Span = [l10n::Span{ first = 340, count = 1, present = true }, l10n::Span{ first = 341, count = 1, present = true }]
 
-        fn fruit_cherry { lang: l10n::Lang } -> []u8 {
+        fn fruit_blueberry { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_149[..] }
         }
         const SPANS_149: [2]l10n::Span = [l10n::Span{ first = 342, count = 1, present = true }, l10n::Span{ first = 343, count = 1, present = true }]
 
-        fn fruit_coconut { lang: l10n::Lang } -> []u8 {
+        fn fruit_cherry { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_150[..] }
         }
         const SPANS_150: [2]l10n::Span = [l10n::Span{ first = 344, count = 1, present = true }, l10n::Span{ first = 345, count = 1, present = true }]
 
-        fn fruit_fig { lang: l10n::Lang } -> []u8 {
+        fn fruit_coconut { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_151[..] }
         }
         const SPANS_151: [2]l10n::Span = [l10n::Span{ first = 346, count = 1, present = true }, l10n::Span{ first = 347, count = 1, present = true }]
 
-        fn fruit_grape { lang: l10n::Lang } -> []u8 {
+        fn fruit_fig { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_152[..] }
         }
         const SPANS_152: [2]l10n::Span = [l10n::Span{ first = 348, count = 1, present = true }, l10n::Span{ first = 349, count = 1, present = true }]
 
-        fn fruit_kiwi { lang: l10n::Lang } -> []u8 {
+        fn fruit_grape { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_153[..] }
         }
         const SPANS_153: [2]l10n::Span = [l10n::Span{ first = 350, count = 1, present = true }, l10n::Span{ first = 351, count = 1, present = true }]
 
-        fn fruit_lemon { lang: l10n::Lang } -> []u8 {
+        fn fruit_kiwi { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_154[..] }
         }
         const SPANS_154: [2]l10n::Span = [l10n::Span{ first = 352, count = 1, present = true }, l10n::Span{ first = 353, count = 1, present = true }]
 
-        fn fruit_mango { lang: l10n::Lang } -> []u8 {
+        fn fruit_lemon { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_155[..] }
         }
         const SPANS_155: [2]l10n::Span = [l10n::Span{ first = 354, count = 1, present = true }, l10n::Span{ first = 355, count = 1, present = true }]
 
-        fn fruit_melon { lang: l10n::Lang } -> []u8 {
+        fn fruit_mango { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_156[..] }
         }
         const SPANS_156: [2]l10n::Span = [l10n::Span{ first = 356, count = 1, present = true }, l10n::Span{ first = 357, count = 1, present = true }]
 
-        fn fruit_orange { lang: l10n::Lang } -> []u8 {
+        fn fruit_melon { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_157[..] }
         }
         const SPANS_157: [2]l10n::Span = [l10n::Span{ first = 358, count = 1, present = true }, l10n::Span{ first = 359, count = 1, present = true }]
 
-        fn fruit_peach { lang: l10n::Lang } -> []u8 {
+        fn fruit_orange { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_158[..] }
         }
         const SPANS_158: [2]l10n::Span = [l10n::Span{ first = 360, count = 1, present = true }, l10n::Span{ first = 361, count = 1, present = true }]
 
-        fn fruit_pear { lang: l10n::Lang } -> []u8 {
+        fn fruit_peach { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_159[..] }
         }
         const SPANS_159: [2]l10n::Span = [l10n::Span{ first = 362, count = 1, present = true }, l10n::Span{ first = 363, count = 1, present = true }]
 
-        fn fruit_plum { lang: l10n::Lang } -> []u8 {
+        fn fruit_pear { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_160[..] }
         }
         const SPANS_160: [2]l10n::Span = [l10n::Span{ first = 364, count = 1, present = true }, l10n::Span{ first = 365, count = 1, present = true }]
 
-        fn veg_leek { lang: l10n::Lang } -> []u8 {
+        fn fruit_plum { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_161[..] }
         }
         const SPANS_161: [2]l10n::Span = [l10n::Span{ first = 366, count = 1, present = true }, l10n::Span{ first = 367, count = 1, present = true }]
 
-        fn veg_kale { lang: l10n::Lang } -> []u8 {
+        fn veg_leek { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_162[..] }
         }
         const SPANS_162: [2]l10n::Span = [l10n::Span{ first = 368, count = 1, present = true }, l10n::Span{ first = 369, count = 1, present = true }]
 
-        fn data_list { lang: l10n::Lang } -> []u8 {
+        fn veg_kale { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_163[..] }
         }
         const SPANS_163: [2]l10n::Span = [l10n::Span{ first = 370, count = 1, present = true }, l10n::Span{ first = 371, count = 1, present = true }]
 
+        fn data_list { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_164[..] }
+        }
+        const SPANS_164: [2]l10n::Span = [l10n::Span{ first = 372, count = 1, present = true }, l10n::Span{ first = 373, count = 1, present = true }]
+
         fn data_item(E: error) { put: fmt::Put(E), lang: l10n::Lang, number: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = number }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_164[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_165[..], args = args[..] }
         }
-        const SPANS_164: [2]l10n::Span = [l10n::Span{ first = 372, count = 2, present = true }, l10n::Span{ first = 374, count = 2, present = true }]
+        const SPANS_165: [2]l10n::Span = [l10n::Span{ first = 374, count = 2, present = true }, l10n::Span{ first = 376, count = 2, present = true }]
 
         fn data_kb(E: error) { put: fmt::Put(E), lang: l10n::Lang, size: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = size }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_165[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_166[..], args = args[..] }
         }
-        const SPANS_165: [2]l10n::Span = [l10n::Span{ first = 376, count = 2, present = true }, l10n::Span{ first = 378, count = 2, present = true }]
+        const SPANS_166: [2]l10n::Span = [l10n::Span{ first = 378, count = 2, present = true }, l10n::Span{ first = 380, count = 2, present = true }]
 
         fn data_selection(E: error) { put: fmt::Put(E), lang: l10n::Lang, selected: i64, activated: i64, context: i64 } -> E! {
             let args: [3]l10n::Arg = [l10n::Arg::int{ v = selected }, l10n::Arg::int{ v = activated }, l10n::Arg::int{ v = context }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_166[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_167[..], args = args[..] }
         }
-        const SPANS_166: [2]l10n::Span = [l10n::Span{ first = 380, count = 6, present = true }, l10n::Span{ first = 386, count = 6, present = true }]
+        const SPANS_167: [2]l10n::Span = [l10n::Span{ first = 382, count = 6, present = true }, l10n::Span{ first = 388, count = 6, present = true }]
 
         fn data_tabs { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_167[..] }
-        }
-        const SPANS_167: [2]l10n::Span = [l10n::Span{ first = 392, count = 1, present = true }, l10n::Span{ first = 393, count = 1, present = true }]
-
-        fn data_files { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_168[..] }
         }
         const SPANS_168: [2]l10n::Span = [l10n::Span{ first = 394, count = 1, present = true }, l10n::Span{ first = 395, count = 1, present = true }]
 
-        fn data_notes { lang: l10n::Lang } -> []u8 {
+        fn data_files { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_169[..] }
         }
         const SPANS_169: [2]l10n::Span = [l10n::Span{ first = 396, count = 1, present = true }, l10n::Span{ first = 397, count = 1, present = true }]
 
-        fn data_about { lang: l10n::Lang } -> []u8 {
+        fn data_notes { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_170[..] }
         }
         const SPANS_170: [2]l10n::Span = [l10n::Span{ first = 398, count = 1, present = true }, l10n::Span{ first = 399, count = 1, present = true }]
 
-        fn data_kept { lang: l10n::Lang } -> []u8 {
+        fn data_about { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_171[..] }
         }
         const SPANS_171: [2]l10n::Span = [l10n::Span{ first = 400, count = 1, present = true }, l10n::Span{ first = 401, count = 1, present = true }]
 
-        fn data_pinned { lang: l10n::Lang } -> []u8 {
+        fn data_kept { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_172[..] }
         }
         const SPANS_172: [2]l10n::Span = [l10n::Span{ first = 402, count = 1, present = true }, l10n::Span{ first = 403, count = 1, present = true }]
 
-        fn data_by_path { lang: l10n::Lang } -> []u8 {
+        fn data_pinned { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_173[..] }
         }
         const SPANS_173: [2]l10n::Span = [l10n::Span{ first = 404, count = 1, present = true }, l10n::Span{ first = 405, count = 1, present = true }]
 
-        fn data_table { lang: l10n::Lang } -> []u8 {
+        fn data_by_path { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_174[..] }
         }
         const SPANS_174: [2]l10n::Span = [l10n::Span{ first = 406, count = 1, present = true }, l10n::Span{ first = 407, count = 1, present = true }]
 
-        fn data_time { lang: l10n::Lang } -> []u8 {
+        fn data_table { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_175[..] }
         }
         const SPANS_175: [2]l10n::Span = [l10n::Span{ first = 408, count = 1, present = true }, l10n::Span{ first = 409, count = 1, present = true }]
 
-        fn data_source { lang: l10n::Lang } -> []u8 {
+        fn data_time { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_176[..] }
         }
         const SPANS_176: [2]l10n::Span = [l10n::Span{ first = 410, count = 1, present = true }, l10n::Span{ first = 411, count = 1, present = true }]
 
-        fn data_message { lang: l10n::Lang } -> []u8 {
+        fn data_source { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_177[..] }
         }
         const SPANS_177: [2]l10n::Span = [l10n::Span{ first = 412, count = 1, present = true }, l10n::Span{ first = 413, count = 1, present = true }]
 
-        fn data_renderer { lang: l10n::Lang } -> []u8 {
+        fn data_message { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_178[..] }
         }
         const SPANS_178: [2]l10n::Span = [l10n::Span{ first = 414, count = 1, present = true }, l10n::Span{ first = 415, count = 1, present = true }]
 
-        fn data_audio { lang: l10n::Lang } -> []u8 {
+        fn data_renderer { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_179[..] }
         }
         const SPANS_179: [2]l10n::Span = [l10n::Span{ first = 416, count = 1, present = true }, l10n::Span{ first = 417, count = 1, present = true }]
 
-        fn data_scripts { lang: l10n::Lang } -> []u8 {
+        fn data_audio { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_180[..] }
         }
         const SPANS_180: [2]l10n::Span = [l10n::Span{ first = 418, count = 1, present = true }, l10n::Span{ first = 419, count = 1, present = true }]
 
-        fn data_long_message { lang: l10n::Lang } -> []u8 {
+        fn data_scripts { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_181[..] }
         }
         const SPANS_181: [2]l10n::Span = [l10n::Span{ first = 420, count = 1, present = true }, l10n::Span{ first = 421, count = 1, present = true }]
 
+        fn data_long_message { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_182[..] }
+        }
+        const SPANS_182: [2]l10n::Span = [l10n::Span{ first = 422, count = 1, present = true }, l10n::Span{ first = 423, count = 1, present = true }]
+
         fn data_event(E: error) { put: fmt::Put(E), lang: l10n::Lang, number: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = number }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_182[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_183[..], args = args[..] }
         }
-        const SPANS_182: [2]l10n::Span = [l10n::Span{ first = 422, count = 3, present = true }, l10n::Span{ first = 425, count = 3, present = true }]
+        const SPANS_183: [2]l10n::Span = [l10n::Span{ first = 424, count = 3, present = true }, l10n::Span{ first = 427, count = 3, present = true }]
 
         fn data_plot { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_183[..] }
-        }
-        const SPANS_183: [2]l10n::Span = [l10n::Span{ first = 428, count = 1, present = true }, l10n::Span{ first = 429, count = 1, present = true }]
-
-        fn data_colour { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_184[..] }
         }
         const SPANS_184: [2]l10n::Span = [l10n::Span{ first = 430, count = 1, present = true }, l10n::Span{ first = 431, count = 1, present = true }]
 
-        fn frames_none { lang: l10n::Lang } -> []u8 {
+        fn data_colour { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_185[..] }
         }
         const SPANS_185: [2]l10n::Span = [l10n::Span{ first = 432, count = 1, present = true }, l10n::Span{ first = 433, count = 1, present = true }]
 
-        fn frames_sizes { lang: l10n::Lang } -> []u8 {
+        fn frames_none { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_186[..] }
         }
         const SPANS_186: [2]l10n::Span = [l10n::Span{ first = 434, count = 1, present = true }, l10n::Span{ first = 435, count = 1, present = true }]
 
-        fn frames_small { lang: l10n::Lang } -> []u8 {
+        fn frames_sizes { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_187[..] }
         }
         const SPANS_187: [2]l10n::Span = [l10n::Span{ first = 436, count = 1, present = true }, l10n::Span{ first = 437, count = 1, present = true }]
 
-        fn frames_larger { lang: l10n::Lang } -> []u8 {
+        fn frames_small { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_188[..] }
         }
         const SPANS_188: [2]l10n::Span = [l10n::Span{ first = 438, count = 1, present = true }, l10n::Span{ first = 439, count = 1, present = true }]
 
-        fn frames_fills { lang: l10n::Lang } -> []u8 {
+        fn frames_larger { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_189[..] }
         }
         const SPANS_189: [2]l10n::Span = [l10n::Span{ first = 440, count = 1, present = true }, l10n::Span{ first = 441, count = 1, present = true }]
 
-        fn frames_stretched { lang: l10n::Lang } -> []u8 {
+        fn frames_fills { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_190[..] }
         }
         const SPANS_190: [2]l10n::Span = [l10n::Span{ first = 442, count = 1, present = true }, l10n::Span{ first = 443, count = 1, present = true }]
 
-        fn frames_tiled { lang: l10n::Lang } -> []u8 {
+        fn frames_stretched { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_191[..] }
         }
         const SPANS_191: [2]l10n::Span = [l10n::Span{ first = 444, count = 1, present = true }, l10n::Span{ first = 445, count = 1, present = true }]
 
-        fn frames_no_centre { lang: l10n::Lang } -> []u8 {
+        fn frames_tiled { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_192[..] }
         }
         const SPANS_192: [2]l10n::Span = [l10n::Span{ first = 446, count = 1, present = true }, l10n::Span{ first = 447, count = 1, present = true }]
 
-        fn frames_buttons { lang: l10n::Lang } -> []u8 {
+        fn frames_no_centre { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_193[..] }
         }
         const SPANS_193: [2]l10n::Span = [l10n::Span{ first = 448, count = 1, present = true }, l10n::Span{ first = 449, count = 1, present = true }]
 
-        fn frames_framed { lang: l10n::Lang } -> []u8 {
+        fn frames_buttons { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_194[..] }
         }
         const SPANS_194: [2]l10n::Span = [l10n::Span{ first = 450, count = 1, present = true }, l10n::Span{ first = 451, count = 1, present = true }]
 
-        fn frames_counts { lang: l10n::Lang } -> []u8 {
+        fn frames_framed { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_195[..] }
         }
         const SPANS_195: [2]l10n::Span = [l10n::Span{ first = 452, count = 1, present = true }, l10n::Span{ first = 453, count = 1, present = true }]
 
-        fn frames_reset { lang: l10n::Lang } -> []u8 {
+        fn frames_counts { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_196[..] }
         }
         const SPANS_196: [2]l10n::Span = [l10n::Span{ first = 454, count = 1, present = true }, l10n::Span{ first = 455, count = 1, present = true }]
 
-        fn frames_disabled { lang: l10n::Lang } -> []u8 {
+        fn frames_reset { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_197[..] }
         }
         const SPANS_197: [2]l10n::Span = [l10n::Span{ first = 456, count = 1, present = true }, l10n::Span{ first = 457, count = 1, present = true }]
 
+        fn frames_disabled { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_198[..] }
+        }
+        const SPANS_198: [2]l10n::Span = [l10n::Span{ first = 458, count = 1, present = true }, l10n::Span{ first = 459, count = 1, present = true }]
+
         fn frames_clicked(E: error) { put: fmt::Put(E), lang: l10n::Lang, clicks: i64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::int{ v = clicks }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_198[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_199[..], args = args[..] }
         }
-        const SPANS_198: [2]l10n::Span = [l10n::Span{ first = 458, count = 3, present = true }, l10n::Span{ first = 461, count = 3, present = true }]
+        const SPANS_199: [2]l10n::Span = [l10n::Span{ first = 460, count = 3, present = true }, l10n::Span{ first = 463, count = 3, present = true }]
 
         fn titles_no_field { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_199[..] }
-        }
-        const SPANS_199: [2]l10n::Span = [l10n::Span{ first = 464, count = 1, present = true }, l10n::Span{ first = 465, count = 1, present = true }]
-
-        fn titles_banner { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_200[..] }
         }
         const SPANS_200: [2]l10n::Span = [l10n::Span{ first = 466, count = 1, present = true }, l10n::Span{ first = 467, count = 1, present = true }]
 
-        fn titles_quest { lang: l10n::Lang } -> []u8 {
+        fn titles_banner { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_201[..] }
         }
         const SPANS_201: [2]l10n::Span = [l10n::Span{ first = 468, count = 1, present = true }, l10n::Span{ first = 469, count = 1, present = true }]
 
-        fn titles_location { lang: l10n::Lang } -> []u8 {
+        fn titles_quest { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_202[..] }
         }
         const SPANS_202: [2]l10n::Span = [l10n::Span{ first = 470, count = 1, present = true }, l10n::Span{ first = 471, count = 1, present = true }]
 
-        fn titles_place { lang: l10n::Lang } -> []u8 {
+        fn titles_location { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_203[..] }
         }
         const SPANS_203: [2]l10n::Span = [l10n::Span{ first = 472, count = 1, present = true }, l10n::Span{ first = 473, count = 1, present = true }]
 
-        fn titles_place_under { lang: l10n::Lang } -> []u8 {
+        fn titles_place { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_204[..] }
         }
         const SPANS_204: [2]l10n::Span = [l10n::Span{ first = 474, count = 1, present = true }, l10n::Span{ first = 475, count = 1, present = true }]
 
-        fn titles_sizes { lang: l10n::Lang } -> []u8 {
+        fn titles_place_under { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_205[..] }
         }
         const SPANS_205: [2]l10n::Span = [l10n::Span{ first = 476, count = 1, present = true }, l10n::Span{ first = 477, count = 1, present = true }]
 
-        fn titles_field { lang: l10n::Lang } -> []u8 {
+        fn titles_sizes { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_206[..] }
         }
         const SPANS_206: [2]l10n::Span = [l10n::Span{ first = 478, count = 1, present = true }, l10n::Span{ first = 479, count = 1, present = true }]
 
-        fn titles_look { lang: l10n::Lang } -> []u8 {
+        fn titles_field { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_207[..] }
         }
         const SPANS_207: [2]l10n::Span = [l10n::Span{ first = 480, count = 1, present = true }, l10n::Span{ first = 481, count = 1, present = true }]
 
+        fn titles_look { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_208[..] }
+        }
+        const SPANS_208: [2]l10n::Span = [l10n::Span{ first = 482, count = 1, present = true }, l10n::Span{ first = 483, count = 1, present = true }]
+
         fn titles_size(E: error) { put: fmt::Put(E), lang: l10n::Lang, size: f64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::float{ v = size }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_208[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_209[..], args = args[..] }
         }
-        const SPANS_208: [2]l10n::Span = [l10n::Span{ first = 482, count = 2, present = true }, l10n::Span{ first = 484, count = 2, present = true }]
+        const SPANS_209: [2]l10n::Span = [l10n::Span{ first = 484, count = 2, present = true }, l10n::Span{ first = 486, count = 2, present = true }]
 
         fn titles_outline(E: error) { put: fmt::Put(E), lang: l10n::Lang, outline: f64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::float{ v = outline }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_209[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_210[..], args = args[..] }
         }
-        const SPANS_209: [2]l10n::Span = [l10n::Span{ first = 486, count = 2, present = true }, l10n::Span{ first = 488, count = 2, present = true }]
+        const SPANS_210: [2]l10n::Span = [l10n::Span{ first = 488, count = 2, present = true }, l10n::Span{ first = 490, count = 2, present = true }]
 
         fn titles_glow(E: error) { put: fmt::Put(E), lang: l10n::Lang, glow: f64 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::float{ v = glow }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_210[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_211[..], args = args[..] }
         }
-        const SPANS_210: [2]l10n::Span = [l10n::Span{ first = 490, count = 2, present = true }, l10n::Span{ first = 492, count = 2, present = true }]
+        const SPANS_211: [2]l10n::Span = [l10n::Span{ first = 492, count = 2, present = true }, l10n::Span{ first = 494, count = 2, present = true }]
 
         fn motion_reduce { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_211[..] }
-        }
-        const SPANS_211: [2]l10n::Span = [l10n::Span{ first = 494, count = 1, present = true }, l10n::Span{ first = 495, count = 1, present = true }]
-
-        fn motion_reduce_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_212[..] }
         }
         const SPANS_212: [2]l10n::Span = [l10n::Span{ first = 496, count = 1, present = true }, l10n::Span{ first = 497, count = 1, present = true }]
 
-        fn motion_slide { lang: l10n::Lang } -> []u8 {
+        fn motion_reduce_tip { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_213[..] }
         }
         const SPANS_213: [2]l10n::Span = [l10n::Span{ first = 498, count = 1, present = true }, l10n::Span{ first = 499, count = 1, present = true }]
 
-        fn motion_show_panel { lang: l10n::Lang } -> []u8 {
+        fn motion_slide { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_214[..] }
         }
         const SPANS_214: [2]l10n::Span = [l10n::Span{ first = 500, count = 1, present = true }, l10n::Span{ first = 501, count = 1, present = true }]
 
-        fn motion_came_down { lang: l10n::Lang } -> []u8 {
+        fn motion_show_panel { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_215[..] }
         }
         const SPANS_215: [2]l10n::Span = [l10n::Span{ first = 502, count = 1, present = true }, l10n::Span{ first = 503, count = 1, present = true }]
 
-        fn motion_pulse_section { lang: l10n::Lang } -> []u8 {
+        fn motion_came_down { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_216[..] }
         }
         const SPANS_216: [2]l10n::Span = [l10n::Span{ first = 504, count = 1, present = true }, l10n::Span{ first = 505, count = 1, present = true }]
 
-        fn motion_pulse { lang: l10n::Lang } -> []u8 {
+        fn motion_pulse_section { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_217[..] }
         }
         const SPANS_217: [2]l10n::Span = [l10n::Span{ first = 506, count = 1, present = true }, l10n::Span{ first = 507, count = 1, present = true }]
 
-        fn motion_banner_section { lang: l10n::Lang } -> []u8 {
+        fn motion_pulse { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_218[..] }
         }
         const SPANS_218: [2]l10n::Span = [l10n::Span{ first = 508, count = 1, present = true }, l10n::Span{ first = 509, count = 1, present = true }]
 
-        fn motion_show_banner { lang: l10n::Lang } -> []u8 {
+        fn motion_banner_section { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_219[..] }
         }
         const SPANS_219: [2]l10n::Span = [l10n::Span{ first = 510, count = 1, present = true }, l10n::Span{ first = 511, count = 1, present = true }]
 
-        fn motion_quest { lang: l10n::Lang } -> []u8 {
+        fn motion_show_banner { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_220[..] }
         }
         const SPANS_220: [2]l10n::Span = [l10n::Span{ first = 512, count = 1, present = true }, l10n::Span{ first = 513, count = 1, present = true }]
 
-        fn motion_colour { lang: l10n::Lang } -> []u8 {
+        fn motion_quest { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_221[..] }
         }
         const SPANS_221: [2]l10n::Span = [l10n::Span{ first = 514, count = 1, present = true }, l10n::Span{ first = 515, count = 1, present = true }]
 
-        fn motion_warm { lang: l10n::Lang } -> []u8 {
+        fn motion_colour { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_222[..] }
         }
         const SPANS_222: [2]l10n::Span = [l10n::Span{ first = 516, count = 1, present = true }, l10n::Span{ first = 517, count = 1, present = true }]
+
+        fn motion_warm { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_223[..] }
+        }
+        const SPANS_223: [2]l10n::Span = [l10n::Span{ first = 518, count = 1, present = true }, l10n::Span{ first = 519, count = 1, present = true }]
+
+        fn split_intro { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_224[..] }
+        }
+        const SPANS_224: [2]l10n::Span = [l10n::Span{ first = 520, count = 1, present = true }, l10n::Span{ first = 521, count = 1, present = true }]
+
+        fn split_files { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_225[..] }
+        }
+        const SPANS_225: [2]l10n::Span = [l10n::Span{ first = 522, count = 1, present = true }, l10n::Span{ first = 523, count = 1, present = true }]
+
+        fn split_files_note { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_226[..] }
+        }
+        const SPANS_226: [2]l10n::Span = [l10n::Span{ first = 524, count = 1, present = true }, l10n::Span{ first = 525, count = 1, present = true }]
+
+        fn split_editor { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_227[..] }
+        }
+        const SPANS_227: [2]l10n::Span = [l10n::Span{ first = 526, count = 1, present = true }, l10n::Span{ first = 527, count = 1, present = true }]
+
+        fn split_editor_note { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_228[..] }
+        }
+        const SPANS_228: [2]l10n::Span = [l10n::Span{ first = 528, count = 1, present = true }, l10n::Span{ first = 529, count = 1, present = true }]
+
+        fn split_output { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_229[..] }
+        }
+        const SPANS_229: [2]l10n::Span = [l10n::Span{ first = 530, count = 1, present = true }, l10n::Span{ first = 531, count = 1, present = true }]
+
+        fn split_output_note { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_230[..] }
+        }
+        const SPANS_230: [2]l10n::Span = [l10n::Span{ first = 532, count = 1, present = true }, l10n::Span{ first = 533, count = 1, present = true }]
+
+        // The sizes the program keeps: the side panel's width in logical units, and the editor's share
+        // of the height in percent.
+        fn split_sizes(E: error) { put: fmt::Put(E), lang: l10n::Lang, width: f64, share: f64 } -> E! {
+            let args: [2]l10n::Arg = [l10n::Arg::float{ v = width }, l10n::Arg::float{ v = share }]
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_231[..], args = args[..] }
+        }
+        const SPANS_231: [2]l10n::Span = [l10n::Span{ first = 534, count = 5, present = true }, l10n::Span{ first = 539, count = 5, present = true }]
     }
 }

@@ -87,6 +87,8 @@ What follows from it, and what a reviewer checks:
   `get_rect`) declares the part that holds them `take{ 1.0 }` of itself, not a fixed size: a part
   counts for nothing when its parent is fitted, so the widget follows its parent and is never held
   at its own last width.
+- A splitter's sizes are the program's, kept in logical units (`SplitSize::keep`) or as a fraction
+  (`share`), never as pixels; a bar's drag works as a window's (below).
 - A window's place and size are logical state. A drag adds the pointer's pixels to the pixel place
   it had at the press and stores the result over the scale, which converts back to the same pixel:
   that, not adding `drag_x / scale` to a logical value, is what keeps a dragged window from drifting.
@@ -142,7 +144,7 @@ kotor/tools/ctxc test ui/tests/fonts                   # stage 4: FreeType and H
 kotor/tools/ctxc test ui/tests/layout                  # stages 5 and 6: the Ui, ids, the tree, layout, emit, the pixel properties
 kotor/tools/ctxc test ui/tests/input                   # stage 7: input, interaction, focus, state, nodes, the driver
 kotor/tools/ctxc test ui/tests/layers                  # stage 8: overlays, windows, modals, popups, tooltips, scroll regions
-kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the stock widgets (basic.ctx, windows.ctx, data.ctx, keys.ctx)
+kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the stock widgets (basic.ctx, windows.ctx, data.ctx, keys.ctx, split.ctx)
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui (no window)
@@ -161,6 +163,7 @@ kotor/tools/ctxc run ui/samples/tasks                  # stage 13: the desktop a
 kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/tour.txt   # its walk-through; ui/out/tasks-*.png
 kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/tasks-en-XA.png   # in the test language (PLAN.md section 12.2)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
 kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr        # after editing ui/strings/*.ftl
 kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
 kotor/tools/ctxc test l10n/tests                       # l10n itself: the generator's checks, CLDR's plural samples, the chain, numbers
@@ -173,7 +176,7 @@ ui/tools/check                                         # everything: the shader 
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -367,13 +370,18 @@ ui/
     plot.ctx    add_plot
     color.ctx   add_color_edit (its channel letters are messages, in a column as wide as the widest)
     nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state
+    split.ctx   SplitSize (keep units or share), SplitOpts, Split, begin_split, next_split_part (a loop over two to
+                eight parts; the bars recorded after the parts, over their content); share_split, spread_pixels
+                (the parts' pixels: kept sizes, shares by edges at the nearest pixel), put_split_pixels (a move
+                written back into the program's sizes)
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
                                    page a file (page_basic.ctx shows the kinds, a diff and the marks), page_basic.ctx, page_text.ctx,
                                    page_windows.ctx, page_data.ctx, page_frames.ctx (9-slices; the
                                    program puts its frame picture in `frames.frame`), page_titles.ctx
                                    (distance-field text in the host's `title_font`), page_motion.ctx
-                                   (tweens and transforms), each with its LISTED flag; tour.txt
+                                   (tweens and transforms), page_split.ctx (a side panel that keeps its
+                                   width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
                                    through the basic page); strings/en.ftl and strings.ctx
                                    (gallery::tr, generated and checked in); fit.ctx (measured label
@@ -435,8 +443,10 @@ ui/
   tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; theme.ctx (12.1: derived
-                                   roles, set_theme, the built-in palettes' contrast); keys.ctx and data.ctx each draw
-                                   a scene in en-XA (the menus' shortcuts, the colour edit)
+                                   roles, set_theme, the built-in palettes' contrast); split.ctx (12.3: the splitter's
+                                   drags, resizes, scales, keys, double click, extremes; goldens golden/split-1x,
+                                   split-1.5x); keys.ctx and data.ctx each draw a scene in en-XA (the menus' shortcuts,
+                                   the colour edit)
   tests/draw/strings.ctx           the checked-in strings files are what the generator makes of their .ftl
   tools/check                      the shader check, `ctxc test` on every package, the samples' tours, uicompat
   out/                             (ignored) screenshots

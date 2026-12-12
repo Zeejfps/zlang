@@ -1831,7 +1831,7 @@ binding.
 | 12 | widgets | `begin_list` and `begin_list_row` (virtual, selection, activation), `begin_tree_node`, `begin_tabs` and `begin_tab`, `begin_table` with `begin_table_row` and `next_cell` (fixed and grow columns, header, virtual rows), `add_plot` (line plot of `[]f32`), `add_color_edit` (swatch, channel sliders, hex field) |
 | 12.1 | core, widgets, sdl | the new theme roles, `set_theme`, `get_system_theme`, `Event::theme_changed` |
 | 12.2 | l10n | `.ftl` messages, `l10n::generate`, `tr::*` accessors, `Lang` and `pick`, CLDR plurals and numbers, `en-XA`, `get_preferred_languages` |
-| 12.3 | widgets | `begin_split`, `next_split_part` |
+| 12.3 | widgets | `begin_split`, `next_split_part`, `SplitSize` (`keep` or `share`), `SplitOpts` |
 | 12.4 | widgets | `DockLayout`, `begin_dock`, `next_dock`, `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls, `write_dock`, `read_dock`, `keep_dock_tabs` |
 | 12.5 | sdl | several windows, each with its `Ui` and scale; `get_screen_pointer`, `find_window_at`, `set_owner`, `open_preview_window`, `Placement` |
 | 12.6 | widgets | floating dock windows: tear off, drag back, dock back |
@@ -2991,16 +2991,36 @@ A package of its own at the repository's root, `l10n/`, because programs without
 
 ### 12.3 Splitter
 
-- **What it is.** A bar between two parts of a row or a column that drags to share the room
-  between them: `ui::begin_split{ &ui, id, axis, mut share, opts }` and `ui::next_split_part` for
-  the second part. `share` is the first part's fraction of the room, the program's.
-- **The rules.** The bar is 4 units thick and takes the pointer over 4 more on each side
-  (`resize_h` or `resize_v` cursor). Each part has a least size in units (`SplitOpts.least_first`,
-  `least_second`); a drag stops where either would be smaller, and when the room is smaller than
-  both, they share it by their least sizes. `keep` says which part keeps its size in units when
-  the room changes (`first`, `second` or neither: the fraction stays). A double click puts the
-  share back to `SplitOpts.reset`. With the bar focused, the arrow keys move it by 8 units.
-- **Files.** `ui/widgets/split.ctx`, a gallery page, `ui/tests/widgets/split.ctx`.
+- **What it is.** Two to eight parts side by side along a row or a column, with a bar between each
+  two that drags to move room from one to the other: `ui::begin_split{ &ui, id, axis, sizes, opts }`,
+  then a loop of `ui::next_split_part{ &ui, &split }`, which opens each part in turn (`split.part`)
+  and answers false after the last, and `ui::end` of `split.scope`. The loop is the dock's (12.4),
+  whose splits between groups are this widget, and it is what lets the bars be recorded after the
+  parts' content, so they take the pointer over it on both sides.
+- **The sizes are the program's.** `sizes: []mut ui::SplitSize`, one a part, each either
+  `keep{ size }` (the part keeps its size in logical units when the room changes: a side panel) or
+  `share{ fraction }` (it takes its fraction of what the kept parts leave). This is the plan's
+  `keep` (first, second or neither) folded into each part's value: a kept size is stored as units,
+  never recomputed into a fraction, so a side panel squeezed by a small window comes back to its
+  width when the window grows. The widget writes a move into `sizes` the frame it happens (a kept
+  part beside the bar its new units; every shared part its pixels' fraction, so they add up to 1),
+  and says so in `split.changed`; `split.released` is the frame a bar's drag ended.
+- **The rules.** A bar is 4 units thick and takes the pointer over 4 more on each side (`resize_h`
+  or `resize_v` cursor). Each part has a least size in units (`SplitOpts.least`, a slice, one a
+  part); a drag stops where either part beside the bar would be smaller, and when the room is
+  smaller than all of them together, the parts share it by their least sizes. A double click puts
+  the two parts beside the bar back to `SplitOpts.reset` (a slice of sizes), or, with none for them,
+  makes the two the same size. With the bar focused (it is a tab stop), the arrow keys along the
+  axis move it by 8 units. Each bar is a node, role `separator` as in WAI-ARIA, at `id/.bar1`,
+  `id/.bar2`, ..., its value the fraction of the room before it.
+- **Pixels.** The parts' pixels come from the split's room in the last frame and are declared as
+  `fix_pixels` in a holder that is `take{ 1.0 }` of the split. Kept parts are their sizes by the
+  length rule; the shared parts divide the rest in proportion, every edge between them at the
+  nearest pixel to its exact place (a half up), so the parts add up to the room and a bar a drag put
+  on a pixel stays there; a part short of its least takes its least. A drag notes the two parts'
+  pixels at the press and adds the pointer's pixels, as a window's does, so the bar never drifts.
+- **Files.** `ui/widgets/split.ctx`, the gallery's split page (`page_split.ctx`),
+  `ui/tests/widgets/split.ctx`.
 - **Acceptance.** Scripted: a drag moves the bar to the pixel and stops at each least size; a kept
   part keeps its pixels through a resize of the window at scales 1 and 1.5; the share survives a
   change of scale; keys and double click.
@@ -3039,7 +3059,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
     the dock deep, which keeps its size in units when the window is resized.
   - A drop that would make any group smaller than its least size (200 by 120 units, the
     program's) is refused and shows nothing.
-  - Splits between groups are 12.3's splitter.
+  - Splits between groups are 12.3's splitter: a split node's children are `ui::SplitSize`s, and
+    the dock draws the node with `begin_split` and its loop.
   - A group whose last tab leaves closes, and its neighbours take the room, unless it is
     `keep_when_empty`, which shows the program's empty content instead.
 - **Strips.** Each tab has its label, an optional dot (a colour), and a close button on hover and

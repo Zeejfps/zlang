@@ -4,7 +4,8 @@
 // default). What `{ $n }` and `NUMBER($n)` in a message write, and a program may call itself:
 // `ui::write_fmt{ &ui, text = @fmt("{}", l10n::write_number{ lang, n, _ }) }`.
 
-use std::{ascii, fmt, math, slice, utf8}
+use std::{ascii, fmt, slice, utf8}
+use std::math as libm
 
 namespace l10n {
     // How a language writes numbers: `digits` is its ten digits, 0 to 9, as UTF-8; `primary` the
@@ -147,7 +148,7 @@ namespace l10n {
     // Whether a finite x is exactly halfway between two numbers of `digits` digits after the
     // point: x * 2 * 10^digits is an odd integer, which is x's odd mantissa times 2^-(digits + 1).
     fn is_halfway { x: f64, digits: u8 } -> bool {
-        let bits = math::f64_to_bits{ x }
+        let bits = libm::f64_to_bits{ x }
         let exponent = @as(i32, (bits >> 52) & 0x7FF)
         let mut mantissa = bits & 0xFFFFFFFFFFFFF
         let mut e: i32 = -1074

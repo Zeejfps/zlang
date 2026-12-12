@@ -1,0 +1,449 @@
+// Stage 12.3's tests: the splitter (ui/widgets/split.ctx), with goldens named golden/split-*.txt.
+//
+//  - Goldens: a row split with a kept first part and a button at the second part's edge, at rest,
+//    its bar hovered and focused by Tab, with its nodes, at scales 1 and 1.5.
+//  - A drag moves the bar by exactly the pointer's pixels, in one move and in seven, and stops at
+//    each part's least size; the kept size stored converts back to the same pixels.
+//  - A kept part keeps its pixels through a resize of the window, the first or the second, at
+//    scales 1 and 1.5; two shares keep their fraction.
+//  - A share and a kept size survive a change of scale.
+//  - Keys move a focused bar by 8 units along its axis only; a double click puts the parts back
+//    to `reset`, or makes the two the same size; the bar takes the pointer over the parts' content
+//    on both sides, with the resize cursor.
+//  - Three parts in a column: a drag between two moves room between those two only.
+//  - Extremes: no room, a room short of the least sizes, NaN and huge sizes, a huge surface, one
+//    part, none, nine (one dropped), and a disabled split.
+//
+// The numbers, at scale 1: the surface is 400 by 200 and the split fills it; a bar is 4 pixels,
+// so two parts share 396 and three 392. At 1.5 the surface is 600 by 300 and a bar 6.
+
+use std::{Fs, Io, Mem, Test, arena, math}
+
+struct SplitScene {
+    sizes: [9]ui::SplitSize, count: usize,
+    least: [9]f32, reset: [9]ui::SplitSize, resets: usize,
+    axis: ui::Axis, enabled: bool,
+    split: ui::Split, went: u32,
+}
+
+fn make_split_scene { axis: ui::Axis, sizes: []ui::SplitSize, least: []f32 } -> SplitScene {
+    let mut s = SplitScene{
+        sizes = [ui::SplitSize::share{ fraction = 1.0 }; 9], count = sizes.len,
+        least = [0.0; 9], reset = [ui::SplitSize::share{ fraction = 1.0 }; 9], resets = 0,
+        axis, enabled = true, split = ui::Split{ .. }, went = 0,
+    }
+    for v at k in sizes { s.sizes[k] = v }
+    for v at k in least { s.least[k] = v }
+    return s
+}
+
+// The split filling the surface: a label in each part, and in the second a button at its start.
+fn show_split_scene { mut ui: ui::Ui, mut s: SplitScene } {
+    let mut split = ui::begin_split{ &ui, id = "main", axis = s.axis, sizes = s.sizes[..s.count], opts = ui::SplitOpts{
+        least = s.least[..s.count], reset = s.reset[..s.resets], enabled = s.enabled, ..
+    } }
+    while ui::next_split_part{ &ui, &split } {
+        if split.part == 1 {
+            if ui::add_button{ &ui, label = "Go", opts = ui::Opts{ .. } } { s.went = s.went + 1 }
+        }
+        ui::add_label{ &ui, text = match split.part { 0 => "left", 1 => "right", else => "more" }, opts = ui::Opts{ .. } }
+    }
+    ui::end{ &ui, scope = split.scope }
+    s.split = split
+}
+
+fn get_kept { s: SplitScene, k: usize } -> f32 {
+    let keep{ size } = s.sizes[k] else { return -1.0 }
+    return size
+}
+
+fn get_share { s: SplitScene, k: usize } -> f32 {
+    let share{ fraction } = s.sizes[k] else { return -1.0 }
+    return fraction
+}
+
+// ---- goldens
+
+#test
+fn draws_a_split_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_split{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, scale = 1.0, name = "split-1x" }
+}
+
+#test
+fn draws_a_split_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_split{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, scale = 1.5, name = "split-1.5x" }
+}
+
+// At rest, hovered, and focused by Tab (the bar is the first tab stop), with the nodes.
+fn record_split { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8, scale: f32, name: []u8 } -> ! {
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let w = ui::scale_length{ length = 400.0, scale }
+    let h = ui::scale_length{ length = 200.0, scale }
+    let mut d = try make_driver{ &heap, width = w, height = h, scale }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 120.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [60.0, 80.0] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "at rest" }
+    try write_nodes{ &sink, ui, name = "at rest" }
+    let bar = find_rect{ ui, path = "main/.bar1" }
+    let first = s.split.pixels[0]
+    _ = hover_node{ &d, &ui, path = "main/.bar1", show = show_split_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    try write_frame{ &sink, ui, name = "the bar hovered" }
+    let cursor = d.requests.cursor
+    _ = ui_test::move_pointer{ &ui, x = 1, y = 1 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "the bar focused by Tab" }
+    try write_nodes{ &sink, ui, name = "the bar focused by Tab" }
+    let focused = has_node_flag{ ui, path = "main/.bar1", flag = ui::NODE_FOCUSED }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
+    let px = ui::scale_length{ length = 4.0, scale }
+    // split: the kept part is its 120 units, the bar after it its 4 units, the surface high
+    @expect(&t, first == ui::scale_length{ length = 120.0, scale } and is_rect{ r = bar, x = first, y = 0, w = px, h })
+    // split: a hovered bar asks for the resize cursor
+    @expect(&t, cursor == ui::Cursor::resize_h)
+    // split: Tab reaches the bar
+    @expect(&t, focused)
+    // split golden: every frame is clean
+    @expect(&t, d.unclean == 0 and sink.lost == 0)
+}
+
+// ---- drags
+
+#test
+fn drags_a_bar_to_the_pixel_at_scale_1 { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try check_split_drag{ &t, &heap, scale = 1.0 }
+}
+
+#test
+fn drags_a_bar_to_the_pixel_at_scale_1_5 { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try check_split_drag{ &t, &heap, scale = 1.5 }
+}
+
+// One drag, a drag in seven moves, and drags past each least size; the stored size converts back.
+fn check_split_drag { mut t: Test, mut heap: arena::Arena, scale: f32 } -> ! {
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 400.0, scale }, height = ui::scale_length{ length = 200.0, scale }, scale }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 121.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [60.0, 80.0] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    let room = s.split.room
+    let start = s.split.pixels[0]
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = 37, dy = 9, show = show_split_scene{ &s, _ } }
+    let once = s.split.pixels[0]
+    let released = s.split.released
+    let changed_after = s.split.changed
+    // split drag: one drag moves the bar by exactly the pointer's pixels across, and the parts fill the room
+    @expect(&t, once == start + 37 and s.split.pixels[1] == room - once)
+    // split drag: the release is reported, and the frame of the release changes nothing
+    @expect(&t, released and not changed_after)
+    _ = drag_in_steps{ &d, &ui, path = "main/.bar1", dx = -19, dy = 0, steps = 7, show = show_split_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    let steps = s.split.pixels[0]
+    let bar = find_rect{ ui, path = "main/.bar1" }
+    // split drag: seven moves end exactly where the pointer did, and the bar is drawn there
+    @expect(&t, steps == once - 19 and bar.x == steps)
+    let back = ui::to_pixels{ ui, length = get_kept{ s, k = 0 } }
+    // split drag: the kept size stored converts back to the same pixels
+    @expect(&t, back == steps)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = -1000, dy = 0, show = show_split_scene{ &s, _ } }
+    let low = s.split.pixels[0]
+    // split drag: it stops at the first part's least size
+    @expect(&t, low == ui::to_pixels{ ui, length = 60.0 })
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = 1000, dy = 0, show = show_split_scene{ &s, _ } }
+    // split drag: and at the second's
+    @expect(&t, s.split.pixels[1] == ui::to_pixels{ ui, length = 80.0 } and s.split.pixels[0] == room - s.split.pixels[1])
+    // split drag: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+// ---- resizes and scales
+
+#test
+fn keeps_a_kept_part_through_a_resize_at_scale_1 { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try check_split_resize{ &t, &heap, scale = 1.0 }
+}
+
+#test
+fn keeps_a_kept_part_through_a_resize_at_scale_1_5 { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try check_split_resize{ &t, &heap, scale = 1.5 }
+}
+
+// The first part kept, then the second, then two shares, each through a narrower and a wider window.
+fn check_split_resize { mut t: Test, mut heap: arena::Arena, scale: f32 } -> ! {
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 400.0, scale }, height = 200, scale }
+    let kept = ui::scale_length{ length = 130.0, scale }
+    let bar = ui::scale_length{ length = 4.0, scale }
+    let mut first = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 130.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [] }
+    let mut second = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::share{ fraction = 1.0 }, ui::SplitSize::keep{ size = 130.0 }], least = [] }
+    let mut shares = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::share{ fraction = 0.25 }, ui::SplitSize::share{ fraction = 0.75 }], least = [] }
+    let widths: [4]f32 = [400.0, 300.0, 700.0, 401.0]
+    for width in widths {
+        d.info.width = ui::scale_length{ length = width, scale }
+        let room = d.info.width - bar
+        ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &first, _ }, count = 2 }
+        // split resize: the kept first part keeps its pixels, the second takes the rest
+        @expect(&t, first.split.pixels[0] == kept and first.split.pixels[1] == room - kept)
+        ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &second, _ }, count = 2 }
+        // split resize: the kept second part keeps its pixels
+        @expect(&t, second.split.pixels[1] == kept and second.split.pixels[0] == room - kept)
+        ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &shares, _ }, count = 2 }
+        let quarter = @as(i32, math::floor{ x = @as(f64, room) * 0.25 + 0.5 })
+        // split resize: two shares keep their fraction, the edge at the nearest pixel
+        @expect(&t, shares.split.pixels[0] == quarter and shares.split.pixels[1] == room - quarter)
+    }
+    // split resize: the sizes the program keeps are as they were
+    @expect(&t, get_kept{ s = first, k = 0 } == 130.0 and get_kept{ s = second, k = 1 } == 130.0 and get_share{ s = shares, k = 0 } == 0.25)
+    // split resize: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+// A share moved by a drag at scale 1, and a kept size, stay what they were at 1.5, where they are
+// the same fraction and the same units in the new pixels.
+#test
+fn keeps_the_sizes_through_a_change_of_scale { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 400, height = 200, scale = 1.0 }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::share{ fraction = 0.5 }, ui::SplitSize::share{ fraction = 0.5 }, ui::SplitSize::keep{ size = 100.0 }], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = -50, dy = 0, show = show_split_scene{ &s, _ } }
+    let fraction = get_share{ s, k = 0 }
+    // scale: the drag left the first part 96 of the 292 pixels the shares have
+    @expect(&t, s.split.pixels[0] == 96 and s.split.pixels[1] == 196 and s.split.pixels[2] == 100)
+    d.info.scale = 1.5
+    d.info.width = 600
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    let room = 600 - 2 * 6 - 150
+    let first = @as(i32, math::floor{ x = @as(f64, room) * @as(f64, fraction) + 0.5 })
+    // scale: the share is the same fraction, the kept part the same units
+    @expect(&t, get_share{ s, k = 0 } == fraction and get_kept{ s, k = 2 } == 100.0)
+    // scale: in the new pixels
+    @expect(&t, s.split.pixels[2] == 150 and s.split.pixels[0] == first and s.split.pixels[1] == room - first)
+    // scale: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+// ---- keys, double clicks, the pointer
+
+#test
+fn moves_a_focused_bar_by_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 600, height = 300, scale = 1.5 }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [90.0, 0.0] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "main/.bar1", show = show_split_scene{ &s, _ } }
+    let start = s.split.pixels[0]
+    press_split_key{ &d, &ui, &s, key = ui::Key::right }
+    press_split_key{ &d, &ui, &s, key = ui::Key::right }
+    // keys: Right moves the bar 8 units (12 pixels at 1.5) each
+    @expect(&t, start == 150 and s.split.pixels[0] == 174 and get_kept{ s, k = 0 } == 116.0)
+    press_split_key{ &d, &ui, &s, key = ui::Key::up }
+    // keys: Up does nothing in a row
+    @expect(&t, s.split.pixels[0] == 174)
+    for _ in 0..4 { press_split_key{ &d, &ui, &s, key = ui::Key::left } }
+    // keys: Left goes back, and stops at the least size (90 units, 135 pixels)
+    @expect(&t, s.split.pixels[0] == 135)
+    let shown = ui::is_focus_visible{ ui }
+    // keys: a bar moved by keys shows its focus ring
+    @expect(&t, shown)
+
+    let mut c = make_split_scene{ axis = ui::Axis::column, sizes = [ui::SplitSize::share{ fraction = 0.5 }, ui::SplitSize::share{ fraction = 0.5 }], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &c, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "main/.bar1", show = show_split_scene{ s = &c, _ } }
+    let top = c.split.pixels[0]
+    press_split_key{ &d, &ui, s = &c, key = ui::Key::down }
+    let down = c.split.pixels[0]
+    press_split_key{ &d, &ui, s = &c, key = ui::Key::right }
+    // keys: in a column Down moves the bar down, Right does nothing
+    @expect(&t, top == 147 and down == 159 and c.split.pixels[0] == 159)
+    // keys: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+fn press_split_key { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: SplitScene, key: ui::Key } {
+    _ = ui_test::tap_key{ &ui, key, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+}
+
+// A press with the host's count of 2 on the bar: the double click.
+fn double_click_bar { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: SplitScene } -> bool {
+    let at = ui_test::find_center{ ui, path = "main/.bar1" } ifnull { return false }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = at.x + 20, y = at.y }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    return true
+}
+
+#test
+fn resets_on_a_double_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 400, height = 200, scale = 1.0 }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [] }
+    s.reset[0] = ui::SplitSize::keep{ size = 200.0 }
+    s.resets = 2
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = 30, dy = 0, show = show_split_scene{ &s, _ } }
+    let dragged = s.split.pixels[0]
+    let reset = double_click_bar{ &d, &ui, &s }
+    // double click: the parts go back to `reset`, and the hold after it drags nothing
+    @expect(&t, reset and dragged == 130 and get_kept{ s, k = 0 } == 200.0 and s.split.pixels[0] == 200)
+
+    let mut e = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &e, _ }, count = 2 }
+    let even = double_click_bar{ &d, &ui, s = &e }
+    // double click with no reset: the two parts the same size, the first the odd pixel (396 is even)
+    @expect(&t, even and e.split.pixels[0] == 198 and e.split.pixels[1] == 198 and get_kept{ s = e, k = 0 } == 198.0)
+    // double click: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+// The bar takes the pointer 4 units into each part, over the button at the second part's edge.
+#test
+fn takes_the_pointer_over_the_parts_content { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 400, height = 200, scale = 1.0 }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    let go = find_rect{ ui, path = "main/Go" }
+    // the button starts where the second part does, after the bar
+    @expect(&t, go.x == 104 and go.y == 0)
+    let y = go.y + go.h / 2
+    @expect(&t, is_topmost{ ui, x = 107, y, path = "main/.bar1" } and is_topmost{ ui, x = 96, y, path = "main/.bar1" })
+    // the grab ends 4 pixels from the bar: the button and the first part are theirs past it
+    @expect(&t, is_topmost{ ui, x = 108, y, path = "main/Go" } and not is_topmost{ ui, x = 95, y, path = "main/.bar1" })
+    _ = ui_test::move_pointer{ &ui, x = 106, y }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    let cursor = d.requests.cursor
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 126, y }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_split_scene{ &s, _ } }
+    // a press in the grab over the button drags the bar and does not press the button
+    @expect(&t, cursor == ui::Cursor::resize_h and s.split.pixels[0] == 120 and s.went == 0)
+    @expect(&t, d.unclean == 0)
+}
+
+fn is_topmost { ui: ui::Ui, x: i32, y: i32, path: []u8 } -> bool {
+    let n = ui::find_node{ ui, path } ifnull { return false }
+    let top = ui::interact::find_topmost{ ui, x, y }
+    return top != ui::tree::NONE and ui.emit.hits[top].id == n.id
+}
+
+// Three parts in a column, two that share and a kept one: a drag of the first bar moves room
+// between the first two only, and the shares are their pixels' fractions after it.
+#test
+fn moves_room_between_the_two_parts_beside_a_bar { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 200, height = 400, scale = 1.0 }
+    let mut s = make_split_scene{ axis = ui::Axis::column, sizes = [ui::SplitSize::share{ fraction = 1.0 }, ui::SplitSize::share{ fraction = 1.0 }, ui::SplitSize::keep{ size = 92.0 }], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    // three parts: 392 pixels, 92 kept, 150 each for the shares
+    @expect(&t, s.split.pixels[0] == 150 and s.split.pixels[1] == 150 and s.split.pixels[2] == 92)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = 0, dy = 30, show = show_split_scene{ &s, _ } }
+    @expect(&t, s.split.pixels[0] == 180 and s.split.pixels[1] == 120 and s.split.pixels[2] == 92)
+    // three parts: the shares are 180 and 120 of 300
+    @expect(&t, get_share{ s, k = 0 } == 0.6 and get_share{ s, k = 1 } == 0.4)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar2", dx = 0, dy = -20, show = show_split_scene{ &s, _ } }
+    // three parts: the second bar moves room between the second part and the kept third
+    @expect(&t, s.split.pixels[0] == 180 and s.split.pixels[1] == 100 and s.split.pixels[2] == 112 and get_kept{ s, k = 2 } == 112.0)
+    let bar = find_rect{ ui, path = "main/.bar2" }
+    // three parts: the second bar is after two parts and a bar
+    @expect(&t, is_rect{ r = bar, x = 0, y = 284, w = 200, h = 4 })
+    @expect(&t, d.unclean == 0)
+}
+
+// ---- extremes
+
+#test
+fn takes_the_extremes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 0, height = 200, scale = 1.0 }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [50.0, 50.0] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 3 }
+    // extremes: no room, every part 0
+    @expect(&t, s.split.room == 0 and s.split.pixels[0] == 0 and s.split.pixels[1] == 0)
+
+    d.info.width = 124
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    s.least[0] = 30.0
+    s.least[1] = 90.0
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    // extremes: 120 pixels short of the least sizes (30 and 90 of 120 is exactly them) ...
+    @expect(&t, s.split.pixels[0] == 30 and s.split.pixels[1] == 90)
+    s.least[0] = 100.0
+    s.least[1] = 100.0
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 2 }
+    // ... and short of 200: shared by the least sizes, half each
+    @expect(&t, s.split.pixels[0] == 60 and s.split.pixels[1] == 60)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = 30, dy = 0, show = show_split_scene{ &s, _ } }
+    // extremes: a bar between parts short of their least does not move
+    @expect(&t, s.split.pixels[0] == 60 and get_kept{ s, k = 0 } == 100.0)
+
+    let nan: f32 = 0.0 / 0.0
+    let mut n = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::share{ fraction = nan }, ui::SplitSize::share{ fraction = -1.0 }, ui::SplitSize::keep{ size = nan }], least = [nan, -5.0, nan] }
+    d.info.width = 400
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &n, _ }, count = 2 }
+    // extremes: NaN and negative shares share alike, a NaN size is 0
+    @expect(&t, n.split.pixels[0] == 196 and n.split.pixels[1] == 196 and n.split.pixels[2] == 0)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = -46, dy = 0, show = show_split_scene{ s = &n, _ } }
+    // extremes: a drag makes them fractions again
+    @expect(&t, n.split.pixels[0] == 150 and get_share{ s = n, k = 0 } + get_share{ s = n, k = 1 } == 1.0)
+
+    let mut h = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 1.0e30 }, ui::SplitSize::share{ fraction = 1.0e30 }], least = [1.0e30, 0.0] }
+    d.info.width = ui::MAX_PIXELS
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &h, _ }, count = 2 }
+    // extremes: huge sizes on a huge surface are held, and add up to the room
+    @expect(&t, h.split.room == ui::MAX_PIXELS - 4 and h.split.pixels[0] + h.split.pixels[1] == h.split.room)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = -10, dy = 0, show = show_split_scene{ s = &h, _ } }
+    d.info.width = 400
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &h, _ }, count = 2 }
+    // extremes: and on an ordinary surface the huge least size takes it all
+    @expect(&t, h.split.pixels[0] == 396 and h.split.pixels[1] == 0)
+    // extremes: every frame so far is clean
+    @expect(&t, d.unclean == 0)
+
+    let mut one = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 10.0 }], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &one, _ }, count = 2 }
+    // extremes: one part takes the whole room and has no bar
+    @expect(&t, one.split.pixels[0] == 400 and not has_node{ ui, path = "main/.bar1" })
+    let mut none = make_split_scene{ axis = ui::Axis::row, sizes = [], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &none, _ }, count = 2 }
+    // extremes: no parts, nothing recorded in it
+    @expect(&t, none.split.count == 0 and d.unclean == 0)
+
+    let mut nine = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::share{ fraction = 1.0 }; 9], least = [] }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ s = &nine, _ }, count = 2 }
+    // extremes: nine parts are eight and a drop: 400 less 7 bars of 4 is 372, shared from the first
+    @expect(&t, nine.split.count == 8 and ui.stats.dropped == 1 and nine.split.pixels[0] == 47 and nine.split.pixels[7] == 46)
+
+    let mut off = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], least = [] }
+    off.enabled = false
+    let mut d2 = try make_driver{ &heap, width = 400, height = 200, scale = 1.0 }
+    ui_test::step_frames{ d = &d2, &ui, show = show_split_scene{ s = &off, _ }, count = 2 }
+    _ = ui_test::drag{ d = &d2, &ui, path = "main/.bar1", dx = 30, dy = 0, show = show_split_scene{ s = &off, _ } }
+    let disabled = has_node_flag{ ui, path = "main/.bar1", flag = ui::NODE_DISABLED }
+    // extremes: a disabled split's bar does not move, and says so
+    @expect(&t, off.split.pixels[0] == 100 and disabled and d2.unclean == 0)
+}

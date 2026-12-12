@@ -1,0 +1,34 @@
+== at rest
+frame 600x300
+clip 1 0,0 180x300
+clip 2 186,0 414x300
+text 0,0 font=0 size=21 E4E7EDFF clip=1 "left"
+rect 186,0 57x42 fill=303641FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=2
+text 204,10 font=0 size=21 E4E7EDFF clip=2 "Go"
+text 186,42 font=0 size=21 E4E7EDFF clip=2 "right"
+rect 182,0 2x300 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+== at rest
+node button "main/Go" 186,0 57x42 flags=0 value=0
+node separator "main/.bar1" 180,0 6x300 flags=0 value=0.303
+== the bar hovered
+frame 600x300
+clip 1 0,0 180x300
+clip 2 186,0 414x300
+text 0,0 font=0 size=21 E4E7EDFF clip=1 "left"
+rect 186,0 57x42 fill=303641FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=2
+text 204,10 font=0 size=21 E4E7EDFF clip=2 "Go"
+text 186,42 font=0 size=21 E4E7EDFF clip=2 "right"
+rect 180,0 6x300 fill=888E9AFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+== the bar focused by Tab
+frame 600x300
+clip 1 0,0 180x300
+clip 2 186,0 414x300
+text 0,0 font=0 size=21 E4E7EDFF clip=1 "left"
+rect 186,0 57x42 fill=303641FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=2
+text 204,10 font=0 size=21 E4E7EDFF clip=2 "Go"
+text 186,42 font=0 size=21 E4E7EDFF clip=2 "right"
+rect 182,0 2x300 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 180,0 6x300 fill=00000000 radius=0,0,0,0 border=3,3,3,3 7AA7FFFF,7AA7FFFF,7AA7FFFF,7AA7FFFF clip=0
+== the bar focused by Tab
+node button "main/Go" 186,0 57x42 flags=0 value=0
+node separator "main/.bar1" 180,0 6x300 flags=16 value=0.303

@@ -29,6 +29,7 @@ page-data = Data
 page-frames = Frames
 page-titles = Titles
 page-motion = Motion
+page-split = Split
 
 ## The basic page.
 basic-buttons = Buttons
@@ -280,3 +281,17 @@ motion-show-banner = Show banner
 motion-quest = Quest complete
 motion-colour = A colour that follows its target
 motion-warm = Warm
+
+## The split page.
+split-intro = Drag a bar between two panels, double-click it to put it back, or reach it with Tab and move it with the arrow keys.
+split-files = Files
+split-files-note = Keeps its width when the window is resized; at least 120 wide.
+split-editor = Editor
+split-editor-note = Shares the height with the output; each at least 60 high.
+split-output = Output
+split-output-note = The rest of the height.
+# The sizes the program keeps: the side panel's width in logical units, and the editor's share
+# of the height in percent.
+# @arg width: f64
+# @arg share: f64
+split-sizes = Side panel { NUMBER($width, maximumFractionDigits: 0) } units wide; editor { NUMBER($share, maximumFractionDigits: 0) } % of the height

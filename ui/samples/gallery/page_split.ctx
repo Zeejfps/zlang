@@ -1,0 +1,65 @@
+// gallery: the split page (plan section 12.3): a side panel that keeps its width beside an editor
+// over an output, which share the height: a row split whose second part is a column split. The
+// sizes are the page's, as a program keeps them, and shown under the splits.
+namespace gallery {
+    const SPLIT_PAGE_TITLE: []u8 = "Split"
+    const SPLIT_PAGE_LISTED: bool = true
+
+    struct SplitPage { sides: [2]ui::SplitSize, stack: [2]ui::SplitSize }
+
+    fn make_split_page {} -> SplitPage {
+        return SplitPage{
+            sides = [ui::SplitSize::keep{ size = 220.0 }, ui::SplitSize::share{ fraction = 1.0 }],
+            stack = [ui::SplitSize::share{ fraction = 0.65 }, ui::SplitSize::share{ fraction = 0.35 }],
+        }
+    }
+
+    fn show_split_page { mut ui: ui::Ui, mut page: SplitPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "split", box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+        ui::add_text{ &ui, text = tr::split_intro{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let mut sides = ui::begin_split{ &ui, id = "sides", axis = ui::Axis::row, sizes = page.sides[..], opts = ui::SplitOpts{
+            least = [120.0, 200.0], reset = [ui::SplitSize::keep{ size = 220.0 }, ui::SplitSize::share{ fraction = 1.0 }],
+            box = ui::Box{
+                height = ui::fix{ size = 400.0 }, padding = ui::inset{ by = t.border_width },
+                border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, ..
+            }, ..
+        } }
+        while ui::next_split_part{ &ui, split = &sides } {
+            if sides.part == 0 {
+                show_split_panel{ &ui, title = tr::split_files{ lang }, note = tr::split_files_note{ lang } }
+                continue
+            }
+            let mut stack = ui::begin_split{ &ui, id = "stack", axis = ui::Axis::column, sizes = page.stack[..], opts = ui::SplitOpts{
+                least = [60.0, 60.0], reset = [ui::SplitSize::share{ fraction = 0.65 }, ui::SplitSize::share{ fraction = 0.35 }], ..
+            } }
+            while ui::next_split_part{ &ui, split = &stack } {
+                if stack.part == 0 {
+                    show_split_panel{ &ui, title = tr::split_editor{ lang }, note = tr::split_editor_note{ lang } }
+                } else {
+                    show_split_panel{ &ui, title = tr::split_output{ lang }, note = tr::split_output_note{ lang } }
+                }
+            }
+            ui::end{ &ui, scope = stack.scope }
+        }
+        ui::end{ &ui, scope = sides.scope }
+        let width = if page.sides[0] is keep{ size } { size } else { 0.0 }
+        let share = if page.stack[0] is share{ fraction } { fraction } else { 0.0 }
+        ui::write_fmt{ &ui, text = tr::split_sizes{ lang, width = @as(f64, width), share = @as(f64, share) * 100.0, _ } }
+        let text = ui::take_text{ &ui }
+        ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
+        ui::end{ &ui, scope = col }
+    }
+
+    // A part's content: a title and a note that wraps, on the surface colour, filling the part.
+    fn show_split_panel { mut ui: ui::Ui, title: []u8, note: []u8 } {
+        let t = ui.theme
+        let panel = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding * 1.5 }, gap = t.gap, fill = t.surface, ..
+        }, .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ size = t.font_size * 1.15, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = panel }
+    }
+}

@@ -1,0 +1,437 @@
+// ui: the splitter (plan section 12.3): `begin_split` and `next_split_part`.
+//
+// A split lays two to eight parts side by side along its axis (a row: left to right; a column:
+// top to bottom) with a bar between each two, which drags to move room from one to the other.
+// The program owns each part's size (`SplitSize`) and keeps it in its own data, as it keeps any
+// other value: a part either keeps its size in logical units (`keep`: a side panel, which stays
+// as wide when the window is resized) or takes a share of what the kept parts leave (`share`).
+// Two parts that both share keep their fraction of the room through a resize. Recording is a
+// loop, as the dock's is (plan section 12.4), whose splits between groups are this widget:
+//
+//     let mut split = ui::begin_split{ &ui, id = "main", axis = ui::Axis::row, sizes = app.sizes[..], opts }
+//     while ui::next_split_part{ &ui, &split } {
+//         match split.part { 0 => show_files{ &ui, &app }, else => show_text{ &ui, &app } }
+//     }
+//     ui::end{ &ui, scope = split.scope }
+//
+// `next_split_part` opens each part in turn, a column clipped to its room, and after the last
+// records the bars, so they are drawn over the parts' content and take the pointer over it: a
+// bar is SPLIT_BAR units thick and takes the pointer over SPLIT_GRAB more units on each side,
+// with the `resize_h` cursor in a row and `resize_v` in a column.
+//
+//  - A drag moves the bar with the pointer to the pixel, and stops where either part beside it
+//    would be smaller than its least size (`SplitOpts.least`, logical units). Where the room is
+//    smaller than the least sizes together, every part gets its least size's share of the room.
+//  - A double click puts the two parts beside the bar back to their `SplitOpts.reset` sizes, or,
+//    when `reset` has none for them, makes the two the same size (the first the odd pixel).
+//  - A bar is a tab stop. Focused, Left and Right (in a row) or Up and Down (in a column) move it
+//    SPLIT_STEP units, as far as the least sizes let it. Its focus ring is drawn as any widget's.
+//  - What a bar moved is written into the program's sizes the frame it moves: a kept part beside
+//    the bar gets its new size in units, and every part that shares gets its pixels' fraction of
+//    the room the shares divide, so the fractions add up to 1 after a move. `Split.changed` says
+//    the sizes changed this frame; `Split.released` that a bar's drag ended this frame.
+//  - Each bar is a node (role `separator`, as a window splitter is in WAI-ARIA) at `id/.bar1` (the
+//    bar after the first part), `id/.bar2`, ..., whose value is the fraction of the room before
+//    it. The split is an id scope of `id`, so its parts' widgets have paths `id/...`.
+//
+// Units. A part's size and the least sizes are logical units, and a share is a fraction, so a
+// split looks the same through a change of scale. The parts' pixels are worked out each frame
+// from the room the split had in the last frame (`get_rect`; in its first frame, before there is
+// one, every part is 0 and the split asks for another frame) and declared as `fix_pixels`, inside
+// a holder that is `take{ 1.0 }` of the split, so the split follows its parent and is never held
+// at its own last size. The rounding: kept parts are their sizes by the length rule (held to their
+// least); the parts that share divide what is left in proportion, and every edge between them is
+// at the nearest pixel to its exact place, a half up (so a bar a drag put on a pixel stays there,
+// and the parts add up to the room exactly); a part held at its least takes that and leaves the
+// rest to the others. A drag works as a window's does: at the press the two parts' pixels are noted, the
+// pointer's movement in pixels is added, and the sizes are written from the pixels that gives,
+// which convert back to the same pixels, so the bar follows the pointer and never drifts.
+
+use std::math as libm
+
+namespace ui {
+    // A part's size: it keeps `size` logical units, or it takes `fraction` of the room the kept
+    // parts leave, in proportion to the other parts that share. A fraction that is not a positive
+    // number counts as 0; when every part that shares has 0, they share alike. A size that is not
+    // a number is 0. Either is held to the part's least size.
+    union SplitSize { share{ fraction: f32 }, keep{ size: f32 } }
+
+    // How a split behaves. `least` is each part's least size in logical units (a part past its
+    // end has 0), `reset` what a double click on a bar puts the parts beside it back to (a part
+    // past its end: the two beside the bar made the same size). `box` is laid over the split's
+    // look, which grows both ways in its parent.
+    struct SplitOpts {
+        least: []f32 = [], reset: []SplitSize = [],
+        enabled: bool = true, tab_stop: bool = true, box: Box = Box{ .. },
+    }
+
+    // The most parts a split has; more are not shown and are counted as dropped.
+    const MAX_SPLIT_PARTS: usize = 8
+    // A bar's thickness, the room it takes the pointer over on each side, and how far a key moves
+    // it, in logical units.
+    const SPLIT_BAR: f32 = 4.0
+    const SPLIT_GRAB: f32 = 4.0
+    const SPLIT_STEP: f32 = 8.0
+
+    // The bars' names: the bar after part k is SPLIT_BAR_NAMES[k].
+    const SPLIT_BAR_NAMES: [7][]u8 = [".bar1", ".bar2", ".bar3", ".bar4", ".bar5", ".bar6", ".bar7"]
+
+    // A bar's look, worked out with its interaction and drawn after the parts.
+    const SPLIT_HOVERED: u8 = 1
+    const SPLIT_HELD: u8 = 2
+    const SPLIT_FOCUSED: u8 = 4
+
+    // A split being recorded. `part` is the part open while `next_split_part` answers true;
+    // `pixels` each part's size along the axis; `changed` and `released` are this frame's (above).
+    // `scope` is closed by `ui::end` after the loop.
+    struct Split {
+        scope: Scope = Scope{ .. }, id: Id = NO_ID, axis: Axis = Axis::row, enabled: bool = true,
+        count: u32 = 0, part: u32 = 0, next: u32 = 0, done: bool = false,
+        pixels: [8]i32 = [0; 8], room: i32 = 0,
+        bars: [7]Id = [NO_ID; 7], looks: [7]u8 = [0; 7],
+        changed: bool = false, released: bool = false,
+        part_scope: Scope = Scope{ .. },
+    }
+
+    // A split named `id` along `axis` of the parts `sizes` says, which it changes when a bar is
+    // moved. Record each part in the loop of `next_split_part`, then `ui::end` the scope.
+    fn begin_split { mut ui: Ui, id: []u8, axis: Axis, sizes: []mut SplitSize, opts: SplitOpts } -> Split {
+        let split_id = make_id{ ui, name = id }
+        let mut n = sizes.len
+        if n > MAX_SPLIT_PARTS {
+            report_drop{ &ui, kind = ProblemKind::elements_full }
+            n = MAX_SPLIT_PARTS
+        }
+        let base = Box{ width = GROW, height = GROW, clip = true, .. }
+        let outer = begin_element{ &ui, id = split_id, axis, box = merge_box{ box = opts.box, base } }
+        _ = push_id{ &ui, name = id }
+        let holder_id = make_id{ ui, name = "\x00parts" }
+        let mut split = Split{ scope = outer, id = split_id, axis, enabled = opts.enabled, count = @as(u32, n), .. }
+        let parts = sizes[..n]
+
+        // The room: the holder's size along the axis in the last frame, less the bars.
+        let bar = to_pixels{ ui, length = SPLIT_BAR }
+        let bar_count = if n > 1 { n - 1 } else { 0 }
+        let last = get_rect{ ui, id = holder_id }
+        if last == null { set_animating{ &ui } }
+        let whole: i32 = if let r = last { if axis == Axis::row { r.w } else { r.h } } else { 0 }
+        split.room = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, whole) - @as(i64, bar) * @as(i64, bar_count) } }
+        let mut least: [8]i32 = [0; 8]
+        for k in 0..n {
+            let units = if k < opts.least.len { opts.least[k] } else { 0.0 }
+            least[k] = pick_max_i32{ a = 0, b = to_pixels{ ui, length = units } }
+        }
+        let scale = get_scale{ ui }
+        share_split{ sizes = parts, least = least[..n], room = split.room, scale, pixels = split.pixels[..n] }
+
+        // The bars, before anything is recorded, so the parts take the room this frame's moves left.
+        let step = to_pixels{ ui, length = SPLIT_STEP }
+        let back = if axis == Axis::row { Key::left } else { Key::up }
+        let forth = if axis == Axis::row { Key::right } else { Key::down }
+        for k in 0..bar_count {
+            let bar_id = make_id{ ui, name = SPLIT_BAR_NAMES[k] }
+            split.bars[k] = bar_id
+            let it = press{ &ui, id = bar_id, opts = PressOpts{ enabled = opts.enabled, focusable = true, tab_stop = opts.tab_stop, .. } }
+            let mut v = load_state{ &ui, id = bar_id }
+            let pair = @as(i64, split.pixels[k]) + @as(i64, split.pixels[k + 1])
+            let mut to: ?i64 = null
+            if it.pressed and it.clicks == 2 {
+                v.f[0] = 0.0
+                if k + 1 < opts.reset.len {
+                    parts[k] = opts.reset[k]
+                    parts[k + 1] = opts.reset[k + 1]
+                    split.changed = true
+                } else {
+                    to = pair - pair / 2
+                }
+            } else if it.pressed {
+                // What the drag starts from: the two parts' pixels at the press.
+                v.i[0] = @as(i64, split.pixels[k])
+                v.i[1] = @as(i64, split.pixels[k + 1])
+                v.f[0] = 1.0
+            }
+            if it.held and v.f[0] == 1.0 {
+                to = v.i[0] + @as(i64, if axis == Axis::row { it.drag_x } else { it.drag_y })
+                if is_released{ ui, button = 0 } {
+                    v.f[0] = 0.0
+                    split.released = true
+                }
+            } else if v.f[0] == 1.0 {
+                // Let go without a release (the window lost the keyboard, or the split was disabled).
+                v.f[0] = 0.0
+                split.released = true
+            }
+            if it.focused and opts.enabled {
+                let mut keyed = @as(i64, split.pixels[k])
+                let mut used = false
+                while take_key{ &ui, key = back, mods = 0 } {
+                    keyed = keyed - @as(i64, step)
+                    used = true
+                }
+                while take_key{ &ui, key = forth, mods = 0 } {
+                    keyed = keyed + @as(i64, step)
+                    used = true
+                }
+                if used {
+                    to = keyed
+                    set_focus_visible{ &ui, visible = true }
+                }
+            }
+            store_state{ &ui, id = bar_id, values = v }
+            if let wanted = to {
+                let lo = @as(i64, least[k])
+                let hi = pair - @as(i64, least[k + 1])
+                if lo <= hi {
+                    let at = if wanted < lo { lo } else if wanted > hi { hi } else { wanted }
+                    if at != @as(i64, split.pixels[k]) {
+                        split.pixels[k] = hold_pixels{ v = at }
+                        split.pixels[k + 1] = hold_pixels{ v = pair - at }
+                        put_split_pixels{ sizes = parts, pixels = split.pixels[..n], moved = k, scale }
+                        split.changed = true
+                    }
+                }
+            }
+            if split.changed { share_split{ sizes = parts, least = least[..n], room = split.room, scale, pixels = split.pixels[..n] } }
+            let mut look: u8 = 0
+            if it.hovered and opts.enabled { look = look | SPLIT_HOVERED }
+            if it.held { look = look | SPLIT_HELD }
+            if it.focused { look = look | SPLIT_FOCUSED }
+            split.looks[k] = look
+            if opts.enabled and (it.hovered or it.held) { set_cursor{ &ui, cursor = if axis == Axis::row { Cursor::resize_h } else { Cursor::resize_v } } }
+        }
+
+        // The holder of the parts, the bars' room between them as its gap.
+        let holder_box = if axis == Axis::row {
+            Box{ width = take{ part = 1.0 }, height = GROW, gap = SPLIT_BAR, .. }
+        } else {
+            Box{ width = GROW, height = take{ part = 1.0 }, gap = SPLIT_BAR, .. }
+        }
+        _ = begin_element{ &ui, id = holder_id, axis, box = holder_box }
+        return split
+    }
+
+    // Ends the part that is open and opens the next, a column as large as its share of the room
+    // along the split and as the split across it, clipped: true while there is one, with
+    // `split.part` its index. After the last part it records the bars and answers false.
+    fn next_split_part { mut ui: Ui, mut split: Split } -> bool {
+        if split.done { return false }
+        if split.next > 0 { end{ &ui, scope = split.part_scope } }
+        if split.next < split.count {
+            let k = split.next
+            split.part = k
+            split.next = k + 1
+            let along = fix_pixels{ size = split.pixels[@as(usize, k)] }
+            let box = if split.axis == Axis::row {
+                Box{ width = along, height = GROW, clip = true, .. }
+            } else {
+                Box{ width = GROW, height = along, clip = true, .. }
+            }
+            split.part_scope = begin_element{ &ui, id = NO_ID, axis = Axis::column, box }
+            return true
+        }
+        split.done = true
+        add_split_bars{ &ui, split }
+        return false
+    }
+
+    // The bars, placed between the parts over their content.
+    fn add_split_bars { mut ui: Ui, split: Split } {
+        let t = ui.theme
+        let scale = get_scale{ ui }
+        let row = split.axis == Axis::row
+        let bar = to_pixels{ ui, length = SPLIT_BAR }
+        let thick = fix{ size = pick_max_f32{ a = 1.0, b = t.border_width } }
+        let mut before: i64 = 0
+        let n = @as(usize, split.count)
+        let bar_count = if n > 1 { n - 1 } else { 0 }
+        for k in 0..bar_count {
+            // The parts before the bar, and the bars between them.
+            before = before + @as(i64, split.pixels[k])
+            let start = before + @as(i64, bar) * @as(i64, k)
+            let look = split.looks[k]
+            let held = (look & SPLIT_HELD) != 0
+            let hovered = (look & SPLIT_HOVERED) != 0
+            let focused = (look & SPLIT_FOCUSED) != 0
+            let fill = if not split.enabled { Color{ a = 0, .. } } else if held { t.accent } else if hovered { get_border_strong{ theme = t } } else { Color{ a = 0, .. } }
+            let offset = @as(f32, hold_pixels{ v = start }) / scale
+            let box = if row {
+                Box{
+                    width = fix_pixels{ size = bar }, height = GROW, place = Place{ x = offset, .. },
+                    hit_outset = Insets{ left = SPLIT_GRAB, right = SPLIT_GRAB, .. }, align_x = Align::center, fill, ..
+                }
+            } else {
+                Box{
+                    width = GROW, height = fix_pixels{ size = bar }, place = Place{ y = offset, .. },
+                    hit_outset = Insets{ top = SPLIT_GRAB, bottom = SPLIT_GRAB, .. }, align_y = Align::center, fill, ..
+                }
+            }
+            let id = split.bars[k]
+            let el = begin_element{ &ui, id, axis = split.axis, box }
+            // At rest (and disabled) a rule down its middle, as a separator's.
+            if not held and not hovered {
+                let rule = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = if row {
+                    Box{ width = thick, height = GROW, fill = get_rule_color{ theme = t }, .. }
+                } else {
+                    Box{ width = GROW, height = thick, fill = get_rule_color{ theme = t }, .. }
+                } }
+                end{ &ui, scope = rule }
+            }
+            if focused { add_focus_ring{ &ui, radius = 0.0 } }
+            end{ &ui, scope = el }
+            let mut flags: u8 = 0
+            if not split.enabled { flags = flags | NODE_DISABLED }
+            if focused { flags = flags | NODE_FOCUSED }
+            if held { flags = flags | NODE_PRESSED }
+            let value = if split.room > 0 { @as(f32, @as(f64, before) / @as(f64, split.room)) } else { 0.0 }
+            describe{ &ui, id, role = Role::separator, label = SPLIT_BAR_NAMES[k], value, flags }
+        }
+    }
+
+    // ---- the parts' pixels
+
+    // Each part's size along the split in pixels, into `pixels`, from `room` (the room less the
+    // bars): kept parts their sizes at `scale`, the parts that share what those leave, each held to
+    // its `least` (pixels). When the room is short of the least sizes together, every part gets
+    // its least size's share of it. The parts add up to the room exactly.
+    fn share_split { sizes: []SplitSize, least: []i32, room: i32, scale: f32, pixels: []mut i32 } {
+        let n = sizes.len
+        let r = @as(i64, pick_max_i32{ a = 0, b = room })
+        let mut weights: [8]f64 = [0.0; 8]
+        let mut mins: [8]i32 = [0; 8]
+        let mut sum_least: i64 = 0
+        for k in 0..n { sum_least = sum_least + @as(i64, least[k]) }
+        if r <= sum_least {
+            for k in 0..n { weights[k] = @as(f64, least[k]) }
+            spread_pixels{ room = r, weights = weights[..n], least = mins[..n], pixels }
+            return
+        }
+        let mut kept: i64 = 0
+        let mut shared_least: i64 = 0
+        let mut shared: usize = 0
+        for k in 0..n {
+            match sizes[k] {
+                keep{ size } => {
+                    let want = pick_max_i32{ a = least[k], b = scale_length{ length = size, scale } }
+                    pixels[k] = want
+                    kept = kept + @as(i64, want)
+                }
+                share{ fraction } => {
+                    shared = shared + 1
+                    shared_least = shared_least + @as(i64, least[k])
+                }
+            }
+        }
+        if shared == 0 {
+            // Only kept parts: they grow or give up room in proportion to their sizes.
+            for k in 0..n { weights[k] = @as(f64, pixels[k]) }
+            spread_pixels{ room = r, weights = weights[..n], least, pixels }
+            return
+        }
+        if kept + shared_least <= r {
+            // The kept parts their sizes, the shares what is left.
+            let mut ids: [8]usize = [0; 8]
+            let mut m: usize = 0
+            for k in 0..n {
+                if sizes[k] is share{ fraction } {
+                    ids[m] = k
+                    weights[m] = get_split_weight{ fraction }
+                    mins[m] = least[k]
+                    m = m + 1
+                }
+            }
+            let mut out: [8]i32 = [0; 8]
+            spread_pixels{ room = r - kept, weights = weights[..m], least = mins[..m], pixels = out[..m] }
+            for j in 0..m { pixels[ids[j]] = out[j] }
+            return
+        }
+        // The shares at their least, the kept parts giving up room in proportion to their sizes.
+        let mut ids: [8]usize = [0; 8]
+        let mut m: usize = 0
+        for k in 0..n {
+            if sizes[k] is keep {
+                ids[m] = k
+                weights[m] = @as(f64, pixels[k])
+                mins[m] = least[k]
+                m = m + 1
+            } else {
+                pixels[k] = least[k]
+            }
+        }
+        let mut out: [8]i32 = [0; 8]
+        spread_pixels{ room = r - shared_least, weights = weights[..m], least = mins[..m], pixels = out[..m] }
+        for j in 0..m { pixels[ids[j]] = out[j] }
+    }
+
+    // `room` among parts in proportion to `weights`, each at least its `least`: a part whose
+    // proportion is short of its least takes its least and leaves the rest to the others. The
+    // edges between the parts that are not held are at the nearest pixel to their exact places,
+    // a half up, so the parts add up to the room. Weights that are all 0 are alike. The caller makes sure
+    // the room holds the least sizes.
+    fn spread_pixels { room: i64, weights: []f64, least: []i32, pixels: []mut i32 } {
+        let n = weights.len
+        let mut alike = true
+        for w in weights {
+            if w > 0.0 { alike = false }
+        }
+        let mut held: [8]bool = [false; 8]
+        let mut total: f64 = 0.0
+        let mut rest: i64 = room
+        for _ in 0..n + 1 {
+            total = 0.0
+            rest = room
+            for k in 0..n {
+                if held[k] {
+                    rest = rest - @as(i64, least[k])
+                } else {
+                    total = total + (if alike { 1.0 } else { weights[k] })
+                }
+            }
+            if not (total > 0.0) { break }
+            let mut any = false
+            for k in 0..n {
+                if held[k] { continue }
+                let w = if alike { 1.0 } else { weights[k] }
+                if @as(f64, rest) * w / total < @as(f64, least[k]) {
+                    held[k] = true
+                    any = true
+                }
+            }
+            if not any { break }
+        }
+        let mut sum: f64 = 0.0
+        let mut edge: i64 = 0
+        for k in 0..n {
+            if held[k] {
+                pixels[k] = least[k]
+                continue
+            }
+            sum = sum + (if alike { 1.0 } else { weights[k] })
+            let next = if total > 0.0 { @saturate(i64, libm::floor{ x = @as(f64, rest) * sum / total + 0.5 }) } else { edge }
+            pixels[k] = hold_pixels{ v = next - edge }
+            edge = next
+        }
+    }
+
+    // A fraction as a weight: a positive finite number, else 0.
+    fn get_split_weight { fraction: f32 } -> f64 {
+        let w = @as(f64, fraction)
+        return if w > 0.0 and w < 1.0e30 { w } else { 0.0 }
+    }
+
+    // Writes the parts' pixels back into their sizes after the bar after part `moved` moved: the
+    // two kept parts beside it their sizes in units, every part that shares its fraction of the
+    // pixels the shares have together.
+    fn put_split_pixels { sizes: []mut SplitSize, pixels: []i32, moved: usize, scale: f32 } {
+        for k in moved..moved + 2 {
+            if sizes[k] is keep { sizes[k] = SplitSize::keep{ size = @as(f32, @as(f64, pixels[k]) / @as(f64, hold_scale{ scale })) } }
+        }
+        let mut shared: i64 = 0
+        for s at k in sizes {
+            if s is share { shared = shared + @as(i64, pixels[k]) }
+        }
+        if shared <= 0 { return }
+        for k in 0..sizes.len {
+            if sizes[k] is share { sizes[k] = SplitSize::share{ fraction = @as(f32, @as(f64, pixels[k]) / @as(f64, shared)) } }
+        }
+    }
+}
