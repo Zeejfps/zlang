@@ -29,7 +29,12 @@ fn get_small {} -> ui::Capacity {
 // high at scale 1; and its icons in the tests' icon font, an icon at a size that many pixels
 // square (`ui_test::make_test_icon_font`).
 fn make_ui { mut heap: arena::Arena, dark: bool } -> !ui::Ui {
-    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = get_small{} }
+    return try make_ui_with{ &heap, dark, cap = get_small{} }
+}
+
+// make_ui with room by `cap` (more fonts: a face for each style).
+fn make_ui_with { mut heap: arena::Arena, dark: bool, cap: ui::Capacity } -> !ui::Ui {
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap }
     ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
     if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }

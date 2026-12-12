@@ -1,0 +1,119 @@
+// Streaming: an answer that grows a few bytes a frame is read again from its last block (md) and
+// laid out again from its last top-level block, and its layout is the one a whole layout of the
+// same text gives; in a row list that follows its end, the list stays pinned to the end as the
+// last row grows.
+
+use std::{Io, Mem, Test, heap, io, list}
+
+const STREAM_TEXT: []u8 =
+    \\# Answer
+    \\
+    \\First a paragraph with *emphasis* and a [link](https://x.org) that wraps across lines as it goes on and on.
+    \\
+    \\- one
+    \\- two with `code`
+    \\  - nested
+    \\
+    \\```js
+    \\let a = 1
+    \\let b = 2
+    \\```
+    \\
+    \\| a | b |
+    \\|---|---|
+    \\| c | d |
+    \\
+    \\> quoted **text**
+    \\
+    \\Last words.
+    \\
+
+// Whether two Docs are laid out alike: every line, piece, frame, link, column and mark, and the height.
+fn is_same_layout { a: ui_md::Doc, b: ui_md::Doc } -> bool {
+    return list::items{ list = a.lines } == list::items{ list = b.lines } and list::items{ list = a.pieces } == list::items{ list = b.pieces }
+        and list::items{ list = a.frames } == list::items{ list = b.frames } and list::items{ list = a.links } == list::items{ list = b.links }
+        and list::items{ list = a.cols } == list::items{ list = b.cols } and list::items{ list = a.marks } == list::items{ list = b.marks } and a.height == b.height
+}
+
+#test
+fn lays_out_a_growing_text_as_whole { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = "" }
+    let mut at: usize = 0
+    let mut whole_late: u32 = 0
+    let mut differ: u32 = 0
+    while at < STREAM_TEXT.len {
+        at = @min(STREAM_TEXT.len, at + 7 + (at * 13) % 23)
+        try set_md_text{ &m, text = STREAM_TEXT[..at] }
+        let blocks_before = m.doc.tops.len
+        let width_before = m.doc.width
+        _ = settle{ &w, &m }
+        // With three blocks laid out, a step lays out again from a later one, never the first
+        // (but when the width changed: the region's bar came as the text grew past the view).
+        if blocks_before > 3 and m.doc.laid_from <= 1 and m.doc.width == width_before { whole_late = whole_late + 1 }
+        // The same text laid out whole, in the same place.
+        let mut whole = try make_md{ heap = &h, text = STREAM_TEXT[..at] }
+        _ = settle{ &w, m = &whole }
+        if not is_same_layout{ a = m.doc, b = whole.doc } {
+            differ = differ + 1
+            io::println_fmt{ &io, text = @fmt("{} bytes: laid out otherwise than whole", at) }
+        }
+        ui_md::free_doc{ doc = &whole.doc }
+        @require(&t, is_clean{ ui = w.ui })
+    }
+    @expect(&t, differ == 0)
+    @expect(&t, whole_late == 0)
+}
+
+// A transcript's rows: two short ones and a growing answer, in a row list that follows its end.
+struct Rows { cache: ui::RowCache, m: Md, list: ui::RowList }
+
+fn show_rows { mut ui: ui::Ui, mut r: Rows } {
+    r.list = ui::begin_row_list{ &ui, id = "rows", rows = &r.cache, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 8.0 }, .. }, .. } }
+    for i in r.list.first..r.list.last {
+        let item = ui::begin_list_item{ &ui, rows = r.cache, index = i, version = if i == 2 { r.m.version } else { 0 }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ bottom = 6.0, .. }, .. } }
+        if i == 2 {
+            r.m.shown = ui_md::add_markdown{ &ui, id = "answer", text = list::items{ list = r.m.text }, version = r.m.version, doc = &r.m.doc, box = ui::Box{ width = ui::GROW, .. } }
+        } else {
+            ui::add_text{ &ui, text = "a short row", style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = item.scope }
+    }
+    ui::end{ &ui, scope = r.list.scope }
+}
+
+#test
+fn stays_pinned_to_the_end_while_the_answer_grows { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 200.0 }
+    let md = try make_md{ heap = &h, text = "" }
+    let mut r = Rows{ cache = ui::make_row_cache{ heap = &h, guess = 30.0, follow = true }, m = md, list = ui::RowList{ .. } }
+    let keys: [3]u64 = [1, 2, 3]
+    try ui::insert_rows{ rows = &r.cache, at = 0, keys = keys[..] }
+    let mut at: usize = 0
+    while at < STREAM_TEXT.len {
+        at = @min(STREAM_TEXT.len, at + 40)
+        try set_md_text{ m = &r.m, text = STREAM_TEXT[..at] }
+        ui::touch_row{ rows = &r.cache, index = 2, version = r.m.version }
+        let mut n: u32 = 0
+        while n < 8 {
+            ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_rows{ &r, _ } }
+            n = n + 1
+            if n >= 2 and not w.d.requests.animating { break }
+        }
+        // Pinned, and the answer's foot at the view's foot.
+        @expect(&t, r.list.pinned)
+        @require(&t, is_clean{ ui = w.ui })
+    }
+    // Its last words are drawn, at the foot of the view.
+    let mut last = false
+    for cmd in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if cmd is text{ text, y } {
+            if ui::draw::get_text{ list = w.ui.draw, span = text } == "Last words." { last = y < w.d.info.height and y > w.d.info.height / 2 }
+        }
+    }
+    @expect(&t, last)
+}

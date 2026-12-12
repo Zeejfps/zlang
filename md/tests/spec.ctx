@@ -1,0 +1,127 @@
+// The CommonMark spec's examples (spec/spec.json, 0.31.2, its licence beside it), each read with
+// `md::COMMONMARK` and written as HTML (html.ctx), compared byte for byte with the spec's. Every
+// example passes but those in EXCLUDED, each left out on purpose:
+//
+//   25   named character references past HTML 4's (`&HilbertSpace;`, `&ngE;`): the table is
+//        HTML 4's 253 names (md/core/entities.ctx says why)
+//
+// So 651 of the 652 pass, every section whole but "Entity and numeric character references" (16
+// of 17). The test prints each section's count when it fails; an example in EXCLUDED that passes
+// is a failure too (the list must say what is true).
+
+use std::{Fs, Io, Mem, Test, fs, heap, io, json, list, test}
+
+namespace md_tests {
+    const EXCLUDED: [1]u32 = [25]
+
+    struct Example { markdown: list::List(u8, heap::Heap), html: list::List(u8, heap::Heap), number: u32, section: list::List(u8, heap::Heap) }
+
+    struct Tally { section: [64]u8, section_len: usize, run: u32, passed: u32 }
+
+    #test
+    fn passes_the_spec_examples { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut path = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &path }
+        for c in test::dir{ &t } { try list::push{ list = &path, item = c } }
+        for c in "/spec/spec.json" { try list::push{ list = &path, item = c } }
+        let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = list::items{ list = path } }
+        let mut reader = json::Reader{ input = bytes, .. }
+        let mut doc = md::make_doc{ heap = &h, rules = md::COMMONMARK }
+        defer md::free_doc{ &doc }
+        let mut out = Out{ bytes = list::new(u8){ realloc = heap::alloc, heap = &h } }
+        defer list::free{ list = &out.bytes }
+        let mut ex = Example{ markdown = list::new(u8){ realloc = heap::alloc, heap = &h }, html = list::new(u8){ realloc = heap::alloc, heap = &h }, number = 0,
+            section = list::new(u8){ realloc = heap::alloc, heap = &h } }
+        let mut total: u32 = 0
+        let mut passed: u32 = 0
+        let mut wrong: u32 = 0
+        let mut tallies: [32]Tally
+        let mut sections: usize = 0
+        _ = try json::read_token{ &reader }
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_array { break }
+            try read_example{ &reader, &ex }
+            // Each example read whole (grow.ctx tests reading a text that grew).
+            md::reset_doc{ &doc }
+            md::parse{ &doc, text = list::items{ list = ex.markdown } } iferr { @require(&t, false) }
+            try write_html{ &out, doc, text = list::items{ list = ex.markdown } }
+            let got: []u8 = list::items{ list = out.bytes }
+            let want: []u8 = list::items{ list = ex.html }
+            let ok = got == want
+            let excluded = is_excluded{ number = ex.number }
+            total = total + 1
+            if ok { passed = passed + 1 }
+            if ok == excluded {
+                wrong = wrong + 1
+                io::println_fmt{ &io, text = @fmt("example {} ({}): {}", ex.number, list::items{ list = ex.section }, if ok { "passes but is excluded" } else { "fails" }) }
+                if not ok {
+                    io::println_fmt{ &io, text = @fmt("  markdown: {:?}", list::items{ list = ex.markdown }) }
+                    io::println_fmt{ &io, text = @fmt("  want:     {:?}", want) }
+                    io::println_fmt{ &io, text = @fmt("  got:      {:?}", got) }
+                }
+            }
+            // Its section's tally.
+            let name = list::items{ list = ex.section }
+            let mut k = sections
+            for i in 0..sections { if tallies[i].section[..tallies[i].section_len] == name { k = i } }
+            if k == sections and sections < tallies.len {
+                let n = @min(name.len, 64)
+                tallies[k] = Tally{ section = [0; 64], section_len = n, run = 0, passed = 0 }
+                for i in 0..n { tallies[k].section[i] = name[i] }
+                sections = sections + 1
+            }
+            if k < sections {
+                tallies[k].run = tallies[k].run + 1
+                if ok { tallies[k].passed = tallies[k].passed + 1 }
+            }
+        }
+        for i in 0..sections {
+            let s = tallies[i]
+            io::println_fmt{ &io, text = @fmt("  {:<40} {:>3} of {:>3}", s.section[..s.section_len], s.passed, s.run) }
+        }
+        io::println_fmt{ &io, text = @fmt("spec examples: {} of {} pass ({} excluded)", passed, total, EXCLUDED.len) }
+        // Every example passes but the excluded ones, and they fail.
+        @expect(&t, wrong == 0)
+        @expect(&t, total == 652)
+    }
+
+    fn is_excluded { number: u32 } -> bool {
+        for n in EXCLUDED { if n == number { return true } }
+        return false
+    }
+
+    // One example object: its markdown, html, number and section.
+    fn read_example { mut reader: json::Reader, mut ex: Example } -> ! {
+        ex.markdown.len = 0
+        ex.html.len = 0
+        ex.section.len = 0
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text } = token else { continue }
+            if json::match_string{ text, s = "markdown" } {
+                try read_string{ &reader, into = &ex.markdown }
+            } else if json::match_string{ text, s = "html" } {
+                try read_string{ &reader, into = &ex.html }
+            } else if json::match_string{ text, s = "section" } {
+                try read_string{ &reader, into = &ex.section }
+            } else if json::match_string{ text, s = "example" } {
+                let v = try json::read_token{ &reader }
+                if v is number{ text } { ex.number = @as(u32, try json::decode_u64{ text }) }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+    }
+
+    fn read_string { mut reader: json::Reader, mut into: list::List(u8, heap::Heap) } -> ! {
+        let v = try json::read_token{ &reader }
+        let string{ text } = v else { return }
+        try list::reserve{ list = &into, extra = text.len }
+        into.len = into.items.len
+        let s = try json::decode_string{ text, into = into.items }
+        into.len = s.bytes.len
+    }
+}

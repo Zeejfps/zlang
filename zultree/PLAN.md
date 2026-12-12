@@ -378,7 +378,13 @@ Every agent has a mode, and the mode can change between turns:
 ### 6.2 Transcript
 
 - Each agent's messages are labelled and coloured by agent.
-- Markdown display for agent text, with coloured code blocks.
+- Markdown display for agent text, with coloured code blocks. M6 step 12 shows an agent's text as
+  markdown (`ui/markdown` over `md/`, `ui/PLAN.md` §12.14): code blocks in the monospace face with a
+  copy button, scrolled across when too wide; a line feed shows as a line break, as the agent's lines
+  were written; a link clicked opens in the OS's browser. A person's message is shown as it was
+  typed, plain (it is what they wrote, not a document), and a tool's output in the monospace face,
+  plain. A copy of selected markdown is its markdown source, as a chat app's is. The colours of the
+  code are M6 step 13.
 - Tool calls shown as collapsible blocks: title, status, input, output.
 - Approval cards with allow once, allow for this agent, and deny.
 - Text can be selected and copied anywhere in the transcript.
@@ -580,7 +586,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
   (`ui/PLAN.md` §12.11).
 - [x] 10. Selectable text (`ui/PLAN.md` §12.12).
 - [x] 11. The multi-line editor (`ui/PLAN.md` §12.13).
-- [ ] 12. `md/` and markdown display.
+- [x] 12. `md/` and markdown display (`ui/PLAN.md` §12.14).
 - [ ] 13. `syntax/` and coloured code.
 - [ ] 14. Images from the clipboard and dropped files.
 - [ ] 15. Desktop notifications.

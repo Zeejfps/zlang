@@ -149,3 +149,110 @@ fn selects_every_entry_not_only_those_loaded { mut t: Test, mut mem: Mem } -> ! 
     @expect(&t, copied.len == 100 * one.len - 2)
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
 }
+
+// An agent's text is markdown (ui/PLAN.md §12.14): its markers are not drawn, its words are, its
+// list has its bullet; a person's message is drawn as typed, markers and all.
+#test
+fn shows_an_agent_entry_as_markdown { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "my **plain** words" }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Some **bold** text\n\n- an item" }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    let mut bold = false
+    let mut agent_markers = false
+    let mut typed = false
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ text = span } {
+            let s = ui::get_text{ ui, span }
+            if s == "bold" { bold = true }
+            if s == "**" or s == "- an item" { agent_markers = true }
+            if s == "my **plain** words" { typed = true }
+        }
+    }
+    @expect(&t, bold)
+    @expect(&t, not agent_markers)
+    @expect(&t, typed)
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}
+
+// An agent's answer streaming in (its entry growing, its version moving) keeps the transcript
+// pinned to its end, and its last words in view.
+#test
+fn stays_pinned_while_an_answer_streams_in { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    for _ in 0..10 { try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = false, text = "" }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    let answer: []u8 = "# Result\n\nThe change *works*: a paragraph that wraps over a few lines of the transcript as it goes on.\n\n- one\n- two\n\n```\nlet done = true\n```\n\nLast words here.\n"
+    let mut at: usize = 0
+    while at < answer.len {
+        at = @min(answer.len, at + 9)
+        let tr = list::items{ list = app.client.transcripts }
+        let es = list::items{ list = tr[0].entries }
+        let e = &es[es.len - 1]
+        e.text.len = 0
+        for c in answer[..at] { try list::push{ list = &e.text, item = c } }
+        e.version = e.version + 1
+        let mut n: u32 = 0
+        while n < 8 {
+            ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            n = n + 1
+            if n >= 2 and not d.requests.animating { break }
+        }
+        let view = desk::find_view{ &app, thread = 9 }
+        @require(&t, view != null)
+        @expect(&t, view.rows.pinned)
+    }
+    let mut last = false
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ y = cy, text = span } { if ui::get_text{ ui, span } == "Last words here." { last = cy > 0 and cy < 300 } }
+    }
+    @expect(&t, last)
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}
+
+// Only web and mail addresses are opened (review #2): a `file:` link an agent wrote is shown
+// and clicked, and nothing is handed to the OS; an `https:` one is.
+#test
+fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
+    @expect(&t, desk::may_open_link{ url = "https://x.org/a" })
+    @expect(&t, desk::may_open_link{ url = "HTTP://x.org" })
+    @expect(&t, desk::may_open_link{ url = "mailto:a@b.org" })
+    @expect(&t, not desk::may_open_link{ url = "file:///C:/report.txt" })
+    @expect(&t, not desk::may_open_link{ url = "javascript:alert(1)" })
+    @expect(&t, not desk::may_open_link{ url = "/relative" })
+    @expect(&t, not desk::may_open_link{ url = "https://" })
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "[report](file:///C:/report.txt) and [site](https://x.org)" }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for word in ["report", "site"] {
+        let mut x: i32 = -1
+        let mut y: i32 = -1
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ x = cx, y = cy, text = span } { if ui::get_text{ ui, span } == word { x = cx + 3; y = cy + 4 } }
+        }
+        @require(&t, x >= 0)
+        _ = ui_test::move_pointer{ &ui, x, y }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        let opened: []u8 = list::items{ list = app.opened }
+        if word == "report" { @expect(&t, opened.len == 0) } else { @expect(&t, opened == "https://x.org") }
+    }
+}

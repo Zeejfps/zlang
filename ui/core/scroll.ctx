@@ -171,6 +171,23 @@ namespace ui {
         }
     }
 
+    // The region with `id` as it stands in this frame once begun: its offset after its wheel and its
+    // thumb (or a set_scroll), not yet held to its range, which the last frame's `max_x` and `max_y`
+    // give (its sizes are the last frame's); null when it was not begun in this frame. What a
+    // widget that draws only what shows of its content reads, so a thumb dragged far in one frame
+    // draws what that frame shows.
+    fn get_scroll_now { ui: Ui, id: Id } -> ?ScrollView {
+        if id == NO_ID { return null }
+        for r in ui.scroll.regions[..@as(usize, ui.scroll.count)] {
+            if r.id != id { continue }
+            let mut v = get_scroll{ ui, id } ifnull ScrollView{ .. }
+            v.x = clamp_i32{ v = r.want_x, lo = 0, hi = pick_max_i32{ a = 0, b = v.max_x } }
+            v.y = clamp_i32{ v = r.want_y, lo = 0, hi = pick_max_i32{ a = 0, b = v.max_y } }
+            return v
+        }
+        return null
+    }
+
     // Scrolls the region with `id` to the offset (`x`, `y`) in pixels, held to its range when it is
     // next laid out: in this frame if it is recorded in it (before or after the call), otherwise
     // when it next is. A wheel's leftover fraction is dropped.

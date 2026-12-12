@@ -102,3 +102,9 @@ edit-paste = Paste
 edit-delete = Delete
 # All of the editor's text selected.
 edit-select-all = Select all
+
+## Markdown (ui/markdown/show.ctx): a code block's button that copies its code.
+# The tooltip of the button.
+markdown-copy-code = Copy code
+# The tooltip for a moment after it copied.
+markdown-copied = Copied

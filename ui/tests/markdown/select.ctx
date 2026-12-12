@@ -1,0 +1,107 @@
+// Selection across rendered markdown (plan section 12.12's scope, a drawn text of 12.14): a press
+// lands on the source byte under it in a paragraph, a code line and a table cell; a drag from a
+// paragraph into a code block selects the source between, which a copy gives; Ctrl+A and Ctrl+C
+// copy the whole markdown; a double click selects a word, a triple click its paragraph's source;
+// the selected pieces drawn on the selection's colour.
+
+use std::{Mem, Test, heap}
+
+const SELECT_TEXT: []u8 = "Some **strong** words here.\n\n```\nlet value = 1\n```\n\n| a | b |\n|---|---|\n| cell | x |\n"
+
+#test
+fn picks_the_byte_under_the_pointer_in_each_block { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = SELECT_TEXT }
+    _ = settle{ &w, &m }
+    let text = SELECT_TEXT
+    // In "strong", two characters in: the press puts both ends there.
+    let strong = find_bytes{ text, needle = "strong" }
+    let a = point_at_byte{ w, m, at = strong + 2 }
+    @require(&t, a != null)
+    click_at{ &w, &m, at = a, clicks = 1 }
+    @expect(&t, m.select.anchor.at == @as(usize, strong + 2))
+    @expect(&t, m.select.caret.at == @as(usize, strong + 2))
+    // In the code line, at "value".
+    let value = find_bytes{ text, needle = "value" }
+    let b = point_at_byte{ w, m, at = value + 1 }
+    @require(&t, b != null)
+    click_at{ &w, &m, at = b, clicks = 1 }
+    @expect(&t, m.select.anchor.at == @as(usize, value + 1))
+    // In a table's cell, at "cell".
+    let cell = find_bytes{ text, needle = "cell" }
+    let c = point_at_byte{ w, m, at = cell + 3 }
+    @require(&t, c != null)
+    click_at{ &w, &m, at = c, clicks = 1 }
+    @expect(&t, m.select.anchor.at == @as(usize, cell + 3))
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn copies_the_source_of_a_drag_across_blocks { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = SELECT_TEXT }
+    _ = settle{ &w, &m }
+    let text = SELECT_TEXT
+    let from = find_bytes{ text, needle = "strong" } + 3
+    let to = find_bytes{ text, needle = "value" } + 2
+    let a = point_at_byte{ w, m, at = from }
+    let b = point_at_byte{ w, m, at = to }
+    @require(&t, a != null and b != null)
+    press_at{ &w, &m, at = a, clicks = 1 }
+    move_to{ &w, &m, at = b }
+    release{ &w, &m }
+    @expect(&t, m.select.anchor.at == @as(usize, from))
+    @expect(&t, m.select.caret.at == @as(usize, to))
+    // The selected pieces are drawn on the selection's colour: a piece of the paragraph and of
+    // the code line at least.
+    let mut marked: u32 = 0
+    for cmd in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if cmd is rect{ style } { if style.fill == w.ui.theme.selection { marked = marked + 1 } }
+    }
+    @expect(&t, marked >= 3)
+    // Ctrl+C: the markdown between, markers and fence included.
+    tap{ &w, &m, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == text[from..to])
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn copies_the_whole_markdown_after_select_all { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = SELECT_TEXT }
+    _ = settle{ &w, &m }
+    let a = point_at_byte{ w, m, at = 1 }
+    @require(&t, a != null)
+    click_at{ &w, &m, at = a, clicks = 1 }
+    tap{ &w, &m, key = ui::Key::a, mods = ui::MOD_CTRL }
+    tap{ &w, &m, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == SELECT_TEXT)
+}
+
+#test
+fn selects_a_word_and_a_paragraph_by_clicks { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = SELECT_TEXT }
+    _ = settle{ &w, &m }
+    let text = SELECT_TEXT
+    let words = find_bytes{ text, needle = "words" }
+    let a = point_at_byte{ w, m, at = words + 2 }
+    @require(&t, a != null)
+    // A double click: the word.
+    click_at{ &w, &m, at = a, clicks = 1 }
+    click_at{ &w, &m, at = a, clicks = 2 }
+    @expect(&t, m.select.anchor.at == @as(usize, words))
+    @expect(&t, m.select.caret.at == @as(usize, words + 5))
+    // A triple click: the paragraph's source, markers and all.
+    click_at{ &w, &m, at = a, clicks = 3 }
+    @expect(&t, m.select.anchor.at == 0)
+    @expect(&t, m.select.caret.at == @as(usize, find_bytes{ text, needle = "here." } + 5))
+}

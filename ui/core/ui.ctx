@@ -67,7 +67,11 @@ namespace ui {
     // the program registered: there is no default for it, and text recorded before the program sets
     // it is reported and not drawn. `icons` is the icon font the program registered, as `font` is
     // (ui_fonts::add_icon_face and make_text_ui: Lucide's), which `ui::paint_icon` draws an
-    // `Icon` in; without one the stock widgets draw their marks as lines. A role that is `?Color` is one the widget package can work out
+    // `Icon` in; without one the stock widgets draw their marks as lines. `styles` are the faces of
+    // the text font's other styles the program registered (ui_fonts::add_style_faces): bold,
+    // italic, bold italic and a monospace face, each null until registered; `get_style_font` falls
+    // back to the regular face for one that is not (bold italic to bold, then italic, first), so
+    // nothing in ui synthesises a style. A role that is `?Color` is one the widget package can work out
     // from the others (plan section 12.1): null is unset, and `ui::set_theme` (ui/widgets/theme.ctx)
     // assigns a theme with every null filled in, so `ui.theme` has none after it; a role set to a
     // transparent colour stays transparent. The widget package also has the dark and the light
@@ -80,6 +84,7 @@ namespace ui {
     struct Theme {
         font: Font = Font{ .. }, font_size: f32 = 16.0,
         icons: ?Font = null,            // the icon font (Lucide: ui/icons/lucide); null: the stock marks as lines
+        styles: FontStyles = FontStyles{ .. },   // the text font's bold, italic, bold italic and monospace faces
         background: Color = Color{ r = 24, g = 26, b = 31, .. },
         surface: Color = Color{ r = 32, g = 35, b = 42, .. },
         control: Color = Color{ r = 48, g = 52, b = 62, .. },
@@ -110,6 +115,26 @@ namespace ui {
         marks: [MARK_COUNT]Mark = [Mark{ .. }; MARK_COUNT],
         gap: f32 = 8.0, padding: f32 = 8.0, control_height: f32 = 28.0, row_height: f32 = 24.0,
         radius: f32 = 4.0, border_width: f32 = 1.0, scrollbar: f32 = 10.0, tip_delay: f32 = 0.6,
+    }
+
+    // The faces of a theme's text in its other styles, as the program registered them (null: not
+    // registered; the regular face stands in, get_style_font).
+    struct FontStyles { bold: ?Font = null, italic: ?Font = null, bold_italic: ?Font = null, mono: ?Font = null }
+
+    // A style of text: what a rich text's run (ui_md's markdown) asks for.
+    enum FontStyle: u8 { regular, bold, italic, bold_italic, mono }
+
+    // The font of `style` in `theme`: the face registered for it, else the closest one that is
+    // (bold italic: bold, then italic), else the regular face.
+    fn get_style_font { theme: Theme, style: FontStyle } -> Font {
+        let s = theme.styles
+        return match style {
+            regular => theme.font,
+            bold => s.bold ifnull theme.font,
+            italic => s.italic ifnull theme.font,
+            bold_italic => s.bold_italic ifnull (s.bold ifnull (s.italic ifnull theme.font)),
+            mono => s.mono ifnull theme.font,
+        }
     }
 
     // One of a theme's marks: `color` is the mark itself (a dot, an avatar, a bar), `fill` the

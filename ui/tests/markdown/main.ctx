@@ -1,0 +1,239 @@
+// Markdown shown by ui (plan section 12.14, ui/markdown). This file: the scene, a scroll region
+// holding one selectable markdown text (key 0, part 0) of a selection scope that is no row list,
+// in the tests' font, each style registered as a face of its own (so a golden says which face a
+// piece is in); and what the tests share. golden.ctx: the goldens of every kind of block at scales
+// 1 and 1.5. select.ctx: picks, drags across blocks, copies of the source. links.ctx: links, the
+// hand, a click answered. code.ctx: a code block scrolled across, its copy button, a table
+// scrolled. stream.ctx: a text that grows laid out again from its last block, the same as whole;
+// pinned in a row list. cost.ctx: a megabyte's frames.
+//
+//   kotor/tools/ctxc test ui/tests/markdown                          (from anywhere)
+//   kotor/tools/ctxc test ui/tests/markdown -- --update-goldens   (after an intended change)
+//
+// The tests' font is 7 pixels a character and 14 a line at scale 1 (its font size, 14 units).
+
+use std::{Mem, Test, arena, heap, list}
+
+struct Md {
+    doc: ui_md::Doc,
+    text: list::List(u8, heap::Heap),
+    version: u32,
+    select: ui::TextSelection,
+    selecting: ui::Selecting,
+    shown: ui_md::Shown,
+    box: ui::Box,
+    links: u32,
+}
+
+fn make_md { heap: *mut heap::Heap, text: []u8 } -> !Md {
+    let mut m = Md{
+        doc = ui_md::make_doc{ heap }, text = list::new(u8){ realloc = heap::alloc, heap }, version = 1,
+        select = ui::make_text_selection{}, selecting = ui::Selecting{ .. }, shown = ui_md::Shown{ .. },
+        box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 8.0 }, .. }, links = 0,
+    }
+    try set_md_text{ &m, text }
+    return m
+}
+
+fn set_md_text { mut m: Md, text: []u8 } -> ! {
+    m.text.len = 0
+    for c in text { try list::push{ list = &m.text, item = c } }
+    m.version = m.version + 1
+}
+
+fn add_md_text { mut m: Md, text: []u8 } -> ! {
+    for c in text { try list::push{ list = &m.text, item = c } }
+    m.version = m.version + 1
+}
+
+// What copy_selection asks for: the markdown itself.
+fn get_md_text { m: Md, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    _ = ui
+    if key != 0 or part != 0 { return null }
+    return list::items{ list = m.text }
+}
+
+fn show_md { mut ui: ui::Ui, mut m: Md } {
+    let region = ui::begin_scroll{ &ui, id = "page", opts = ui::Opts{ box = m.box, .. } }
+    m.selecting = ui::begin_selection{ &ui, id = "sel", select = &m.select, rows = null, opts = ui::SelectOpts{ .. } }
+    m.shown = ui_md::add_selectable_markdown{ &ui, key = 0, part = 0, text = list::items{ list = m.text }, version = m.version, doc = &m.doc, box = ui::Box{ width = ui::GROW, .. } }
+    let asked = ui::end_selection{ &ui, select = &m.select }
+    ui::end{ &ui, scope = region }
+    if asked { ui::copy_selection{ &ui, select = &m.select, rows = null, text_of = get_md_text{ m, _ } } }
+    if m.shown.link != null { m.links = m.links + 1 }
+}
+
+struct World { ui: ui::Ui, d: ui_test::Driver }
+
+// A Ui in the dark theme with every style a face of its own (the tests' font, registered again),
+// and frames of `width` by `height` units at `scale`.
+fn make_world { mut heap: arena::Arena, scale: f32, width: f32, height: f32 } -> !World {
+    let mut cap = get_small{}
+    cap.fonts = 8
+    let mut ui = try make_ui_with{ &heap, dark = true, cap }
+    for k in 0..4 {
+        let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+        let f = ui::add_font{ &ui, font = def }
+        if k == 0 { ui.theme.styles.bold = f }
+        if k == 1 { ui.theme.styles.italic = f }
+        if k == 2 { ui.theme.styles.bold_italic = f }
+        if k == 3 { ui.theme.styles.mono = f }
+    }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::scale_length{ length = width, scale }, height = ui::scale_length{ length = height, scale }, scale, dt = 0.125, clipboard = 65536 }
+    return World{ ui, d }
+}
+
+fn step { mut w: World, mut m: Md } {
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_md{ &m, _ } }
+}
+
+// Steps frames until one asks for no other (at least 2, at most 8).
+fn settle { mut w: World, mut m: Md } -> u32 {
+    let mut n: u32 = 0
+    while n < 8 {
+        step{ &w, &m }
+        n = n + 1
+        if n >= 2 and not w.d.requests.animating { break }
+    }
+    return n
+}
+
+// The text element's lines' box on the screen (its rectangle less its padding, last frame).
+fn get_text_origin { w: World, m: Md } -> ui::Point {
+    _ = m
+    let id = ui::select::make_text_id{ scope = ui::make_id{ ui = w.ui, name = "sel" }, key = 0, part = 0 }
+    let r = ui::get_rect{ ui = w.ui, id } ifnull { return ui::Point{ x = 0, y = 0 } }
+    return ui::Point{ x = r.x, y = r.y }
+}
+
+// Where content pixel (`x`, `y`) of the text is on the screen.
+fn to_screen { w: World, m: Md, x: i32, y: i32 } -> ui::Point {
+    let o = get_text_origin{ w, m }
+    return ui::Point{ x = o.x + x, y = o.y + y }
+}
+
+// The first line of the text whose source starts at byte `at` or covers it.
+fn find_line_of { m: Md, at: u32 } -> ?ui_md::Line {
+    for l in list::items{ list = m.doc.lines } {
+        if l.kind == ui_md::LineKind::mark { continue }
+        if l.src_lo <= at and at < l.src_hi { return l }
+    }
+    return null
+}
+
+// The first piece whose source covers byte `at`.
+fn find_piece_of { m: Md, at: u32 } -> ?ui_md::Piece {
+    for p in list::items{ list = m.doc.pieces } {
+        if (p.flags & ui_md::DECO) != 0 { continue }
+        if p.src_lo <= at and at < p.src_hi { return p }
+    }
+    return null
+}
+
+// The byte offset of the first `needle` in `text`.
+fn find_bytes { text: []u8, needle: []u8 } -> u32 {
+    if needle.len > text.len { return 0 }
+    for i in 0..text.len - needle.len + 1 { if text[i..i + needle.len] == needle { return @as(u32, i) } }
+    return 0
+}
+
+#test
+fn draws_a_paragraph_in_its_faces { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = "Hello *world* and **more**" }
+    _ = settle{ &w, &m }
+    @require(&t, is_clean{ ui = w.ui })
+    // One line, four pieces: "Hello ", "world" in the italic face, " and ", "more" in the bold.
+    @expect(&t, m.doc.lines.len == 1)
+    let pieces = list::items{ list = m.doc.pieces }
+    @require(&t, pieces.len == 4)
+    @expect(&t, pieces[1].style == ui::FontStyle::italic)
+    @expect(&t, pieces[3].style == ui::FontStyle::bold)
+    // Each piece where the one before it ends: 7 pixels a character.
+    @expect(&t, pieces[1].x == 6 * 7)
+    @expect(&t, pieces[3].x == 16 * 7)
+}
+
+// ---- the pointer and the keys
+
+fn press_at { mut w: World, mut m: Md, at: ui::Point, clicks: u8 } {
+    _ = ui_test::move_pointer{ ui = &w.ui, x = at.x, y = at.y }
+    step{ &w, &m }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks }
+    step{ &w, &m }
+}
+
+fn move_to { mut w: World, mut m: Md, at: ui::Point } {
+    _ = ui_test::move_pointer{ ui = &w.ui, x = at.x, y = at.y }
+    step{ &w, &m }
+}
+
+fn release { mut w: World, mut m: Md } {
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    _ = settle{ &w, &m }
+}
+
+fn click_at { mut w: World, mut m: Md, at: ui::Point, clicks: u8 } {
+    press_at{ &w, &m, at, clicks }
+    release{ &w, &m }
+}
+
+fn tap { mut w: World, mut m: Md, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ ui = &w.ui, key, mods }
+    _ = settle{ &w, &m }
+}
+
+// The point on the screen a quarter of a character into piece `p`'s character `chars` (its line
+// `line`).
+fn point_in { w: World, m: Md, line: ui_md::Line, p: ui_md::Piece, chars: i32 } -> ui::Point {
+    // A character's width: the piece's over its characters (the tests' font is the same width for
+    // every character at a size).
+    let n = @max(p.text_hi - p.text_lo, 1)
+    let char_w = @as(f32, p.w) / @as(f32, n)
+    // A code block's or a table's line is in its frame's content (not scrolled here).
+    let mut ox: i32 = 0
+    if line.frame != ui_md::NONE {
+        let f = list::items{ list = m.doc.frames }[line.frame]
+        ox = f.x + (if f.kind == ui_md::FrameKind::code { ui::to_pixels{ ui = w.ui, length = 14.0 * 0.6 } } else { 0 })
+    }
+    return to_screen{ w, m, x = ox + p.x + ui::floor_pixels{ v = (@as(f32, chars) + 0.25) * char_w }, y = ui::hold_pixels{ v = line.y + @as(i64, p.y + p.h / 2) } }
+}
+
+// The point of byte `at` of the source as drawn (its piece's line and place across).
+fn point_at_byte { w: World, m: Md, at: u32 } -> ?ui::Point {
+    let line = find_line_of{ m, at } ifnull { return null }
+    let p = find_piece_of{ m, at } ifnull { return null }
+    return point_in{ w, m, line, p, chars = @as(i32, at - p.src_lo) }
+}
+
+#test
+fn picks_the_faces_by_style { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    ui::begin_frame{ ui = &w.ui, frame = w.d.info }
+    let m = ui_md::make_metrics{ ui = &w.ui }
+    ui::end_frame{ ui = &w.ui }
+    @expect(&t, m.fonts[1].index == 2)
+    @expect(&t, m.fonts[2].index == 3)
+    @expect(&t, m.fonts[3].index == 4)
+    @expect(&t, m.fonts[4].index == 5)
+}
+
+// A line feed inside a paragraph: a line break by default (an agent's lines), a space with
+// `line_breaks` off (CommonMark's HTML); in a code span a space either way.
+#test
+fn breaks_a_paragraph_at_its_line_feeds_or_joins_them { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = "one\ntwo `a\nb`" }
+    _ = settle{ &w, &m }
+    @expect(&t, m.doc.lines.len == 2)
+    // Review #17: the setting is part of what the layout is of: a change lays it out again.
+    m.doc.line_breaks = false
+    _ = settle{ &w, &m }
+    @expect(&t, m.doc.lines.len == 1)
+    @expect(&t, is_clean{ ui = w.ui })
+}

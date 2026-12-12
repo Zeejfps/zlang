@@ -1,0 +1,993 @@
+// md: the blocks, a line at a time, as the CommonMark spec's appendix ("A parsing strategy") and
+// commonmark.js read them: each line first goes through the open blocks, each taking its marker
+// (`> `, an item's indent) or not; then new blocks may start where the last one that took it
+// left off; what is left of the line is a leaf's content, or a lazy continuation of a paragraph.
+// The open blocks are `doc.open`, the document first and the leaf last (the tip). A block is
+// finalized (its end and its last line set, its subtree closed) when a line does not continue it.
+// A tab counts to the next multiple of four columns; an indent that takes part of a tab leaves
+// the rest as spaces (`Line.pad`).
+
+use std::{heap, list}
+
+namespace md {
+    // The line being read and where in it: `offset` (a byte) and `column`; the next character
+    // that is not a space or a tab (`nonspace`, at `nonspace_column`), how far in it is (`indent`),
+    // whether the line is blank; whether a tab was taken only in part. `all_closed` and
+    // `matched`: whether every open block took the line, and the last that did. `prev_hi` is the end
+    // of the line before, where a block that this line closed ends.
+    struct Reader {
+        text: []u8,
+        line_lo: usize = 0, line_hi: usize = 0, next: usize = 0, line: u32 = 0, prev_hi: usize = 0,
+        offset: usize = 0, column: u32 = 0, nonspace: usize = 0, nonspace_column: u32 = 0, indent: u32 = 0,
+        indented: bool = false, blank: bool = false, partial: bool = false,
+        all_closed: bool = true, matched: u32 = 0,
+    }
+
+    const CODE_INDENT: u32 = 4
+
+    // Reads the lines of `text` from byte `at` (a line's start, line number `line`) into the
+    // document block, which is open, and closes every block at the end.
+    fn read_blocks { mut doc: Doc, text: []u8, at: usize, line: u32 } -> ! {
+        let mut r = Reader{ text, next = at, line, prev_hi = at, .. }
+        while r.next < text.len {
+            start_line{ &r }
+            try read_line{ &doc, &r }
+            r.prev_hi = r.line_hi
+            r.line = r.line + 1
+        }
+        let last = if r.line > 0 { r.line - 1 } else { 0 }
+        r.line_hi = r.prev_hi
+        while doc.open.len > 0 {
+            try finalize{ &doc, &r, line = last }
+        }
+    }
+
+    // The next line: from `next` to its line ending (LF, CR LF or CR), which is in no line.
+    fn start_line { mut r: Reader } {
+        let lo = r.next
+        let mut i = lo
+        while i < r.text.len and r.text[i] != '\n' and r.text[i] != '\r' { i = i + 1 }
+        r.line_lo = lo
+        r.line_hi = i
+        r.next = if i < r.text.len and r.text[i] == '\r' and i + 1 < r.text.len and r.text[i + 1] == '\n' { i + 2 } else if i < r.text.len { i + 1 } else { i }
+        r.offset = lo
+        r.column = 0
+        r.partial = false
+        r.blank = false
+        r.indent = 0
+        r.indented = false
+    }
+
+    // The byte at `at` of the line, or -1 past its end.
+    fn peek { r: Reader, at: usize } -> i32 {
+        return if at < r.line_hi { @as(i32, r.text[at]) } else { -1 }
+    }
+
+    fn is_space_or_tab { c: i32 } -> bool { return c == ' ' or c == '\t' }
+
+    fn find_nonspace { mut r: Reader } {
+        let mut i = r.offset
+        let mut cols = r.column
+        while i < r.line_hi {
+            let c = r.text[i]
+            if c == ' ' {
+                i = i + 1
+                cols = cols + 1
+            } else if c == '\t' {
+                i = i + 1
+                cols = cols + (4 - cols % 4)
+            } else {
+                break
+            }
+        }
+        r.blank = i >= r.line_hi
+        r.nonspace = i
+        r.nonspace_column = cols
+        r.indent = cols - r.column
+        r.indented = r.indent >= CODE_INDENT
+    }
+
+    // Moves on by `count` characters, or with `columns` by `count` columns, a tab taken in part
+    // when it is wider than what is left.
+    fn advance { mut r: Reader, count: u32, columns: bool } {
+        let mut n = count
+        while n > 0 and r.offset < r.line_hi {
+            let c = r.text[r.offset]
+            if c == '\t' {
+                let to_tab = 4 - r.column % 4
+                if columns {
+                    r.partial = to_tab > n
+                    let by = if to_tab > n { n } else { to_tab }
+                    r.column = r.column + by
+                    if not r.partial { r.offset = r.offset + 1 }
+                    n = n - by
+                } else {
+                    r.partial = false
+                    r.column = r.column + to_tab
+                    r.offset = r.offset + 1
+                    n = n - 1
+                }
+            } else {
+                r.partial = false
+                r.offset = r.offset + 1
+                r.column = r.column + 1
+                n = n - 1
+            }
+        }
+    }
+
+    fn advance_to_nonspace { mut r: Reader } {
+        r.offset = r.nonspace
+        r.column = r.nonspace_column
+        r.partial = false
+    }
+
+    fn get_tip { doc: Doc } -> u32 {
+        return list::items{ list = doc.open }[doc.open.len - 1]
+    }
+
+    fn get_block { doc: Doc, at: u32 } -> Block {
+        return list::items{ list = doc.blocks }[at]
+    }
+
+    fn set_block { mut doc: Doc, at: u32, block: Block } {
+        list::items{ list = doc.blocks }[at] = block
+    }
+
+    // One line through the open blocks, the new blocks it starts, and the leaf it goes to.
+    fn read_line { mut doc: Doc, mut r: Reader } -> ! {
+        let open = list::items{ list = doc.open }
+        let old_tip = open[open.len - 1]
+        let mut container: u32 = 0
+        let mut k: usize = 1
+        while k < doc.open.len {
+            let b = list::items{ list = doc.open }[k]
+            find_nonspace{ &r }
+            let goes = try continue_block{ &doc, &r, at = b }
+            if goes == 2 { return }
+            if goes == 1 { break }
+            container = b
+            k = k + 1
+        }
+        r.all_closed = container == old_tip
+        r.matched = container
+
+        let mut leaf = is_line_leaf{ kind = get_block{ doc, at = container }.kind }
+        while not leaf {
+            find_nonspace{ &r }
+            if not r.indented and not may_start{ doc, r } {
+                advance_to_nonspace{ &r }
+                break
+            }
+            let started = try start_block{ &doc, &r, container }
+            if started == 0 {
+                advance_to_nonspace{ &r }
+                break
+            }
+            container = get_tip{ doc }
+            if started == 2 { leaf = true }
+        }
+
+        let tip = get_tip{ doc }
+        if not r.all_closed and not r.blank and get_block{ doc, at = tip }.kind == Kind::paragraph {
+            // A lazy continuation of a paragraph.
+            try add_line{ &doc, &r }
+            return
+        }
+        try close_unmatched{ &doc, &r }
+        let c = get_block{ doc, at = container }
+        if c.kind == Kind::code_block or c.kind == Kind::html_block or c.kind == Kind::paragraph {
+            try add_line{ &doc, &r }
+            if c.kind == Kind::html_block and c.html >= 1 and c.html <= 5 and ends_html_block{ kind = c.html, line = r.text[r.offset..r.line_hi] } {
+                try finalize{ &doc, &r, line = r.line }
+            }
+        } else if c.kind == Kind::table {
+            // A row, unless the line was the delimiter row that made the table.
+            if not r.blank and r.offset < r.line_hi { try add_table_row{ &doc, &r, table = container, head = false } }
+        } else if r.offset < r.line_hi and not r.blank {
+            _ = try add_child{ &doc, &r, kind = Kind::paragraph, start = r.offset }
+            advance_to_nonspace{ &r }
+            try add_line{ &doc, &r }
+        }
+    }
+
+    // Whether a block takes a line's rest as its content, so no block starts in it.
+    fn is_line_leaf { kind: Kind } -> bool {
+        return kind == Kind::code_block or kind == Kind::html_block
+    }
+
+    // Whether a block may start at the line's first character (a quick look before the starts).
+    fn may_start { doc: Doc, r: Reader } -> bool {
+        let c = peek{ r, at = r.nonspace }
+        if c < 0 { return false }
+        if c == '#' or c == '`' or c == '~' or c == '*' or c == '+' or c == '_' or c == '=' or c == '<' or c == '>' or c == '-' { return true }
+        if c >= '0' and c <= '9' { return true }
+        return doc.rules.tables and (c == '|' or c == ':')
+    }
+
+    // Whether open block `at` takes the line: 0 it does, 1 it does not, 2 it took the whole line
+    // (a closing fence).
+    fn continue_block { mut doc: Doc, mut r: Reader, at: u32 } -> !u8 {
+        let b = get_block{ doc, at }
+        match b.kind {
+            quote => {
+                if not r.indented and peek{ r, at = r.nonspace } == '>' {
+                    advance_to_nonspace{ &r }
+                    advance{ &r, count = 1, columns = false }
+                    if is_space_or_tab{ c = peek{ r, at = r.offset } } { advance{ &r, count = 1, columns = true } }
+                    return 0
+                }
+                return 1
+            }
+            item => {
+                if r.blank {
+                    if doc.blocks.len <= @as(usize, at) + 1 { return 1 }
+                    advance_to_nonspace{ &r }
+                    return 0
+                }
+                let need = @as(u32, b.marker_offset) + @as(u32, b.padding)
+                if r.indent >= need {
+                    advance{ &r, count = need, columns = true }
+                    return 0
+                }
+                return 1
+            }
+            code_block => {
+                if b.fence != 0 {
+                    if not r.indented and peek{ r, at = r.nonspace } == @as(i32, b.fence) {
+                        let n = count_run{ text = r.text, at = r.nonspace, hi = r.line_hi, c = b.fence }
+                        if n >= b.fence_len and is_blank_from{ text = r.text, at = r.nonspace + @as(usize, n), hi = r.line_hi } {
+                            try finalize{ &doc, &r, line = r.line }
+                            return 2
+                        }
+                    }
+                    let mut i = b.fence_offset
+                    while i > 0 and is_space_or_tab{ c = peek{ r, at = r.offset } } {
+                        advance{ &r, count = 1, columns = true }
+                        i = i - 1
+                    }
+                    return 0
+                }
+                if r.indent >= CODE_INDENT {
+                    advance{ &r, count = CODE_INDENT, columns = true }
+                    return 0
+                }
+                if r.blank {
+                    advance_to_nonspace{ &r }
+                    return 0
+                }
+                return 1
+            }
+            html_block => {
+                return if r.blank and (b.html == 6 or b.html == 7) { 1 } else { 0 }
+            }
+            paragraph | table => {
+                return if r.blank { 1 } else { 0 }
+            }
+            list => { return 0 }
+            else => { return 1 }
+        }
+    }
+
+    // Finalizes the open blocks the line did not continue (from the tip up to the last that it
+    // did), each ending on the line before.
+    fn close_unmatched { mut doc: Doc, mut r: Reader } -> ! {
+        if r.all_closed { return }
+        while get_tip{ doc } != r.matched {
+            try finalize{ &doc, &r, line = r.line - 1 }
+        }
+        r.all_closed = true
+    }
+
+    // Whether a block of `kind` may hold one of `child`.
+    fn can_contain { kind: Kind, child: Kind } -> bool {
+        return match kind {
+            document | quote | item => child != Kind::item,
+            list => child == Kind::item,
+            table => child == Kind::table_row,
+            table_row => child == Kind::table_cell,
+            else => false,
+        }
+    }
+
+    // A new block of `kind` starting at byte `start`, a child of the tip (the tips that cannot
+    // hold it finalized first), open: its index.
+    fn add_child { mut doc: Doc, mut r: Reader, kind: Kind, start: usize } -> !u32 {
+        while not can_contain{ kind = get_block{ doc, at = get_tip{ doc } }.kind, child = kind } {
+            try finalize{ &doc, &r, line = r.line - 1 }
+        }
+        let parent = get_tip{ doc }
+        let at = @as(u32, doc.blocks.len)
+        let n = @as(u32, doc.lines.len)
+        try list::push{ list = &doc.blocks, item = Block{ kind, parent, start = @as(u32, start), end = @as(u32, start), line0 = r.line, line1 = r.line,
+            lines_lo = n, lines_hi = n, close = at + 1, .. } }
+        try list::push{ list = &doc.open, item = at }
+        if parent == 0 {
+            try list::push{ list = &doc.tops, item = Top{ block = at, at = @as(u32, r.line_lo), line = r.line, made = @as(u32, r.line_lo), lines = n, refs = @as(u32, doc.refs.len), ref_text = @as(u32, doc.ref_text.len), .. } }
+        }
+        return at
+    }
+
+    // The rest of the line, from `offset`, as a content line of the tip.
+    fn add_line { mut doc: Doc, mut r: Reader } -> ! {
+        let mut pad: u8 = 0
+        if r.partial {
+            r.offset = r.offset + 1
+            pad = @trunc(u8, 4 - r.column % 4)
+        }
+        let lo = if r.offset < r.line_hi { r.offset } else { r.line_hi }
+        try list::push{ list = &doc.lines, item = Line{ lo = @as(u32, lo), hi = @as(u32, r.line_hi), pad } }
+        let tip = get_tip{ doc }
+        let mut b = get_block{ doc, at = tip }
+        b.lines_hi = @as(u32, doc.lines.len)
+        b.end = @as(u32, r.line_hi)
+        set_block{ &doc, at = tip, block = b }
+    }
+
+    // Closes the tip: its last line `line`, its end that line's end, its subtree; then what its kind
+    // does when it closes (a paragraph's link reference definitions, a list's tightness).
+    fn finalize { mut doc: Doc, mut r: Reader, line: u32 } -> ! {
+        let at = get_tip{ doc }
+        doc.open.len = doc.open.len - 1
+        let mut b = get_block{ doc, at }
+        b.open = false
+        b.line1 = line
+        b.end = @as(u32, if line == r.line { r.line_hi } else { r.prev_hi })
+        if b.end < b.start { b.end = b.start }
+        b.close = @as(u32, doc.blocks.len)
+        set_block{ &doc, at, block = b }
+        match b.kind {
+            paragraph => { try finish_paragraph{ &doc, at, text = r.text } }
+            code_block => {
+                if b.fence == 0 {
+                    drop_blank_tail{ &doc, at, text = r.text }
+                } else {
+                    // The opening fence's line is no content (its rest is the info string).
+                    let mut f = get_block{ doc, at }
+                    if f.lines_hi > f.lines_lo { f.lines_lo = f.lines_lo + 1 }
+                    set_block{ &doc, at, block = f }
+                }
+            }
+            list => { finish_list{ &doc, at } }
+            item => { finish_item{ &doc, at } }
+            heading => {
+                let mut h = get_block{ doc, at }
+                h.brackets = has_bracket{ doc, block = h, text = r.text }
+                set_block{ &doc, at, block = h }
+            }
+            else => {}
+        }
+    }
+
+    // A paragraph closes: its link reference definitions are read off its start (taking whole
+    // lines); one left empty goes. A list item's first paragraph starting with `[ ]` or `[x]` makes
+    // the item a task.
+    fn finish_paragraph { mut doc: Doc, at: u32, text: []u8 } -> ! {
+        let b = get_block{ doc, at }
+        let used = try read_references{ &doc, block = b, text }
+        let mut p = get_block{ doc, at }
+        p.lines_lo = p.lines_lo + used
+        if p.lines_lo >= p.lines_hi {
+            // Nothing but definitions: no paragraph. It is the last block (a leaf, the tip).
+            doc.blocks.len = @as(usize, at)
+            if p.parent == 0 and doc.tops.len > 0 and list::items{ list = doc.tops }[doc.tops.len - 1].block == at { doc.tops.len = doc.tops.len - 1 }
+            return
+        }
+        if used > 0 { p.start = list::items{ list = doc.lines }[p.lines_lo].lo }
+        if doc.rules.tasks and p.parent != NONE {
+            let parent = get_block{ doc, at = p.parent }
+            if parent.kind == Kind::item and p.parent + 1 == at { take_task{ &doc, &p, text } }
+        }
+        p.brackets = has_bracket{ doc, block = p, text }
+        set_block{ &doc, at, block = p }
+    }
+
+    // `[ ]`, `[x]` or `[X]` and a space or tab at the start of an item's first paragraph, with
+    // something after: the item's task box; the paragraph starts after it.
+    fn take_task { mut doc: Doc, mut p: Block, text: []u8 } {
+        let lines = list::items{ list = doc.lines }
+        let first = lines[p.lines_lo]
+        let lo = @as(usize, first.lo)
+        let hi = @as(usize, first.hi)
+        if hi < lo + 4 or text[lo] != '[' or text[lo + 2] != ']' { return }
+        let mark = text[lo + 1]
+        if mark != ' ' and mark != 'x' and mark != 'X' { return }
+        if text[lo + 3] != ' ' and text[lo + 3] != '\t' { return }
+        let mut rest = lo + 4
+        while rest < hi and (text[rest] == ' ' or text[rest] == '\t') { rest = rest + 1 }
+        if rest >= hi and p.lines_hi == p.lines_lo + 1 { return }
+        let mut item = get_block{ doc, at = p.parent }
+        item.task = if mark == ' ' { Task::open } else { Task::done }
+        item.task_at = @as(u32, lo)
+        set_block{ &doc, at = p.parent, block = item }
+        lines[p.lines_lo].lo = @as(u32, rest)
+        p.start = @as(u32, rest)
+    }
+
+    // An indented code block's blank lines at its end are not its content, nor its lines: it ends
+    // on its last line with content (each content line is a line of the source), so a list it is in
+    // sees the blank lines after it.
+    fn drop_blank_tail { mut doc: Doc, at: u32, text: []u8 } {
+        let mut b = get_block{ doc, at }
+        let lines = list::items{ list = doc.lines }
+        while b.lines_hi > b.lines_lo + 1 {
+            let l = lines[b.lines_hi - 1]
+            if not is_blank_from{ text, at = @as(usize, l.lo), hi = @as(usize, l.hi) } { break }
+            b.lines_hi = b.lines_hi - 1
+            if b.line1 > b.line0 { b.line1 = b.line1 - 1 }
+            b.end = lines[b.lines_hi - 1].hi
+        }
+        set_block{ &doc, at, block = b }
+    }
+
+    // An item ends where its last child does (an empty one on its first line).
+    fn finish_item { mut doc: Doc, at: u32 } {
+        let mut b = get_block{ doc, at }
+        if let last = find_last_child{ doc, at } {
+            let c = get_block{ doc, at = last }
+            b.line1 = c.line1
+            b.end = c.end
+        } else {
+            b.line1 = b.line0
+        }
+        set_block{ &doc, at, block = b }
+    }
+
+    // A list is loose when an item ends with a blank line and another follows, or an item's
+    // blocks have a blank line between them (and anything follows); it ends where its last item
+    // does.
+    fn finish_list { mut doc: Doc, at: u32 } {
+        let mut b = get_block{ doc, at }
+        let blocks = list::items{ list = doc.blocks }
+        let mut tight = true
+        let mut item = at + 1
+        while item < b.close and tight {
+            let it = blocks[item]
+            let next_item = it.close
+            if next_item < b.close and blocks[next_item].line0 > it.line1 + 1 { tight = false }
+            let mut sub = item + 1
+            while sub < it.close and tight {
+                let s = blocks[sub]
+                let after = s.close
+                let follows = after < it.close or next_item < b.close
+                if after < it.close and blocks[after].line0 > s.line1 + 1 and follows { tight = false }
+                sub = after
+            }
+            item = next_item
+        }
+        b.tight = tight
+        if let last = find_last_child{ doc, at } {
+            let c = blocks[last]
+            b.line1 = c.line1
+            b.end = c.end
+        }
+        set_block{ &doc, at, block = b }
+    }
+
+    // A closed block's last child.
+    fn find_last_child { doc: Doc, at: u32 } -> ?u32 {
+        let blocks = list::items{ list = doc.blocks }
+        let close = blocks[at].close
+        let mut c = at + 1
+        let mut last: ?u32 = null
+        while c < close and @as(usize, c) < blocks.len {
+            last = c
+            c = blocks[c].close
+        }
+        return last
+    }
+
+    // How many `c` there are from `at`, up to `hi`.
+    fn count_run { text: []u8, at: usize, hi: usize, c: u8 } -> u32 {
+        let mut i = at
+        while i < hi and text[i] == c { i = i + 1 }
+        return @as(u32, i - at)
+    }
+
+    // Whether bytes `at` to `hi` are only spaces and tabs.
+    fn is_blank_from { text: []u8, at: usize, hi: usize } -> bool {
+        let mut i = at
+        while i < hi {
+            if text[i] != ' ' and text[i] != '\t' { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Whether a leaf's lines hold a `[` (its links may change when the definitions do).
+    fn has_bracket { doc: Doc, block: Block, text: []u8 } -> bool {
+        for l in list::items{ list = doc.lines }[block.lines_lo..block.lines_hi] {
+            for c in text[l.lo..l.hi] { if c == '[' { return true } }
+        }
+        return false
+    }
+
+    // ---- block starts
+
+    // Tries the block starts at the line's first non-space character, in the spec's order: 0 none,
+    // 1 a container started (more may start inside it), 2 a leaf started (the line is its).
+    fn start_block { mut doc: Doc, mut r: Reader, container: u32 } -> !u8 {
+        let c = peek{ r, at = r.nonspace }
+        let kind = get_block{ doc, at = container }.kind
+        let tip_kind = get_block{ doc, at = get_tip{ doc } }.kind
+        if not r.indented {
+            if c == '>' {
+                advance_to_nonspace{ &r }
+                advance{ &r, count = 1, columns = false }
+                if is_space_or_tab{ c = peek{ r, at = r.offset } } { advance{ &r, count = 1, columns = true } }
+                try close_unmatched{ &doc, &r }
+                _ = try add_child{ &doc, &r, kind = Kind::quote, start = r.nonspace }
+                return 1
+            }
+            if c == '#' {
+                if try start_atx{ &doc, &r } { return 2 }
+            }
+            if c == '`' or c == '~' {
+                if try start_fence{ &doc, &r } { return 2 }
+            }
+            if c == '<' {
+                if try start_html{ &doc, &r, container_kind = kind } { return 2 }
+            }
+            if doc.rules.tables and kind == Kind::paragraph {
+                if try start_table{ &doc, &r, paragraph = container } { return 2 }
+            }
+            if kind == Kind::paragraph and (c == '=' or c == '-') {
+                if try start_setext{ &doc, &r, paragraph = container } { return 2 }
+            }
+            if c == '*' or c == '_' or c == '-' {
+                if is_thematic_break{ text = r.text, at = r.nonspace, hi = r.line_hi } {
+                    try close_unmatched{ &doc, &r }
+                    _ = try add_child{ &doc, &r, kind = Kind::thematic_break, start = r.nonspace }
+                    r.offset = r.line_hi
+                    try finalize{ &doc, &r, line = r.line }
+                    return 2
+                }
+            }
+        }
+        if not r.indented or kind == Kind::list {
+            if try start_item{ &doc, &r, container_kind = kind } { return 1 }
+        }
+        if r.indented and tip_kind != Kind::paragraph and not r.blank {
+            advance{ &r, count = CODE_INDENT, columns = true }
+            try close_unmatched{ &doc, &r }
+            _ = try add_child{ &doc, &r, kind = Kind::code_block, start = r.offset }
+            return 2
+        }
+        return 0
+    }
+
+    // `#` to `######` and a space, a tab or the line's end: a heading of the rest, its closing
+    // sequence and the spaces around it taken off.
+    fn start_atx { mut doc: Doc, mut r: Reader } -> !bool {
+        let n = count_run{ text = r.text, at = r.nonspace, hi = r.line_hi, c = '#' }
+        if n < 1 or n > 6 { return false }
+        let after = r.nonspace + @as(usize, n)
+        if after < r.line_hi and r.text[after] != ' ' and r.text[after] != '\t' { return false }
+        try close_unmatched{ &doc, &r }
+        let at = try add_child{ &doc, &r, kind = Kind::heading, start = r.nonspace }
+        // The content: trimmed, a closing run of `#` after a space (or alone) taken off.
+        let mut lo = after
+        let mut hi = r.line_hi
+        while lo < hi and (r.text[lo] == ' ' or r.text[lo] == '\t') { lo = lo + 1 }
+        while hi > lo and (r.text[hi - 1] == ' ' or r.text[hi - 1] == '\t') { hi = hi - 1 }
+        let mut h = hi
+        while h > lo and r.text[h - 1] == '#' { h = h - 1 }
+        if h < hi and (h == lo or r.text[h - 1] == ' ' or r.text[h - 1] == '\t') {
+            hi = h
+            while hi > lo and (r.text[hi - 1] == ' ' or r.text[hi - 1] == '\t') { hi = hi - 1 }
+        }
+        try list::push{ list = &doc.lines, item = Line{ lo = @as(u32, lo), hi = @as(u32, hi), pad = 0 } }
+        let mut b = get_block{ doc, at }
+        b.level = @trunc(u8, n)
+        b.lines_hi = @as(u32, doc.lines.len)
+        set_block{ &doc, at, block = b }
+        r.offset = r.line_hi
+        try finalize{ &doc, &r, line = r.line }
+        return true
+    }
+
+    // Three or more backticks (with none after them on the line) or tildes: a fenced code block,
+    // the rest of the line its info string.
+    fn start_fence { mut doc: Doc, mut r: Reader } -> !bool {
+        let f = r.text[r.nonspace]
+        let n = count_run{ text = r.text, at = r.nonspace, hi = r.line_hi, c = f }
+        if n < 3 { return false }
+        let after = r.nonspace + @as(usize, n)
+        if f == '`' {
+            for c in r.text[after..r.line_hi] { if c == '`' { return false } }
+        }
+        try close_unmatched{ &doc, &r }
+        let at = try add_child{ &doc, &r, kind = Kind::code_block, start = r.nonspace }
+        let mut lo = after
+        let mut hi = r.line_hi
+        while lo < hi and (r.text[lo] == ' ' or r.text[lo] == '\t') { lo = lo + 1 }
+        while hi > lo and (r.text[hi - 1] == ' ' or r.text[hi - 1] == '\t') { hi = hi - 1 }
+        let mut b = get_block{ doc, at }
+        b.fence = f
+        b.fence_len = n
+        b.fence_offset = r.indent
+        b.info_lo = @as(u32, lo)
+        b.info_hi = @as(u32, hi)
+        b.end = @as(u32, r.line_hi)
+        set_block{ &doc, at, block = b }
+        r.offset = r.line_hi
+        return true
+    }
+
+    // An HTML block of the kind the line's start says (the spec's seven).
+    fn start_html { mut doc: Doc, mut r: Reader, container_kind: Kind } -> !bool {
+        let line = r.text[r.nonspace..r.line_hi]
+        let kind = find_html_start{ line }
+        if kind == 0 { return false }
+        if kind == 7 {
+            let lazy = not r.all_closed and not r.blank and get_block{ doc, at = get_tip{ doc } }.kind == Kind::paragraph
+            if container_kind == Kind::paragraph or lazy { return false }
+        }
+        try close_unmatched{ &doc, &r }
+        let at = try add_child{ &doc, &r, kind = Kind::html_block, start = r.offset }
+        let mut b = get_block{ doc, at }
+        b.html = kind
+        set_block{ &doc, at, block = b }
+        return true
+    }
+
+    // `===` or `---` under a paragraph: the paragraph (less the link reference definitions at its
+    // start) is a heading. With nothing left, it is no heading.
+    fn start_setext { mut doc: Doc, mut r: Reader, paragraph: u32 } -> !bool {
+        let c = r.text[r.nonspace]
+        let n = count_run{ text = r.text, at = r.nonspace, hi = r.line_hi, c }
+        if not is_blank_from{ text = r.text, at = r.nonspace + @as(usize, n), hi = r.line_hi } { return false }
+        try close_unmatched{ &doc, &r }
+        let b = get_block{ doc, at = paragraph }
+        let used = try read_references{ &doc, block = b, text = r.text }
+        let mut p = get_block{ doc, at = paragraph }
+        p.lines_lo = p.lines_lo + used
+        if p.lines_lo >= p.lines_hi {
+            set_block{ &doc, at = paragraph, block = p }
+            return false
+        }
+        if used > 0 { p.start = list::items{ list = doc.lines }[p.lines_lo].lo }
+        p.kind = Kind::heading
+        p.level = if c == '=' { 1 } else { 2 }
+        set_block{ &doc, at = paragraph, block = p }
+        r.offset = r.line_hi
+        try finalize{ &doc, &r, line = r.line }
+        return true
+    }
+
+    // Whether bytes `at` to `hi` are three or more of `*`, `_` or `-` (one of them), with spaces
+    // and tabs between.
+    fn is_thematic_break { text: []u8, at: usize, hi: usize } -> bool {
+        let c = text[at]
+        let mut n: u32 = 0
+        for b in text[at..hi] {
+            if b == c {
+                n = n + 1
+            } else if b != ' ' and b != '\t' {
+                return false
+            }
+        }
+        return n >= 3
+    }
+
+    // A list item's marker: a bullet (`-`, `+`, `*`) or a number of up to nine digits and `.` or
+    // `)`, then a space, a tab or the line's end. Interrupting a paragraph, an item may not be
+    // empty and a number must be 1. The item's content starts after the marker and the spaces
+    // after it (one, when there are five or more, or none).
+    fn start_item { mut doc: Doc, mut r: Reader, container_kind: Kind } -> !bool {
+        if r.indent >= CODE_INDENT { return false }
+        let at = r.nonspace
+        let c = r.text[at]
+        let mut len: usize = 0
+        let mut ordered = false
+        let mut number: u32 = 0
+        let mut marker: u8 = c
+        if c == '-' or c == '+' or c == '*' {
+            len = 1
+        } else if c >= '0' and c <= '9' {
+            let mut i = at
+            while i < r.line_hi and i - at < 9 and r.text[i] >= '0' and r.text[i] <= '9' {
+                number = number * 10 + @as(u32, r.text[i] - '0')
+                i = i + 1
+            }
+            if i >= r.line_hi or (r.text[i] != '.' and r.text[i] != ')') { return false }
+            if container_kind == Kind::paragraph and number != 1 { return false }
+            ordered = true
+            marker = r.text[i]
+            len = i + 1 - at
+        } else {
+            return false
+        }
+        let next = peek{ r, at = at + len }
+        if not (next == -1 or next == ' ' or next == '\t') { return false }
+        if container_kind == Kind::paragraph and is_blank_from{ text = r.text, at = at + len, hi = r.line_hi } { return false }
+        advance_to_nonspace{ &r }
+        advance{ &r, count = @as(u32, len), columns = true }
+        let spaces_col = r.column
+        let spaces_off = r.offset
+        let spaces_partial = r.partial
+        while true {
+            let before = r.column
+            advance{ &r, count = 1, columns = true }
+            if r.column == before { break }
+            if not (r.column - spaces_col < 5 and is_space_or_tab{ c = peek{ r, at = r.offset } }) { break }
+        }
+        let blank_item = peek{ r, at = r.offset } == -1
+        let spaces = r.column - spaces_col
+        let mut padding = @as(u32, len) + spaces
+        if spaces >= 5 or spaces < 1 or blank_item {
+            padding = @as(u32, len) + 1
+            r.column = spaces_col
+            r.offset = spaces_off
+            r.partial = spaces_partial
+            if is_space_or_tab{ c = peek{ r, at = r.offset } } { advance{ &r, count = 1, columns = true } }
+        }
+        try close_unmatched{ &doc, &r }
+        let tip = get_block{ doc, at = get_tip{ doc } }
+        let fits = tip.kind == Kind::list and tip.ordered == ordered and tip.marker == marker
+        if not fits {
+            let l = try add_child{ &doc, &r, kind = Kind::list, start = at }
+            let mut lb = get_block{ doc, at = l }
+            lb.ordered = ordered
+            lb.marker = marker
+            lb.number = number
+            set_block{ &doc, at = l, block = lb }
+        }
+        let i = try add_child{ &doc, &r, kind = Kind::item, start = at }
+        let mut ib = get_block{ doc, at = i }
+        ib.ordered = ordered
+        ib.marker = marker
+        ib.number = number
+        ib.padding = @trunc(u8, padding)
+        ib.marker_offset = @trunc(u8, r.indent)
+        set_block{ &doc, at = i, block = ib }
+        return true
+    }
+
+    // ---- tables (GitHub's extension)
+
+    // A delimiter row under a paragraph whose last line has as many cells: that line is a table's
+    // header (the lines before it stay a paragraph), and the table takes the lines that follow
+    // until a blank line or another block. A table of any number of columns.
+    fn start_table { mut doc: Doc, mut r: Reader, paragraph: u32 } -> !bool {
+        let row = r.text[r.nonspace..r.line_hi]
+        let mut has_pipe = false
+        for c in row { if c == '|' { has_pipe = true } }
+        if not has_pipe { return false }
+        try split_cells{ text = r.text, lo = r.nonspace, hi = r.line_hi, out = &doc.work.cells }
+        let n = doc.work.cells.len
+        if n == 0 { return false }
+        doc.work.aligns.len = 0
+        for i in 0..n {
+            let a = read_delimiter_cell{ text = r.text, cell = list::items{ list = doc.work.cells }[i] } ifnull { return false }
+            try list::push{ list = &doc.work.aligns, item = a }
+        }
+        let p = get_block{ doc, at = paragraph }
+        if p.lines_hi <= p.lines_lo { return false }
+        let head_line = list::items{ list = doc.lines }[p.lines_hi - 1]
+        try split_cells{ text = r.text, lo = @as(usize, head_line.lo), hi = @as(usize, head_line.hi), out = &doc.work.cells }
+        if doc.work.cells.len != n { return false }
+        try close_unmatched{ &doc, &r }
+        // The paragraph without its last line; none left: it goes, and the table is where it was.
+        let parent = p.parent
+        let mut q = get_block{ doc, at = paragraph }
+        q.lines_hi = q.lines_hi - 1
+        let head_line_no = r.line - 1
+        // Where the header line starts, for the table's place in `tops`.
+        let mut line_start = @as(usize, head_line.lo)
+        while line_start > 0 and r.text[line_start - 1] != '\n' and r.text[line_start - 1] != '\r' { line_start = line_start - 1 }
+        doc.lines.len = doc.lines.len - 1
+        // A header that was a line of a longer paragraph was read in that paragraph's context (a
+        // `2.` there starts no list): the table is no place to read again from.
+        let fresh = q.lines_hi <= q.lines_lo
+        if fresh {
+            doc.blocks.len = @as(usize, paragraph)
+            doc.open.len = doc.open.len - 1
+            if parent == 0 and doc.tops.len > 0 and list::items{ list = doc.tops }[doc.tops.len - 1].block == paragraph { doc.tops.len = doc.tops.len - 1 }
+        } else {
+            set_block{ &doc, at = paragraph, block = q }
+            let saved = r.prev_hi
+            r.prev_hi = @as(usize, list::items{ list = doc.lines }[q.lines_hi - 1].hi)
+            try finalize{ &doc, &r, line = head_line_no - 1 }
+            r.prev_hi = saved
+        }
+        let lines_mark = @as(u32, doc.lines.len)
+        let t = try add_child{ &doc, &r, kind = Kind::table, start = @as(usize, head_line.lo) }
+        // A top-level table begins at its header's line, which this line (its delimiter row) made it.
+        if get_block{ doc, at = t }.parent == 0 {
+            let tops = list::items{ list = doc.tops }
+            if tops.len > 0 and tops[tops.len - 1].block == t {
+                tops[tops.len - 1].at = @as(u32, line_start)
+                tops[tops.len - 1].line = head_line_no
+                tops[tops.len - 1].lines = lines_mark
+                tops[tops.len - 1].fresh = fresh
+            }
+        }
+        let mut tb = get_block{ doc, at = t }
+        tb.columns = @as(u32, n)
+        tb.line0 = head_line_no
+        set_block{ &doc, at = t, block = tb }
+        try add_row{ &doc, text = r.text, table = t, lo = @as(usize, head_line.lo), hi = @as(usize, head_line.hi), line = head_line_no, head = true }
+        r.offset = r.line_hi
+        let mut tb2 = get_block{ doc, at = t }
+        tb2.end = @as(u32, r.line_hi)
+        set_block{ &doc, at = t, block = tb2 }
+        return true
+    }
+
+    struct Cell { lo: usize = 0, hi: usize = 0 }
+
+    // The cells of a table row from `lo` to `hi` into `out`, split at the pipes that are not
+    // escaped (a pipe at the start or the end only bounds), each trimmed.
+    fn split_cells { text: []u8, lo: usize, hi: usize, mut out: list::List(Cell, heap::Heap) } -> ! {
+        out.len = 0
+        let mut a = lo
+        let mut b = hi
+        while a < b and (text[a] == ' ' or text[a] == '\t') { a = a + 1 }
+        while b > a and (text[b - 1] == ' ' or text[b - 1] == '\t') { b = b - 1 }
+        if a < b and text[a] == '|' { a = a + 1 }
+        if b > a and text[b - 1] == '|' and (b - 1 == a or text[b - 2] != '\\') { b = b - 1 }
+        let mut start = a
+        let mut i = a
+        while i <= b {
+            if i == b or (text[i] == '|' and (i == a or text[i - 1] != '\\')) {
+                let mut s = start
+                let mut e = i
+                while s < e and (text[s] == ' ' or text[s] == '\t') { s = s + 1 }
+                while e > s and (text[e - 1] == ' ' or text[e - 1] == '\t') { e = e - 1 }
+                try list::push{ list = &out, item = Cell{ lo = s, hi = e } }
+                start = i + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // A delimiter row's cell (`---`, `:--`, `--:`, `:-:`): its alignment; null for anything else.
+    fn read_delimiter_cell { text: []u8, cell: Cell } -> ?Align {
+        let s = text[cell.lo..cell.hi]
+        if s.len == 0 { return null }
+        let left = s[0] == ':'
+        let right = s[s.len - 1] == ':'
+        let a: usize = if left { 1 } else { 0 }
+        let b: usize = if right and s.len > 1 { s.len - 1 } else { s.len }
+        if b <= a { return null }
+        for c in s[a..b] { if c != '-' { return null } }
+        return if left and right { Align::center } else if left { Align::left } else if right { Align::right } else { Align::none }
+    }
+
+    // A body row of the open table `table` from the line's rest, its columns aligned as the
+    // header's cells (the blocks after the table's first row).
+    fn add_table_row { mut doc: Doc, mut r: Reader, table: u32, head: bool } -> ! {
+        let t = get_block{ doc, at = table }
+        doc.work.aligns.len = 0
+        let n = t.columns
+        for i in 0..n {
+            let a = list::items{ list = doc.blocks }[table + 2 + i].align
+            try list::push{ list = &doc.work.aligns, item = a }
+        }
+        try add_row{ &doc, text = r.text, table, lo = r.offset, hi = r.line_hi, line = r.line, head }
+        let mut tb = get_block{ doc, at = table }
+        tb.end = @as(u32, r.line_hi)
+        tb.line1 = r.line
+        set_block{ &doc, at = table, block = tb }
+        r.offset = r.line_hi
+    }
+
+    // A row of as many cells as `doc.work.aligns` has columns, from bytes `lo` to `hi` (missing
+    // cells empty, more dropped), and its cells, closed.
+    fn add_row { mut doc: Doc, text: []u8, table: u32, lo: usize, hi: usize, line: u32, head: bool } -> ! {
+        try split_cells{ text, lo, hi, out = &doc.work.cells }
+        let got = doc.work.cells.len
+        let n = doc.work.aligns.len
+        let row = @as(u32, doc.blocks.len)
+        try list::push{ list = &doc.blocks, item = Block{ kind = Kind::table_row, parent = table, start = @as(u32, lo), end = @as(u32, hi), line0 = line, line1 = line,
+            head, close = row + 1 + @as(u32, n), open = false, lines_lo = @as(u32, doc.lines.len), lines_hi = @as(u32, doc.lines.len), .. } }
+        for i in 0..n {
+            let at = @as(u32, doc.blocks.len)
+            let lines_lo = @as(u32, doc.lines.len)
+            let align = list::items{ list = doc.work.aligns }[i]
+            let mut c = Block{ kind = Kind::table_cell, parent = row, line0 = line, line1 = line, head, align, close = at + 1, open = false, lines_lo, lines_hi = lines_lo, .. }
+            if i < got {
+                let cell = list::items{ list = doc.work.cells }[i]
+                c.start = @as(u32, cell.lo)
+                c.end = @as(u32, cell.hi)
+                if cell.hi > cell.lo {
+                    try list::push{ list = &doc.lines, item = Line{ lo = @as(u32, cell.lo), hi = @as(u32, cell.hi), pad = 0 } }
+                    c.lines_hi = lines_lo + 1
+                    for b in text[cell.lo..cell.hi] { if b == '[' { c.brackets = true } }
+                }
+            } else {
+                c.start = @as(u32, hi)
+                c.end = @as(u32, hi)
+            }
+            try list::push{ list = &doc.blocks, item = c }
+        }
+    }
+
+    // ---- HTML blocks
+
+    const HTML_RAW: [4][]u8 = ["script", "pre", "style", "textarea"]
+    const HTML_BLOCK_TAGS: [62][]u8 = [
+        "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details",
+        "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3",
+        "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes",
+        "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
+        "title", "tr", "track", "ul",
+    ]
+
+    // Which HTML block a line starting with `<` begins (1 to 7), or 0.
+    fn find_html_start { line: []u8 } -> u8 {
+        if line.len < 2 or line[0] != '<' { return 0 }
+        // 1: <script, <pre, <style, <textarea and a space, `>` or the line's end.
+        for name in HTML_RAW {
+            if has_name_at{ s = line, at = 1, name } {
+                let e = 1 + name.len
+                if e >= line.len or line[e] == ' ' or line[e] == '\t' or line[e] == '>' { return 1 }
+            }
+        }
+        if starts_with{ s = line, prefix = "<!--" } { return 2 }
+        if starts_with{ s = line, prefix = "<?" } { return 3 }
+        if line.len >= 3 and line[1] == '!' and is_ascii_letter{ c = line[2] } { return 4 }
+        if starts_with{ s = line, prefix = "<![CDATA[" } { return 5 }
+        // 6: a block tag's name after < or </, then a space, the end, `>` or `/>`.
+        let from: usize = if line[1] == '/' { 2 } else { 1 }
+        for name in HTML_BLOCK_TAGS {
+            if has_name_at{ s = line, at = from, name } {
+                let e = from + name.len
+                if e >= line.len or line[e] == ' ' or line[e] == '\t' or line[e] == '>' or (line[e] == '/' and e + 1 < line.len and line[e + 1] == '>') { return 6 }
+            }
+        }
+        // 7: a whole open or closing tag (not of kind 1's names) alone on the line.
+        let end = if line[1] == '/' { scan_closing_tag{ s = line, at = 0 } } else { scan_open_tag{ s = line, at = 0 } }
+        if let e = end {
+            if line[1] != '/' {
+                for name in HTML_RAW { if has_name_at{ s = line, at = 1, name } and (1 + name.len >= line.len or not is_tag_char{ c = line[1 + name.len] }) { return 0 } }
+            }
+            if is_blank_from{ text = line, at = e, hi = line.len } { return 7 }
+        }
+        return 0
+    }
+
+    // Whether an HTML block of kind 1 to 5 ends on this line.
+    fn ends_html_block { kind: u8, line: []u8 } -> bool {
+        return match kind {
+            1 => has_any_ci{ s = line, needles = ["</script>", "</pre>", "</style>", "</textarea>"] },
+            2 => has_text{ s = line, needle = "-->" },
+            3 => has_text{ s = line, needle = "?>" },
+            4 => has_text{ s = line, needle = ">" },
+            5 => has_text{ s = line, needle = "]]>" },
+            else => false,
+        }
+    }
+
+    fn is_ascii_letter { c: u8 } -> bool { return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') }
+    fn is_ascii_digit { c: u8 } -> bool { return c >= '0' and c <= '9' }
+    fn is_tag_char { c: u8 } -> bool { return is_ascii_letter{ c } or is_ascii_digit{ c } or c == '-' }
+
+    fn to_lower { c: u8 } -> u8 { return if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
+
+    fn starts_with { s: []u8, prefix: []u8 } -> bool {
+        return s.len >= prefix.len and s[..prefix.len] == prefix
+    }
+
+    // Whether `name` (lower case) is at `at` of `s`, in any case.
+    fn has_name_at { s: []u8, at: usize, name: []u8 } -> bool {
+        if at + name.len > s.len { return false }
+        for c at i in name { if to_lower{ c = s[at + i] } != c { return false } }
+        return true
+    }
+
+    fn has_text { s: []u8, needle: []u8 } -> bool {
+        if needle.len > s.len { return false }
+        for i in 0..s.len - needle.len + 1 { if s[i..i + needle.len] == needle { return true } }
+        return false
+    }
+
+    fn has_any_ci { s: []u8, needles: [4][]u8 } -> bool {
+        for n in needles {
+            if n.len > s.len { continue }
+            for i in 0..s.len - n.len + 1 { if has_name_at{ s, at = i, name = n } { return true } }
+        }
+        return false
+    }
+}

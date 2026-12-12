@@ -1,0 +1,66 @@
+// md/tools/punct: writes md/core/punct.ctx, the code points of Unicode's punctuation and symbol
+// categories (P and S, what CommonMark calls Unicode punctuation for emphasis's flanking rules),
+// from Unicode's UnicodeData.txt. From the repository's root:
+//
+//   kotor/tools/ctxc run md/tools/punct -- PATH/TO/UnicodeData.txt VERSION [OUT_FILE]
+//
+// The file is the Unicode Character Database's (https://www.unicode.org/Public/VERSION/ucd/); the
+// table names the version it was made from. Neighbouring code points of those categories are one
+// range.
+
+use std::{Args, Fs, Io, Mem, arena, fs, io, list, mem, utf8}
+
+struct Range { lo: u32, hi: u32 }
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    if args.len < 2 {
+        io::println_fmt{ &io, text = @fmt("usage: punct UnicodeData.txt VERSION [OUT_FILE]") }
+        return 1
+    }
+    let pages = mem::reserve{ &mem, size = 1 << 28 } ifnull { return 1 }
+    let mut heap = arena::new{ buf = pages }
+    let text = try fs::read_all(arena::Arena){ &fs, &heap, realloc = arena::alloc, path = args[0] }
+    let out: []u8 = if args.len > 2 { args[2] } else { "md/core/punct.ctx" }
+    let mut ranges = list::new(Range){ realloc = arena::alloc, &heap }
+    let mut at: usize = 0
+    while at < text.len {
+        let mut end = at
+        while end < text.len and text[end] != '\n' { end = end + 1 }
+        let line = text[at..end]
+        at = end + 1
+        // Fields: the code point (hex), the name, the general category.
+        let mut fields: [3][]u8 = [""; 3]
+        let mut f: usize = 0
+        let mut s: usize = 0
+        for c at i in line {
+            if c == ';' and f < 3 {
+                fields[f] = line[s..i]
+                f = f + 1
+                s = i + 1
+            }
+        }
+        if f < 3 or fields[2].len == 0 { continue }
+        let cat = fields[2][0]
+        if cat != 'P' and cat != 'S' { continue }
+        let mut cp: u32 = 0
+        for c in fields[0] {
+            let d: u32 = if c >= '0' and c <= '9' { @as(u32, c - '0') } else if c >= 'A' and c <= 'F' { @as(u32, c - 'A') + 10 } else { 0 }
+            cp = cp * 16 + d
+        }
+        let n = ranges.len
+        if n > 0 and list::items{ list = ranges }[n - 1].hi + 1 == cp {
+            list::items{ list = ranges }[n - 1].hi = cp
+        } else {
+            try list::push{ list = &ranges, item = Range{ lo = cp, hi = cp } }
+        }
+    }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("// md: Unicode's punctuation and symbol code points (general categories P and S), from Unicode {}'s\n// UnicodeData.txt, written by md/tools/punct: do not edit.\n\nnamespace md {{\n    struct PunctRange {{ lo: u32, hi: u32 }}\n\n    const PUNCT_RANGES: [{}]PunctRange = [\n", args[1], ranges.len) }
+    for r in list::items{ list = ranges } {
+        try utf8::push_fmt{ &b, text = @fmt("        PunctRange{{ lo = 0x{:X}, hi = 0x{:X} }},\n", r.lo, r.hi) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("    ]\n}}\n") }
+    _ = try fs::write_all{ &fs, path = out, bytes = utf8::view{ b }.bytes }
+    io::println_fmt{ &io, text = @fmt("punct: {} ranges to {}", ranges.len, out) }
+    return 0
+}

@@ -258,6 +258,21 @@ namespace ui_desk {
         return icons.face
     }
 
+    // ---- the text's other styles
+
+    // The platform's faces for bold, italic, bold italic and monospace text
+    // (ui_fonts::add_style_faces), for make_text_ui. One that is not there is said on the console,
+    // and its text shows in the regular face (`ui::get_style_font`).
+    fn add_styles { mut io: Io, mut lib: ui_fonts::Library, program: []u8 } -> ui_fonts::StyleFaces {
+        let styles = ui_fonts::add_style_faces{ &lib }
+        let names: [4][]u8 = ["bold", "italic", "bold italic", "monospace"]
+        let got: [4]bool = [styles.bold != null, styles.italic != null, styles.bold_italic != null, styles.mono != null]
+        for k in 0..4 {
+            if not got[k] { io::print_fmt{ &io, text = @fmt("{}: no {} face among the platform's; that text shows in the regular face\n", program, names[k]) } }
+        }
+        return styles
+    }
+
     // ---- what goes wrong
 
     // A failure of `open` or of the run, said on the console: the shader's or the program's log, the

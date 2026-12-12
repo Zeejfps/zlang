@@ -1,0 +1,55 @@
+// The goldens of every kind of block, at scales 1 and 1.5: a heading (bold, sized, its rule), a
+// paragraph of every inline (italic, bold, a code's box, a strike, a link's underline in the
+// accent) wrapped to the width, a nested list (a disc, a circle), a task box ticked, a numbered
+// item from 3, a quote's bar and its muted text, a code block's box, region and line, a table's
+// grid, header and right-aligned cell, a thematic break, HTML as text.
+
+use std::{Fs, Io, Mem, Test, heap}
+
+const GOLDEN_TEXT: []u8 =
+    \\# Head *one*
+    \\
+    \\Text **strong** `code` ~~gone~~ [link](https://x.y) and a second line that goes on long enough to wrap.
+    \\
+    \\- one
+    \\  - two
+    \\- [x] done
+    \\
+    \\3. third
+    \\
+    \\> quote
+    \\
+    \\```js
+    \\let a
+    \\```
+    \\
+    \\| a | b |
+    \\|---|--:|
+    \\| c | **d** |
+    \\
+    \\---
+    \\<b>html</b>
+    \\
+
+fn check_blocks { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale, width = 400.0, height = 460.0 }
+    let mut m = try make_md{ heap = &h, text = GOLDEN_TEXT }
+    _ = settle{ &w, &m }
+    let mut dump = try make_dump{ heap = &arena }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    try write_frame{ &sink, ui = w.ui, name }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn draws_every_block_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try check_blocks{ &t, &io, &fs, &mem, scale = 1.0, name = "markdown-1x" }
+}
+
+#test
+fn draws_every_block_as_the_golden_at_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try check_blocks{ &t, &io, &fs, &mem, scale = 1.5, name = "markdown-1.5x" }
+}

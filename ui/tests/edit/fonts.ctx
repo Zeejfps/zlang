@@ -23,7 +23,7 @@ fn check_fonts { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut font
     ui_fonts::add_fallback{ &lib, face = cjk }
     let mut cap = get_small{}
     cap.copy = 65536
-    let ui = try ui_fonts::make_text_ui{ &lib, heap = &arena, face, icons = null, lang = l10n::Lang{ .. }, cap }
+    let ui = try ui_fonts::make_text_ui{ &lib, heap = &arena, face, icons = null, styles = ui_fonts::StyleFaces{ .. }, lang = l10n::Lang{ .. }, cap }
     let side = ui::round_pixels{ v = 300.0 * scale }
     let d = try ui_test::make_driver{ realloc = arena::alloc, heap = &arena, width = side, height = side, scale, dt = 0.125, clipboard = 4096 }
     let mut r = Rig{ ui, d }

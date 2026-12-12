@@ -1,0 +1,116 @@
+// Code blocks: scrolled across by their bar's thumb; of a line of any length only the pieces the
+// box shows drawn; the copy button over the block while the pointer is, the code on the
+// clipboard, a tick for a moment and a frame asked for when it goes. A table wider than its room
+// scrolled the same way.
+
+use std::{Mem, Test, heap, list}
+
+const LONG_CODE: []u8 = "```\nfn main {} { let a = 1; let b = 2; let c = 3; let d = 4; let e = 5; let f = 6; let g = 7; let h = 8; let i = 9; let j = 10; }\nreturn\n```\n"
+
+// The bytes of text the frame drew.
+fn count_drawn_bytes { ui: ui::Ui } -> usize {
+    let mut n: usize = 0
+    for cmd in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if cmd is text{ text } { n = n + ui::draw::get_text{ list = ui.draw, span = text }.len }
+    }
+    return n
+}
+
+// Whether the frame drew `icon` (a text of its character's bytes).
+fn has_icon { ui: ui::Ui, icon: ui::Icon } -> bool {
+    let mut bytes: [4]u8
+    let want = std::utf8::encode{ c = icon.code, into = bytes[..] }.bytes
+    for cmd in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if cmd is text{ text } { if ui::draw::get_text{ list = ui.draw, span = text } == want { return true } }
+    }
+    return false
+}
+
+#test
+fn scrolls_a_code_block_by_its_thumb { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = LONG_CODE }
+    _ = settle{ &w, &m }
+    let frames = list::items{ list = m.doc.frames }
+    @require(&t, frames.len == 1)
+    let f = frames[0]
+    // Wider than its box: room for the bar at its foot.
+    @expect(&t, f.inner > f.w)
+    @expect(&t, f.bar > 0)
+    // The thumb, at the box's foot, dragged right: the code moves left past the box's edge.
+    let at = to_screen{ w, m, x = f.x + 40, y = @as(i32, f.y1) - f.bar / 2 - 1 }
+    press_at{ &w, &m, at, clicks = 1 }
+    move_to{ &w, &m, at = ui::Point{ x = at.x + 200, y = at.y } }
+    release{ &w, &m }
+    let mut left = false
+    for cmd in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if cmd is text{ x } { if x < 0 { left = true } }
+    }
+    @expect(&t, left)
+    // The thumb took the press: nothing is selected.
+    @expect(&t, not ui::has_selection{ select = m.select })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn draws_only_the_shown_part_of_a_long_code_line { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for c in "```\n" { try list::push{ list = &text, item = c } }
+    for _ in 0..10000 { for c in "abcdefghij " { try list::push{ list = &text, item = c } } }
+    for c in "\n```\n" { try list::push{ list = &text, item = c } }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    _ = settle{ &w, &m }
+    // A line of 110,000 bytes, of which the frame draws about a box's width (and a box more each side).
+    @expect(&t, count_drawn_bytes{ ui = w.ui } < 2000)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn copies_a_code_block_by_its_button { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 400.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = "Text\n\n```\nlet a = 1\n\tlet b\n```\n" }
+    _ = settle{ &w, &m }
+    // Away from the block, no button.
+    @expect(&t, not has_icon{ ui = w.ui, icon = ui::lucide::copy })
+    let f = list::items{ list = m.doc.frames }[0]
+    let over = to_screen{ w, m, x = f.x + 20, y = @as(i32, f.y0) + 10 }
+    move_to{ &w, &m, at = over }
+    step{ &w, &m }
+    @expect(&t, has_icon{ ui = w.ui, icon = ui::lucide::copy })
+    // The button at the box's top right: the code on the clipboard, its lines as written.
+    let side = ui::to_pixels{ ui = w.ui, length = w.ui.theme.control_height * 0.85 }
+    let button = to_screen{ w, m, x = f.x + f.w - side / 2 - 6, y = @as(i32, f.y0) + side / 2 + 4 }
+    click_at{ &w, &m, at = button, clicks = 1 }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "let a = 1\n\tlet b")
+    // A tick for a moment, a frame asked for when it goes; then the button again.
+    @expect(&t, has_icon{ ui = w.ui, icon = ui::lucide::check })
+    @expect(&t, w.d.requests.wake != null)
+    ui_test::step_frames{ d = &w.d, ui = &w.ui, show = show_md{ &m, _ }, count = 16 }
+    @expect(&t, not has_icon{ ui = w.ui, icon = ui::lucide::check })
+    @expect(&t, has_icon{ ui = w.ui, icon = ui::lucide::copy })
+    @expect(&t, not ui::has_selection{ select = m.select })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn scrolls_a_table_wider_than_its_room { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = "| one | two | three | four | five | six | seven | eight |\n|---|---|---|---|---|---|---|---|\n| a | b | c | d | e | f | g | h |\n" }
+    _ = settle{ &w, &m }
+    let frames = list::items{ list = m.doc.frames }
+    @require(&t, frames.len == 1)
+    @expect(&t, frames[0].kind == ui_md::FrameKind::table)
+    @expect(&t, frames[0].inner > frames[0].w)
+    @expect(&t, frames[0].bar > 0)
+    @expect(&t, is_clean{ ui = w.ui })
+}

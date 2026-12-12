@@ -6,7 +6,14 @@
 //   let font = ui_fonts::add_text_face{ &lib, path = opts.font }
 //   let face = font.face ifnull { ...say which file, by font.path and font.missing... }
 //   let icons = ui_fonts::add_icon_face{ &lib, path = opts.icons }.face                      // Lucide's, or null
-//   let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }   // a window's Ui
+//   let styles = ui_fonts::add_style_faces{ &lib }                                             // bold, italic, mono
+//   let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap = ui::Capacity{ .. } }   // a window's Ui
+//
+// The style faces are the platform's (Segoe UI Semibold, Semibold Italic and Italic with Cascadia
+// Mono or Consolas on Windows; Helvetica's bold and oblique faces with Menlo on macOS; DejaVu Sans'
+// with DejaVu Sans Mono, or Noto's, on Linux): ui draws bold text in a bold face and never makes
+// one (ui/PLAN.md section 1.2), so a style whose face is not there shows in the regular face
+// (`ui::get_style_font`). Only Windows' have been run.
 
 use std::{arena, target}
 
@@ -14,6 +21,48 @@ namespace ui_fonts {
     const TEXT_FONTS_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
     const TEXT_FONTS_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
     const TEXT_FONTS_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
+
+    // The other styles of a program's text, one face each (null: none of the platform's files
+    // added), which make_text_ui gives the theme (`ui::Theme.styles`).
+    struct StyleFaces { bold: ?Face = null, italic: ?Face = null, bold_italic: ?Face = null, mono: ?Face = null }
+
+    // The files tried for each style, in order, by platform; a face of a collection is its index.
+    struct StyleFile { path: []u8, index: u32 = 0 }
+    const BOLD_WINDOWS: [2]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/seguisb.ttf", .. }, StyleFile{ path = "C:/Windows/Fonts/segoeuib.ttf", .. }]
+    const ITALIC_WINDOWS: [1]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/segoeuii.ttf", .. }]
+    const BOLD_ITALIC_WINDOWS: [2]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/seguisbi.ttf", .. }, StyleFile{ path = "C:/Windows/Fonts/segoeuiz.ttf", .. }]
+    const MONO_WINDOWS: [2]StyleFile = [StyleFile{ path = "C:/Windows/Fonts/CascadiaMono.ttf", .. }, StyleFile{ path = "C:/Windows/Fonts/consola.ttf", .. }]
+    const BOLD_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 1 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold.ttf", .. }]
+    const ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 2 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Italic.ttf", .. }]
+    const BOLD_ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 3 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf", .. }]
+    const MONO_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Menlo.ttc", .. }, StyleFile{ path = "/System/Library/Fonts/Monaco.ttf", .. }]
+    const BOLD_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-Bold.ttf", .. }]
+    const ITALIC_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-Italic.ttf", .. }]
+    const BOLD_ITALIC_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf", .. }]
+    const MONO_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSansMono-Regular.ttf", .. }]
+
+    // The platform's faces for bold, italic, bold italic and monospace text, each the first of its
+    // files that adds (add_face_file: mapped, never read by the program).
+    fn add_style_faces { mut lib: Library } -> StyleFaces {
+        let files: [4][]StyleFile = match target::OS {
+            windows => [BOLD_WINDOWS[..], ITALIC_WINDOWS[..], BOLD_ITALIC_WINDOWS[..], MONO_WINDOWS[..]],
+            macos => [BOLD_MACOS[..], ITALIC_MACOS[..], BOLD_ITALIC_MACOS[..], MONO_MACOS[..]],
+            linux => [BOLD_LINUX[..], ITALIC_LINUX[..], BOLD_ITALIC_LINUX[..], MONO_LINUX[..]],
+        }
+        let bold = add_first_face{ &lib, files = files[0] }
+        let italic = add_first_face{ &lib, files = files[1] }
+        let bold_italic = add_first_face{ &lib, files = files[2] }
+        let mono = add_first_face{ &lib, files = files[3] }
+        return StyleFaces{ bold, italic, bold_italic, mono }
+    }
+
+    fn add_first_face { mut lib: Library, files: []StyleFile } -> ?Face {
+        for f in files {
+            let face = add_face_file{ &lib, path = f.path, index = f.index } iferr { continue }
+            return face
+        }
+        return null
+    }
 
     // A face added from a font file: `path` is its file. With no face, `path` is the one tried (the
     // first of the platform's when none was given) and `missing` says whether it was not there, or
@@ -54,15 +103,20 @@ namespace ui_fonts {
 }
 
 namespace ui_fonts {
-    // A Ui for one window of a program: room by `cap`, text in `face` and icons in `icons` (when
-    // the program has an icon face: `add_icon_face`) through the library's provider, words in
-    // `lang`. A program on ui/desk makes one for each window it may have.
-    fn make_text_ui { mut lib: Library, mut heap: arena::Arena, face: Face, icons: ?Face, lang: l10n::Lang, cap: ui::Capacity } -> !ui::Ui {
+    // A Ui for one window of a program: room by `cap`, text in `face`, its other styles in
+    // `styles` (add_style_faces; `StyleFaces{ .. }` for none) and icons in `icons` (when the
+    // program has an icon face: `add_icon_face`) through the library's provider, words in `lang`.
+    // A program on ui/desk makes one for each window it may have.
+    fn make_text_ui { mut lib: Library, mut heap: arena::Arena, face: Face, icons: ?Face, styles: StyleFaces, lang: l10n::Lang, cap: ui::Capacity } -> !ui::Ui {
         let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap }
         let text_font = make_font{ &lib, &ui, face } ifnull { return closed }
         ui::set_provider{ &ui, provider = get_provider{ lib = &lib } }
         ui.theme.font = text_font
         if let i = icons { ui.theme.icons = make_font{ &lib, &ui, face = i } }
+        if let f = styles.bold { ui.theme.styles.bold = make_font{ &lib, &ui, face = f } }
+        if let f = styles.italic { ui.theme.styles.italic = make_font{ &lib, &ui, face = f } }
+        if let f = styles.bold_italic { ui.theme.styles.bold_italic = make_font{ &lib, &ui, face = f } }
+        if let f = styles.mono { ui.theme.styles.mono = make_font{ &lib, &ui, face = f } }
         ui.lang = lang
         return ui
     }

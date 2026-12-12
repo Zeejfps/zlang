@@ -47,7 +47,7 @@ struct DockSample {
 }
 
 fn run_dock {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena,
     clip_heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 480.0, least_height = 360.0, log }
@@ -56,7 +56,7 @@ fn run_dock {
     desk.provider = ui_fonts::get_provider{ lib = &lib }
     let mut uis: [10]ui::Ui
     for k in 0..DOCK_UIS {
-        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap = ui::Capacity{ .. } }
         ui::give_heap{ ui = &uis[k], heap = clip_heap }
     }
     let docks = try ui_desk::open_docks{ &desk, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::dock_float_title{ lang } }

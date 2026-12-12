@@ -801,6 +801,22 @@ namespace ui_sdl {
         _ = SDL_SetClipboardText{ &sdl, text = host.copy.ptr }
     }
 
+    // Asks the OS to open `url` the way it opens one (a web address in the browser, a `mailto:` in
+    // the mail program; SDL_OpenURL, SDL 2.0.14): what a program does with a link the user clicked
+    // (ui_md's markdown answers its destination; the program decides). False when the OS refused,
+    // or the URL is empty or has a NUL byte in it.
+    fn open_url { mut sdl: Sdl, url: []u8 } -> bool {
+        if url.len == 0 { return false }
+        for b in url { if b == 0 { return false } }
+        let p = SDL_malloc{ &sdl, size = url.len + 1 } ifnull { return false }
+        let buf = @slice(p, url.len + 1)
+        slice::copy(u8){ dst = buf[..url.len], src = url }
+        buf[url.len] = 0
+        let done = SDL_OpenURL{ &sdl, url = p } == 0
+        SDL_free{ &sdl, mem = p }
+        return done
+    }
+
     // The clipboard into the host for `take_paste`: into `paste` when it fits, else kept in SDL's
     // own buffer (`long_paste`) until the next paste is read or the host closes, so a paste of
     // any length reaches the Ui (whose Capacity.paste the host does not know).

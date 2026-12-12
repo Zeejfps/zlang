@@ -1,0 +1,212 @@
+// The review's findings (plan section 12.14), a test each that fails without its fix.
+
+use std::{Mem, Test, heap, list}
+
+// #1: a text with no block that shows (empty, blanks, a definition alone, a marker alone) draws
+// nothing and is well formed; so do a few other short, odd texts.
+#test
+fn draws_degenerate_texts_as_nothing { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let texts: [14][]u8 = ["", "   ", "\n\n\n", "[r]: /url", "[r]: /url\n\n[s]: /v\n", "#", "-", "1.", "```", ">", "|a|\n|-|", "    ", "<div>", "\t"]
+    let mut m = try make_md{ heap = &h, text = "" }
+    for text in texts {
+        try set_md_text{ &m, text }
+        _ = settle{ &w, &m }
+        @expect(&t, is_clean{ ui = w.ui })
+    }
+}
+
+// The text the frame drew, in `out`, and the number of texts.
+fn count_texts { ui: ui::Ui } -> u32 {
+    let mut n: u32 = 0
+    for cmd in ui.draw.cmds[..@as(usize, ui.draw.count)] { if cmd is text { n = n + 1 } }
+    return n
+}
+
+// #5: a table cell of thousands of lines draws only the lines in view, and nothing is dropped.
+#test
+fn draws_only_the_lines_of_a_tall_cell_in_view { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for c in "| a |\n|---|\n| " { try list::push{ list = &text, item = c } }
+    for _ in 0..20000 { for c in "word " { try list::push{ list = &text, item = c } } }
+    for c in "|\n" { try list::push{ list = &text, item = c } }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    _ = settle{ &w, &m }
+    for _ in 0..20 {
+        _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -10.0 }
+        _ = settle{ &w, &m }
+        @expect(&t, is_clean{ ui = w.ui })
+        @expect(&t, count_texts{ ui = w.ui } < 100)
+    }
+}
+
+// #6: a list's numbers are kept whatever its length: the last of 20,000 items is numbered.
+#test
+fn keeps_every_number_of_a_long_list { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for _ in 0..20000 { for c in "1. a\n" { try list::push{ list = &text, item = c } } }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    _ = settle{ &w, &m }
+    @expect(&t, is_clean{ ui = w.ui })
+    let marks: []u8 = list::items{ list = m.doc.marks }
+    @expect(&t, marks.len >= 6 and marks[marks.len - 6..] == "20000.")
+}
+
+// #7: a code block's thumb dragged across the whole line in one frame draws the code the region
+// shows in that frame.
+#test
+fn draws_the_code_a_jump_of_the_thumb_shows { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for c in "```\n" { try list::push{ list = &text, item = c } }
+    for _ in 0..8000 { for c in "abcdefghi " { try list::push{ list = &text, item = c } } }
+    for c in "\n```\n" { try list::push{ list = &text, item = c } }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    _ = settle{ &w, &m }
+    let f = list::items{ list = m.doc.frames }[0]
+    let left = to_screen{ w, m, x = f.x, y = @as(i32, f.y0) }
+    let at = to_screen{ w, m, x = f.x + 4, y = @as(i32, f.y1) - f.bar / 2 - 1 }
+    press_at{ &w, &m, at, clicks = 1 }
+    // The whole travel in one frame: the code drawn in it is in the box.
+    move_to{ &w, &m, at = ui::Point{ x = at.x + f.w, y = at.y } }
+    // A text of the line that runs across the box (6.5 pixels a character).
+    let mut shown = false
+    for cmd in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if cmd is text{ x, y, text = span } {
+            let right = @as(i64, x) + @as(i64, ui::draw::get_text{ list = w.ui.draw, span }.len) * 6
+            if y > left.y and y < left.y + 30 and @as(i64, x) < @as(i64, left.x + f.w) and right > @as(i64, left.x) { shown = true }
+        }
+    }
+    @expect(&t, shown)
+    release{ &w, &m }
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// #12: a tab in code is selectable: a drag to the right of a line's last tab copies the tab.
+#test
+fn selects_a_tab_in_code { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let text = "Lead\n\n```\na\t\n```\n"
+    let mut m = try make_md{ heap = &h, text }
+    _ = settle{ &w, &m }
+    let a = point_at_byte{ w, m, at = 0 }
+    @require(&t, a != null)
+    let tab = find_bytes{ text, needle = "\t" }
+    let line = find_line_of{ m, at = tab - 1 }
+    @require(&t, line != null)
+    let f = list::items{ list = m.doc.frames }[0]
+    let pad = ui::to_pixels{ ui = w.ui, length = 14.0 * 0.6 }
+    // The tab runs to the fourth column's stop: a point in its right half.
+    let stop = ui::round_pixels{ v = 4.0 * 6.5 }
+    let b = to_screen{ w, m, x = f.x + pad + stop - 2, y = ui::hold_pixels{ v = line.y + @as(i64, line.h / 2) } }
+    press_at{ &w, &m, at = a, clicks = 1 }
+    move_to{ &w, &m, at = b }
+    release{ &w, &m }
+    tap{ &w, &m, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == text[..tab + 1])
+}
+
+// #13: a double click selects the whole word in the source, past a piece's end: a code line of
+// 300 letters (cut into pieces of 256 bytes).
+#test
+fn selects_a_whole_word_across_pieces { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for c in "```\n" { try list::push{ list = &text, item = c } }
+    for _ in 0..300 { try list::push{ list = &text, item = 'x' } }
+    for c in "\n```\n" { try list::push{ list = &text, item = c } }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    _ = settle{ &w, &m }
+    let a = point_at_byte{ w, m, at = 10 }
+    @require(&t, a != null)
+    click_at{ &w, &m, at = a, clicks = 1 }
+    click_at{ &w, &m, at = a, clicks = 2 }
+    @expect(&t, m.select.anchor.at == 4)
+    @expect(&t, m.select.caret.at == 304)
+}
+
+// #14: a triple click in a table's cell selects that cell's source.
+#test
+fn selects_a_cell_by_a_triple_click { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let text = "| a | b |\n|---|---|\n| left | right |\n"
+    let mut m = try make_md{ heap = &h, text }
+    _ = settle{ &w, &m }
+    let left = find_bytes{ text, needle = "left" }
+    let a = point_at_byte{ w, m, at = left + 1 }
+    @require(&t, a != null)
+    click_at{ &w, &m, at = a, clicks = 3 }
+    @expect(&t, m.select.anchor.at == @as(usize, left))
+    @expect(&t, m.select.caret.at == @as(usize, left + 4))
+}
+
+// #15: a piece of hundreds of thousands of bytes (a code span's spaces hanging past the edge)
+// draws what shows of it, its first letter too, and nothing is dropped.
+#test
+fn draws_what_shows_of_a_huge_piece { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for c in "`a" { try list::push{ list = &text, item = c } }
+    for _ in 0..300000 { try list::push{ list = &text, item = ' ' } }
+    try list::push{ list = &text, item = '`' }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    _ = settle{ &w, &m }
+    @expect(&t, is_clean{ ui = w.ui })
+    let mut a = false
+    for cmd in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if cmd is text{ text = span } {
+            let s = ui::draw::get_text{ list = w.ui.draw, span }
+            if s.len > 0 and s[0] == 'a' { a = true }
+        }
+    }
+    @expect(&t, a)
+}
+
+// #16: a list's indent grows to hold its widest number: none starts left of the text.
+#test
+fn widens_a_lists_indent_for_its_numbers { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut m = try make_md{ heap = &h, text = "123456789. item\n" }
+    _ = settle{ &w, &m }
+    for p in list::items{ list = m.doc.pieces } { @expect(&t, p.x >= 0) }
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// #20: lengths past what an i32 holds are held, not overflowed: a font size of a thousand
+// million units and three quotes deep.
+#test
+fn holds_lengths_too_large_for_pixels { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    w.ui.theme.font_size = 1000000000.0
+    let mut m = try make_md{ heap = &h, text = "> > > > > x\n\n- a\n  - b\n    - c\n\n| c | d |\n|---|---|\n| e | f |\n" }
+    _ = settle{ &w, &m }
+    @expect(&t, m.doc.lines.len > 0)
+}

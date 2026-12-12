@@ -1,0 +1,48 @@
+== markdown-1x
+frame 400x460
+clip 1 8,223 384x29
+clip 2 8,263 384x53
+rect 8,37 384x1 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 8,194 3x18 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 8,333 384x1 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 8,10 font=2 size=22 E4E7EDFF clip=0 "Head "
+text 63,10 font=4 size=22 E4E7EDFF clip=0 "one"
+text 8,51 font=0 size=14 E4E7EDFF clip=0 "Text "
+text 43,51 font=2 size=14 E4E7EDFF clip=0 "strong"
+text 85,51 font=0 size=14 E4E7EDFF clip=0 " "
+rect 92,52 34x13 fill=303641FF radius=2,2,2,2 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 96,52 font=5 size=13 E4E7EDFF clip=0 "code"
+text 126,51 font=0 size=14 E4E7EDFF clip=0 " "
+text 133,51 font=0 size=14 E4E7EDFF clip=0 "gone"
+rect 133,59 28x1 fill=E4E7EDFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 161,51 font=0 size=14 E4E7EDFF clip=0 " "
+text 168,51 font=0 size=14 356FE0FF clip=0 "link"
+rect 168,63 28x1 fill=356FE0FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 196,51 font=0 size=14 E4E7EDFF clip=0 " and a second line that goes"
+text 8,69 font=0 size=14 E4E7EDFF clip=0 "on long enough to wrap."
+rect 20,103 5x5 fill=A6ACB8FF radius=2.5,2.5,2.5,2.5 border=0,0,0,0 A6ACB8FF,A6ACB8FF,A6ACB8FF,A6ACB8FF clip=0
+text 33,98 font=0 size=14 E4E7EDFF clip=0 "one"
+rect 45,121 5x5 fill=00000000 radius=2.5,2.5,2.5,2.5 border=1,1,1,1 A6ACB8FF,A6ACB8FF,A6ACB8FF,A6ACB8FF clip=0
+text 58,116 font=0 size=14 E4E7EDFF clip=0 "two"
+rect 13,138 12x12 fill=356FE0FF radius=2,2,2,2 border=0,0,0,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 13,138 font=1 size=12 FFFFFFFF clip=0 "\xEE\x81\xAC"
+text 33,138 font=0 size=14 E4E7EDFF clip=0 "done"
+text 11,167 font=0 size=14 A6ACB8FF clip=0 "3."
+text 33,167 font=0 size=14 E4E7EDFF clip=0 "third"
+text 22,196 font=0 size=14 A6ACB8FF clip=0 "quote"
+text 8,354 font=0 size=14 A6ACB8FF clip=0 "<b>"
+text 29,354 font=0 size=14 E4E7EDFF clip=0 "html"
+text 57,354 font=0 size=14 A6ACB8FF clip=0 "</b>"
+rect 8,223 384x29 fill=191C22FF radius=4,4,4,4 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 16,231 font=5 size=13 E4E7EDFF clip=1 "let a"
+rect 8,263 61x26 fill=2E3138FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 8,263 1x53 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 38,263 1x53 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 68,263 1x53 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 8,263 61x1 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 8,289 61x1 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+text 16,269 font=2 size=14 E4E7EDFF clip=2 "a"
+text 53,269 font=2 size=14 E4E7EDFF clip=2 "b"
+rect 8,315 61x1 fill=4B5362FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+text 16,295 font=0 size=14 E4E7EDFF clip=2 "c"
+text 53,295 font=2 size=14 E4E7EDFF clip=2 "d"

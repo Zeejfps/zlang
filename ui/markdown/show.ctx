@@ -1,0 +1,534 @@
+// ui_md: a markdown text in a frame. `add_markdown` and `add_selectable_markdown` read the text
+// when its version or its length changed (md: from its last top-level block when it only grew),
+// lay it out again when that changed it or the width, the scale or the theme's metrics did (from
+// the first top-level block md read again), find the bytes a selection's pointer asks for, and
+// draw what is in view: the frames behind the lines (quote bars, rules), the text lines, the code
+// blocks and tables in scroll regions of their own (only their lines in view, and of a long line
+// only its pieces in view), the links' hit regions over their pieces.
+//
+// Picking: a point's line by halving the lines' tops; across it, the piece under it (in a table's
+// row the piece level with it too; in a code block or a table the region's scroll counted); in a
+// piece of source bytes the caret place by ui's text calls, in one that shows other characters
+// (an escape, an entity) its start or its end. A double click's word is the piece's word; a
+// triple click's paragraph is the leaf's source (a code block's: its line).
+
+use std::list
+
+namespace ui_md {
+    // What a frame of a markdown text did: the destination of the link clicked (bytes of the Doc's
+    // md, as they are until its text changes), and whether a code block's button put its code on
+    // the clipboard.
+    struct Shown { link: ?[]u8 = null, copied: bool = false }
+
+    // How long a code block's button shows that it copied, in seconds.
+    const COPIED_SECONDS: f32 = 1.5
+
+    // `text` as markdown (its content `version` the program's, moved when the text changes; `doc`
+    // the program's for this text), laid out by `box` (GROW across; its height the text's), named
+    // `id` in the id scope open now.
+    fn add_markdown { mut ui: ui::Ui, id: []u8, text: []u8, version: u32, mut doc: Doc, box: ui::Box } -> Shown {
+        if not ui.in_frame { return Shown{ .. } }
+        return show{ &ui, own = ui::make_id{ ui, name = id }, drawn = ui::DrawnText{ .. }, text, version, &doc, box }
+    }
+
+    // add_markdown as part `part` of the row with `key` of the selection scope open now
+    // (ui::begin_selection): its selected bytes drawn behind it, a selection's ends bytes of the
+    // markdown, so a copy of it is the markdown selected. Outside a scope, add_markdown named by the
+    // key and the part.
+    fn add_selectable_markdown { mut ui: ui::Ui, key: u64, part: u32, text: []u8, version: u32, mut doc: Doc, box: ui::Box } -> Shown {
+        if not ui.in_frame { return Shown{ .. } }
+        let drawn = ui::begin_drawn_text{ &ui, key, part }
+        let mut own = drawn.id
+        if not drawn.open {
+            let a = ui::push_key{ &ui, key }
+            let b = ui::push_key{ &ui, key = @as(u64, part) }
+            own = ui::make_id{ ui, name = "markdown" }
+            ui::end{ &ui, scope = b }
+            ui::end{ &ui, scope = a }
+        }
+        return show{ &ui, own, drawn, text, version, &doc, box }
+    }
+
+    fn show { mut ui: ui::Ui, own: ui::Id, drawn: ui::DrawnText, text: []u8, version: u32, mut doc: Doc, box: ui::Box } -> Shown {
+        let m = make_metrics{ &ui }
+        let place = ui::find_long_place{ ui, id = own, box }
+        prepare{ &ui, &doc, text, version, m, width = place.width }
+        // What the pointer asks of it, at the last frame's layout (the same unless it changed).
+        for which in 0..2 {
+            let p = ui::get_drawn_point{ ui, drawn, which } ifnull { continue }
+            let picked = pick_at{ &ui, doc, text, m, own, x = p.x, y = p.y }
+            ui::pick_drawn_text{ &ui, drawn, which, picked }
+        }
+        let range = ui::take_drawn_range{ &ui, drawn, text }
+        let view = ui::begin_long_view{ &ui, place, box, height = doc.height, least = @as(i64, m.lh) }
+        let mut shown = Shown{ .. }
+        let lo = @max(view.lo, 0)
+        let hi = @min(view.hi, doc.height)
+        if hi > lo and view.open {
+            draw_view{ &ui, &doc, text, m, own, drawn, pad = place.pad, width = place.width, lo, hi, range, &shown }
+        }
+        ui::end_long_view{ &ui, place, view, drawn_lo = lo, drawn_hi = if hi > lo { hi } else { lo }, full = doc.height }
+        ui::end_drawn_text{ &ui, drawn, element = view.element, pad = place.pad, width = place.width }
+        return shown
+    }
+
+    // Reads the text when it changed and lays it out when that, or the width or the metrics,
+    // changed. What found no memory is shown empty and counted as dropped, and read whole next time.
+    fn prepare { mut ui: ui::Ui, mut doc: Doc, text: []u8, version: u32, m: Metrics, width: i32 } {
+        if not doc.ready or version != doc.version or text.len != doc.md.len {
+            md::parse{ doc = &doc.md, text } iferr {
+                ui::report_drop{ &ui, kind = ui::ProblemKind::text_full }
+                md::reset_doc{ doc = &doc.md }
+                doc.ready = false
+                doc.height = 0
+                doc.lines.len = 0
+                doc.frames.len = 0
+                doc.reach.len = 0
+                return
+            }
+            doc.version = version
+        }
+        let key = hash_layout{ m, line_breaks = doc.line_breaks }
+        let same_look = doc.ready and doc.width == width and doc.key == key
+        if same_look and doc.parses == doc.md.parses { return }
+        let from = if same_look { doc.md.top_from } else { 0 }
+        doc.ready = false
+        lay_out{ &ui, &doc, text, m, width, from } iferr {
+            ui::report_drop{ &ui, kind = ui::ProblemKind::text_full }
+            doc.height = 0
+            doc.lines.len = 0
+            doc.frames.len = 0
+            doc.reach.len = 0
+            return
+        }
+        doc.width = width
+        doc.key = key
+        doc.parses = doc.md.parses
+        doc.ready = true
+    }
+
+    // ---- picking
+
+    // The id of the scroll region of frame `f` (a code block's, a table's): made from the text's
+    // id and the frame's block, so it is the same wherever the text is recorded.
+    fn make_region_id { mut ui: ui::Ui, own: ui::Id, f: Frame } -> ui::Id {
+        let s = ui::push_key_at{ &ui, at = own, key = @as(u64, f.block) }
+        let id = ui::make_id{ ui, name = if f.kind == FrameKind::code { "code" } else { "table" } }
+        ui::end{ &ui, scope = s }
+        return id
+    }
+
+    // The first line whose bottom is below `y` (content pixels); the lines' count when none is.
+    fn find_line_at { lines: []Line, y: i64 } -> usize {
+        let mut lo: usize = 0
+        let mut hi = lines.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if lines[mid].y + @as(i64, lines[mid].h) <= y { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    // The byte at (`x`, `y`) in the text's lines' box, its word and its paragraph.
+    fn pick_at { mut ui: ui::Ui, doc: Doc, text: []u8, m: Metrics, own: ui::Id, x: i32, y: i32 } -> ui::DrawnPick {
+        let end = ui::DrawnPick{ at = text.len, word = ui::text::Word{ start = text.len, end = text.len }, paragraph = ui::text::Word{ start = text.len, end = text.len } }
+        let lines = list::items{ list = doc.lines }
+        if lines.len == 0 or not doc.ready { return end }
+        let mut k = find_line_at{ lines, y = @as(i64, y) }
+        // A mark's line is beside its item's first line: that line.
+        while k < lines.len and lines[k].kind == LineKind::mark { k = k + 1 }
+        if k >= lines.len { return end }
+        let line = lines[k]
+        let mut px = x
+        let mut py = @as(i32, @max(@as(i64, y) - line.y, 0))
+        if y < 0 or @as(i64, y) < line.y {
+            px = -2147483647
+            py = 0
+        }
+        if line.frame != NONE {
+            let f = list::items{ list = doc.frames }[line.frame]
+            let rid = make_region_id{ &ui, own, f }
+            let scroll = if f.bar == 0 { 0 } else if let v = ui::get_scroll{ ui, id = rid } { v.x } else { 0 }
+            let inset = if f.kind == FrameKind::code { m.code_pad } else { 0 }
+            px = ui::add_pixels{ a = ui::sub_pixels{ a = px, b = ui::add_pixels{ a = f.x, b = inset } }, b = scroll }
+        }
+        let pieces = list::items{ list = doc.pieces }
+        // The piece under it: level with it, then the one whose x holds it, else the nearest.
+        let mut best: ?usize = null
+        let mut best_gap: i64 = 0
+        for i in @as(usize, line.piece_lo)..@as(usize, line.piece_hi) {
+            let p = pieces[i]
+            if (p.flags & DECO) != 0 { continue }
+            let right = @as(i64, p.x) + @as(i64, p.w)
+            if line.kind == LineKind::row and (py < p.y or @as(i64, py) >= @as(i64, p.y) + @as(i64, p.h)) { continue }
+            let gap: i64 = if px < p.x { @as(i64, p.x) - @as(i64, px) } else if @as(i64, px) >= right { @as(i64, px) - right + 1 } else { 0 }
+            if best == null or gap < best_gap {
+                best = i
+                best_gap = gap
+            }
+        }
+        let b = best ifnull {
+            let at = if px < 0 { @as(usize, line.src_lo) } else { @as(usize, line.src_hi) }
+            return ui::DrawnPick{ at, word = ui::text::Word{ start = at, end = at }, paragraph = get_paragraph{ doc, line, block = line.block } }
+        }
+        let p = pieces[b]
+        let paragraph = get_paragraph{ doc, line, block = p.block }
+        let shown = get_shown{ doc, text, from = p.from, lo = p.text_lo, hi = p.text_hi }
+        let font = get_font{ m, style = p.style }
+        let into = ui::sub_pixels{ a = px, b = p.x }
+        if not is_piece_verbatim{ p } {
+            let at = @as(usize, if @as(i64, into) * 2 < @as(i64, p.w) { p.src_lo } else { p.src_hi })
+            return ui::DrawnPick{ at, word = ui::text::Word{ start = @as(usize, p.src_lo), end = @as(usize, p.src_hi) }, paragraph }
+        }
+        let idx = ui::text::pick_index{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = shown, x = into }
+        let under = ui::text::pick_unit{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = shown, x = into }
+        let base = @as(usize, p.src_lo)
+        // The word in the source, whatever lines or pieces it was cut into as drawn.
+        let w = ui::text::find_word_at{ text, at = base + under, encoding = ui::Encoding::utf8 }
+        return ui::DrawnPick{ at = base + idx, word = w, paragraph }
+    }
+
+    // What a triple click selects on `line`: the source of leaf `block` (a table's cell, the piece
+    // picked's), a code line's own.
+    fn get_paragraph { doc: Doc, line: Line, block: u32 } -> ui::text::Word {
+        if line.kind == LineKind::code { return ui::text::Word{ start = @as(usize, line.src_lo), end = @as(usize, line.src_hi) } }
+        let blocks = list::items{ list = doc.md.blocks }
+        if @as(usize, block) >= blocks.len { return ui::text::Word{ start = @as(usize, line.src_lo), end = @as(usize, line.src_hi) } }
+        let b = blocks[block]
+        return ui::text::Word{ start = @as(usize, b.start), end = @as(usize, b.end) }
+    }
+
+    // ---- drawing
+
+    fn get_ink { theme: ui::Theme, ink: Ink } -> ui::Color {
+        return match ink { text => theme.text, muted => theme.text_muted, link => theme.accent }
+    }
+
+    // What is in view, content pixels `lo` to `hi`, in the text's element (open now): `pad` its
+    // padding, `range` the selected bytes.
+    fn draw_view { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, own: ui::Id, drawn: ui::DrawnText, pad: ui::Sides, width: i32, lo: i64, hi: i64, range: ui::text::Word, mut shown: Shown } {
+        // Across, the text's width and as much again each side.
+        let from_x = ui::sub_pixels{ a = 0, b = width }
+        let to_x = ui::add_pixels{ a = width, b = width }
+        let t = ui.theme
+        let ox = pad.left
+        let oy = pad.top
+        // The frames in view: those reaching below `lo` (by halving `reach`) that begin above `hi`.
+        let reach = list::items{ list = doc.reach }
+        let mut first_frame: usize = 0
+        {
+            let mut a: usize = 0
+            let mut b = reach.len
+            while a < b {
+                let mid = (a + b) / 2
+                if reach[mid] <= lo { a = mid + 1 } else { b = mid }
+            }
+            first_frame = a
+        }
+        let frames_n = doc.frames.len
+        // Bars and rules, behind the lines.
+        let mut i = first_frame
+        while i < frames_n {
+            let f = list::items{ list = doc.frames }[i]
+            if f.y0 >= hi { break }
+            i = i + 1
+            if f.y1 <= lo { continue }
+            let rect = get_frame_rect{ f, ox, oy }
+            if f.kind == FrameKind::quote {
+                ui::paint_rect{ &ui, rect, style = ui::RectStyle{ fill = t.border, .. } }
+            } else if f.kind == FrameKind::rule {
+                ui::paint_rect{ &ui, rect, style = ui::RectStyle{ fill = t.border, .. } }
+            }
+        }
+        // The text lines.
+        let lines_n = doc.lines.len
+        let mut k = find_line_at{ lines = list::items{ list = doc.lines }, y = lo }
+        while k < lines_n {
+            let line = list::items{ list = doc.lines }[k]
+            if line.y >= hi { break }
+            k = k + 1
+            if line.frame != NONE { continue }
+            draw_pieces{ &ui, doc, text, m, line, ox, oy = ui::hold_pixels{ v = @as(i64, oy) + line.y }, range, window = make_window{ y = line.y, lo, hi, from_x, to_x } }
+        }
+        // The code blocks and tables in view, each in a region of its own.
+        i = first_frame
+        while i < frames_n {
+            let f = list::items{ list = doc.frames }[i]
+            if f.y0 >= hi { break }
+            i = i + 1
+            if f.y1 <= lo or (f.kind != FrameKind::code and f.kind != FrameKind::table) { continue }
+            if draw_frame{ &ui, &doc, text, m, own, drawn, f, ox, oy, lo, hi, range, &shown } { shown.copied = true }
+        }
+        // The links over their pieces.
+        k = find_line_at{ lines = list::items{ list = doc.lines }, y = lo }
+        while k < lines_n {
+            let line = list::items{ list = doc.lines }[k]
+            if line.y >= hi { break }
+            k = k + 1
+            if line.frame != NONE { continue }
+            add_links{ &ui, doc, line, own, ox, oy = ui::hold_pixels{ v = @as(i64, oy) + line.y }, window = make_window{ y = line.y, lo, hi, from_x, to_x }, &shown }
+        }
+    }
+
+    fn get_frame_rect { f: Frame, ox: i32, oy: i32 } -> ui::Rect {
+        return ui::Rect{ x = ui::add_pixels{ a = ox, b = f.x }, y = ui::hold_pixels{ v = @as(i64, oy) + f.y0 }, w = f.w, h = ui::hold_pixels{ v = f.y1 - f.y0 } }
+    }
+
+    // What of a line is drawn: its pieces across from `from_x` to `to_x` and down from `from_y` to
+    // `to_y` (pixels from the line's start and top: a table's row of thousands of a cell's lines
+    // draws those in view), and of a piece longer than CUT_BYTES only its units in that span.
+    struct Window { from_x: i32 = -2147483647, to_x: i32 = 2147483647, from_y: i32 = -2147483647, to_y: i32 = 2147483647 }
+
+    // A piece longer than this many bytes (spaces that hang past a line's end) draws only what is
+    // in its window.
+    const CUT_BYTES: usize = 2048
+
+    // The window of content pixels `lo` to `hi` for a line at `y`, across `from_x` to `to_x`.
+    fn make_window { y: i64, lo: i64, hi: i64, from_x: i32, to_x: i32 } -> Window {
+        return Window{ from_x, to_x, from_y = ui::hold_pixels{ v = lo - y }, to_y = ui::hold_pixels{ v = hi - y } }
+    }
+
+    // A line's pieces from (`ox`, `oy`) (its top left), those in `window`: an inline code's box,
+    // the selected bytes, the text, a link's underline, a strike, a task box, a bullet.
+    fn draw_pieces { mut ui: ui::Ui, doc: Doc, text: []u8, m: Metrics, line: Line, ox: i32, oy: i32, range: ui::text::Word, window: Window } {
+        let t = ui.theme
+        let pieces = list::items{ list = doc.pieces }
+        for i in @as(usize, line.piece_lo)..@as(usize, line.piece_hi) {
+            let p = pieces[i]
+            if ui::add_pixels{ a = p.x, b = p.w } < window.from_x or p.x > window.to_x { continue }
+            if ui::add_pixels{ a = p.y, b = p.h } < window.from_y or p.y > window.to_y { continue }
+            let x = ui::add_pixels{ a = ox, b = p.x }
+            let y = ui::add_pixels{ a = oy, b = p.y }
+            if (p.flags & BULLET) != 0 {
+                // A disc, a circle, a square.
+                let shape = p.text_lo
+                let color = get_ink{ theme = t, ink = p.ink }
+                let rect = ui::Rect{ x, y, w = p.w, h = p.h }
+                let radius = if shape == 2 { 0.0 } else { @as(f32, p.w) * 0.5 }
+                ui::paint_rect{ &ui, rect, style = ui::RectStyle{ fill = if shape == 1 { ui::Color{ a = 0, .. } } else { color }, radius = ui::round{ radius },
+                    border = ui::stroke{ width = if shape == 1 { @max(1, m.rule) } else { 0 } }, border_color = ui::color_sides{ color } } }
+                continue
+            }
+            if (p.flags & (TASK | DONE)) != 0 {
+                let rect = ui::Rect{ x, y, w = p.w, h = p.h }
+                let done = (p.flags & DONE) != 0
+                ui::paint_rect{ &ui, rect, style = ui::RectStyle{ fill = if done { t.accent } else { ui::Color{ a = 0, .. } }, radius = ui::round{ radius = m.radius * 0.5 },
+                    border = ui::stroke{ width = if done { 0 } else { @max(1, m.rule) } }, border_color = ui::color_sides{ color = t.border } } }
+                if done { ui::paint_icon{ &ui, icon = ui::lucide::check, size = p.w, rect, color = t.on_accent } }
+                continue
+            }
+            let whole = get_shown{ doc, text, from = p.from, lo = p.text_lo, hi = p.text_hi }
+            let font = get_font{ m, style = p.style }
+            // What is drawn of it: all, or of a long piece its units in the window.
+            let mut cut = ui::text::UnitSpan{ start = 0, end = whole.len, x = 0 }
+            if whole.len > CUT_BYTES {
+                cut = ui::text::find_units_in{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = whole,
+                    from = ui::sub_pixels{ a = window.from_x, b = p.x }, to = ui::sub_pixels{ a = window.to_x, b = p.x } }
+            }
+            let shown = whole[cut.start..cut.end]
+            let sx = ui::add_pixels{ a = x, b = cut.x }
+            if (p.flags & CODE) != 0 {
+                let before = if (p.flags & PAD_START) != 0 { m.inline_pad } else { 0 }
+                let after = if (p.flags & PAD_END) != 0 { m.inline_pad } else { 0 }
+                ui::paint_rect{ &ui, rect = ui::Rect{ x = ui::sub_pixels{ a = x, b = before }, y, w = ui::add_pixels{ a = p.w, b = ui::add_pixels{ a = before, b = after } }, h = p.h },
+                    style = ui::RectStyle{ fill = t.control, radius = ui::round{ radius = m.radius * 0.5 }, .. } }
+            }
+            // The selected bytes of the piece, behind its glyphs: the line's height.
+            let lo = @as(usize, p.src_lo)
+            let hi = @as(usize, p.src_hi)
+            if range.end > range.start and range.start < hi and range.end > lo {
+                let mut a: i32 = 0
+                let mut z = p.w
+                if is_piece_verbatim{ p } {
+                    // In what is drawn: the ends held to it.
+                    let s = @clamp(if range.start > lo { range.start - lo } else { 0 }, cut.start, cut.end) - cut.start
+                    let e = @clamp(if range.end < hi { range.end - lo } else { hi - lo }, cut.start, cut.end) - cut.start
+                    a = ui::add_pixels{ a = cut.x, b = ui::text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = shown, index = s } }
+                    z = ui::add_pixels{ a = cut.x, b = ui::text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = shown, index = e } }
+                }
+                let top = if line.kind == LineKind::row { y } else { oy }
+                let height = if line.kind == LineKind::row { p.h } else { line.h }
+                if z > a { ui::paint_rect{ &ui, rect = ui::Rect{ x = ui::add_pixels{ a = x, b = a }, y = top, w = ui::sub_pixels{ a = z, b = a }, h = height }, style = ui::RectStyle{ fill = t.selection, .. } } }
+            }
+            let color = get_ink{ theme = t, ink = p.ink }
+            if shown.len > 0 {
+                if line.kind == LineKind::code and doc.colors != null {
+                    draw_colored{ &ui, doc, text, line, p, font, x, y, shown }
+                } else {
+                    ui::paint_text{ &ui, font, size = p.size, x = sx, y, text = shown, color }
+                }
+            }
+            if (p.flags & (UNDER | STRIKE)) != 0 {
+                let lb = ui::measure_line{ &ui, font, size = p.size }
+                let thick = @max(1, m.rule)
+                if (p.flags & UNDER) != 0 {
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x, y = ui::add_pixels{ a = y, b = ui::add_pixels{ a = lb.ascent, b = @max(1, p.size / 12) } }, w = p.w, h = thick }, style = ui::RectStyle{ fill = color, .. } }
+                }
+                if (p.flags & STRIKE) != 0 {
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x, y = ui::add_pixels{ a = y, b = ui::hold_pixels{ v = @as(i64, lb.ascent) - @as(i64, lb.ascent) * 3 / 10 } }, w = p.w, h = thick }, style = ui::RectStyle{ fill = color, .. } }
+                }
+            }
+        }
+    }
+
+    // A code piece in the Doc's colours: its line's spans (from the line's state) cut it into
+    // texts of their colours, the rest in the theme's text.
+    fn draw_colored { mut ui: ui::Ui, doc: Doc, text: []u8, line: Line, p: Piece, font: ui::Font, x: i32, y: i32, shown: []u8 } {
+        let colors = doc.colors ifnull { return }
+        let blk = list::items{ list = doc.md.blocks }[line.block]
+        let info = md::get_info{ block = blk, text }
+        let spans = list::items{ list = doc.spans }
+        let got = colors{ info, line = text[line.src_lo..line.src_hi], state = line.state, theme = ui.theme, out = spans }
+        let n = @min(@as(usize, got.count), spans.len)
+        let base = p.src_lo - line.src_lo
+        let end = base + (p.src_hi - p.src_lo)
+        let mut at = base
+        let mut pen: f32 = 0.0
+        let mut k: usize = 0
+        while at < end {
+            // The next span that reaches past `at`.
+            while k < n and spans[k].end <= at { k = k + 1 }
+            let mut stop = end
+            let mut color = ui.theme.text
+            if k < n and spans[k].start <= at {
+                stop = @min(end, spans[k].end)
+                color = spans[k].color
+            } else if k < n and spans[k].start < end {
+                stop = spans[k].start
+            }
+            let part = shown[at - base..stop - base]
+            ui::paint_text{ &ui, font, size = p.size, x = ui::add_pixels{ a = x, b = ui::round_pixels{ v = pen } }, y, text = part, color }
+            pen = pen + ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = part }
+            at = stop
+        }
+    }
+
+    // A code block or a table in view: its box, a region that scrolls across over it with its
+    // content (as wide as its widest line; a part of the selectable text) holding its lines in
+    // view, and a code block's copy button over the region's top right. True when the button
+    // copied the code.
+    fn draw_frame { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, own: ui::Id, drawn: ui::DrawnText, f: Frame, ox: i32, oy: i32, lo: i64, hi: i64, range: ui::text::Word, mut shown: Shown } -> bool {
+        let t = ui.theme
+        let rect = get_frame_rect{ f, ox, oy }
+        let code = f.kind == FrameKind::code
+        if code {
+            ui::paint_rect{ &ui, rect, style = ui::RectStyle{ fill = t.field, radius = ui::round{ radius = m.radius }, border = ui::stroke{ width = m.rule }, border_color = ui::color_sides{ color = t.border } } }
+        }
+        let s = ui::push_key_at{ &ui, at = own, key = @as(u64, f.block) }
+        // Wider than its box, it scrolls across in a region of its own (whose offset is kept as
+        // widget state); else its content is a plain element, clipped, that keeps nothing.
+        let scrolls = f.bar > 0
+        let region = if scrolls {
+            ui::begin_scroll_look{ &ui, id = if code { "code" } else { "table" }, axes = ui::ScrollAxes::horizontal, axis = ui::Axis::column,
+                opts = ui::Opts{ box = ui::place_pixels{ rect }, .. }, look = ui::ScrollLook{ .. } }
+        } else {
+            ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ pixels = rect, clip = true, .. } }
+        }
+        let rid = ui::make_id{ ui, name = if code { "code" } else { "table" } }
+        // The offset the region lays its content out with this frame (a thumb dragged far draws
+        // what it shows now).
+        let view = if scrolls { ui::get_scroll_now{ ui, id = rid } } else { null }
+        let scroll_x = if let v = view { v.x } else { 0 }
+        let view_w = if let v = view { v.view_w } else { rect.w }
+        let content_id = ui::make_id{ ui, name = "content" }
+        let content = ui::begin_element{ &ui, id = content_id, axis = ui::Axis::column, box = ui::Box{ width = ui::fix_pixels{ size = @max(f.inner, rect.w) }, height = ui::fix_pixels{ size = @max(ui::sub_pixels{ a = rect.h, b = f.bar }, 0) }, .. } }
+        ui::add_drawn_part{ &ui, drawn, id = content_id }
+        let inset = if code { m.code_pad } else { 0 }
+        let cols = list::items{ list = doc.cols }
+        let lines = list::items{ list = doc.lines }
+        let mut k = find_line_at{ lines = lines[..@as(usize, f.line_hi)], y = lo }
+        if k < @as(usize, f.line_lo) { k = @as(usize, f.line_lo) }
+        if not code {
+            // The table's grid: its header's ground, the rows' rules, the columns'.
+            let top = ui::hold_pixels{ v = lines[@as(usize, f.line_lo)].y - f.y0 }
+            if f.line_hi > f.line_lo and lines[@as(usize, f.line_lo)].head {
+                ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = top, w = f.inner, h = lines[@as(usize, f.line_lo)].h }, style = ui::RectStyle{ fill = ui::get_raised_color{ theme = t }, .. } }
+            }
+            let mut j = @as(usize, f.col_lo)
+            while j < @as(usize, f.col_hi) {
+                ui::paint_rect{ &ui, rect = ui::Rect{ x = cols[j], y = 0, w = m.rule, h = rect.h }, style = ui::RectStyle{ fill = t.border, .. } }
+                j = j + 1
+            }
+            ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = f.inner, h = m.rule }, style = ui::RectStyle{ fill = t.border, .. } }
+        }
+        while k < @as(usize, f.line_hi) {
+            let line = list::items{ list = doc.lines }[k]
+            if line.y >= hi { break }
+            k = k + 1
+            let ly = ui::hold_pixels{ v = line.y - f.y0 }
+            if not code {
+                ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = ui::add_pixels{ a = ly, b = line.h }, w = f.inner, h = m.rule }, style = ui::RectStyle{ fill = t.border, .. } }
+            }
+            // Of a long line only what the region shows, a view's width more each side.
+            let window = make_window{ y = line.y, lo, hi, from_x = ui::sub_pixels{ a = scroll_x, b = ui::add_pixels{ a = view_w, b = inset } }, to_x = ui::add_pixels{ a = scroll_x, b = ui::add_pixels{ a = view_w, b = view_w } } }
+            draw_pieces{ &ui, doc, text, m, line, ox = inset, oy = ly, range, window }
+            if not code { add_links{ &ui, doc, line, own, ox = inset, oy = ly, window, &shown } }
+        }
+        ui::end{ &ui, scope = content }
+        ui::end{ &ui, scope = region }
+        let mut copied = false
+        let over = ui::is_pointer_over{ ui, id = if scrolls { rid } else { content_id } }
+        if code { copied = add_copy_button{ &ui, &doc, text, m, f, rect, over } }
+        ui::end{ &ui, scope = s }
+        return copied
+    }
+
+    // A code block's copy button at its box's top right while the pointer is over the block (`over`)
+    // or the button shows that it copied: its code to the clipboard (its lines joined by line
+    // feeds); for a moment after, a tick and "Copied".
+    fn add_copy_button { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, f: Frame, rect: ui::Rect, over: bool } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let side = ui::to_pixels{ ui, length = t.control_height * 0.85 }
+        let inset = @max(m.code_pad / 2, 1)
+        let r = ui::Rect{ x = ui::sub_pixels{ a = ui::add_pixels{ a = rect.x, b = rect.w }, b = side + inset }, y = ui::add_pixels{ a = rect.y, b = inset }, w = side, h = side }
+        let id = ui::make_id{ ui, name = "copy" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let now = ui::get_time{ ui }
+        let fresh = doc.copied == f.block and now - doc.copied_at < COPIED_SECONDS and now >= doc.copied_at
+        if not over and not fresh and not it.held { return false }
+        let fill = if it.held { t.control_pressed ifnull t.control } else if it.hovered { t.control_hovered ifnull t.control } else { ui::Color{ a = 0, .. } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ pixels = r, fill, radius = ui::round{ radius = t.radius }, .. } }
+        ui::paint_icon{ &ui, icon = if fresh { ui::lucide::check } else { ui::lucide::copy }, size = ui::to_font_size{ ui, size = t.font_size }, rect = ui::Rect{ x = 0, y = 0, w = side, h = side },
+            color = if fresh { t.success } else { t.text_muted } }
+        ui::end{ &ui, scope = b }
+        ui::add_tooltip{ &ui, anchor = id, text = if fresh { ui::tr::markdown_copied{ lang } } else { ui::tr::markdown_copy_code{ lang } } }
+        if fresh { ui::ask_wake{ &ui, after = COPIED_SECONDS - (now - doc.copied_at) } }
+        if not it.clicked { return false }
+        doc.scratch.len = 0
+        let blk = list::items{ list = doc.md.blocks }[f.block]
+        for l at i in md::get_lines{ doc = doc.md, block = blk } {
+            if i > 0 { list::push{ list = &doc.scratch, item = '\n' } iferr { return false } }
+            for _ in 0..l.pad { list::push{ list = &doc.scratch, item = ' ' } iferr { return false } }
+            for c in text[l.lo..l.hi] { list::push{ list = &doc.scratch, item = c } iferr { return false } }
+        }
+        ui::copy_text{ &ui, text = list::items{ list = doc.scratch } }
+        doc.copied = f.block
+        doc.copied_at = now
+        ui::ask_wake{ &ui, after = COPIED_SECONDS }
+        return true
+    }
+
+    // A hit region over each link piece of `line` (at (`ox`, `oy`)): the hand over it, its
+    // destination in a tooltip, a click answered.
+    fn add_links { mut ui: ui::Ui, doc: Doc, line: Line, own: ui::Id, ox: i32, oy: i32, window: Window, mut shown: Shown } {
+        let pieces = list::items{ list = doc.pieces }
+        let links = list::items{ list = doc.links }
+        for i in @as(usize, line.piece_lo)..@as(usize, line.piece_hi) {
+            let p = pieces[i]
+            if p.link == NONE or @as(usize, p.link) >= links.len { continue }
+            if ui::add_pixels{ a = p.y, b = p.h } < window.from_y or p.y > window.to_y { continue }
+            let s = ui::push_key_at{ &ui, at = own, key = 0x4000000000000000 | @as(u64, p.src_lo) }
+            let id = ui::make_id{ ui, name = "link" }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+            let e = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ pixels = ui::Rect{ x = ui::add_pixels{ a = ox, b = p.x }, y = ui::add_pixels{ a = oy, b = p.y }, w = p.w, h = p.h }, .. } }
+            ui::end{ &ui, scope = e }
+            let l = links[p.link]
+            let dest = list::items{ list = doc.md.extra }[l.lo..l.hi]
+            if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+            ui::add_tooltip{ &ui, anchor = id, text = dest }
+            if it.clicked { shown.link = dest }
+            ui::end{ &ui, scope = s }
+        }
+    }
+}

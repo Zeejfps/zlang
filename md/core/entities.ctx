@@ -1,0 +1,198 @@
+// md: character references (`&amp;`, `&#35;`, `&#x22;`) and the HTML grammar the spec's raw HTML
+// and HTML blocks use (open and closing tags, comments, processing instructions, declarations,
+// CDATA).
+//
+// Named references are HTML 4's 253 (Latin-1, symbols and Greek, and the special characters,
+// with HTML5's `&apos;` and its code points for `&lang;` and `&rang;`): what text written by hand
+// or by an agent uses. HTML5's other 1,978 names (`&HilbertSpace;`, `&ngE;`) are left as text:
+// their table would be the largest thing in the package for characters no one types that way
+// (md/tests/spec.ctx lists the examples it fails).
+
+namespace md {
+    struct Entity { end: usize, len: usize }
+
+    struct Named { name: []u8, cp: u32 }
+
+    const NAMED: [253]Named = [
+        Named{ name = "quot", cp = 34 }, Named{ name = "amp", cp = 38 }, Named{ name = "apos", cp = 39 }, Named{ name = "lt", cp = 60 }, Named{ name = "gt", cp = 62 },
+        Named{ name = "nbsp", cp = 160 }, Named{ name = "iexcl", cp = 161 }, Named{ name = "cent", cp = 162 }, Named{ name = "pound", cp = 163 }, Named{ name = "curren", cp = 164 },
+        Named{ name = "yen", cp = 165 }, Named{ name = "brvbar", cp = 166 }, Named{ name = "sect", cp = 167 }, Named{ name = "uml", cp = 168 }, Named{ name = "copy", cp = 169 },
+        Named{ name = "ordf", cp = 170 }, Named{ name = "laquo", cp = 171 }, Named{ name = "not", cp = 172 }, Named{ name = "shy", cp = 173 }, Named{ name = "reg", cp = 174 },
+        Named{ name = "macr", cp = 175 }, Named{ name = "deg", cp = 176 }, Named{ name = "plusmn", cp = 177 }, Named{ name = "sup2", cp = 178 }, Named{ name = "sup3", cp = 179 },
+        Named{ name = "acute", cp = 180 }, Named{ name = "micro", cp = 181 }, Named{ name = "para", cp = 182 }, Named{ name = "middot", cp = 183 }, Named{ name = "cedil", cp = 184 },
+        Named{ name = "sup1", cp = 185 }, Named{ name = "ordm", cp = 186 }, Named{ name = "raquo", cp = 187 }, Named{ name = "frac14", cp = 188 }, Named{ name = "frac12", cp = 189 },
+        Named{ name = "frac34", cp = 190 }, Named{ name = "iquest", cp = 191 }, Named{ name = "Agrave", cp = 192 }, Named{ name = "Aacute", cp = 193 }, Named{ name = "Acirc", cp = 194 },
+        Named{ name = "Atilde", cp = 195 }, Named{ name = "Auml", cp = 196 }, Named{ name = "Aring", cp = 197 }, Named{ name = "AElig", cp = 198 }, Named{ name = "Ccedil", cp = 199 },
+        Named{ name = "Egrave", cp = 200 }, Named{ name = "Eacute", cp = 201 }, Named{ name = "Ecirc", cp = 202 }, Named{ name = "Euml", cp = 203 }, Named{ name = "Igrave", cp = 204 },
+        Named{ name = "Iacute", cp = 205 }, Named{ name = "Icirc", cp = 206 }, Named{ name = "Iuml", cp = 207 }, Named{ name = "ETH", cp = 208 }, Named{ name = "Ntilde", cp = 209 },
+        Named{ name = "Ograve", cp = 210 }, Named{ name = "Oacute", cp = 211 }, Named{ name = "Ocirc", cp = 212 }, Named{ name = "Otilde", cp = 213 }, Named{ name = "Ouml", cp = 214 },
+        Named{ name = "times", cp = 215 }, Named{ name = "Oslash", cp = 216 }, Named{ name = "Ugrave", cp = 217 }, Named{ name = "Uacute", cp = 218 }, Named{ name = "Ucirc", cp = 219 },
+        Named{ name = "Uuml", cp = 220 }, Named{ name = "Yacute", cp = 221 }, Named{ name = "THORN", cp = 222 }, Named{ name = "szlig", cp = 223 }, Named{ name = "agrave", cp = 224 },
+        Named{ name = "aacute", cp = 225 }, Named{ name = "acirc", cp = 226 }, Named{ name = "atilde", cp = 227 }, Named{ name = "auml", cp = 228 }, Named{ name = "aring", cp = 229 },
+        Named{ name = "aelig", cp = 230 }, Named{ name = "ccedil", cp = 231 }, Named{ name = "egrave", cp = 232 }, Named{ name = "eacute", cp = 233 }, Named{ name = "ecirc", cp = 234 },
+        Named{ name = "euml", cp = 235 }, Named{ name = "igrave", cp = 236 }, Named{ name = "iacute", cp = 237 }, Named{ name = "icirc", cp = 238 }, Named{ name = "iuml", cp = 239 },
+        Named{ name = "eth", cp = 240 }, Named{ name = "ntilde", cp = 241 }, Named{ name = "ograve", cp = 242 }, Named{ name = "oacute", cp = 243 }, Named{ name = "ocirc", cp = 244 },
+        Named{ name = "otilde", cp = 245 }, Named{ name = "ouml", cp = 246 }, Named{ name = "divide", cp = 247 }, Named{ name = "oslash", cp = 248 }, Named{ name = "ugrave", cp = 249 },
+        Named{ name = "uacute", cp = 250 }, Named{ name = "ucirc", cp = 251 }, Named{ name = "uuml", cp = 252 }, Named{ name = "yacute", cp = 253 }, Named{ name = "thorn", cp = 254 },
+        Named{ name = "yuml", cp = 255 }, Named{ name = "OElig", cp = 338 }, Named{ name = "oelig", cp = 339 }, Named{ name = "Scaron", cp = 352 }, Named{ name = "scaron", cp = 353 },
+        Named{ name = "Yuml", cp = 376 }, Named{ name = "fnof", cp = 402 }, Named{ name = "circ", cp = 710 }, Named{ name = "tilde", cp = 732 }, Named{ name = "Alpha", cp = 913 },
+        Named{ name = "Beta", cp = 914 }, Named{ name = "Gamma", cp = 915 }, Named{ name = "Delta", cp = 916 }, Named{ name = "Epsilon", cp = 917 }, Named{ name = "Zeta", cp = 918 },
+        Named{ name = "Eta", cp = 919 }, Named{ name = "Theta", cp = 920 }, Named{ name = "Iota", cp = 921 }, Named{ name = "Kappa", cp = 922 }, Named{ name = "Lambda", cp = 923 },
+        Named{ name = "Mu", cp = 924 }, Named{ name = "Nu", cp = 925 }, Named{ name = "Xi", cp = 926 }, Named{ name = "Omicron", cp = 927 }, Named{ name = "Pi", cp = 928 },
+        Named{ name = "Rho", cp = 929 }, Named{ name = "Sigma", cp = 931 }, Named{ name = "Tau", cp = 932 }, Named{ name = "Upsilon", cp = 933 }, Named{ name = "Phi", cp = 934 },
+        Named{ name = "Chi", cp = 935 }, Named{ name = "Psi", cp = 936 }, Named{ name = "Omega", cp = 937 }, Named{ name = "alpha", cp = 945 }, Named{ name = "beta", cp = 946 },
+        Named{ name = "gamma", cp = 947 }, Named{ name = "delta", cp = 948 }, Named{ name = "epsilon", cp = 949 }, Named{ name = "zeta", cp = 950 }, Named{ name = "eta", cp = 951 },
+        Named{ name = "theta", cp = 952 }, Named{ name = "iota", cp = 953 }, Named{ name = "kappa", cp = 954 }, Named{ name = "lambda", cp = 955 }, Named{ name = "mu", cp = 956 },
+        Named{ name = "nu", cp = 957 }, Named{ name = "xi", cp = 958 }, Named{ name = "omicron", cp = 959 }, Named{ name = "pi", cp = 960 }, Named{ name = "rho", cp = 961 },
+        Named{ name = "sigmaf", cp = 962 }, Named{ name = "sigma", cp = 963 }, Named{ name = "tau", cp = 964 }, Named{ name = "upsilon", cp = 965 }, Named{ name = "phi", cp = 966 },
+        Named{ name = "chi", cp = 967 }, Named{ name = "psi", cp = 968 }, Named{ name = "omega", cp = 969 }, Named{ name = "thetasym", cp = 977 }, Named{ name = "upsih", cp = 978 },
+        Named{ name = "piv", cp = 982 }, Named{ name = "ensp", cp = 8194 }, Named{ name = "emsp", cp = 8195 }, Named{ name = "thinsp", cp = 8201 }, Named{ name = "zwnj", cp = 8204 },
+        Named{ name = "zwj", cp = 8205 }, Named{ name = "lrm", cp = 8206 }, Named{ name = "rlm", cp = 8207 }, Named{ name = "ndash", cp = 8211 }, Named{ name = "mdash", cp = 8212 },
+        Named{ name = "lsquo", cp = 8216 }, Named{ name = "rsquo", cp = 8217 }, Named{ name = "sbquo", cp = 8218 }, Named{ name = "ldquo", cp = 8220 }, Named{ name = "rdquo", cp = 8221 },
+        Named{ name = "bdquo", cp = 8222 }, Named{ name = "dagger", cp = 8224 }, Named{ name = "Dagger", cp = 8225 }, Named{ name = "bull", cp = 8226 }, Named{ name = "hellip", cp = 8230 },
+        Named{ name = "permil", cp = 8240 }, Named{ name = "prime", cp = 8242 }, Named{ name = "Prime", cp = 8243 }, Named{ name = "lsaquo", cp = 8249 }, Named{ name = "rsaquo", cp = 8250 },
+        Named{ name = "oline", cp = 8254 }, Named{ name = "frasl", cp = 8260 }, Named{ name = "euro", cp = 8364 }, Named{ name = "image", cp = 8465 }, Named{ name = "weierp", cp = 8472 },
+        Named{ name = "real", cp = 8476 }, Named{ name = "trade", cp = 8482 }, Named{ name = "alefsym", cp = 8501 }, Named{ name = "larr", cp = 8592 }, Named{ name = "uarr", cp = 8593 },
+        Named{ name = "rarr", cp = 8594 }, Named{ name = "darr", cp = 8595 }, Named{ name = "harr", cp = 8596 }, Named{ name = "crarr", cp = 8629 }, Named{ name = "lArr", cp = 8656 },
+        Named{ name = "uArr", cp = 8657 }, Named{ name = "rArr", cp = 8658 }, Named{ name = "dArr", cp = 8659 }, Named{ name = "hArr", cp = 8660 }, Named{ name = "forall", cp = 8704 },
+        Named{ name = "part", cp = 8706 }, Named{ name = "exist", cp = 8707 }, Named{ name = "empty", cp = 8709 }, Named{ name = "nabla", cp = 8711 }, Named{ name = "isin", cp = 8712 },
+        Named{ name = "notin", cp = 8713 }, Named{ name = "ni", cp = 8715 }, Named{ name = "prod", cp = 8719 }, Named{ name = "sum", cp = 8721 }, Named{ name = "minus", cp = 8722 },
+        Named{ name = "lowast", cp = 8727 }, Named{ name = "radic", cp = 8730 }, Named{ name = "prop", cp = 8733 }, Named{ name = "infin", cp = 8734 }, Named{ name = "ang", cp = 8736 },
+        Named{ name = "and", cp = 8743 }, Named{ name = "or", cp = 8744 }, Named{ name = "cap", cp = 8745 }, Named{ name = "cup", cp = 8746 }, Named{ name = "int", cp = 8747 },
+        Named{ name = "there4", cp = 8756 }, Named{ name = "sim", cp = 8764 }, Named{ name = "cong", cp = 8773 }, Named{ name = "asymp", cp = 8776 }, Named{ name = "ne", cp = 8800 },
+        Named{ name = "equiv", cp = 8801 }, Named{ name = "le", cp = 8804 }, Named{ name = "ge", cp = 8805 }, Named{ name = "sub", cp = 8834 }, Named{ name = "sup", cp = 8835 },
+        Named{ name = "nsub", cp = 8836 }, Named{ name = "sube", cp = 8838 }, Named{ name = "supe", cp = 8839 }, Named{ name = "oplus", cp = 8853 }, Named{ name = "otimes", cp = 8855 },
+        Named{ name = "perp", cp = 8869 }, Named{ name = "sdot", cp = 8901 }, Named{ name = "lceil", cp = 8968 }, Named{ name = "rceil", cp = 8969 }, Named{ name = "lfloor", cp = 8970 },
+        Named{ name = "rfloor", cp = 8971 }, Named{ name = "lang", cp = 10216 }, Named{ name = "rang", cp = 10217 }, Named{ name = "loz", cp = 9674 }, Named{ name = "spades", cp = 9824 },
+        Named{ name = "clubs", cp = 9827 }, Named{ name = "hearts", cp = 9829 }, Named{ name = "diams", cp = 9830 },
+    ]
+
+    // A character reference at `at` of `s` (`&name;`, `&#digits;`, `&#xhex;`): the character in
+    // UTF-8 written to `out` (8 bytes of room) and where the reference ends; null for none (an
+    // unknown name too). A code point of 0, a surrogate or one past U+10FFFF is U+FFFD.
+    fn scan_entity { s: []u8, at: usize, out: []mut u8 } -> ?Entity {
+        if at + 2 >= s.len or s[at] != '&' { return null }
+        let mut i = at + 1
+        if s[i] == '#' {
+            i = i + 1
+            let hex = i < s.len and (s[i] == 'x' or s[i] == 'X')
+            if hex { i = i + 1 }
+            let start = i
+            let mut cp: u32 = 0
+            while i < s.len and i - start < (if hex { 6 } else { 7 }) {
+                let c = s[i]
+                let d: u32 = if c >= '0' and c <= '9' { @as(u32, c - '0') } else if hex and c >= 'a' and c <= 'f' { @as(u32, c - 'a') + 10 } else if hex and c >= 'A' and c <= 'F' { @as(u32, c - 'A') + 10 } else { break }
+                cp = cp * (if hex { 16 } else { 10 }) + d
+                i = i + 1
+            }
+            if i == start or i >= s.len or s[i] != ';' { return null }
+            if cp == 0 or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF) { cp = 0xFFFD }
+            return Entity{ end = i + 1, len = encode_utf8{ cp, out } }
+        }
+        let start = i
+        while i < s.len and i - start < 32 and (is_ascii_letter{ c = s[i] } or is_ascii_digit{ c = s[i] }) { i = i + 1 }
+        if i == start or i >= s.len or s[i] != ';' or not is_ascii_letter{ c = s[start] } { return null }
+        let name = s[start..i]
+        for n in NAMED {
+            if n.name == name { return Entity{ end = i + 1, len = encode_utf8{ cp = n.cp, out } } }
+        }
+        return null
+    }
+
+    // ---- HTML
+
+    // Raw HTML at `at` of `s` (a tag, a comment, a processing instruction, a declaration, CDATA):
+    // where it ends; null for none.
+    fn scan_html { s: []u8, at: usize } -> ?usize {
+        if at + 1 >= s.len or s[at] != '<' { return null }
+        let c = s[at + 1]
+        if is_ascii_letter{ c } { return scan_open_tag{ s, at } }
+        if c == '/' { return scan_closing_tag{ s, at } }
+        if c == '?' { return find_after{ s, at = at + 2, needle = "?>" } }
+        if c == '!' {
+            if starts_with{ s = s[at..], prefix = "<!-->" } { return at + 5 }
+            if starts_with{ s = s[at..], prefix = "<!--->" } { return at + 6 }
+            if starts_with{ s = s[at..], prefix = "<!--" } { return find_after{ s, at = at + 4, needle = "-->" } }
+            if starts_with{ s = s[at..], prefix = "<![CDATA[" } { return find_after{ s, at = at + 9, needle = "]]>" } }
+            if at + 2 < s.len and is_ascii_letter{ c = s[at + 2] } { return find_after{ s, at = at + 2, needle = ">" } }
+        }
+        return null
+    }
+
+    // Where `needle` next ends from `at`; null when it does not come.
+    fn find_after { s: []u8, at: usize, needle: []u8 } -> ?usize {
+        if needle.len > s.len { return null }
+        let mut i = at
+        while i + needle.len <= s.len {
+            if s[i..i + needle.len] == needle { return i + needle.len }
+            i = i + 1
+        }
+        return null
+    }
+
+    // Spaces, tabs and at most one line feed: where they end.
+    fn skip_tag_space { s: []u8, at: usize } -> usize {
+        let mut i = at
+        let mut lines = 0
+        while i < s.len {
+            let c = s[i]
+            if c == ' ' or c == '\t' {
+                i = i + 1
+            } else if (c == '\n' or c == '\r') and lines == 0 {
+                lines = 1
+                i = i + 1
+            } else {
+                break
+            }
+        }
+        return i
+    }
+
+    // `<name attributes... /?>`: where it ends.
+    fn scan_open_tag { s: []u8, at: usize } -> ?usize {
+        let mut i = at + 1
+        if i >= s.len or not is_ascii_letter{ c = s[i] } { return null }
+        while i < s.len and is_tag_char{ c = s[i] } { i = i + 1 }
+        while true {
+            let ws = skip_tag_space{ s, at = i }
+            if ws == i or ws >= s.len { break }
+            let c = s[ws]
+            if not (is_ascii_letter{ c } or c == '_' or c == ':') { break }
+            let mut j = ws + 1
+            while j < s.len and (is_ascii_letter{ c = s[j] } or is_ascii_digit{ c = s[j] } or s[j] == '_' or s[j] == '.' or s[j] == ':' or s[j] == '-') { j = j + 1 }
+            i = j
+            // A value: = and an unquoted, single or double quoted value.
+            let k = skip_tag_space{ s, at = j }
+            if k < s.len and s[k] == '=' {
+                let v = skip_tag_space{ s, at = k + 1 }
+                if v >= s.len { return null }
+                let q = s[v]
+                if q == '"' or q == '\'' {
+                    let mut e = v + 1
+                    while e < s.len and s[e] != q { e = e + 1 }
+                    if e >= s.len { return null }
+                    i = e + 1
+                } else {
+                    let mut e = v
+                    while e < s.len and s[e] > 32 and s[e] != '"' and s[e] != '\'' and s[e] != '=' and s[e] != '<' and s[e] != '>' and s[e] != '`' { e = e + 1 }
+                    if e == v { return null }
+                    i = e
+                }
+            }
+        }
+        i = skip_tag_space{ s, at = i }
+        if i < s.len and s[i] == '/' { i = i + 1 }
+        if i < s.len and s[i] == '>' { return i + 1 }
+        return null
+    }
+
+    // `</name >`: where it ends.
+    fn scan_closing_tag { s: []u8, at: usize } -> ?usize {
+        let mut i = at + 2
+        if i >= s.len or s[at + 1] != '/' or not is_ascii_letter{ c = s[i] } { return null }
+        while i < s.len and is_tag_char{ c = s[i] } { i = i + 1 }
+        i = skip_tag_space{ s, at = i }
+        if i < s.len and s[i] == '>' { return i + 1 }
+        return null
+    }
+}

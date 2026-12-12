@@ -41,7 +41,7 @@ fn check_mixed { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut font
     let face = try ui_fonts::add_face_file{ &lib, path = latin_path, index = 0 }
     let cjk = try ui_fonts::add_face_file{ &lib, path = cjk_path, index = 0 }
     ui_fonts::add_fallback{ &lib, face = cjk }
-    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons = null, lang = l10n::Lang{ .. }, cap = get_small{} }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons = null, styles = ui_fonts::StyleFaces{ .. }, lang = l10n::Lang{ .. }, cap = get_small{} }
     let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::scale_length{ length = 400.0, scale }, height = ui::scale_length{ length = 300.0, scale }, scale, dt = 0.125, clipboard = 256 }
     let mut m = Mixed{ select = ui::make_text_selection{} }
     ui_test::step_frame{ &d, &ui, show = show_mixed{ &m, _ } }

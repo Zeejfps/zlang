@@ -1,0 +1,187 @@
+// gallery: the markdown page (plan section 12.14): markdown as ui/markdown shows it. Three
+// documents, picked above them: a sample of every kind of block and inline; the same streaming
+// in, a few hundred bytes at a time as an agent writes it (laid out again only from its last
+// block); and a megabyte of it, drawn a view at a time. Each is selectable (Ctrl+A, Ctrl+C, the
+// context menu: the copy is the markdown selected) and a link clicked is said below (the gallery
+// opens nothing: a program asks its host, as zultree asks the OS). The documents are content, not
+// words of the gallery, and stay as written in every language. Their memory the host gives
+// (give_markdown_memory); markdown.txt photographs the page.
+
+use std::{heap, list, utf8}
+
+namespace gallery {
+    const MARKDOWN_PAGE_TITLE: []u8 = "Markdown"
+    const MARKDOWN_PAGE_LISTED: bool = true
+
+    // How long the third document is made, in bytes.
+    const MARKDOWN_MEGABYTE: usize = 1048576
+    // The stream: how many bytes come at a time, and how often (seconds of frame time).
+    const MARKDOWN_STREAM_STEP: usize = 300
+    const MARKDOWN_STREAM_EVERY: f32 = 0.05
+
+    const MARKDOWN_SAMPLE: []u8 =
+        \\# Markdown
+        \\
+        \\Agents write **markdown**: *emphasis*, ***both at once***, `inline code`, ~~struck~~ words,
+        \\[links](https://commonmark.org "CommonMark") to click, and bare ones such as www.example.com.
+        \\A line that ends in two spaces
+        \\breaks there, and a long paragraph wraps to the width it is given, its words kept whole.
+        \\
+        \\## Lists
+        \\
+        \\- A bullet
+        \\  - nested under it
+        \\    - and deeper still
+        \\- [ ] a task to do
+        \\- [x] a task done
+        \\
+        \\1. First
+        \\2. Second, with a longer text that wraps onto the next line and hangs at the item's indent
+        \\3. Third
+        \\
+        \\> A quote, with **strong** text in it.
+        \\>
+        \\> > And a quote in the quote.
+        \\
+        \\### Code
+        \\
+        \\```ctx
+        \\fn main {} {
+        \\    let answer = 42    // a long line scrolls across the box instead of wrapping: one two three four five six seven eight nine ten
+        \\	return		// tabs go to the next stop
+        \\}
+        \\```
+        \\
+        \\    an indented code block
+        \\
+        \\| Column | Left | Centred | Right |
+        \\|--------|:-----|:-------:|------:|
+        \\| one | `code` | **bold** | 1 |
+        \\| two | a longer cell, which wraps once its column is as wide as a column may be in this table of the sample | x | 22 |
+        \\
+        \\---
+        \\
+        \\![An image's description](https://example.com/a.png) shows as its description; nothing is fetched.
+        \\
+        \\<details><summary>HTML is shown as text</summary></details>
+        \\
+        \\Entities: &copy; &amp; &#x3A9; and an escaped \*star\*.
+        \\
+
+    // Which document shows: the sample, the stream, the megabyte.
+    const MARKDOWN_SAMPLE_SHOWN: i32 = 0
+    const MARKDOWN_STREAM_SHOWN: i32 = 1
+    const MARKDOWN_MEGABYTE_SHOWN: i32 = 2
+
+    // The documents' texts and the views of them, on the heap the host gives.
+    struct MarkdownMemory {
+        sample: ui_md::Doc, stream: ui_md::Doc, megabyte: ui_md::Doc,
+        stream_text: list::List(u8, heap::Heap), stream_version: u32, stream_at: f32,
+        big: list::List(u8, heap::Heap),
+        select: ui::TextSelection,
+        opened: list::List(u8, heap::Heap),
+    }
+
+    struct MarkdownPage { memory: ?MarkdownMemory, shown: i32 }
+
+    fn make_markdown_page {} -> MarkdownPage {
+        return MarkdownPage{ memory = null, shown = MARKDOWN_SAMPLE_SHOWN }
+    }
+
+    // The memory the page keeps its documents in, on `heap`, which must outlive the page.
+    fn give_markdown_memory { mut page: MarkdownPage, heap: *mut heap::Heap } -> ! {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        let mut part: u32 = 1
+        while b.bytes.len < MARKDOWN_MEGABYTE {
+            try utf8::push_fmt{ &b, text = @fmt("\n# Part {}\n\n{}", part, MARKDOWN_SAMPLE) }
+            part = part + 1
+        }
+        let big = b.bytes
+        page.memory = MarkdownMemory{
+            sample = ui_md::make_doc{ heap }, stream = ui_md::make_doc{ heap }, megabyte = ui_md::make_doc{ heap },
+            stream_text = list::new(u8){ realloc = heap::alloc, heap }, stream_version = 0, stream_at = 0.0,
+            big, select = ui::make_text_selection{}, opened = list::new(u8){ realloc = heap::alloc, heap },
+        }
+    }
+
+    // The text of the document shown: what the selection's copy asks for (one text, key 0).
+    fn get_markdown_text { page: MarkdownPage, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        _ = ui
+        if key != 0 or part != 0 { return null }
+        let m = page.memory ifnull { return null }
+        return get_shown_markdown{ page, m }
+    }
+
+    fn get_shown_markdown { page: MarkdownPage, m: MarkdownMemory } -> []u8 from m {
+        if page.shown == MARKDOWN_STREAM_SHOWN { return list::items{ list = m.stream_text } }
+        if page.shown == MARKDOWN_MEGABYTE_SHOWN { return list::items{ list = m.big } }
+        return MARKDOWN_SAMPLE
+    }
+
+    fn show_markdown_page { mut ui: ui::Ui, mut page: MarkdownPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "markdown", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = t.gap, .. }, .. } }
+        let mut m = page.memory ifnull {
+            ui::add_text{ &ui, text = tr::markdown_no_memory{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        // The documents.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
+            let before = page.shown
+            _ = ui::add_radio{ &ui, label = tr::markdown_sample{ lang }, value = &page.shown, choice = MARKDOWN_SAMPLE_SHOWN, opts = ui::Opts{ id = "sample", .. } }
+            _ = ui::add_radio{ &ui, label = tr::markdown_stream{ lang }, value = &page.shown, choice = MARKDOWN_STREAM_SHOWN, opts = ui::Opts{ id = "stream", .. } }
+            _ = ui::add_radio{ &ui, label = tr::markdown_megabyte{ lang }, value = &page.shown, choice = MARKDOWN_MEGABYTE_SHOWN, opts = ui::Opts{ id = "megabyte", .. } }
+            ui::add_spacer{ &ui }
+            if page.shown == MARKDOWN_STREAM_SHOWN {
+                if ui::add_button{ &ui, label = tr::markdown_stream_again{ lang }, opts = ui::Opts{ id = "again", .. } } {
+                    m.stream_text.len = 0
+                    m.stream_version = m.stream_version + 1
+                }
+            }
+            ui::end{ &ui, scope = row }
+            if page.shown != before { ui::clear_selection{ select = &m.select } }
+        }
+        // The stream grows on the frame's time while it has more to come.
+        if page.shown == MARKDOWN_STREAM_SHOWN and m.stream_text.len < MARKDOWN_SAMPLE.len {
+            let now = ui::get_time{ ui }
+            if now - m.stream_at >= MARKDOWN_STREAM_EVERY or now < m.stream_at {
+                let to = @min(MARKDOWN_SAMPLE.len, m.stream_text.len + MARKDOWN_STREAM_STEP + (m.stream_text.len * 7) % 61)
+                for c in MARKDOWN_SAMPLE[m.stream_text.len..to] { list::push{ list = &m.stream_text, item = c } iferr { break } }
+                m.stream_version = m.stream_version + 1
+                m.stream_at = now
+            }
+            ui::ask_wake{ &ui, after = MARKDOWN_STREAM_EVERY }
+        }
+        let text = get_shown_markdown{ page, m }
+        let doc: *mut ui_md::Doc = if page.shown == MARKDOWN_STREAM_SHOWN { &m.stream } else if page.shown == MARKDOWN_MEGABYTE_SHOWN { &m.megabyte } else { &m.sample }
+        let version: u32 = if page.shown == MARKDOWN_STREAM_SHOWN { m.stream_version } else { 1 }
+        // What it came to.
+        ui::write_fmt{ &ui, text = tr::markdown_size{ lang, bytes = @as(i64, text.len), lines = @as(i64, doc.lines.len), layouts = @as(i64, doc.layouts), _ } }
+        let size = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = size, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        // The document, in a scroll region, selectable.
+        let region = ui::begin_scroll{ &ui, id = "document", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding }, fill = t.surface,
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. }, .. } }
+        let selecting = ui::begin_selection{ &ui, id = "selection", select = &m.select, rows = null, opts = ui::SelectOpts{ .. } }
+        let shown = ui_md::add_selectable_markdown{ &ui, key = 0, part = 0, text, version, doc, box = ui::Box{ width = ui::GROW, .. } }
+        let asked = ui::end_selection{ &ui, select = &m.select }
+        ui::end{ &ui, scope = region }
+        page.memory = m
+        let picked = ui::add_selection_menu{ &ui, select = &m.select, rows = null, selecting, target = selecting.id }
+        if picked or asked { ui::copy_selection{ &ui, select = &m.select, rows = null, text_of = get_markdown_text{ page, _ } } }
+        if let link = shown.link {
+            m.opened.len = 0
+            for c in link { list::push{ list = &m.opened, item = c } iferr { break } }
+        }
+        if m.opened.len > 0 {
+            ui::write_fmt{ &ui, text = tr::markdown_link{ lang, url = list::items{ list = m.opened }, _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        page.memory = m
+        ui::end{ &ui, scope = col }
+    }
+}

@@ -1,0 +1,39 @@
+// Rich text (plan section 12.14): runs of text broken into lines as one (`ui::text::wrap_runs`),
+// in the test font (8 pixels a character at size 16, 5 at size 10).
+
+use std::{Mem, Test, heap, list}
+
+// Lines of `runs` at `width`, from a fresh list.
+fn wrap_all { mut f: Fonts, mut out: list::List(ui::text::RunLine, heap::Heap), runs: []ui::text::Run, width: i32 } -> bool {
+    out.len = 0
+    return ui::text::wrap_runs{ cache = &f.cache, list = f.list, provider = null, runs, width, out = &out }
+}
+
+// Review #10: where a line breaks at a space that ends a run and the next run starts a word, no
+// empty line comes between: "a *b*" at 4 pixels is two lines, "a" and "b".
+#test
+fn breaks_at_a_style_boundary_without_an_empty_line { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut f = try make_fonts{ heap = &arena }
+    let mut out = list::new(ui::text::RunLine){ realloc = heap::alloc, heap = &h }
+    let runs: [2]ui::text::Run = [ui::text::Run{ font = f.font, size = 16, text = "a ", .. }, ui::text::Run{ font = f.bytes_font, size = 16, text = "b", .. }]
+    @require(&t, wrap_all{ &f, &out, runs = runs[..], width = 4 })
+    @expect(&t, out.len == 2)
+    for l in list::items{ list = out } { @expect(&t, l.start != l.end) }
+}
+
+// Review #11: a run's room after it counts when its last unit is fitted: "a " then "b" with 2
+// pixels each side, at 17 pixels, breaks before "b" (it would be 19 wide), and no line is wider
+// than the width.
+#test
+fn counts_a_runs_room_when_it_fits_a_line { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut f = try make_fonts{ heap = &arena }
+    let mut out = list::new(ui::text::RunLine){ realloc = heap::alloc, heap = &h }
+    let runs: [2]ui::text::Run = [ui::text::Run{ font = f.font, size = 10, text = "a ", .. }, ui::text::Run{ font = f.font, size = 10, text = "b", before = 2, after = 2, .. }]
+    @require(&t, wrap_all{ &f, &out, runs = runs[..], width = 17 })
+    @expect(&t, out.len == 2)
+    for l in list::items{ list = out } { @expect(&t, l.width <= 17) }
+}

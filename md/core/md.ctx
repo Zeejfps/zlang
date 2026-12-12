@@ -1,0 +1,373 @@
+// md: reads markdown into a tree, with no UI (zultree/PLAN.md §3). A program keeps an `md::Doc` on
+// its heap and calls `md::parse{ &doc, text }` with the whole text each time it changed; the tree
+// is plain data a display walks (ui/markdown draws it; md/tests writes it as HTML).
+//
+// What it reads is CommonMark 0.31.2 (spec.commonmark.org) with four GitHub extensions, each a
+// `Rules` switch: tables (of any number of columns, `\|` a pipe in a cell's code too), task list
+// items, strikethrough (`~a~`, `~~a~~`) and bare links (`www.x.com`, `https://x.com`,
+// `me@x.com`). Emphasis's flanking takes Unicode's punctuation from Unicode's own categories
+// (punct.ctx, written by md/tools/punct from UnicodeData.txt). Blocks: ATX and setext headings, paragraphs, thematic breaks,
+// fenced and indented code (the fence's info string kept, for colouring), HTML blocks (kept as
+// their lines: a display shows them as text), block quotes, bullet and ordered lists (tight or
+// loose, nested), link reference definitions; inlines: emphasis and strong emphasis by the
+// spec's delimiter rules (`_` within words, the rule of three), code spans, links (inline, full,
+// collapsed and shortcut references), images (their description is their children: a display
+// shows it as text, nothing is ever fetched), autolinks, raw HTML, hard and soft line breaks,
+// backslash escapes and character references. md/tests runs the spec's examples (md/tests/spec);
+// what it does not take, and why, is the list at the top of md/tests/spec.ctx.
+//
+// The tree: `blocks` in document order (a block before its children, each with `close`, the index
+// past its subtree), `inlines` likewise for each leaf's content (`Block.inl_lo` to `inl_hi`), and
+// `lines`, a leaf's content lines (a code block's lines, a paragraph's before its inlines are
+// read). Every node has its bytes in the source (`start`, `end`): a selection maps to the source,
+// a copy gives the source, and a display draws each text from the source (`get_text`), or from
+// `extra` where what shows is not the source's bytes (an escape's character, an entity's).
+//
+// Streaming: a text that only grew (its old bytes the start of the new, by a hash of them) is read
+// again from the start of its last top-level block that began on a complete line, never from the
+// start: the blocks before it were closed by lines that are complete and so cannot change. A new
+// link reference definition can change the links of blocks before it, so when the definitions
+// changed every leaf's inlines are read again (from the blocks kept). `Doc.from` is the first
+// block a parse made anew, `Doc.top_from` the first top-level block, and `inlines_from` the first
+// inline: a display keeps what it made of the rest. md/tests checks that random markdown grown in
+// random pieces reads the same as read whole.
+
+use std::{heap, list}
+
+namespace md {
+    // What a node is. Blocks: document to table_cell; inlines: text on.
+    enum Kind: u8 {
+        document, paragraph, heading, thematic_break, code_block, html_block, quote, list, item, table, table_row, table_cell,
+        text, soft_break, hard_break, code, emphasis, strong, strike, link, image, html,
+    }
+
+    // A task list item's box (GitHub's `- [ ]`, `- [x]`).
+    enum Task: u8 { none, open, done }
+    // A table column's alignment, from its delimiter row.
+    enum Align: u8 { none, left, center, right }
+
+    // No node: a root's parent.
+    const NONE: u32 = 4294967295
+
+    // Which of GitHub's extensions a Doc reads. `COMMONMARK` is none of them (the spec's tests).
+    struct Rules { tables: bool = true, tasks: bool = true, strike: bool = true, autolinks: bool = true }
+    const COMMONMARK: Rules = Rules{ tables = false, tasks = false, strike = false, autolinks = false }
+
+    // A block. `start` is where it begins (its marker, or its first content byte), `end` the end of
+    // its last line (its line break not included); `line0` and `line1` its first and last lines.
+    // A leaf's content lines are `lines[lines_lo..lines_hi]` and its inlines `inlines[inl_lo..inl_hi]`
+    // (paragraphs, headings and table cells). By kind:
+    //   heading      `level` 1 to 6 (a setext heading 1 or 2)
+    //   code_block   `fence` the fence's character (0: indented), `info_lo`..`info_hi` its info
+    //                string in the source (trimmed; escapes and entities as written)
+    //   html_block   `html` its kind, 1 to 7 (the spec's)
+    //   list, item   `ordered`, `number` (a list's start, an item's own), `marker` ('-', '+', '*',
+    //                '.' or ')'), `tight` (a list's: its paragraphs show without the gaps)
+    //   item         `task`, `task_at` (where its `[ ]` is)
+    //   table        `columns`; a table_row `head` for the header; a table_cell `align`
+    struct Block {
+        kind: Kind = Kind::document, parent: u32 = NONE, close: u32 = 0,
+        start: u32 = 0, end: u32 = 0, line0: u32 = 0, line1: u32 = 0,
+        lines_lo: u32 = 0, lines_hi: u32 = 0, inl_lo: u32 = 0, inl_hi: u32 = 0, extra_lo: u32 = 0,
+        level: u8 = 0,
+        ordered: bool = false, tight: bool = true, number: u32 = 0, marker: u8 = 0, padding: u8 = 0, marker_offset: u8 = 0,
+        task: Task = Task::none, task_at: u32 = 0,
+        fence: u8 = 0, fence_len: u32 = 0, fence_offset: u32 = 0, info_lo: u32 = 0, info_hi: u32 = 0,
+        html: u8 = 0,
+        columns: u32 = 0, head: bool = false, align: Align = Align::none,
+        open: bool = true, brackets: bool = false,
+    }
+
+    // A content line of a leaf: `pad` spaces (what is left of a tab only partly taken by an
+    // indent), then the source's bytes `lo` to `hi`.
+    struct Line { lo: u32 = 0, hi: u32 = 0, pad: u8 = 0 }
+
+    // An inline. `start`..`end` are the source bytes it stands for, its markers included (an
+    // emphasis's `*`, a link's brackets and destination); `close` the index past its subtree
+    // among its leaf's inlines (`get_inlines`, which counts from 0 at the leaf's first). A
+    // text's characters are `text_lo`..`text_hi` of the source, or of `extra` when `own`. A link's
+    // or an image's destination and title are `dest_lo`..`dest_hi` and `title_lo`..`title_hi` of
+    // `extra` (escapes and entities read). In a code span, or raw HTML, the children are the text of
+    // each line and a soft_break between lines (a space in code, a line break in HTML).
+    struct Inline {
+        kind: Kind = Kind::text, close: u32 = 0, start: u32 = 0, end: u32 = 0,
+        text_lo: u32 = 0, text_hi: u32 = 0, own: bool = false,
+        dest_lo: u32 = 0, dest_hi: u32 = 0, title_lo: u32 = 0, title_hi: u32 = 0,
+    }
+
+    // A link reference definition: its label (normalized), destination and title, in `ref_text`;
+    // `hash` the label's, and the top-level block it was read in.
+    struct Ref { hash: u64 = 0, label_lo: u32 = 0, label_hi: u32 = 0, dest_lo: u32 = 0, dest_hi: u32 = 0, title_lo: u32 = 0, title_hi: u32 = 0, top: u32 = 0 }
+
+    // A top-level block and what the lists held when it began: where a parse of a text that grew
+    // starts again (`at` is its first line's start, `line` that line's number). `made` is the start
+    // of the line that made it (a table's delimiter row, under its first line).
+    // `fresh`: read again from here, it reads as it did (false for a table whose header was a line of
+    // a paragraph before it).
+    struct Top { block: u32 = 0, at: u32 = 0, line: u32 = 0, made: u32 = 0, lines: u32 = 0, refs: u32 = 0, ref_text: u32 = 0, fresh: bool = true }
+
+    // A parsed text, on the program's heap. `len` and `hash` are the text it was parsed from;
+    // `from`, `top_from` and `inlines_from` what the last parse made anew (the top of this file);
+    // `parses` counts the parses, `whole` those that read the text from its start.
+    struct Doc {
+        rules: Rules,
+        blocks: list::List(Block, heap::Heap),
+        lines: list::List(Line, heap::Heap),
+        inlines: list::List(Inline, heap::Heap),
+        extra: list::List(u8, heap::Heap),
+        refs: list::List(Ref, heap::Heap),
+        ref_text: list::List(u8, heap::Heap),
+        tops: list::List(Top, heap::Heap),
+        open: list::List(u32, heap::Heap),
+        work: Work,
+        len: usize = 0, hash: u64 = 0, ready: bool = false,
+        from: u32 = 0, top_from: u32 = 0, inlines_from: u32 = 0,
+        parses: u32 = 0, whole: u32 = 0,
+    }
+
+    // An empty Doc on `heap`, which must outlive it, reading by `rules`.
+    fn make_doc { heap: *mut heap::Heap, rules: Rules } -> Doc {
+        return Doc{
+            rules,
+            blocks = list::new(Block){ realloc = heap::alloc, heap },
+            lines = list::new(Line){ realloc = heap::alloc, heap },
+            inlines = list::new(Inline){ realloc = heap::alloc, heap },
+            extra = list::new(u8){ realloc = heap::alloc, heap },
+            refs = list::new(Ref){ realloc = heap::alloc, heap },
+            ref_text = list::new(u8){ realloc = heap::alloc, heap },
+            tops = list::new(Top){ realloc = heap::alloc, heap },
+            open = list::new(u32){ realloc = heap::alloc, heap },
+            work = make_work{ heap },
+            ..
+        }
+    }
+
+    fn free_doc { mut doc: Doc } {
+        list::free{ list = &doc.blocks }
+        list::free{ list = &doc.lines }
+        list::free{ list = &doc.inlines }
+        list::free{ list = &doc.extra }
+        list::free{ list = &doc.refs }
+        list::free{ list = &doc.ref_text }
+        list::free{ list = &doc.tops }
+        list::free{ list = &doc.open }
+        free_work{ work = &doc.work }
+        doc.ready = false
+        doc.len = 0
+    }
+
+    // Reads `text` into `doc`: nothing when it is the text read last; from its last top-level
+    // block that began on a complete line when it only grew; else whole. Fails only for memory,
+    // which leaves `doc` to be read whole next time.
+    fn parse { mut doc: Doc, text: []u8 } -> ! {
+        if text.len > 4294967295 { return too_long }
+        if doc.ready and text.len == doc.len and hash_on{ h = HASH_START, bytes = text } == doc.hash { return }
+        let mut grown = false
+        let mut kept_hash = HASH_START
+        if doc.ready and text.len >= doc.len and doc.tops.len > 0 {
+            kept_hash = hash_on{ h = HASH_START, bytes = text[..doc.len] }
+            grown = kept_hash == doc.hash
+        }
+        let kept_len = if grown { doc.len } else { 0 }
+        if not grown { kept_hash = HASH_START }
+        doc.ready = false
+        doc.parses = doc.parses +% 1
+        let keep = if grown { find_restart{ doc, text } } else { 0 }
+        let mut at: usize = 0
+        let mut line: u32 = 0
+        let mut refs_before: u64 = 0
+        if keep == 0 {
+            doc.whole = doc.whole +% 1
+            clear_doc{ &doc }
+            try start_document{ &doc }
+        } else {
+            let t = list::items{ list = doc.tops }[keep]
+            at = @as(usize, t.at)
+            line = t.line
+            refs_before = hash_refs{ doc, from = t.refs }
+            cut_doc{ &doc, top = keep }
+        }
+        let cut_refs = doc.refs.len
+        doc.from = @as(u32, doc.blocks.len)
+        doc.top_from = @as(u32, keep)
+        try read_blocks{ &doc, text, at, line }
+        // A definition added or taken away changes what links before it link to: every leaf's
+        // inlines are read again.
+        let refs_changed = keep > 0 and hash_refs{ doc, from = @as(u32, cut_refs) } != refs_before
+        let first_leaf = if refs_changed { 0 } else { doc.from }
+        if refs_changed {
+            doc.top_from = 0
+            doc.from = 0
+        }
+        try read_all_inlines{ &doc, text, from = first_leaf }
+        doc.len = text.len
+        doc.hash = hash_on{ h = kept_hash, bytes = text[kept_len..] }
+        doc.ready = true
+    }
+
+    error too_long
+
+    // Forgets the text `doc` was read from, so the next parse reads its text whole.
+    fn reset_doc { mut doc: Doc } {
+        doc.ready = false
+    }
+
+    // A hash of the definitions from `from` on: their labels, destinations and titles.
+    fn hash_refs { doc: Doc, from: u32 } -> u64 {
+        let rt = list::items{ list = doc.ref_text }
+        let mut h = HASH_START
+        let refs = list::items{ list = doc.refs }
+        for i in @as(usize, from)..refs.len {
+            let r = refs[i]
+            // Each field apart (0xFF is in no UTF-8 text), so `r` `/p1` and `r` `/p` `1` differ.
+            h = hash_on{ h, bytes = rt[r.label_lo..r.label_hi] }
+            h = (h ^ 0xFF) *% 1099511628211
+            h = hash_on{ h, bytes = rt[r.dest_lo..r.dest_hi] }
+            h = (h ^ 0xFF) *% 1099511628211
+            h = hash_on{ h, bytes = rt[r.title_lo..r.title_hi] }
+            h = (h ^ 0xFE) *% 1099511628211
+        }
+        return h
+    }
+
+    // The text a text inline shows: its bytes in the source or in `extra`.
+    fn get_text { doc: Doc, text: []u8, node: Inline } -> []u8 {
+        if node.own { return list::items{ list = doc.extra }[node.text_lo..node.text_hi] }
+        return text[node.text_lo..node.text_hi]
+    }
+
+    // A link's or an image's destination and title (escapes and entities read).
+    fn get_dest { doc: Doc, node: Inline } -> []u8 {
+        return list::items{ list = doc.extra }[node.dest_lo..node.dest_hi]
+    }
+
+    fn get_title { doc: Doc, node: Inline } -> []u8 {
+        return list::items{ list = doc.extra }[node.title_lo..node.title_hi]
+    }
+
+    // A code block's info string as written, and its first word (a language's name).
+    fn get_info { block: Block, text: []u8 } -> []u8 {
+        return text[block.info_lo..block.info_hi]
+    }
+
+    fn get_language { block: Block, text: []u8 } -> []u8 {
+        let info = get_info{ block, text }
+        let mut n: usize = 0
+        while n < info.len and info[n] != ' ' and info[n] != '\t' { n = n + 1 }
+        return info[..n]
+    }
+
+    // A leaf's content lines.
+    fn get_lines { doc: Doc, block: Block } -> []Line {
+        return list::items{ list = doc.lines }[block.lines_lo..block.lines_hi]
+    }
+
+    // A leaf's inlines (in order, each before its children).
+    fn get_inlines { doc: Doc, block: Block } -> []Inline {
+        return list::items{ list = doc.inlines }[block.inl_lo..block.inl_hi]
+    }
+
+    // ---- the driver's parts
+
+    const HASH_START: u64 = 14695981039346656037
+
+    // FNV-1a over `bytes`, on from `h`.
+    fn hash_on { h: u64, bytes: []u8 } -> u64 {
+        let mut v = h
+        for c in bytes { v = (v ^ @as(u64, c)) *% 1099511628211 }
+        return v
+    }
+
+    // The top-level block to read the grown text again from (its index in `tops`; 0 reads whole):
+    // the last one made before the old text's last line when that line was not complete (what more
+    // bytes make of a line, and so of what it closed, is not known), else the last.
+    fn find_restart { doc: Doc, text: []u8 } -> usize {
+        let tops = list::items{ list = doc.tops }
+        let mut last_line = doc.len
+        if doc.len > 0 and text[doc.len - 1] != '\n' and text[doc.len - 1] != '\r' {
+            last_line = doc.len
+            while last_line > 0 and text[last_line - 1] != '\n' and text[last_line - 1] != '\r' { last_line = last_line - 1 }
+        }
+        // A carriage return the old text ended on may be the first half of a CR LF.
+        if doc.len > 0 and text[doc.len - 1] == '\r' {
+            last_line = doc.len - 1
+            while last_line > 0 and text[last_line - 1] != '\n' and text[last_line - 1] != '\r' { last_line = last_line - 1 }
+        }
+        let mut k = tops.len
+        while k > 1 {
+            k = k - 1
+            if @as(usize, tops[k].made) < last_line and tops[k].fresh { return k }
+        }
+        return 0
+    }
+
+    fn clear_doc { mut doc: Doc } {
+        doc.blocks.len = 0
+        doc.lines.len = 0
+        doc.inlines.len = 0
+        doc.extra.len = 0
+        doc.refs.len = 0
+        doc.ref_text.len = 0
+        doc.tops.len = 0
+        doc.open.len = 0
+    }
+
+    // The document block and its entry in `tops` (entry 0 stands for the document: never a restart).
+    fn start_document { mut doc: Doc } -> ! {
+        try list::push{ list = &doc.blocks, item = Block{ kind = Kind::document, .. } }
+        try list::push{ list = &doc.tops, item = Top{ .. } }
+        try list::push{ list = &doc.open, item = 0 }
+    }
+
+    // Takes away top-level block `top` (its index in `tops`) and everything after it, and opens the
+    // document again.
+    fn cut_doc { mut doc: Doc, top: usize } {
+        let t = list::items{ list = doc.tops }[top]
+        let first_inline = find_first_inline{ doc, from = t.block }
+        doc.blocks.len = @as(usize, t.block)
+        doc.lines.len = @as(usize, t.lines)
+        doc.refs.len = @as(usize, t.refs)
+        doc.ref_text.len = @as(usize, t.ref_text)
+        doc.tops.len = top
+        if let k = first_inline {
+            doc.inlines.len = @as(usize, k.inl)
+            doc.extra.len = @as(usize, k.extra)
+        }
+        doc.open.len = 0
+        _ = list::push{ list = &doc.open, item = 0 } iferr {}
+        let blocks = list::items{ list = doc.blocks }
+        blocks[0].open = true
+    }
+
+    struct Marks { inl: u32, extra: u32 }
+
+    // Where the inlines and the extra text of the leaves from block `from` on begin.
+    fn find_first_inline { doc: Doc, from: u32 } -> ?Marks {
+        let blocks = list::items{ list = doc.blocks }
+        for i in @as(usize, from)..blocks.len {
+            if has_inlines{ kind = blocks[i].kind } { return Marks{ inl = blocks[i].inl_lo, extra = blocks[i].extra_lo } }
+        }
+        return null
+    }
+
+    // Whether a block's content is inlines.
+    fn has_inlines { kind: Kind } -> bool {
+        return kind == Kind::paragraph or kind == Kind::heading or kind == Kind::table_cell
+    }
+
+    // Reads the inlines of every leaf from block `from` on, in order: from 0 all of them again,
+    // else those of the blocks just read (cut_doc took away the old ones' inlines).
+    fn read_all_inlines { mut doc: Doc, text: []u8, from: u32 } -> ! {
+        if from == 0 {
+            doc.inlines.len = 0
+            doc.extra.len = 0
+        }
+        doc.inlines_from = @as(u32, doc.inlines.len)
+        let n = doc.blocks.len
+        for i in @as(usize, from)..n {
+            let b = list::items{ list = doc.blocks }[i]
+            if not has_inlines{ kind = b.kind } { continue }
+            try read_inlines{ &doc, text, block = @as(u32, i) }
+        }
+    }
+}

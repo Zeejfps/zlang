@@ -1,0 +1,56 @@
+# The markdown page (ui/PLAN.md section 12.14), photographed: run with --page Markdown.
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt
+# Its pointer positions are pixels at scale 1. At scale 1.5, in the light theme and in the test language:
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --scale 1.5 --shot ui/out/gallery-Markdown-1.5x.png
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --theme light --shot ui/out/gallery-Markdown-light.png
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --lang en-XA --shot ui/out/gallery-Markdown-en-XA.png
+frames 3
+shot ui/out/gallery-Markdown-top.png
+# Down to the code, the table and the rest.
+move 500 400
+wheel -6
+frames 3
+shot ui/out/gallery-Markdown-code.png
+wheel -10
+frames 3
+shot ui/out/gallery-Markdown-end.png
+# The code block's long line scrolled across, and its copy button pressed.
+# The scroll bar's thumb dragged right, the pointer left over the block: its copy button shows.
+move 500 346
+frames 1
+down
+frames 1
+move 800 346
+frames 1
+up
+move 700 300
+frames 3
+shot ui/out/gallery-Markdown-code-scrolled.png
+# The copy button pressed: the code on the clipboard, a tick for a moment.
+move 989 276
+frames 2
+down
+up
+frames 3
+shot ui/out/gallery-Markdown-code-copied.png
+# Everything selected (a click on the text gives the selection the keys).
+move 300 168
+down
+up
+key a ctrl
+frames 2
+shot ui/out/gallery-Markdown-select-all.png
+# The stream, part of the way in, and at its end.
+click stream
+wait 0.2
+shot ui/out/gallery-Markdown-streaming.png
+wait 1.5
+shot ui/out/gallery-Markdown-streamed.png
+# The megabyte, at its top and far down.
+click megabyte
+frames 3
+shot ui/out/gallery-Markdown-megabyte.png
+move 500 400
+wheel -400
+frames 4
+shot ui/out/gallery-Markdown-megabyte-down.png

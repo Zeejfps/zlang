@@ -7,6 +7,8 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../core" }
     build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../markdown" }
+    build::add_sources{ &b, exe, dir = "../../../md/core" }
     build::add_sources{ &b, exe, dir = "../../stage" }
     build::add_sources{ &b, exe, dir = "../../fonts" }
     build::add_sources{ &b, exe, dir = "../../gl" }

@@ -81,7 +81,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
 | Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
-| Rich text and markdown, web view | No consumer: neither developer tools nor any KOTOR screen needs them. (Docking is section 12.4. Selectable text, which zultree's transcript needs, is section 12.12. The multi-line editor, which zultree's composer needs, is section 12.13.) |
+| A web view, and HTML laid out as a page | No consumer needs a browser. Markdown, which zultree's transcript shows, is section 12.14 (ui/markdown over the md package); the HTML in it shows as text, and rich text is its runs of styled text broken as one (`ui::text::wrap_runs`). (Docking is section 12.4, selectable text 12.12, the multi-line editor 12.13.) |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
 | Curves, dashes and line gradients | The ported line shader can draw them, but no widget does, so the seam does not expose them. |
 | Gamepad and touch devices | kotor has no gamepad input path [read: only an init constant]. Navigation is already device-neutral (keys and designer links, section 2.5), so a device is a host mapping onto existing events. |
@@ -343,7 +343,10 @@ ui/test      namespace ui_test    scripted driver and its script reader, the tes
 ui/tests/support  namespace ui_check  what the `#test` fns share and no program adds:
                                   golden compare, a test's heap, leaving out what the
                                   machine lacks                                         needs: core
-ui/samples/gallery   namespace gallery   one UI that shows every widget (no main)       needs: core, widgets
+ui/markdown  namespace ui_md      markdown laid out and drawn (section 12.14)          needs: core, widgets, md/core
+md/core      namespace md         (outside ui/) markdown read into a tree, no UI        needs: std
+ui/samples/gallery   namespace gallery   one UI that shows every widget (no main)       needs: core, widgets,
+                                                                                        markdown, md/core
 ui/samples/demo_gl                       program: the gallery on OpenGL (demo_vulkan: section 4.4)
 ui/samples/tasks                         program: a desktop application
 ui/tests/<name>                          `#test` packages run by `ctxc test`, one per area (section 6)
@@ -1855,6 +1858,7 @@ binding.
 | 12.10 | sdl, desk | `ui_sdl::Waking`, `Waker`, `make_waker`, `wake`, `Event::woken`, `FOREVER`, `get_sooner`, `count_wait_ms`; ui_desk: the wait with no end (`Desk.most`), the wake as a turn's event, `ask_tick` |
 | 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `reveal_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page; widgets: `TreeGuides`, `add_tree_guides` (a tree drawn as rows: zultree's Threads) |
 | 12.13 | core, widgets, sdl, gallery | the multi-line editor: `TextEdit` (the program's: `make_text_edit`, `free_text_edit`, `get_edit_text`, `set_edit_text`, `insert_edit_text`, `select_edit_text`, `clear_edit_history`; `most`, `history_most`), `EditorRules` (`EnterKey`, `TabKey`), `add_text_editor` (`Editing`: `submitted`, `changed`, `up_at_top`, `down_at_end`), its context menu; core: `text::Change`, `note_change`, `text::find_line`, `splice_text_lines`, `break_long_text`, `add_edited_text` (`EditMarks`), `find_text_line`, `locate_text_caret` (`TextCaret`), `pick_text_line`, `get_hover`, `get_hot`, `count_typed`, `count_paste`, `get_typed`, `get_paste`, `carry_input`, `Capacity.paste`, `give_heap` (copy and paste buffers grown on demand), `copy_text` into the copy buffer, `copy_whole_text`; sdl: a paste of any length; the gallery's editor page |
+| 12.14 | core, widgets, fonts, desk, sdl, markdown, gallery | markdown: `ui_md::Doc` (`make_doc`, `free_doc`; `colors`, `line_breaks`), `add_markdown`, `add_selectable_markdown` (`Shown`: `link`, `copied`), `Colors` (the colouring hook); core: `FontStyles`, `FontStyle`, `get_style_font`, `Theme.styles`, `text::Run`, `RunLine`, `Spot`, `Breaker`, `feed_unit`, `wrap_runs`, `LongPlace`, `LongView`, `find_long_place`, `begin_long_view`, `end_long_view`, `DrawnText`, `DrawnPoint`, `DrawnPick`, `begin_drawn_text`, `get_drawn_point`, `pick_drawn_text`, `take_drawn_range`, `add_drawn_part`, `end_drawn_text`; ui_fonts: `StyleFaces`, `add_style_faces`, `make_text_ui`'s `styles`; ui_desk: `add_styles`; ui_sdl: `open_url`; the gallery's markdown page |
 | 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
@@ -1957,11 +1961,14 @@ kotor/tools/ctxc test ui/tests/layout                  # stages 5 and 6
 kotor/tools/ctxc test ui/tests/input                   # stage 7
 kotor/tools/ctxc test ui/tests/layers                  # stage 8
 kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12
+kotor/tools/ctxc test md/tests                         # 12.14: md, the CommonMark spec's examples, GitHub's extensions, streaming
+kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown: goldens, selection, links, code blocks, streaming, a megabyte
 kotor/tools/ctxc test ui/tests/widgets field_          # only the tests whose names contain a filter
 kotor/tools/ctxc test ui/tests/widgets -- --update-goldens   # rewrite goldens after an intended change
 kotor/tools/ctxc check ui/tests/widgets                # every error of a package from the front end alone, nothing built
 kotor/tools/ctxc run ui/samples/demo_gl                # the gallery, interactive
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # 12.14: ui/out/gallery-Markdown-*.png
 kotor/tools/ctxc run ui/samples/tasks                  # stage 13: the desktop application
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --out kotor/out/uispike.png   # stage 15: the gallery through kotor's renderer, console font
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --shot ui/out/gallery-basic.png
@@ -2824,7 +2831,7 @@ What a desktop program of several panels needs of the library: zultree's desktop
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
 12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
-selectable text, and 12.13, the multi-line editor, came after them. Each follows the
+selectable text, 12.13, the multi-line editor, and 12.14, markdown, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -4193,6 +4200,199 @@ prompts, drafts kept on disk: M7 step 2) is built on its calls, not into it.
   still in view (`-resized.png`). Found that way and fixed: a narrower width now keeps the caret in
   view (the test of widths checks it). Not run here: macOS and X11 (their clipboard and keys are
   SDL's, as on Windows).
+
+### 12.14 Markdown
+
+zultree's transcript (`zultree/PLAN.md` section 6.2: "Markdown display for agent text, with
+coloured code blocks"; M6 step 12) is the first consumer: an agent's answer, streaming in a few
+bytes at a time, of any length, a row of the transcript's row list (12.11), selectable with the
+rest of it (12.12). Colouring the code is M6 step 13 (`syntax/`); this step draws code in the
+monospace face and leaves the hook it fills.
+
+- **Two packages, and ui knows no markdown.** `md/core` (namespace `md`, a top-level package
+  beside `ui/`, std only, no UI) reads markdown into a tree; `ui/markdown` (namespace `ui_md`) lays
+  the tree out and draws it with ui's core and widgets. `ui/core` and `ui/widgets` name neither:
+  what the core gained is neutral (runs of styled text broken into lines, a tall element drawn a
+  view at a time, a selectable text its caller lays out, the theme's other faces), and a program
+  that shows markdown adds `ui/markdown` and `md/core`. Considered and refused: the display in
+  `ui/widgets` over a rich-text description of ui's own (a second tree as large as md's, filled
+  from it each change, for a single consumer); the display inside `md` (md would then need a UI).
+- **md reads CommonMark 0.31.2** (block structure line by line as the spec's appendix and
+  commonmark.js do: containers by their markers, lazy continuations, tabs as four-column stops;
+  inlines by a delimiter stack and a bracket stack: emphasis with the flanking, `_` and rule-of-three
+  rules, code spans, links inline and by reference, images, autolinks, raw HTML, entities, escapes,
+  hard and soft breaks; link reference definitions) **with GitHub's tables, task items,
+  strikethrough and bare links**, each a `md::Rules` switch (bare links take `www.`, `http://`,
+  `https://` and email addresses; a table any number of columns). Unicode punctuation for
+  emphasis is Unicode 16's P and S categories (`md/core/punct.ctx`, written by `md/tools/punct`
+  from UnicodeData.txt), not ranges of blocks. Its tree is flat lists on the program's
+  heap: blocks in document order, each with `close` (the index past its subtree), a leaf's content
+  lines (`Line`: source bytes, and the spaces left of a tab an indent took part of) and its inlines,
+  likewise; every node has its source bytes (`start`, `end`, markers included), and a text shows
+  its source bytes or, for an escape's or an entity's character, bytes of `extra`. md/tests runs
+  the spec's 652 examples (spec/spec.json, vendored with its licence) through an HTML writer that
+  writes commonmark.js's output: **651 pass**, every section whole but character references (16 of
+  17); the one excluded, example 25, uses HTML5 names past HTML 4's 253 (`&HilbertSpace;`), whose
+  table (2,231 names) would be the package's largest thing for characters no one types that way.
+  Label matching folds ASCII, Latin-1, Greek and Cyrillic (and ẞ, ß to "ss"), not all of Unicode's
+  case folding: the spec's examples pass, and no agent writes a label that needs more.
+- **Streaming: read again from the last block.** `md::parse{ &doc, text }` takes the whole text each
+  time. When it only grew (its old bytes are its start, by a hash of them) md reads it again from
+  its last top-level block made on a complete line (`Top.made`: a table is made by its delimiter
+  row, under its first line; a line cut short can change what it closed, "#" a heading that ended
+  the paragraph above, "#hashtag" not): the blocks before were closed by complete lines, which more
+  bytes cannot change. A definition can change links before it, so when the definitions after the
+  restart differ every leaf's inlines are read again (the blocks kept; each definition's label,
+  destination and title hashed apart). A table whose header was a line of a paragraph before it
+  (`Top.fresh` false) is no place to read again from: that line was read in the paragraph's
+  context (a `2.` there opens no list), so the paragraph is read again with it. `Doc.top_from` and
+  `inlines_from` say what was made anew. A test grows 200 random documents (every kind of block,
+  CR LF, tabs, UTF-8, definitions after their links, a table under a paragraph's lines, indented
+  code in an item) in pieces of 1 to 40 bytes, cut anywhere, and
+  compares every block, line, inline, extra byte and definition with a whole read after each piece:
+  all equal, more than half of the reads from a later block. A megabyte reads whole in 15 ms and
+  grows by 100 bytes in 0.8 ms (the old bytes' hash; the last block's read is microseconds).
+- **The layout is the program's, made once.** `ui_md::Doc` (`make_doc{ heap }`) holds md's tree and
+  what ui_md made of it at one width and one set of metrics (the faces, sizes, gaps, indents,
+  paddings and the radius, in pixels from the theme at the frame's scale, hashed): `lines` (text
+  lines, an item's mark, a code block's lines, a table's rows; each `y` from the text's top, its
+  height and baseline, its pieces), `pieces` (a run of one style on a line: its source bytes, what
+  it shows, its place, face, size, colour and flags), `frames` (what is drawn behind lines: a
+  quote's bar, a code block's box, a table's grid, a rule), the links' destinations, a table's
+  column edges. When md read again from block k, the layout is made again from block k (each
+  top-level block's start in every list is kept, `TopMark`); another width, scale or theme lays it
+  out whole. A paragraph's inlines become runs (`text::Run`: a font, a size, its bytes, room at its
+  ends) that `ui::text::wrap_runs` breaks as one text: the text field's rules (a break at a space
+  or after a hyphen inside a word, a word split where the width runs out, spaces hanging past the
+  edge), in whichever run they fall, a run's `brk` ending a line. `wrap_paragraph` is the same
+  machine over one run (`text::Breaker`, `feed_unit`), so the two cannot differ. Pieces are placed
+  on a shared baseline; a line is as high as its tallest face plus a quarter of the font size.
+- **What shows** (theme colours only, in both palettes): headings 1.6, 1.35, 1.15, 1.0, 0.9 and
+  0.85 of the font size in the bold face, the sixth muted, the first two over a rule; emphasis in
+  the italic face, strong in the bold, both in the bold italic; inline code in the monospace face a
+  tenth smaller on a box of the control colour, room at its ends; strikethrough struck at the
+  x-height; links in the accent, underlined; an image as its description in muted italic (nothing
+  is fetched); raw HTML, inline or a block, as its text, muted; a list's number column as wide
+  as its widest number needs; quotes indented by a font size
+  beside a 3-unit bar of the border colour, their text muted; lists in a column of 1.75 font sizes,
+  bullets drawn as shapes (a disc, a circle, a square by depth: no face lacks them) and numbers
+  right-aligned a gap before the item's text, which hangs at the indent, a tight list's items a
+  quarter of a font size apart and a loose one's a gap; a task item's box instead of its bullet,
+  ticked in the accent with Lucide's check, read only; code blocks in a rounded box of the field
+  colour with the border, never wrapped, tabs to four spaces' stops; tables with columns as wide as
+  their widest cell on one line (24 font sizes at most, then wrapped), a cell's alignment from its
+  delimiter row, the header bold on the raised colour, a grid of border lines; thematic breaks as a
+  rule. A line feed inside a paragraph shows as a line break (`Doc.line_breaks`, the default: an
+  agent's lines, as chat apps and GitHub's comments show them; off, CommonMark's space).
+- **Faces the program registers; ui never makes one.** `Theme.styles` (`ui::FontStyles`: bold,
+  italic, bold italic, monospace) are faces the program added; `ui::get_style_font` gives a style's
+  face, or the closest registered (bold italic: bold, then italic), else the regular one, so a
+  machine without them still shows the text (section 1.2's synthetic bold stays out).
+  `ui_fonts::add_style_faces` adds the platform's (Windows: Segoe UI Semibold, Italic and Semibold
+  Italic, Cascadia Mono or Consolas; macOS: Helvetica's bold and oblique faces, Menlo; Linux: DejaVu
+  Sans' and DejaVu Sans Mono, or Noto's), `make_text_ui` takes them (`styles`), and
+  `ui_desk::add_styles` is the desk programs' (demo_gl, tasks, windows, zultree), saying on the
+  console which the platform lacks. `set_theme` keeps them, as it keeps the font and the icons.
+- **Only what is in view is drawn.** The text is one element as high as all its lines
+  (`ui::begin_long_view`, the long text's foresight of 12.11 made public: the element's place in
+  the last frame moved by its region's move this frame, a view's height more above and below,
+  `end_long_view` noting what was drawn so a frame that fell short asks for the next; the long text
+  draws through the same calls). The lines in view are found by halving their tops, the frames by
+  halving `reach` (the lowest the first i frames reach); a line is paints. A code block or a table
+  wider than its box is a horizontal scroll region of its own (its bar's room added under it), its
+  content the lines in view and of a long line only the pieces the box shows at the offset the
+  region has this frame (`ui::get_scroll_now`: a thumb dragged far in one frame draws what it
+  shows); a code line is cut into pieces of at most 256 bytes, a tab a piece of its own (so a
+  selection takes it). A line draws only its pieces in view down too (a table's row of a cell of
+  thousands of lines), and a piece of more than 2,048 bytes only its units in view across
+  (`ui::text::find_units_in`, what the long text's line cut is too). One that fits is a plain clipped element, which keeps no
+  state. A link piece is a hit region of its own: the hand over it (12.9), its destination in a
+  tooltip, a click answered in `Shown.link` (the program opens it: zultree through
+  `ui_sdl::open_url`, SDL_OpenURL of SDL 2.0.14, for `http:`, `https:` and `mailto:` only:
+  another scheme's link shows its destination and opens nothing). A code block's copy button shows at its top right
+  while the pointer is over the block: its code (the source lines, as written) to the clipboard,
+  then Lucide's check and "Copied" for a second and a half, a frame asked for when it goes. Its
+  words are ui's messages (`markdown-copy-code`, `markdown-copied`); the markdown itself is content
+  and stays as written in every language (en-XA too).
+- **Selectable as one text, its bytes the source.** `add_selectable_markdown{ &ui, key, part, text,
+  version, &doc, box }` is a drawn text of the scope open now (12.12's ends, picks and copies, for
+  a text whose caller lays it out: `ui::begin_drawn_text`, `get_drawn_point`, `pick_drawn_text`,
+  `take_drawn_range`, `end_drawn_text`; a code block's or a table's content element is a part of it,
+  `add_drawn_part`, so a press there selects). A selection's ends are bytes of the markdown, so a
+  drag from a paragraph into a code block, and Ctrl+A, copy the markdown of what is selected,
+  markers, fences and all (the program's `text_of` gives the source), as a chat app's copy of a
+  message does; a double click selects the word under it (found in the source, whatever lines or
+  pieces it was cut into), a triple click its leaf's source (a table's cell's, a code line's: the
+  line). A point is found by halving the lines' tops, then the piece across it (in a
+  table's row the piece level with it too; in a scrolled block the region's offset counted), then
+  ui's caret calls in the piece's face; a piece that shows other bytes than its source (an escape,
+  an entity) gives its start or its end. The selected bytes of each piece in view are drawn behind
+  it in the selection's colour.
+- **The colouring hook.** `Doc.colors: ?ui_md::Colors`, `fn{ info, line, state, theme, out } ->
+  ColoredLine`: a code line's spans (bytes and a colour), the state its next line starts in (a
+  comment that goes on). The layout keeps each code line's state at its start, so a line drawn far
+  into a block is coloured from its own state; without one, code is the theme's text. `syntax/`
+  (step 13) gives one.
+- **zultree**: an agent's entry is markdown (a `ui_md::Doc` an entry, made when the entry is first
+  shown, freed with the view); a person's message is shown as typed, plain (what they wrote is not a
+  document: a `*` they typed is a `*`); a tool's output in the monospace face, plain. A link clicked
+  is opened by the OS (`App.opened`, `ui_sdl::open_url` in the host's turn).
+- **Review.** Codex's review found 21 issues; each is fixed with a test that fails without its fix
+  (`md/tests/{grow, gfm}.ctx`, `ui/tests/markdown/review.ctx`, `ui/tests/text/runs.ctx`,
+  `zultree/desktop/transcript_test.ctx`; the line breaks' key in `ui/tests/markdown/main.ctx`):
+  texts with no block (empty, definitions alone) laid out as nothing; links opened by scheme;
+  definitions hashed field by field; a table's restart; indented code's last line; `\|` in a cell's
+  code; `wrap_runs` making no empty line where runs meet and fitting a run's room with its last
+  unit (`wrap_paragraph`'s goldens unchanged); tall cells and huge pieces drawn as far as they show;
+  list numbers kept in the Doc's memory, not the frame's; the jump of a thumb; tabs selectable;
+  words from the source; a cell by a triple click; the number column; `line_breaks` in the layout's
+  key; bare email links; tables of any width; held pixel sums in the layout; Unicode's own
+  punctuation.
+- **Excluded, with the reason.** Images: shown as their description, never fetched (the plan says
+  so; a transcript's images would be the agent's files or the web's). HTML laid out: shown as text
+  (a browser engine is section 1.2's non-goal). Footnotes, definition lists, math, emoji
+  shortcodes: not CommonMark nor GitHub's four extensions, and no agent output here needs them.
+  HTML5's named references past HTML 4's and full Unicode case folding of labels (above). A table's
+  column resized by hand: the table widget's exclusion (section 5) holds. Text right to left:
+  section 1.2.
+- **Files.** `md/core/{md.ctx, blocks.ctx, inlines.ctx, entities.ctx, punct.ctx}` (new), `md/tools/punct` (new), `md/tests/{build.ctx,
+  html.ctx, spec.ctx, gfm.ctx, ranges.ctx, grow.ctx, spec/}` (new); `ui/markdown/{doc.ctx, runs.ctx,
+  show.ctx}` (new); `ui/core/{text.ctx (Breaker, feed_unit, Run, RunLine, wrap_runs), lines.ctx
+  (LongPlace, LongView), select.ctx (drawn texts, parts), ui.ctx (FontStyles), strings.ctx}`,
+  `ui/strings/en.ftl`, `ui/widgets/theme.ctx` (set_theme keeps the styles), `ui/fonts/text_face.ctx`
+  (StyleFaces, add_style_faces, make_text_ui's styles), `ui/desk/desk.ctx` (add_styles),
+  `ui/sdl/{sdl.ctx, host.ctx}` (SDL_OpenURL, open_url), the gallery's markdown page
+  (`page_markdown.ctx`, `markdown.txt`, its words, `give_markdown_memory`; `gallery.ctx`), demo_gl,
+  tasks and windows (their styles), `ui/tests/scene/scene.ctx` (`make_ui_with`), the tests that make
+  a text Ui (`make_text_ui`'s styles); outside ui: `kotor/tools/uispike/build.ctx` and
+  `engine/trials/ui_demo/build.ctx` (the gallery needs ui/markdown and md); tests `ui/tests/markdown`
+  (new); zultree's `desktop/{app.ctx, panels.ctx, main.ctx, build.ctx, transcript_test.ctx}`.
+- **Acceptance, as run.** `md/tests` (13 tests, 2 s): the spec's examples (651 of 652, above); 20
+  cases of GitHub's extensions and the four switched off; every node's source bytes in a document
+  of every kind; streaming (200 random documents in random pieces, a cut line that closed a
+  paragraph, a definition after its link, a megabyte grown by its last block). `ui/tests/markdown`
+  (27 tests): the faces by style; goldens `markdown-1x` and `markdown-1.5x` (a heading and its rule,
+  every inline, a nested list, a task, a numbered item, a quote, a code block, a table with a
+  right-aligned column, a rule, HTML as text; at 1.5 the rules and the circle's border 2 pixels by
+  the length rule); a press on the byte under it in a paragraph, a code line and a cell; a drag
+  from a paragraph into a code block copying the markdown between; Ctrl+A and Ctrl+C copying it all;
+  a double and a triple click; a link's hand, its click answered, its tooltip, an autolink, nothing
+  selected; a code block scrolled by its thumb, a line of 110,000 bytes drawn under 2,000 bytes a
+  frame, the copy button over the block copying its lines (a tab as written), the tick and its frame
+  asked, gone after; a table wider than its room scrolled; line feeds as breaks and as spaces; a text
+  growing a few bytes a frame laid out exactly as whole at every step, never again from its first
+  block once it has three; an answer growing in a row list that follows its end, pinned throughout.
+  Cost, measured in the test build: a megabyte (67,744 lines) laid out in 95 ms (twice: the region's
+  bar narrowed it), then 40 microseconds a frame scrolled 200 frames down it, at most 159 elements
+  and 244 bytes of text a frame; grown at its end 1.2 ms a frame (md's hash of the megabyte).
+  zultree's `transcript_test.ctx`: an agent's entry drawn as markdown (its words, no markers), a
+  person's as typed; an answer streaming into a transcript of ten entries keeps it pinned, its last
+  words in view. The gallery's markdown page (`ui/out/gallery-Markdown-*.png` from `markdown.txt`:
+  the sample at its top and down, a code block scrolled and copied, everything selected, the stream
+  part way and whole, the megabyte; `--scale 1.5 --theme light`, `--lang en-XA`). zultree against
+  the local server: a thread's transcript with Claude's answers as markdown (inline code on its
+  box, an answer of eighty lines one a line), pinned at its end (`ui/out/zultree-markdown-thread.png`).
+  Not run here: macOS's and Linux's style faces, and SDL_OpenURL there.
 
 ---
 

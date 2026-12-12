@@ -1,0 +1,255 @@
+// Streaming: a text that grows is read again from its last top-level block, never from its start
+// (md/core/md.ctx), and reads exactly as it does whole. Random markdown (headings, paragraphs
+// with emphasis, code and links, lists nested and with tasks, quotes, fences, indented code,
+// tables, HTML, definitions that come after the links that use them, CR LF, tabs, UTF-8) grows in
+// random pieces, some ending inside a character or between CR and LF, and after each piece the
+// tree (every block, line, inline, its text, the definitions) is the one a whole read of the same
+// text gives.
+
+use std::{Io, Mem, Test, heap, io, list}
+
+namespace md_tests {
+    const PIECES: [61][]u8 = [
+        "intro\n", "2. a | b\n", "--- | ---\n", "x | y\n", "-     code\n", "[r]: /p \"1\"", "[r]: /p1\n", "junk\n", "[r]\n",
+        "# Title\n", "## Sub *title* ##\n", "Para with *emph* and **strong** and `code` here.\n", "more text on a line\n",
+        "- item one\n", "- item two\n", "  - nested item\n", "    deeper\n", "1. first\n", "2) second\n", "10. ten\n",
+        "> quoted\n", "> > nested quote\n", "lazy line\n", "```js\n", "let x = 1;\n", "```\n", "~~~\n", "    indented code\n",
+        "\n", "\n", "\n", "---\n", "===\n", "***\n", "[ref]: /url \"title\"\n", "[ref] and [link](http://x.com \"t\") and ![img](a.png)\n",
+        "<div>\n", "</div>\n", "<!-- note -->\n", "| a | b |\n", "|---|:-:|\n", "| 1 | 2 |\n", "- [ ] task\n", "- [x] done\n",
+        "~~strike~~ ", "www.example.com/path. ", "https://x.org/a_(b) ", "&amp; &copy; &#35; ", "\\* escaped \\_ ", "two spaces  \n",
+        "é ü 中文 ", "\r\n", "\t- tab item\n", "*", "_", "**", "[", "]", "(", "<b>", "`",
+    ]
+
+    struct Rng { s: u64 }
+
+    fn next_random { mut rng: Rng } -> u64 {
+        let mut x = rng.s
+        x = x ^ (x <<% 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x <<% 17)
+        rng.s = x
+        return x
+    }
+
+    fn pick { mut rng: Rng, n: u64 } -> u64 {
+        return next_random{ &rng } % n
+    }
+
+    // Whether two Docs hold the same tree (`a` read from `text`, the same as `b`'s).
+    fn is_same_tree { a: md::Doc, b: md::Doc } -> bool {
+        if list::items{ list = a.blocks } != list::items{ list = b.blocks } { return false }
+        if list::items{ list = a.lines } != list::items{ list = b.lines } { return false }
+        if list::items{ list = a.inlines } != list::items{ list = b.inlines } { return false }
+        if list::items{ list = a.extra } != list::items{ list = b.extra } { return false }
+        if list::items{ list = a.refs } != list::items{ list = b.refs } { return false }
+        if list::items{ list = a.ref_text } != list::items{ list = b.ref_text } { return false }
+        return true
+    }
+
+    // The first block that differs, for the failure's message.
+    fn find_first_difference { a: md::Doc, b: md::Doc } -> u64 {
+        let x = list::items{ list = a.blocks }
+        let y = list::items{ list = b.blocks }
+        for i in 0..@min(x.len, y.len) { if x[i] != y[i] { return @as(u64, i) } }
+        return @as(u64, @min(x.len, y.len))
+    }
+
+    #test
+    fn reads_grown_text_as_whole { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut rng = Rng{ s = 0x9E3779B97F4A7C15 }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut grown = md::make_doc{ heap = &h, rules = md::Rules{ .. } }
+        defer md::free_doc{ doc = &grown }
+        let mut whole = md::make_doc{ heap = &h, rules = md::Rules{ .. } }
+        defer md::free_doc{ doc = &whole }
+        let mut steps: u32 = 0
+        let mut kept: u32 = 0
+        let mut differing: u32 = 0
+        for round in 0..200 {
+            // A random document.
+            text.len = 0
+            let n = 4 + pick{ &rng, n = 60 }
+            for _ in 0..n {
+                let p = PIECES[pick{ &rng, n = PIECES.len }]
+                for c in p { try list::push{ list = &text, item = c } }
+            }
+            let all = list::items{ list = text }
+            md::reset_doc{ doc = &grown }
+            // Grown in pieces of 1 to 40 bytes, cut anywhere (inside a character, between CR and LF).
+            let mut at: usize = 0
+            while at < all.len {
+                at = @min(all.len, at + 1 + @as(usize, pick{ &rng, n = 40 }))
+                let part = all[..at]
+                try md::parse{ doc = &grown, text = part }
+                md::reset_doc{ doc = &whole }
+                try md::parse{ doc = &whole, text = part }
+                steps = steps + 1
+                if grown.from > 1 { kept = kept + 1 }
+                if not is_same_tree{ a = grown, b = whole } {
+                    if differing < 3 {
+                        let k = find_first_difference{ a = grown, b = whole }
+                        io::println_fmt{ &io, text = @fmt("round {}: {} bytes differ from block {}: {:?}", round, at, k, part) }
+                        let x = list::items{ list = grown.blocks }
+                        let y = list::items{ list = whole.blocks }
+                        if k < @as(u64, x.len) { io::println_fmt{ &io, text = @fmt("  grown {:?}", x[k]) } }
+                        if k < @as(u64, y.len) { io::println_fmt{ &io, text = @fmt("  whole {:?}", y[k]) } }
+                        io::println_fmt{ &io, text = @fmt("  lines {} {} inlines {} {} extra {} {} refs {} {}", grown.lines.len, whole.lines.len, grown.inlines.len, whole.inlines.len, grown.extra.len, whole.extra.len, grown.refs.len, whole.refs.len) }
+                    }
+                    differing = differing + 1
+                }
+            }
+        }
+        // Every step reads as whole, and most did not read from the start.
+        @expect(&t, differing == 0)
+        @expect(&t, kept * 2 > steps)
+    }
+
+    // A last line that was cut short can change what it closed: "#" alone is a heading that ends
+    // the paragraph above it, "#hashtag" is no heading and goes on with the paragraph.
+    #test
+    fn reads_again_what_a_cut_line_closed { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = md::make_doc{ heap = &h, rules = md::Rules{ .. } }
+        defer md::free_doc{ &doc }
+        try md::parse{ &doc, text = "intro\n\npara\n#" }
+        @expect(&t, list::items{ list = doc.blocks }[list::items{ list = doc.blocks }.len - 1].kind == md::Kind::heading)
+        try md::parse{ &doc, text = "intro\n\npara\n#hashtag" }
+        let blocks = list::items{ list = doc.blocks }
+        // The intro kept, the paragraph read again with its second line.
+        @expect(&t, doc.whole == 1)
+        @expect(&t, doc.top_from == 2)
+        @expect(&t, blocks.len == 3)
+        @expect(&t, blocks[2].kind == md::Kind::paragraph)
+        @expect(&t, blocks[2].lines_hi - blocks[2].lines_lo == 2)
+    }
+
+    // A definition that comes after the link using it changes that link: every leaf's inlines are
+    // read again, the blocks kept.
+    #test
+    fn links_earlier_text_to_a_later_definition { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = md::make_doc{ heap = &h, rules = md::Rules{ .. } }
+        defer md::free_doc{ &doc }
+        let text = "see [docs]\n\nmore\n\n[docs]: https://x.org\n"
+        try md::parse{ &doc, text = text[..17] }
+        @expect(&t, count_kind{ doc, kind = md::Kind::link } == 0)
+        try md::parse{ &doc, text }
+        @expect(&t, doc.whole == 1)
+        @expect(&t, doc.inlines_from == 0)
+        @expect(&t, count_kind{ doc, kind = md::Kind::link } == 1)
+    }
+
+    fn count_kind { doc: md::Doc, kind: md::Kind } -> u32 {
+        let mut n: u32 = 0
+        for x in list::items{ list = doc.inlines } { if x.kind == kind { n = n + 1 } }
+        return n
+    }
+}
+
+namespace md_tests {
+    // A megabyte of markdown of every kind, read whole, then grown a hundred bytes at a time as an
+    // agent's answer streams: each piece reads its last block again, not the megabyte. The times
+    // are printed (`-v`), not checked: they are the machine's.
+    #test
+    fn streams_a_megabyte_by_its_last_block { mut t: Test, mut io: Io, mut mem: Mem, mut clock: std::Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut k: u32 = 0
+        while text.len < 1048576 {
+            let p = PIECES[@as(usize, k % 61)]
+            for c in p { try list::push{ list = &text, item = c } }
+            if k % 7 == 0 { try list::push{ list = &text, item = '\n' } }
+            k = k + 1
+        }
+        let all = list::items{ list = text }
+        let mut doc = md::make_doc{ heap = &h, rules = md::Rules{ .. } }
+        defer md::free_doc{ &doc }
+        let head = all.len - 10000
+        let start = std::clock::read_monotonic{ &clock }
+        try md::parse{ &doc, text = all[..head] }
+        let whole_ms = (std::clock::read_monotonic{ &clock } - start) / 1000000
+        let blocks = doc.blocks.len
+        let mut at = head
+        let mut most: u64 = 0
+        let mut least_from = doc.blocks.len
+        let s2 = std::clock::read_monotonic{ &clock }
+        while at < all.len {
+            at = @min(all.len, at + 100)
+            let a = std::clock::read_monotonic{ &clock }
+            try md::parse{ &doc, text = all[..at] }
+            most = @max(most, std::clock::read_monotonic{ &clock } - a)
+            least_from = @min(least_from, @as(usize, doc.from))
+        }
+        let per_piece = (std::clock::read_monotonic{ &clock } - s2) / 100 / 1000
+        io::println_fmt{ &io, text = @fmt("a megabyte, {} blocks: whole {} ms; grown by 100 bytes: {} us a piece, {} us at most", blocks, whole_ms, per_piece, most / 1000) }
+        // Read whole once; every piece read only from a block near the end.
+        @expect(&t, doc.whole == 1)
+        @expect(&t, least_from + 200 > blocks)
+    }
+}
+
+namespace md_tests {
+    // Read `first`, then `first` and `more`, as a stream: the tree is the one a whole read gives.
+    fn reads_as_whole { mut t: Test, heap: *mut heap::Heap, first: []u8, more: []u8 } -> !bool {
+        let mut text = list::new(u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &text }
+        for c in first { try list::push{ list = &text, item = c } }
+        let mut grown = md::make_doc{ heap, rules = md::Rules{ .. } }
+        defer md::free_doc{ doc = &grown }
+        try md::parse{ doc = &grown, text = list::items{ list = text } }
+        for c in more { try list::push{ list = &text, item = c } }
+        try md::parse{ doc = &grown, text = list::items{ list = text } }
+        let mut whole = md::make_doc{ heap, rules = md::Rules{ .. } }
+        defer md::free_doc{ doc = &whole }
+        try md::parse{ doc = &whole, text = list::items{ list = text } }
+        _ = t
+        return is_same_tree{ a = grown, b = whole }
+    }
+
+    // Review #3: a definition read again with other fields is seen to change: the earlier link
+    // takes the new destination and no title, as a whole read gives.
+    #test
+    fn links_to_a_definition_that_changed_as_it_grew { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        @expect(&t, try reads_as_whole{ &t, heap = &h, first = "[r]\n\nstable\n\n[r]: /p \"1\"", more = "junk\n\n[r]: /p1\n" })
+    }
+
+    // Review #4: a table's header that was a paragraph's line (`2.` there opens no list) is read
+    // again with the paragraph.
+    #test
+    fn reads_a_grown_table_with_its_paragraph { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        @expect(&t, try reads_as_whole{ &t, heap = &h, first = "intro\n2. a | b\n--- | ---\n", more = "x | y\n" })
+    }
+
+    // Review #8: indented code ends on its last line with content, so the blank line after it
+    // makes its list loose.
+    #test
+    fn ends_indented_code_before_its_blank_lines { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = md::make_doc{ heap = &h, rules = md::COMMONMARK }
+        defer md::free_doc{ &doc }
+        let text = "-     code\n\n- next\n"
+        try md::parse{ &doc, text }
+        @expect(&t, list::items{ list = doc.blocks }[1].kind == md::Kind::list)
+        @expect(&t, not list::items{ list = doc.blocks }[1].tight)
+    }
+
+    // Review #21: a letter outside ASCII (U+212A KELVIN SIGN) is no punctuation: `_` beside it
+    // is inside a word and opens no emphasis; a symbol (U+00A3 £) still is punctuation.
+    #test
+    fn takes_unicode_letters_as_letters { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = md::make_doc{ heap = &h, rules = md::COMMONMARK }
+        defer md::free_doc{ &doc }
+        try md::parse{ &doc, text = "\u{212A}_name_\u{212A}" }
+        let mut emph = false
+        for x in list::items{ list = doc.inlines } { if x.kind == md::Kind::emphasis { emph = true } }
+        @expect(&t, not emph)
+        @expect(&t, md::is_unicode_punct{ cp = 0xA3 })
+        @expect(&t, not md::is_unicode_punct{ cp = 0x212A })
+    }
+}

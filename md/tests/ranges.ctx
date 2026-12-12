@@ -1,0 +1,92 @@
+// Every node's bytes in the source (what a display maps a selection to, and copies): exact for
+// chosen nodes, and for every node of a document of every kind, inside its parent's and its
+// leaf's, a text showing exactly its bytes unless it is an escape's or an entity's.
+
+use std::{Mem, Test, heap, list}
+
+namespace md_tests {
+    const RANGE_TEXT: []u8 = "# Head *a*\n\nSome **bold** and `co de` and [link](http://x.y \"t\") \\* &amp;\nsecond  \nline\n\n> - item with ~~gone~~\n>   lazy\n\n```js\nlet x;\n```\n\n| a | *b* |\n|---|---|\n| c | <i>d</i> |\n"
+
+    // The first inline of `kind` in the document, and its text.
+    fn find_inline { doc: md::Doc, kind: md::Kind } -> ?md::Inline {
+        for x in list::items{ list = doc.inlines } { if x.kind == kind { return x } }
+        return null
+    }
+
+    #test
+    fn gives_every_node_its_source_bytes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = md::make_doc{ heap = &h, rules = md::Rules{ .. } }
+        defer md::free_doc{ &doc }
+        let text = RANGE_TEXT
+        try md::parse{ &doc, text }
+        // Chosen nodes: what they stand for, markers included.
+        let strong = find_inline{ doc, kind = md::Kind::strong }
+        @require(&t, strong != null)
+        @expect(&t, text[strong.start..strong.end] == "**bold**")
+        let code = find_inline{ doc, kind = md::Kind::code }
+        @require(&t, code != null)
+        @expect(&t, text[code.start..code.end] == "`co de`")
+        let link = find_inline{ doc, kind = md::Kind::link }
+        @require(&t, link != null)
+        @expect(&t, text[link.start..link.end] == "[link](http://x.y \"t\")")
+        @expect(&t, md::get_dest{ doc, node = link } == "http://x.y")
+        @expect(&t, md::get_title{ doc, node = link } == "t")
+        let strike = find_inline{ doc, kind = md::Kind::strike }
+        @require(&t, strike != null)
+        @expect(&t, text[strike.start..strike.end] == "~~gone~~")
+        let brk = find_inline{ doc, kind = md::Kind::hard_break }
+        @require(&t, brk != null)
+        @expect(&t, text[brk.start..brk.end] == "  \n")
+        let html = find_inline{ doc, kind = md::Kind::html }
+        @require(&t, html != null)
+        @expect(&t, text[html.start..html.end] == "<i>")
+        // The escape and the entity: their bytes, and what they show.
+        let mut escape_seen = false
+        let mut entity_seen = false
+        for x in list::items{ list = doc.inlines } {
+            if x.kind != md::Kind::text { continue }
+            if text[x.start..x.end] == "\\*" {
+                escape_seen = true
+                @expect(&t, md::get_text{ doc, text, node = x } == "*")
+            }
+            if text[x.start..x.end] == "&amp;" {
+                entity_seen = true
+                @expect(&t, md::get_text{ doc, text, node = x } == "&")
+            }
+        }
+        @expect(&t, escape_seen and entity_seen)
+        // The blocks: the heading's content, the code's info and its one line.
+        let blocks = list::items{ list = doc.blocks }
+        let mut code_seen = false
+        for b in blocks {
+            if b.kind == md::Kind::code_block {
+                code_seen = true
+                @expect(&t, md::get_language{ block = b, text } == "js")
+                let lines = md::get_lines{ doc, block = b }
+                @expect(&t, lines.len == 1)
+                @expect(&t, text[lines[0].lo..lines[0].hi] == "let x;")
+            }
+        }
+        @expect(&t, code_seen)
+        // Every node: inside its parent; every text not an escape's or an entity's shows its bytes.
+        let mut bad: u32 = 0
+        for b in blocks {
+            if b.parent != md::NONE {
+                let p = blocks[b.parent]
+                if b.start < p.start or b.end > p.end { bad = bad + 1 }
+            }
+            if not md::has_inlines{ kind = b.kind } { continue }
+            let nodes = md::get_inlines{ doc, block = b }
+            for x at i in nodes {
+                if x.start < b.start or x.end > b.end or x.start > x.end { bad = bad + 1 }
+                // Its children are inside it.
+                for k in i + 1..@as(usize, x.close) {
+                    if nodes[k].start < x.start or nodes[k].end > x.end { bad = bad + 1 }
+                }
+                if x.kind == md::Kind::text and not x.own and x.start == x.text_lo and text[x.text_lo..x.text_hi] != md::get_text{ doc, text, node = x } { bad = bad + 1 }
+            }
+        }
+        @expect(&t, bad == 0)
+    }
+}

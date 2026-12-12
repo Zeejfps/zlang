@@ -103,7 +103,7 @@ fn make_icon_ui { mut t: Test, mut lib: ui_fonts::Library, mut heap: arena::Aren
     let path = ui_check::make_path{ &t, relative = "../../icons/lucide/lucide.ttf", out = buffer[..] }
     let icons = ui_fonts::add_icon_face{ &lib, path }
     let face = icons.face ifnull { return null }
-    return try ui_fonts::make_text_ui{ &lib, &heap, face, icons = face, lang = l10n::Lang{ .. }, cap = ui::Capacity{ elements = 16, text = 1024, cmds = 64, hits = 16, states = 8, nodes = 16, lines = 16, .. } }
+    return try ui_fonts::make_text_ui{ &lib, &heap, face, icons = face, styles = ui_fonts::StyleFaces{ .. }, lang = l10n::Lang{ .. }, cap = ui::Capacity{ elements = 16, text = 1024, cmds = 64, hits = 16, states = 8, nodes = 16, lines = 16, .. } }
 }
 
 #test

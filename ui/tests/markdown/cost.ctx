@@ -1,0 +1,58 @@
+// A megabyte of markdown of every kind: laid out once, then each frame draws only what is in view
+// (its elements, text bytes and time the same as a short text's), scrolled anywhere in it; and
+// grown at its end, laid out again from its last block only. The times are printed when a check
+// fails, not checked: they are the machine's.
+
+use std::{Clock, Io, Mem, Test, clock, heap, io, list}
+
+#test
+fn costs_a_frame_what_it_shows_of_a_megabyte { mut t: Test, mut io: Io, mut mem: Mem, mut clock: Clock } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 500.0, height = 400.0 }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    while text.len < 1048576 {
+        for c in STREAM_TEXT { try list::push{ list = &text, item = c } }
+        for c in GOLDEN_TEXT { try list::push{ list = &text, item = c } }
+    }
+    let mut m = try make_md{ heap = &h, text = list::items{ list = text } }
+    let start = clock::read_monotonic{ &clock }
+    _ = settle{ &w, &m }
+    let first_ms = (clock::read_monotonic{ &clock } - start) / 1000000
+    @require(&t, is_clean{ ui = w.ui })
+    // Laid out once at the width it first had, and once more when the region's bar came.
+    @expect(&t, m.doc.layouts <= 2)
+    // Down through it, three notches a frame: each frame's elements and text bytes bounded.
+    let mut most_elements: u32 = 0
+    let mut most_bytes: usize = 0
+    let frames: u32 = 200
+    let s2 = clock::read_monotonic{ &clock }
+    for _ in 0..frames {
+        _ = ui_test::move_pointer{ ui = &w.ui, x = 200, y = 200 }
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -3.0 }
+        step{ &w, &m }
+        most_elements = @max(most_elements, w.ui.stats.elements)
+        most_bytes = @max(most_bytes, count_drawn_bytes{ ui = w.ui })
+    }
+    let per_frame = (clock::read_monotonic{ &clock } - s2) / 1000 / @as(u64, frames)
+    // Far into it, then grown at its end by a few bytes a frame.
+    let s3 = clock::read_monotonic{ &clock }
+    for k in 0..20 {
+        try add_md_text{ &m, text = if k % 2 == 0 { "more words " } else { "and more.\n\n" } }
+        step{ &w, &m }
+    }
+    let per_grow = (clock::read_monotonic{ &clock } - s3) / 1000 / 20
+    io::println_fmt{ &io, text = @fmt("a megabyte, {} lines: laid out in {} ms; {} us a frame scrolled, at most {} elements and {} bytes of text; {} us a frame grown",
+        m.doc.lines.len, first_ms, per_frame, most_elements, most_bytes, per_grow) }
+    @expect(&t, m.doc.lines.len > 20000)
+    @expect(&t, most_elements < 600)
+    @expect(&t, most_bytes < 6000)
+    // Grown at its end: laid out again from its last blocks, not whole.
+    @expect(&t, m.doc.laid_from > 100)
+    if not is_clean{ ui = w.ui } {
+        io::println_fmt{ &io, text = @fmt("dropped {} problems {} draw dropped {}", w.ui.stats.dropped, w.ui.stats.problems, w.ui.draw.dropped) }
+        for p in w.ui.problems[..@as(usize, w.ui.problem_count)] { io::println_fmt{ &io, text = @fmt("problem {:?}", p) } }
+    }
+    @expect(&t, is_clean{ ui = w.ui })
+}

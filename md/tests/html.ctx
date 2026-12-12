@@ -1,0 +1,325 @@
+// A tree written as HTML the way the spec's reference renderer (commonmark.js) writes it, so the
+// spec's examples can be compared byte for byte: block tags on lines of their own, paragraphs in
+// tight lists without <p>, text escaped (& < > "), link destinations percent-encoded as
+// commonmark.js's normalizeURI does, an image's description as its alt text. GitHub's tables, task
+// boxes and strikethrough are written as cmark-gfm writes them.
+
+use std::{heap, list, utf8}
+
+namespace md_tests {
+    struct Out { bytes: list::List(u8, heap::Heap) }
+
+    fn put { mut out: Out, s: []u8 } -> ! {
+        try list::reserve{ list = &out.bytes, extra = s.len }
+        for c in s { try list::push{ list = &out.bytes, item = c } }
+    }
+
+    // A line break unless the output is empty or already ends with one.
+    fn put_cr { mut out: Out } -> ! {
+        let b = list::items{ list = out.bytes }
+        if b.len > 0 and b[b.len - 1] != '\n' { try put{ &out, s = "\n" } }
+    }
+
+    fn put_escaped { mut out: Out, s: []u8 } -> ! {
+        for c in s {
+            if c == '&' {
+                try put{ &out, s = "&amp;" }
+            } else if c == '<' {
+                try put{ &out, s = "&lt;" }
+            } else if c == '>' {
+                try put{ &out, s = "&gt;" }
+            } else if c == '"' {
+                try put{ &out, s = "&quot;" }
+            } else {
+                try list::push{ list = &out.bytes, item = c }
+            }
+        }
+    }
+
+    const HEX: []u8 = "0123456789ABCDEF"
+
+    // A URL as commonmark.js writes it: bytes other than letters, digits and `;/?:@&=+$,-_.!~*'()#`
+    // percent-encoded, a `%` before two hex digits kept; then escaped.
+    fn put_url { mut out: Out, s: []u8 } -> ! {
+        let mut enc = Out{ bytes = list::new(u8){ realloc = heap::alloc, heap = out.bytes.heap } }
+        defer list::free{ list = &enc.bytes }
+        let keep: []u8 = ";/?:@&=+$,-_.!~*'()#"
+        let mut i: usize = 0
+        while i < s.len {
+            let c = s[i]
+            let mut ok = md::is_ascii_letter{ c } or md::is_ascii_digit{ c }
+            for k in keep { if k == c { ok = true } }
+            if c == '%' and i + 2 < s.len and is_hex{ c = s[i + 1] } and is_hex{ c = s[i + 2] } { ok = true }
+            if ok {
+                try list::push{ list = &enc.bytes, item = c }
+            } else {
+                let three: [3]u8 = ['%', HEX[c >> 4], HEX[c & 15]]
+                try put{ out = &enc, s = three[..] }
+            }
+            i = i + 1
+        }
+        try put_escaped{ &out, s = list::items{ list = enc.bytes } }
+    }
+
+    fn is_hex { c: u8 } -> bool { return md::is_ascii_digit{ c } or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F') }
+
+    // The whole document.
+    fn write_html { mut out: Out, doc: md::Doc, text: []u8 } -> ! {
+        out.bytes.len = 0
+        let blocks = list::items{ list = doc.blocks }
+        let mut b: u32 = 1
+        while @as(usize, b) < blocks.len {
+            try write_block{ &out, doc, text, at = b }
+            b = blocks[b].close
+        }
+    }
+
+    fn write_block { mut out: Out, doc: md::Doc, text: []u8, at: u32 } -> ! {
+        let blocks = list::items{ list = doc.blocks }
+        let b = blocks[at]
+        match b.kind {
+            paragraph => {
+                let tight = b.parent != md::NONE and blocks[b.parent].kind == md::Kind::item and blocks[blocks[b.parent].parent].tight
+                if not tight {
+                    try put_cr{ &out }
+                    try put{ &out, s = "<p>" }
+                }
+                try write_inlines{ &out, doc, text, block = b, plain = false }
+                if not tight {
+                    try put{ &out, s = "</p>" }
+                    try put_cr{ &out }
+                }
+            }
+            heading => {
+                let digit: [1]u8 = ['0' + b.level]
+                try put_cr{ &out }
+                try put{ &out, s = "<h" }
+                try put{ &out, s = digit[..] }
+                try put{ &out, s = ">" }
+                try write_inlines{ &out, doc, text, block = b, plain = false }
+                try put{ &out, s = "</h" }
+                try put{ &out, s = digit[..] }
+                try put{ &out, s = ">" }
+                try put_cr{ &out }
+            }
+            thematic_break => {
+                try put_cr{ &out }
+                try put{ &out, s = "<hr />" }
+                try put_cr{ &out }
+            }
+            code_block => {
+                try put_cr{ &out }
+                try put{ &out, s = "<pre><code" }
+                if b.fence != 0 and b.info_hi > b.info_lo {
+                    let mut info = list::new(u8){ realloc = heap::alloc, heap = out.bytes.heap }
+                    defer list::free{ list = &info }
+                    try md::unescape_into{ s = md::get_info{ block = b, text }, out = &info }
+                    let words = list::items{ list = info }
+                    let mut n: usize = 0
+                    while n < words.len and words[n] != ' ' and words[n] != '\t' { n = n + 1 }
+                    if n > 0 {
+                        try put{ &out, s = " class=\"language-" }
+                        try put_escaped{ &out, s = words[..n] }
+                        try put{ &out, s = "\"" }
+                    }
+                }
+                try put{ &out, s = ">" }
+                for l in md::get_lines{ doc, block = b } {
+                    for _ in 0..l.pad { try put{ &out, s = " " } }
+                    try put_escaped{ &out, s = text[l.lo..l.hi] }
+                    try put{ &out, s = "\n" }
+                }
+                try put{ &out, s = "</code></pre>" }
+                try put_cr{ &out }
+            }
+            html_block => {
+                try put_cr{ &out }
+                let lines = md::get_lines{ doc, block = b }
+                for l at i in lines {
+                    if i > 0 { try put{ &out, s = "\n" } }
+                    for _ in 0..l.pad { try put{ &out, s = " " } }
+                    try put{ &out, s = text[l.lo..l.hi] }
+                }
+                try put_cr{ &out }
+            }
+            quote => {
+                try put_cr{ &out }
+                try put{ &out, s = "<blockquote>" }
+                try put_cr{ &out }
+                try write_children{ &out, doc, text, at }
+                try put_cr{ &out }
+                try put{ &out, s = "</blockquote>" }
+                try put_cr{ &out }
+            }
+            list => {
+                try put_cr{ &out }
+                if b.ordered {
+                    try put{ &out, s = "<ol" }
+                    if b.number != 1 {
+                        try put{ &out, s = " start=\"" }
+                        try put_number{ &out, n = b.number }
+                        try put{ &out, s = "\"" }
+                    }
+                    try put{ &out, s = ">" }
+                } else {
+                    try put{ &out, s = "<ul>" }
+                }
+                try put_cr{ &out }
+                try write_children{ &out, doc, text, at }
+                try put_cr{ &out }
+                try put{ &out, s = if b.ordered { "</ol>" } else { "</ul>" } }
+                try put_cr{ &out }
+            }
+            item => {
+                try put{ &out, s = "<li>" }
+                if b.task != md::Task::none {
+                    try put{ &out, s = if b.task == md::Task::done { "<input type=\"checkbox\" checked=\"\" disabled=\"\" /> " } else { "<input type=\"checkbox\" disabled=\"\" /> " } }
+                }
+                try write_children{ &out, doc, text, at }
+                try put{ &out, s = "</li>" }
+                try put_cr{ &out }
+            }
+            table => {
+                try put_cr{ &out }
+                try put{ &out, s = "<table>\n" }
+                let mut r = at + 1
+                let mut head = true
+                while r < b.close {
+                    let row = blocks[r]
+                    if row.head { try put{ &out, s = "<thead>\n" } }
+                    if not row.head and head {
+                        try put{ &out, s = "<tbody>\n" }
+                        head = false
+                    }
+                    try put{ &out, s = "<tr>\n" }
+                    let mut c = r + 1
+                    while c < row.close {
+                        let cell = blocks[c]
+                        let tag: []u8 = if row.head { "th" } else { "td" }
+                        try put{ &out, s = "<" }
+                        try put{ &out, s = tag }
+                        let align: []u8 = match cell.align { left => "left", center => "center", right => "right", none => "" }
+                        if align.len > 0 {
+                            try put{ &out, s = " align=\"" }
+                            try put{ &out, s = align }
+                            try put{ &out, s = "\"" }
+                        }
+                        try put{ &out, s = ">" }
+                        try write_inlines{ &out, doc, text, block = cell, plain = false }
+                        try put{ &out, s = "</" }
+                        try put{ &out, s = tag }
+                        try put{ &out, s = ">\n" }
+                        c = cell.close
+                    }
+                    try put{ &out, s = "</tr>\n" }
+                    if row.head { try put{ &out, s = "</thead>\n" } }
+                    r = row.close
+                }
+                if not head { try put{ &out, s = "</tbody>\n" } }
+                try put{ &out, s = "</table>\n" }
+            }
+            else => {}
+        }
+    }
+
+    fn write_children { mut out: Out, doc: md::Doc, text: []u8, at: u32 } -> ! {
+        let blocks = list::items{ list = doc.blocks }
+        let mut c = at + 1
+        while c < blocks[at].close {
+            try write_block{ &out, doc, text, at = c }
+            c = blocks[c].close
+        }
+    }
+
+    fn put_number { mut out: Out, n: u32 } -> ! {
+        let mut b = utf8::Builder{ bytes = out.bytes }
+        try utf8::push_fmt{ &b, text = @fmt("{}", n) }
+        out.bytes = b.bytes
+    }
+
+    // A leaf's inlines; `plain` writes only their text (an image's alt).
+    fn write_inlines { mut out: Out, doc: md::Doc, text: []u8, block: md::Block, plain: bool } -> ! {
+        let nodes = md::get_inlines{ doc, block }
+        try write_nodes{ &out, doc, text, nodes, lo = 0, hi = nodes.len, plain, code = false }
+    }
+
+    // Nodes `lo` to `hi` of `nodes` (whole subtrees).
+    fn write_nodes { mut out: Out, doc: md::Doc, text: []u8, nodes: []md::Inline, lo: usize, hi: usize, plain: bool, code: bool } -> ! {
+        let mut i = lo
+        while i < hi {
+            let n = nodes[i]
+            let end = @min(@as(usize, n.close), hi)
+            match n.kind {
+                text => { try put_escaped{ &out, s = md::get_text{ doc, text, node = n } } }
+                soft_break => { try put{ &out, s = if code { " " } else { "\n" } } }
+                hard_break => {
+                    if not plain { try put{ &out, s = "<br />" } }
+                    try put{ &out, s = "\n" }
+                }
+                code => {
+                    if not plain { try put{ &out, s = "<code>" } }
+                    try write_nodes{ &out, doc, text, nodes, lo = i + 1, hi = end, plain, code = true }
+                    if not plain { try put{ &out, s = "</code>" } }
+                }
+                html => {
+                    let mut k = i + 1
+                    while k < end {
+                        let m = nodes[k]
+                        if m.kind == md::Kind::soft_break { try put{ &out, s = "\n" } } else { try put{ &out, s = md::get_text{ doc, text, node = m } } }
+                        k = k + 1
+                    }
+                }
+                emphasis | strong | strike => {
+                    let tag: []u8 = match n.kind { emphasis => "em", strong => "strong", else => "del" }
+                    if not plain {
+                        try put{ &out, s = "<" }
+                        try put{ &out, s = tag }
+                        try put{ &out, s = ">" }
+                    }
+                    try write_nodes{ &out, doc, text, nodes, lo = i + 1, hi = end, plain, code }
+                    if not plain {
+                        try put{ &out, s = "</" }
+                        try put{ &out, s = tag }
+                        try put{ &out, s = ">" }
+                    }
+                }
+                link => {
+                    if not plain {
+                        try put{ &out, s = "<a href=\"" }
+                        try put_url{ &out, s = md::get_dest{ doc, node = n } }
+                        try put{ &out, s = "\"" }
+                        let title = md::get_title{ doc, node = n }
+                        if title.len > 0 {
+                            try put{ &out, s = " title=\"" }
+                            try put_escaped{ &out, s = title }
+                            try put{ &out, s = "\"" }
+                        }
+                        try put{ &out, s = ">" }
+                    }
+                    try write_nodes{ &out, doc, text, nodes, lo = i + 1, hi = end, plain, code }
+                    if not plain { try put{ &out, s = "</a>" } }
+                }
+                image => {
+                    if plain {
+                        try write_nodes{ &out, doc, text, nodes, lo = i + 1, hi = end, plain = true, code }
+                    } else {
+                        try put{ &out, s = "<img src=\"" }
+                        try put_url{ &out, s = md::get_dest{ doc, node = n } }
+                        try put{ &out, s = "\" alt=\"" }
+                        try write_nodes{ &out, doc, text, nodes, lo = i + 1, hi = end, plain = true, code }
+                        try put{ &out, s = "\"" }
+                        let title = md::get_title{ doc, node = n }
+                        if title.len > 0 {
+                            try put{ &out, s = " title=\"" }
+                            try put_escaped{ &out, s = title }
+                            try put{ &out, s = "\"" }
+                        }
+                        try put{ &out, s = " />" }
+                    }
+                }
+                else => {}
+            }
+            i = end
+        }
+    }
+}

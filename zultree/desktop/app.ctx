@@ -25,7 +25,14 @@ namespace desk {
     // entries from `from` on (older ones are added above as the view nears the top), each row's
     // key its entry's index; each entry's line breaks, by index; and what is selected in it, over
     // every entry (`keys`: each entry's index, those not loaded into the rows too).
-    struct TranscriptView { thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap) }
+    // A thread's transcript as shown: its rows, the entries loaded (from `from`), each entry's line
+    // breaks, the selection, the rows' keys; and an agent's entries as markdown (`docs`, made when
+    // an entry is first shown; `doc_of` an entry's place in them, NO_DOC for none).
+    struct TranscriptView {
+        thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap),
+        docs: list::List(ui_md::Doc, heap::Heap), doc_of: list::List(u32, heap::Heap),
+    }
+    const NO_DOC: u32 = 4294967295
 
     struct App {
         client: client::Client,
@@ -44,6 +51,7 @@ namespace desk {
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
         views: list::List(TranscriptView, heap::Heap),
+        opened: list::List(u8, heap::Heap),     // a link clicked in a transcript: the host opens it (main.ctx) and empties this
         // Threads' tree as a row list (panels.ctx), its rows made each frame, and the scratch
         // lists that makes them with; a thread to show (its project unfolded, its row in view), the
         // thread followed when Threads last looked, the key of a row to bring into view and of one
@@ -67,6 +75,7 @@ namespace desk {
             others = list::new(OtherServer){ realloc = heap::alloc, heap },
             filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, add_server = 0, name = [0; 64], name_len = 0,
             drafts = list::new(Draft){ realloc = heap::alloc, heap }, views = list::new(TranscriptView){ realloc = heap::alloc, heap },
+            opened = list::new(u8){ realloc = heap::alloc, heap },
             tree_cache = ui::make_row_cache{ heap, guess = 28.0, follow = false },
             tree_rows = list::new(TreeRow){ realloc = heap::alloc, heap }, tree_keys = list::new(u64){ realloc = heap::alloc, heap },
             tree_order = list::new(usize){ realloc = heap::alloc, heap },
@@ -157,8 +166,11 @@ namespace desk {
             let mut gone = list::items{ list = app.views }[i]
             ui::free_row_cache{ rows = &gone.rows }
             for &lines in list::items{ list = gone.texts } { ui::free_text_lines{ &lines } }
+            for &doc in list::items{ list = gone.docs } { ui_md::free_doc{ &doc } }
             list::free{ list = &gone.texts }
             list::free{ list = &gone.keys }
+            list::free{ list = &gone.docs }
+            list::free{ list = &gone.doc_of }
             let items = list::items{ list = app.views }
             items[i] = items[items.len - 1]
             app.views.len = app.views.len - 1

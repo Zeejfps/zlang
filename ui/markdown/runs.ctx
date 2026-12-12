@@ -1,0 +1,399 @@
+// ui_md: a leaf's inlines as runs of styled text (`gather_runs`), broken into lines by ui's rich
+// text breaker (ui::text::wrap_runs) and placed as pieces in pixels (`place_line`); code blocks a
+// line a source line, never wrapped; HTML blocks as text; tables as rows of wrapped cells.
+
+use std::list
+
+namespace ui_md {
+    const SPACE: []u8 = " "
+
+    // A code line's pieces are cut at this many bytes (and at tabs), so a line of any length draws
+    // only the pieces its box shows.
+    const CODE_PIECE: usize = 256
+
+    // What a run or a piece shows.
+    fn get_shown { doc: Doc, text: []u8, from: From, lo: u32, hi: u32 } -> []u8 {
+        return match from {
+            source => text[lo..hi],
+            extra => list::items{ list = doc.md.extra }[lo..hi],
+            space => SPACE[lo..hi],
+            mark => list::items{ list = doc.marks }[lo..hi],
+        }
+    }
+
+    // Whether a run shows its source bytes as they are (so a byte of what it shows is one of the
+    // source): not an escape's or an entity's character, a space for a line break, a mark.
+    fn is_verbatim { info: RunInfo } -> bool {
+        return info.from == From::source and info.text_lo == info.src_lo and info.text_hi == info.src_hi
+    }
+
+    // The same of a placed piece.
+    fn is_piece_verbatim { p: Piece } -> bool {
+        return p.from == From::source and p.text_lo == p.src_lo and p.text_hi == p.src_hi
+    }
+
+    fn get_style { s: Style } -> ui::FontStyle {
+        if s.mono { return ui::FontStyle::mono }
+        if s.bold and s.italic { return ui::FontStyle::bold_italic }
+        if s.bold { return ui::FontStyle::bold }
+        if s.italic { return ui::FontStyle::italic }
+        return ui::FontStyle::regular
+    }
+
+    // A run of `doc.runs` with its info.
+    fn add_run { mut doc: Doc, text: []u8, m: Metrics, info: RunInfo, brk: bool } -> ! {
+        let shown = get_shown{ doc, text, from = info.from, lo = info.text_lo, hi = info.text_hi }
+        try list::push{ list = &doc.runs, item = ui::text::Run{ font = get_font{ m, style = info.style }, size = info.size, text = shown, brk, .. } }
+        try list::push{ list = &doc.infos, item = info }
+    }
+
+    // The runs of leaf `block`'s inlines in `doc.runs` and `doc.infos`: its text in `base`'s style
+    // at `size`, emphasis italic, strong bold, code monospace on a box (a tenth smaller), strikes
+    // struck, links in the accent underlined (their destinations in `links`), an image's
+    // description and raw HTML muted; a hard line break a line's end, a soft one too
+    // (`Doc.line_breaks`) or a space.
+    fn gather_runs { mut doc: Doc, text: []u8, m: Metrics, block: u32, base: Style, size: i32 } -> ! {
+        doc.runs.len = 0
+        doc.infos.len = 0
+        doc.styles.len = 0
+        let blk = list::items{ list = doc.md.blocks }[block]
+        let nodes = md::get_inlines{ doc = doc.md, block = blk }
+        let mut first = base
+        first.end = @as(u32, nodes.len)
+        try list::push{ list = &doc.styles, item = first }
+        // Where the code span open now began among the runs.
+        let mut code_from: u32 = NONE
+        let mut code_end: u32 = 0
+        for n at i in nodes {
+            while doc.styles.len > 1 and list::items{ list = doc.styles }[doc.styles.len - 1].end <= @as(u32, i) { doc.styles.len = doc.styles.len - 1 }
+            if code_from != NONE and @as(u32, i) >= code_end {
+                pad_code{ &doc, m, from = code_from }
+                code_from = NONE
+            }
+            let s = list::items{ list = doc.styles }[doc.styles.len - 1]
+            let code_size = if size == m.size { m.mono } else { size - size / 10 }
+            let mut info = RunInfo{ src_lo = n.start, src_hi = n.end, style = get_style{ s }, size = if s.mono { code_size } else { size }, ink = s.ink, flags = s.flags, link = s.link, block, .. }
+            match n.kind {
+                text => {
+                    info.text_lo = n.text_lo
+                    info.text_hi = n.text_hi
+                    info.from = if n.own { From::extra } else { From::source }
+                    try add_run{ &doc, text, m, info, brk = false }
+                }
+                soft_break => {
+                    // In a code span a space; elsewhere a line break when the Doc says so.
+                    let breaks = doc.line_breaks and (s.flags & CODE) == 0
+                    info.from = From::space
+                    info.text_lo = 0
+                    info.text_hi = if breaks { 0 } else { 1 }
+                    try add_run{ &doc, text, m, info, brk = breaks }
+                }
+                hard_break => {
+                    info.from = From::space
+                    try add_run{ &doc, text, m, info, brk = true }
+                }
+                else => {
+                    let mut t = s
+                    t.end = n.close
+                    match n.kind {
+                        code => {
+                            t.mono = true
+                            t.flags = t.flags | CODE
+                            code_from = @as(u32, doc.runs.len)
+                            code_end = n.close
+                        }
+                        emphasis => { t.italic = true }
+                        strong => { t.bold = true }
+                        strike => { t.flags = t.flags | STRIKE }
+                        link => {
+                            t.ink = Ink::link
+                            t.flags = t.flags | UNDER
+                            t.link = @as(u32, doc.links.len)
+                            try list::push{ list = &doc.links, item = Link{ lo = n.dest_lo, hi = n.dest_hi } }
+                        }
+                        image => {
+                            t.ink = Ink::muted
+                            t.italic = true
+                        }
+                        html => { t.ink = Ink::muted }
+                        else => {}
+                    }
+                    try list::push{ list = &doc.styles, item = t }
+                }
+            }
+        }
+        if code_from != NONE { pad_code{ &doc, m, from = code_from } }
+    }
+
+    // A code span's runs from `from` on: room at its two ends (its box's).
+    fn pad_code { mut doc: Doc, m: Metrics, from: u32 } {
+        let runs = list::items{ list = doc.runs }
+        if @as(usize, from) >= runs.len { return }
+        let infos = list::items{ list = doc.infos }
+        runs[from].before = m.inline_pad
+        infos[from].flags = infos[from].flags | PAD_START
+        runs[runs.len - 1].after = m.inline_pad
+        infos[runs.len - 1].flags = infos[runs.len - 1].flags | PAD_END
+    }
+
+    // A placed line: its height, its baseline, and the source bytes it covers.
+    struct LineBox { h: i32 = 0, base: i32 = 0, src_lo: u32 = 0, src_hi: u32 = 0 }
+
+    // Broken line `k` of `doc.broken` as pieces: from `x`, aligned in `w` by `align`, their tops
+    // `top` below the line's (a cell's lines are pieces of one row). Its pieces share a baseline,
+    // as low as the tallest ascent, with the leading half above and half below.
+    fn place_line { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, k: usize, x: i32, top: i32, w: i32, align: md::Align } -> !LineBox {
+        let l = list::items{ list = doc.broken }[k]
+        let runs = list::items{ list = doc.runs }
+        let first = doc.pieces.len
+        let mut px: f32 = 0.0
+        let mut out = LineBox{ .. }
+        // An empty text (an empty cell) is a line of no runs.
+        let last_run = if runs.len > 0 { @min(@as(usize, l.end.run), runs.len - 1) } else { 0 }
+        let mut r = @as(usize, l.start.run)
+        let mut src_set = false
+        while r <= last_run and r < runs.len {
+            let run = list::items{ list = doc.runs }[r]
+            let info = list::items{ list = doc.infos }[r]
+            let a = if r == @as(usize, l.start.run) { l.start.at } else { 0 }
+            let b = if r == @as(usize, l.end.run) { @min(l.end.at, run.text.len) } else { run.text.len }
+            if a == 0 { px = px + @as(f32, run.before) }
+            let verbatim = is_verbatim{ info }
+            let s_lo = if verbatim { info.src_lo + @as(u32, a) } else { info.src_lo }
+            let s_hi = if verbatim { info.src_lo + @as(u32, b) } else { info.src_hi }
+            if not src_set {
+                out.src_lo = s_lo
+                src_set = true
+            }
+            out.src_hi = s_hi
+            if b > a {
+                let width = ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = run.font, size = run.size, text = run.text[a..b] }
+                let mut flags = info.flags & ~(PAD_START | PAD_END)
+                if a == 0 and (info.flags & PAD_START) != 0 { flags = flags | PAD_START }
+                if b == run.text.len and (info.flags & PAD_END) != 0 { flags = flags | PAD_END }
+                let t_lo = if info.from == From::space { info.text_lo } else { info.text_lo + @as(u32, a) }
+                let t_hi = if info.from == From::space { info.text_hi } else { info.text_lo + @as(u32, b) }
+                try list::push{ list = &doc.pieces, item = Piece{ src_lo = s_lo, src_hi = s_hi, text_lo = t_lo, text_hi = t_hi, from = info.from,
+                    x = ui::round_pixels{ v = px }, w = ui::ceil_pixels{ v = width }, style = info.style, size = run.size, ink = info.ink, flags, link = info.link, block = info.block, .. } }
+                px = px + width
+            }
+            if b == run.text.len { px = px + @as(f32, run.after) }
+            r = r + 1
+        }
+        let total = ui::ceil_pixels{ v = px }
+        let spare = @max(0, ui::sub_pixels{ a = w, b = total })
+        let offset = ui::add_pixels{ a = x, b = match align { center => spare / 2, right => spare, else => 0 } }
+        // The line's ascent and descent: its pieces' tallest.
+        let pieces = list::items{ list = doc.pieces }
+        let mut ascent: i32 = 0
+        let mut descent: i32 = 0
+        for i in first..pieces.len {
+            let lb = ui::measure_line{ &ui, font = get_font{ m, style = pieces[i].style }, size = pieces[i].size }
+            ascent = @max(ascent, lb.ascent)
+            descent = @max(descent, ui::sub_pixels{ a = lb.height, b = lb.ascent })
+        }
+        if first == pieces.len {
+            let lb = ui::measure_line{ &ui, font = m.fonts[0], size = m.size }
+            ascent = lb.ascent
+            descent = ui::sub_pixels{ a = lb.height, b = lb.ascent }
+        }
+        out.base = ui::add_pixels{ a = m.leading / 2, b = ascent }
+        out.h = ui::add_pixels{ a = ui::add_pixels{ a = ascent, b = descent }, b = m.leading }
+        for i in first..pieces.len {
+            let lb = ui::measure_line{ &ui, font = get_font{ m, style = pieces[i].style }, size = pieces[i].size }
+            pieces[i].x = ui::add_pixels{ a = pieces[i].x, b = offset }
+            pieces[i].y = ui::sub_pixels{ a = ui::add_pixels{ a = top, b = out.base }, b = lb.ascent }
+            pieces[i].h = lb.height
+        }
+        return out
+    }
+
+    // A leaf of inlines (a paragraph, a heading) as text lines at `x`, `w` wide, from `y`.
+    fn lay_text { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64, base: Style, size: i32 } -> !i64 {
+        try gather_runs{ &doc, text, m, block, base, size }
+        return try lay_runs{ &ui, &doc, text, m, block, x, w, y }
+    }
+
+    // The runs gathered as text lines.
+    fn lay_runs { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64 } -> !i64 {
+        doc.broken.len = 0
+        if not ui::text::wrap_runs{ cache = &ui.cache, list = ui.draw, provider = ui.provider, runs = list::items{ list = doc.runs }, width = w, out = &doc.broken } { return no_memory }
+        let mut at = y
+        for k in 0..doc.broken.len {
+            let piece_lo = @as(u32, doc.pieces.len)
+            let lb = try place_line{ &ui, &doc, text, m, k, x, top = 0, w, align = md::Align::none }
+            try list::push{ list = &doc.lines, item = Line{ y = at, h = lb.h, base = lb.base, kind = LineKind::text, piece_lo, piece_hi = @as(u32, doc.pieces.len),
+                src_lo = lb.src_lo, src_hi = lb.src_hi, block, .. } }
+            at = at + @as(i64, lb.h)
+        }
+        return at
+    }
+
+    error no_memory
+
+    // An HTML block as text, muted: its lines as they are, wrapped.
+    fn lay_html { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64 } -> !i64 {
+        doc.runs.len = 0
+        doc.infos.len = 0
+        let blk = list::items{ list = doc.md.blocks }[block]
+        let lines = md::get_lines{ doc = doc.md, block = blk }
+        for l at i in lines {
+            let info = RunInfo{ src_lo = l.lo, src_hi = l.hi, text_lo = l.lo, text_hi = l.hi, from = From::source, size = m.size, ink = Ink::muted, block, .. }
+            try add_run{ &doc, text, m, info, brk = i + 1 < lines.len }
+        }
+        return try lay_runs{ &ui, &doc, text, m, block, x, w, y }
+    }
+
+    // A code block: its box (`x`, `w` wide), and in it a line a source line in the monospace face,
+    // never wrapped, cut into pieces at tabs (to the next stop, four spaces) and every CODE_PIECE
+    // bytes; with a Doc's colours, each line's state at its start.
+    fn lay_code { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64 } -> !i64 {
+        let blk = list::items{ list = doc.md.blocks }[block]
+        let font = m.fonts[4]
+        let lb = ui::measure_line{ &ui, font, size = m.mono }
+        let space = ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = m.mono, text = SPACE }
+        let tab = space * 4.0
+        let f = @as(u32, doc.frames.len)
+        try list::push{ list = &doc.frames, item = Frame{ kind = FrameKind::code, x, w, y0 = y, y1 = y, block, line_lo = @as(u32, doc.lines.len), .. } }
+        let mut at = y + @as(i64, m.code_pad)
+        let mut inner: i32 = 0
+        let mut state: u32 = 0
+        let info = md::get_info{ block = blk, text }
+        if doc.spans.len < 256 {
+            try list::reserve{ list = &doc.spans, extra = 256 - doc.spans.len }
+            doc.spans.len = 256
+        }
+        let lines = md::get_lines{ doc = doc.md, block = blk }
+        for l in lines {
+            let piece_lo = @as(u32, doc.pieces.len)
+            let mut px: f32 = @as(f32, l.pad) * space
+            let mut i = @as(usize, l.lo)
+            let hi = @as(usize, l.hi)
+            while i < hi {
+                if text[i] == '\t' {
+                    // A tab: to the next stop, a piece of its own that shows nothing, so a
+                    // selection takes it in.
+                    let stops = if tab > 0.0 { @as(i64, px / tab) } else { 0 }
+                    let to = @as(f32, stops + 1) * tab
+                    try list::push{ list = &doc.pieces, item = Piece{ src_lo = @as(u32, i), src_hi = @as(u32, i + 1), text_lo = 0, text_hi = 0, from = From::space,
+                        x = ui::round_pixels{ v = px }, y = 0, w = ui::sub_pixels{ a = ui::round_pixels{ v = to }, b = ui::round_pixels{ v = px } }, h = lb.height, style = ui::FontStyle::mono, size = m.mono, block, .. } }
+                    px = to
+                    i = i + 1
+                    continue
+                }
+                let mut e = i
+                while e < hi and text[e] != '\t' and e - i < CODE_PIECE { e = e + 1 }
+                // Not inside a character.
+                while e < hi and e > i + 1 and text[e] >= 0x80 and text[e] < 0xC0 { e = e - 1 }
+                let width = ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = m.mono, text = text[i..e] }
+                try list::push{ list = &doc.pieces, item = Piece{ src_lo = @as(u32, i), src_hi = @as(u32, e), text_lo = @as(u32, i), text_hi = @as(u32, e), from = From::source,
+                    x = ui::round_pixels{ v = px }, y = 0, w = ui::ceil_pixels{ v = width }, h = lb.height, style = ui::FontStyle::mono, size = m.mono, block, .. } }
+                px = px + width
+                i = e
+            }
+            inner = @max(inner, ui::ceil_pixels{ v = px })
+            try list::push{ list = &doc.lines, item = Line{ y = at, h = lb.height, base = lb.ascent, kind = LineKind::code, piece_lo, piece_hi = @as(u32, doc.pieces.len),
+                frame = f, src_lo = l.lo, src_hi = l.hi, block, state, .. } }
+            if let colors = doc.colors {
+                state = colors{ info, line = text[l.lo..l.hi], state, theme = ui.theme, out = list::items{ list = doc.spans } }.state
+            }
+            at = at + @as(i64, lb.height)
+        }
+        // An empty block shows one empty line.
+        if lines.len == 0 { at = at + @as(i64, lb.height) }
+        at = at + @as(i64, m.code_pad)
+        // Wider than its box: room at its foot for the scroll bar.
+        let whole = ui::add_pixels{ a = inner, b = ui::add_pixels{ a = m.code_pad, b = m.code_pad } }
+        let bar = if whole > w { m.bar_h } else { 0 }
+        at = at + @as(i64, bar)
+        let frames = list::items{ list = doc.frames }
+        frames[f].y1 = at
+        frames[f].inner = whole
+        frames[f].bar = bar
+        frames[f].line_hi = @as(u32, doc.lines.len)
+        return at
+    }
+
+    // A table: its columns as wide as their widest cell on one line (at most `max_col`, then
+    // wrapped), a cell's padding around; its rows, each a line of its cells' pieces, as high as its
+    // tallest cell; the header's cells bold. Wider than `w`, it is scrolled across (show.ctx).
+    fn lay_table { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64, ink: Ink } -> !i64 {
+        let tbl = list::items{ list = doc.md.blocks }[block]
+        let n = @as(usize, tbl.columns)
+        if n == 0 { return y }
+        // The columns' widths, each cell's runs on one line, at `cols[col_lo + j]` (any number of
+        // columns); then those become the columns' edges.
+        let col_lo = @as(u32, doc.cols.len)
+        try list::reserve{ list = &doc.cols, extra = n + 1 }
+        for _ in 0..n { try list::push{ list = &doc.cols, item = 0 } }
+        let mut row = block + 1
+        while row < tbl.close {
+            let r = list::items{ list = doc.md.blocks }[row]
+            let mut cell = row + 1
+            let mut j: usize = 0
+            while cell < r.close and j < n {
+                try gather_runs{ &doc, text, m, block = cell, base = Style{ bold = r.head, ink, .. }, size = m.size }
+                let mut one: f32 = 0.0
+                for run in list::items{ list = doc.runs } {
+                    one = one + @as(f32, run.before) + @as(f32, run.after) + ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = run.font, size = run.size, text = run.text }
+                }
+                let cols = list::items{ list = doc.cols }
+                cols[col_lo + @as(u32, j)] = @max(cols[col_lo + @as(u32, j)], @min(ui::ceil_pixels{ v = one }, m.max_col))
+                cell = list::items{ list = doc.md.blocks }[cell].close
+                j = j + 1
+            }
+            row = r.close
+        }
+        // The column edges, from the table's left: a cell's padding each side of its text.
+        let pads = ui::add_pixels{ a = m.cell_x, b = m.cell_x }
+        let mut edge: i32 = 0
+        for j in 0..n {
+            let cols = list::items{ list = doc.cols }
+            let width = cols[col_lo + @as(u32, j)]
+            cols[col_lo + @as(u32, j)] = edge
+            edge = ui::add_pixels{ a = edge, b = ui::add_pixels{ a = @max(width, m.size), b = pads } }
+        }
+        try list::push{ list = &doc.cols, item = edge }
+        let f = @as(u32, doc.frames.len)
+        try list::push{ list = &doc.frames, item = Frame{ kind = FrameKind::table, x, w, y0 = y, y1 = y, inner = ui::add_pixels{ a = edge, b = m.rule }, block, line_lo = @as(u32, doc.lines.len),
+            col_lo, col_hi = @as(u32, doc.cols.len), .. } }
+        let mut at = y
+        row = block + 1
+        while row < tbl.close {
+            let r = list::items{ list = doc.md.blocks }[row]
+            let piece_lo = @as(u32, doc.pieces.len)
+            let mut row_h: i32 = 0
+            let mut cell = row + 1
+            let mut j: usize = 0
+            while cell < r.close and j < n {
+                let c = list::items{ list = doc.md.blocks }[cell]
+                let cols = list::items{ list = doc.cols }
+                let cx = ui::add_pixels{ a = cols[col_lo + @as(u32, j)], b = m.cell_x }
+                let cw = @max(1, ui::sub_pixels{ a = ui::sub_pixels{ a = cols[col_lo + @as(u32, j) + 1], b = cols[col_lo + @as(u32, j)] }, b = pads })
+                try gather_runs{ &doc, text, m, block = cell, base = Style{ bold = r.head, ink, .. }, size = m.size }
+                doc.broken.len = 0
+                if not ui::text::wrap_runs{ cache = &ui.cache, list = ui.draw, provider = ui.provider, runs = list::items{ list = doc.runs }, width = cw, out = &doc.broken } { return no_memory }
+                let mut dy = m.cell_y
+                for k in 0..doc.broken.len {
+                    let lb = try place_line{ &ui, &doc, text, m, k, x = cx, top = dy, w = cw, align = c.align }
+                    dy = ui::add_pixels{ a = dy, b = lb.h }
+                }
+                row_h = @max(row_h, ui::add_pixels{ a = dy, b = m.cell_y })
+                cell = c.close
+                j = j + 1
+            }
+            try list::push{ list = &doc.lines, item = Line{ y = at, h = row_h, kind = LineKind::row, piece_lo, piece_hi = @as(u32, doc.pieces.len), frame = f,
+                src_lo = r.start, src_hi = r.end, block = row, head = r.head, .. } }
+            at = at + @as(i64, row_h)
+            row = r.close
+        }
+        at = at + @as(i64, m.rule)
+        let bar = if ui::add_pixels{ a = edge, b = m.rule } > w { m.bar_h } else { 0 }
+        at = at + @as(i64, bar)
+        let frames = list::items{ list = doc.frames }
+        frames[f].y1 = at
+        frames[f].bar = bar
+        frames[f].line_hi = @as(u32, doc.lines.len)
+        return at
+    }
+}

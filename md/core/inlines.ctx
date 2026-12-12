@@ -1,0 +1,1284 @@
+// md: inlines, as the spec's appendix and commonmark.js read them. A leaf's content lines are
+// joined by line feeds into `Work.content` (`spans` says where each line is in the source, so
+// every node gets its source bytes), its whitespace trimmed at both ends, then read left to right
+// into a tree of nodes linked by index (`Work.nodes`): text runs, code spans, escapes, entities,
+// autolinks, raw HTML and breaks at once; emphasis by a stack of delimiter runs, matched once the
+// content is read (or a link's text is: `process_emphasis`); links and images by a stack of
+// brackets, matched at each `]`. Then adjacent texts that are one run of the source are joined,
+// GitHub's bare links found in what is left (`Rules.autolinks`), and the tree is written in
+// document order into `Doc.inlines`.
+//
+// Link reference definitions are read here too (`read_references`), off a paragraph's start when
+// it closes, as the spec says, with the same label, destination and title readers.
+
+use std::{heap, list}
+
+namespace md {
+    // Where line `k` of a leaf's content is: its first byte in the content and in the source.
+    struct Span { c: u32 = 0, src: u32 = 0, len: u32 = 0 }
+
+    // A node of the tree being built: an Inline's fields and its links (indices of `Work.nodes`).
+    struct Node {
+        kind: Kind = Kind::text, start: u32 = 0, end: u32 = 0, text_lo: u32 = 0, text_hi: u32 = 0, own: bool = false,
+        dest_lo: u32 = 0, dest_hi: u32 = 0, title_lo: u32 = 0, title_hi: u32 = 0,
+        parent: u32 = NONE, first: u32 = NONE, last: u32 = NONE, prev: u32 = NONE, next: u32 = NONE,
+    }
+
+    // A delimiter run (`*`, `_`, `~`) not yet matched: its text node, its character, how many of
+    // it are left and were there, whether it may open and close, and its neighbours on the stack.
+    struct Delim { node: u32 = 0, c: u8 = 0, count: u32 = 0, orig: u32 = 0, can_open: bool = false, can_close: bool = false, prev: u32 = NONE, next: u32 = NONE }
+
+    // A `[` or `![` not yet matched: its text node, whether it is an image's, whether it may still
+    // be a link, the delimiter on top of the stack when it came, where its label starts in the
+    // content, whether another bracket came after it, and the bracket under it.
+    struct Bracket { node: u32 = 0, image: bool = false, active: bool = true, prev_delim: u32 = NONE, index: u32 = 0, after: bool = false, prev: u32 = NONE }
+
+    // The inline reader's memory, kept in the Doc and used again for each leaf.
+    struct Work {
+        content: list::List(u8, heap::Heap),
+        spans: list::List(Span, heap::Heap),
+        nodes: list::List(Node, heap::Heap),
+        delims: list::List(Delim, heap::Heap),
+        brackets: list::List(Bracket, heap::Heap),
+        stack: list::List(u32, heap::Heap),
+        buf: list::List(u8, heap::Heap),
+        cells: list::List(Cell, heap::Heap),       // a table row's cells (blocks.ctx)
+        aligns: list::List(Align, heap::Heap),     // a table's columns' alignments
+        cell: bool = false,                        // the leaf read is a table's cell
+        pos: usize = 0, end: usize = 0, dtop: u32 = NONE, btop: u32 = NONE,
+    }
+
+    fn make_work { heap: *mut heap::Heap } -> Work {
+        return Work{
+            content = list::new(u8){ realloc = heap::alloc, heap }, spans = list::new(Span){ realloc = heap::alloc, heap },
+            nodes = list::new(Node){ realloc = heap::alloc, heap }, delims = list::new(Delim){ realloc = heap::alloc, heap },
+            brackets = list::new(Bracket){ realloc = heap::alloc, heap }, stack = list::new(u32){ realloc = heap::alloc, heap },
+            buf = list::new(u8){ realloc = heap::alloc, heap }, cells = list::new(Cell){ realloc = heap::alloc, heap },
+            aligns = list::new(Align){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    fn free_work { mut work: Work } {
+        list::free{ list = &work.content }
+        list::free{ list = &work.spans }
+        list::free{ list = &work.nodes }
+        list::free{ list = &work.delims }
+        list::free{ list = &work.brackets }
+        list::free{ list = &work.stack }
+        list::free{ list = &work.buf }
+        list::free{ list = &work.cells }
+        list::free{ list = &work.aligns }
+    }
+
+    // ---- a leaf's content
+
+    // Joins `lines` into the content (each line's pad spaces first), noting each line's place.
+    fn gather_content { mut w: Work, text: []u8, lines: []Line } -> ! {
+        w.content.len = 0
+        w.spans.len = 0
+        for l at k in lines {
+            if k > 0 { try list::push{ list = &w.content, item = '\n' } }
+            for _ in 0..l.pad { try list::push{ list = &w.content, item = ' ' } }
+            try list::push{ list = &w.spans, item = Span{ c = @as(u32, w.content.len), src = l.lo, len = l.hi - l.lo } }
+            try list::reserve{ list = &w.content, extra = @as(usize, l.hi - l.lo) }
+            for c in text[l.lo..l.hi] { try list::push{ list = &w.content, item = c } }
+        }
+    }
+
+    // The source byte of content byte `c`: in its line, or at a line's end for the line feed after
+    // it (and the content's end).
+    fn to_source { w: Work, c: usize } -> u32 {
+        let spans = list::items{ list = w.spans }
+        if spans.len == 0 { return 0 }
+        let mut lo: usize = 0
+        let mut hi = spans.len
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if @as(usize, spans[mid].c) <= c { lo = mid } else { hi = mid }
+        }
+        let s = spans[lo]
+        let into = if c > @as(usize, s.c) { c - @as(usize, s.c) } else { 0 }
+        return s.src + @as(u32, @min(into, @as(usize, s.len)))
+    }
+
+    // Reads the inlines of leaf `block` into `doc.inlines`.
+    fn read_inlines { mut doc: Doc, text: []u8, block: u32 } -> ! {
+        let mut b = list::items{ list = doc.blocks }[block]
+        b.inl_lo = @as(u32, doc.inlines.len)
+        b.extra_lo = @as(u32, doc.extra.len)
+        let lines = list::items{ list = doc.lines }[b.lines_lo..b.lines_hi]
+        try gather_content{ w = &doc.work, text, lines }
+        doc.work.cell = b.kind == Kind::table_cell
+        try parse_leaf{ w = &doc.work, extra = &doc.extra, refs = doc.refs, ref_text = doc.ref_text, text, rules = doc.rules }
+        try write_tree{ nodes = list::items{ list = doc.work.nodes }, stack = &doc.work.stack, out = &doc.inlines }
+        b.inl_hi = @as(u32, doc.inlines.len)
+        list::items{ list = doc.blocks }[block] = b
+    }
+
+    // ---- the tree
+
+    fn add_node { mut w: Work, node: Node } -> !u32 {
+        let at = @as(u32, w.nodes.len)
+        try list::push{ list = &w.nodes, item = node }
+        return at
+    }
+
+    fn append_child { mut w: Work, parent: u32, child: u32 } {
+        let nodes = list::items{ list = w.nodes }
+        nodes[child].parent = parent
+        nodes[child].prev = nodes[parent].last
+        nodes[child].next = NONE
+        if nodes[parent].last != NONE { nodes[nodes[parent].last].next = child } else { nodes[parent].first = child }
+        nodes[parent].last = child
+    }
+
+    fn unlink { mut w: Work, node: u32 } {
+        let nodes = list::items{ list = w.nodes }
+        let n = nodes[node]
+        if n.prev != NONE { nodes[n.prev].next = n.next } else if n.parent != NONE { nodes[n.parent].first = n.next }
+        if n.next != NONE { nodes[n.next].prev = n.prev } else if n.parent != NONE { nodes[n.parent].last = n.prev }
+        nodes[node].parent = NONE
+        nodes[node].prev = NONE
+        nodes[node].next = NONE
+    }
+
+    fn insert_after { mut w: Work, at: u32, node: u32 } {
+        let nodes = list::items{ list = w.nodes }
+        let a = nodes[at]
+        nodes[node].parent = a.parent
+        nodes[node].prev = at
+        nodes[node].next = a.next
+        if a.next != NONE { nodes[a.next].prev = node } else if a.parent != NONE { nodes[a.parent].last = node }
+        nodes[at].next = node
+    }
+
+    // A text of content bytes `a` to `b` (on one line), as the source has them.
+    fn add_text { mut w: Work, a: usize, b: usize } -> !u32 {
+        let s = to_source{ w, c = a }
+        let e = s + @as(u32, b - a)
+        let n = try add_node{ &w, node = Node{ kind = Kind::text, start = s, end = e, text_lo = s, text_hi = e, .. } }
+        append_child{ &w, parent = 0, child = n }
+        return n
+    }
+
+    // A text standing for source bytes `start` to `end` that shows `shown` (written to `extra`).
+    fn add_own_text { mut w: Work, mut extra: list::List(u8, heap::Heap), start: u32, end: u32, shown: []u8 } -> !u32 {
+        let lo = @as(u32, extra.len)
+        for c in shown { try list::push{ list = &extra, item = c } }
+        let n = try add_node{ &w, node = Node{ kind = Kind::text, start, end, text_lo = lo, text_hi = @as(u32, extra.len), own = true, .. } }
+        append_child{ &w, parent = 0, child = n }
+        return n
+    }
+
+    // ---- reading
+
+    fn is_special { c: u8, strike: bool } -> bool {
+        return c == '\n' or c == '`' or c == '[' or c == ']' or c == '\\' or c == '!' or c == '<' or c == '&' or c == '*' or c == '_' or (strike and c == '~')
+    }
+
+    // The content, trimmed, read into the tree whose root is node 0.
+    fn parse_leaf { mut w: Work, mut extra: list::List(u8, heap::Heap), refs: list::List(Ref, heap::Heap), ref_text: list::List(u8, heap::Heap), text: []u8, rules: Rules } -> ! {
+        w.nodes.len = 0
+        w.delims.len = 0
+        w.brackets.len = 0
+        w.dtop = NONE
+        w.btop = NONE
+        _ = try add_node{ &w, node = Node{ kind = Kind::document, .. } }
+        let c = list::items{ list = w.content }
+        let mut lo: usize = 0
+        let mut hi = c.len
+        while lo < hi and is_trim_space{ c = c[lo] } { lo = lo + 1 }
+        while hi > lo and is_trim_space{ c = c[hi - 1] } { hi = hi - 1 }
+        w.pos = lo
+        w.end = hi
+        while w.pos < w.end {
+            let ch = c[w.pos]
+            if ch == '\n' {
+                try read_newline{ &w, text }
+            } else if ch == '\\' {
+                try read_backslash{ &w }
+            } else if ch == '`' {
+                try read_backticks{ &w }
+            } else if ch == '*' or ch == '_' or (rules.strike and ch == '~') {
+                try read_delims{ &w, c = ch }
+            } else if ch == '[' {
+                let n = try add_text{ &w, a = w.pos, b = w.pos + 1 }
+                try push_bracket{ &w, node = n, image = false, index = w.pos + 1 }
+                w.pos = w.pos + 1
+            } else if ch == '!' {
+                if w.pos + 1 < w.end and c[w.pos + 1] == '[' {
+                    let n = try add_text{ &w, a = w.pos, b = w.pos + 2 }
+                    try push_bracket{ &w, node = n, image = true, index = w.pos + 2 }
+                    w.pos = w.pos + 2
+                } else {
+                    _ = try add_text{ &w, a = w.pos, b = w.pos + 1 }
+                    w.pos = w.pos + 1
+                }
+            } else if ch == ']' {
+                try read_close_bracket{ &w, &extra, refs, ref_text }
+            } else if ch == '<' {
+                try read_angle{ &w, &extra }
+            } else if ch == '&' {
+                try read_entity{ &w, &extra }
+            } else {
+                let start = w.pos
+                let mut i = start + 1
+                while i < w.end and not is_special{ c = c[i], strike = rules.strike } { i = i + 1 }
+                _ = try add_text{ &w, a = start, b = i }
+                w.pos = i
+            }
+        }
+        try process_emphasis{ &w, bottom = NONE }
+        join_texts{ &w }
+        if rules.autolinks { try find_bare_links{ &w, &extra, text } }
+    }
+
+    fn is_trim_space { c: u8 } -> bool { return c == ' ' or c == '\t' or c == '\n' }
+
+    // A line feed: a hard break after two spaces or more (which go), else a soft one; the next
+    // line's leading spaces go too.
+    fn read_newline { mut w: Work, text: []u8 } -> ! {
+        let nl = w.pos
+        let mut start = to_source{ w, c = nl }
+        let mut hard = false
+        let nodes = list::items{ list = w.nodes }
+        let last = nodes[0].last
+        if last != NONE and nodes[last].kind == Kind::text and not nodes[last].own {
+            let t = nodes[last]
+            let mut n: u32 = 0
+            while t.text_hi - n > t.text_lo and text[t.text_hi - n - 1] == ' ' { n = n + 1 }
+            if n > 0 {
+                hard = n >= 2
+                nodes[last].end = t.end - n
+                nodes[last].text_hi = t.text_hi - n
+                start = t.end - n
+                if nodes[last].text_hi == nodes[last].text_lo { unlink{ &w, node = last } }
+            }
+        }
+        w.pos = w.pos + 1
+        let c = list::items{ list = w.content }
+        while w.pos < w.end and c[w.pos] == ' ' { w.pos = w.pos + 1 }
+        let n = try add_node{ &w, node = Node{ kind = if hard { Kind::hard_break } else { Kind::soft_break }, start, end = to_source{ w, c = w.pos }, .. } }
+        append_child{ &w, parent = 0, child = n }
+    }
+
+    // A backslash: a hard break before a line feed, an escaped punctuation character (shown
+    // alone), or itself.
+    fn read_backslash { mut w: Work } -> ! {
+        let c = list::items{ list = w.content }
+        let at = w.pos
+        if at + 1 < w.end and c[at + 1] == '\n' {
+            w.pos = at + 2
+            let s = to_source{ w, c = at }
+            let n = try add_node{ &w, node = Node{ kind = Kind::hard_break, start = s, end = to_source{ w, c = w.pos }, .. } }
+            append_child{ &w, parent = 0, child = n }
+            // The next line's leading spaces are not the break's text.
+            while w.pos < w.end and c[w.pos] == ' ' { w.pos = w.pos + 1 }
+            return
+        }
+        if at + 1 < w.end and is_ascii_punct{ c = c[at + 1] } {
+            let s = to_source{ w, c = at }
+            let n = try add_node{ &w, node = Node{ kind = Kind::text, start = s, end = s + 2, text_lo = s + 1, text_hi = s + 2, .. } }
+            append_child{ &w, parent = 0, child = n }
+            w.pos = at + 2
+            return
+        }
+        _ = try add_text{ &w, a = at, b = at + 1 }
+        w.pos = at + 1
+    }
+
+    fn is_ascii_punct { c: u8 } -> bool {
+        return (c >= 33 and c <= 47) or (c >= 58 and c <= 64) or (c >= 91 and c <= 96) or (c >= 123 and c <= 126)
+    }
+
+    // A run of backticks: a code span up to the next run as long, its line breaks spaces and one
+    // space each side taken off when both sides have one (and it is not all spaces); else the run
+    // as text.
+    fn read_backticks { mut w: Work } -> ! {
+        let c = list::items{ list = w.content }
+        let start = w.pos
+        let mut a = start
+        while a < w.end and c[a] == '`' { a = a + 1 }
+        let n = a - start
+        let mut i = a
+        let mut close: ?usize = null
+        while i < w.end {
+            if c[i] == '`' {
+                let mut j = i
+                while j < w.end and c[j] == '`' { j = j + 1 }
+                if j - i == n {
+                    close = i
+                    break
+                }
+                i = j
+            } else {
+                i = i + 1
+            }
+        }
+        let z = close ifnull {
+            _ = try add_text{ &w, a = start, b = a }
+            w.pos = a
+            return
+        }
+        let mut lo = a
+        let mut hi = z
+        if hi - lo >= 2 and is_code_space{ c = c[lo] } and is_code_space{ c = c[hi - 1] } {
+            let mut all = true
+            for b in c[lo..hi] { if not is_code_space{ c = b } { all = false } }
+            if not all {
+                lo = lo + 1
+                hi = hi - 1
+            }
+        }
+        let code = try add_node{ &w, node = Node{ kind = Kind::code, start = to_source{ w, c = start }, end = to_source{ w, c = z + n }, .. } }
+        append_child{ &w, parent = 0, child = code }
+        try add_line_pieces{ &w, parent = code, lo, hi }
+        w.pos = z + n
+    }
+
+    fn is_code_space { c: u8 } -> bool { return c == ' ' or c == '\n' }
+
+    // Content bytes `lo` to `hi` as children of `parent`: a text for each line's part and a
+    // soft_break for each line feed. In a table's cell (GitHub's rule) a `\|` shows as `|`: the
+    // text is cut before the backslash and goes on at the pipe.
+    fn add_line_pieces { mut w: Work, parent: u32, lo: usize, hi: usize } -> ! {
+        let c = list::items{ list = w.content }
+        let mut s = lo
+        let mut i = lo
+        while i <= hi {
+            let escaped_pipe = w.cell and i + 1 < hi and c[i] == '\\' and c[i + 1] == '|'
+            if i == hi or c[i] == '\n' or escaped_pipe {
+                if i > s {
+                    let a = to_source{ w, c = s }
+                    let t = try add_node{ &w, node = Node{ kind = Kind::text, start = a, end = a + @as(u32, i - s), text_lo = a, text_hi = a + @as(u32, i - s), .. } }
+                    append_child{ &w, parent, child = t }
+                }
+                if i < hi and not escaped_pipe {
+                    let b = try add_node{ &w, node = Node{ kind = Kind::soft_break, start = to_source{ w, c = i }, end = to_source{ w, c = i + 1 }, .. } }
+                    append_child{ &w, parent, child = b }
+                }
+                s = i + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // ---- emphasis
+
+    // A run of `*`, `_` or `~` as text, put on the delimiter stack with what its flanking says it
+    // may do (a `~` run longer than two is only text).
+    fn read_delims { mut w: Work, c: u8 } -> ! {
+        let content = list::items{ list = w.content }
+        let start = w.pos
+        let mut i = start
+        while i < w.end and content[i] == c { i = i + 1 }
+        let n = i - start
+        let before = decode_before{ s = content, at = start, lo = 0 }
+        let after = decode_at{ s = content, at = i, hi = w.end }
+        let before_space = before == 0 or is_unicode_space{ cp = before }
+        let after_space = after == 0 or is_unicode_space{ cp = after }
+        let before_punct = before != 0 and is_unicode_punct{ cp = before }
+        let after_punct = after != 0 and is_unicode_punct{ cp = after }
+        let left = not after_space and (not after_punct or before_space or before_punct)
+        let right = not before_space and (not before_punct or after_space or after_punct)
+        let mut can_open = left
+        let mut can_close = right
+        if c == '_' {
+            can_open = left and (not right or before_punct)
+            can_close = right and (not left or after_punct)
+        }
+        let node = try add_text{ &w, a = start, b = i }
+        w.pos = i
+        if c == '~' and n > 2 { return }
+        if can_open or can_close {
+            let d = @as(u32, w.delims.len)
+            try list::push{ list = &w.delims, item = Delim{ node, c, count = @as(u32, n), orig = @as(u32, n), can_open, can_close, prev = w.dtop, next = NONE } }
+            if w.dtop != NONE { list::items{ list = w.delims }[w.dtop].next = d }
+            w.dtop = d
+        }
+    }
+
+    fn remove_delim { mut w: Work, d: u32 } {
+        let ds = list::items{ list = w.delims }
+        let x = ds[d]
+        if x.prev != NONE { ds[x.prev].next = x.next }
+        if x.next != NONE { ds[x.next].prev = x.prev } else { w.dtop = x.prev }
+    }
+
+    // Matches the delimiters above `bottom` (NONE: all), each closer with the nearest opener of its
+    // kind the rules allow, wrapping what is between them (the spec's "process emphasis").
+    fn process_emphasis { mut w: Work, bottom: u32 } -> ! {
+        let mut openers_bottom: [16]u32 = [bottom; 16]
+        let mut closer = w.dtop
+        while closer != NONE and list::items{ list = w.delims }[closer].prev != bottom { closer = list::items{ list = w.delims }[closer].prev }
+        while closer != NONE {
+            let d = list::items{ list = w.delims }[closer]
+            if not d.can_close {
+                closer = d.next
+                continue
+            }
+            let slot: usize = if d.c == '~' { 12 + @as(usize, @min(d.count, 2)) } else { (if d.c == '_' { 0 } else { 6 }) + (if d.can_open { 3 } else { 0 }) + @as(usize, d.orig % 3) }
+            let mut opener = d.prev
+            let mut found = false
+            while opener != NONE and opener != bottom and opener != openers_bottom[slot] {
+                let o = list::items{ list = w.delims }[opener]
+                let odd = d.c != '~' and (d.can_open or o.can_close) and d.orig % 3 != 0 and (o.orig + d.orig) % 3 == 0
+                if o.c == d.c and o.can_open and not odd and (d.c != '~' or o.count == d.count) {
+                    found = true
+                    break
+                }
+                opener = o.prev
+            }
+            if not found {
+                openers_bottom[slot] = d.prev
+                let next = d.next
+                if not d.can_open { remove_delim{ &w, d = closer } }
+                closer = next
+                continue
+            }
+            let o = list::items{ list = w.delims }[opener]
+            let used: u32 = if d.c == '~' { d.count } else if d.count >= 2 and o.count >= 2 { 2 } else { 1 }
+            let nodes = list::items{ list = w.nodes }
+            let on = o.node
+            let cn = d.node
+            nodes[on].end = nodes[on].end - used
+            nodes[on].text_hi = nodes[on].text_hi - used
+            nodes[cn].start = nodes[cn].start + used
+            nodes[cn].text_lo = nodes[cn].text_lo + used
+            let kind = if d.c == '~' { Kind::strike } else if used == 2 { Kind::strong } else { Kind::emphasis }
+            let wrap = try add_node{ &w, node = Node{ kind, start = nodes[on].end, end = nodes[cn].start, .. } }
+            let mut t = list::items{ list = w.nodes }[on].next
+            while t != NONE and t != cn {
+                let next = list::items{ list = w.nodes }[t].next
+                unlink{ &w, node = t }
+                append_child{ &w, parent = wrap, child = t }
+                t = next
+            }
+            insert_after{ &w, at = on, node = wrap }
+            // The delimiters between them are done.
+            let ds = list::items{ list = w.delims }
+            ds[opener].next = closer
+            ds[closer].prev = opener
+            ds[opener].count = o.count - used
+            ds[closer].count = d.count - used
+            if ds[opener].count == 0 {
+                unlink{ &w, node = on }
+                remove_delim{ &w, d = opener }
+            }
+            if list::items{ list = w.delims }[closer].count == 0 {
+                unlink{ &w, node = cn }
+                let next = list::items{ list = w.delims }[closer].next
+                remove_delim{ &w, d = closer }
+                closer = next
+            }
+        }
+        while w.dtop != NONE and w.dtop != bottom { remove_delim{ &w, d = w.dtop } }
+    }
+
+    // ---- links
+
+    fn push_bracket { mut w: Work, node: u32, image: bool, index: usize } -> ! {
+        if w.btop != NONE { list::items{ list = w.brackets }[w.btop].after = true }
+        let b = @as(u32, w.brackets.len)
+        try list::push{ list = &w.brackets, item = Bracket{ node, image, active = true, prev_delim = w.dtop, index = @as(u32, index), after = false, prev = w.btop } }
+        w.btop = b
+    }
+
+    // A `]`: with the bracket it closes, a link or an image (inline: `(destination "title")`; or
+    // by a reference: `[label]`, `[]` or nothing) of what is between; else text.
+    fn read_close_bracket { mut w: Work, mut extra: list::List(u8, heap::Heap), refs: list::List(Ref, heap::Heap), ref_text: list::List(u8, heap::Heap) } -> ! {
+        let start = w.pos
+        w.pos = w.pos + 1
+        if w.btop == NONE {
+            _ = try add_text{ &w, a = start, b = start + 1 }
+            return
+        }
+        let opener = list::items{ list = w.brackets }[w.btop]
+        if not opener.active {
+            _ = try add_text{ &w, a = start, b = start + 1 }
+            w.btop = opener.prev
+            return
+        }
+        let after = w.pos
+        let c = list::items{ list = w.content }
+        let mut matched = false
+        let mut dest_lo = @as(u32, extra.len)
+        let mut dest_hi = dest_lo
+        let mut title_lo = dest_lo
+        let mut title_hi = dest_lo
+        // Inline: ( destination title )
+        if w.pos < w.end and c[w.pos] == '(' {
+            let p = skip_spnl{ s = c, at = w.pos + 1, hi = w.end }
+            if let d = scan_destination{ s = c, at = p, hi = w.end } {
+                let dest = c[p..d]
+                let p2 = skip_spnl{ s = c, at = d, hi = w.end }
+                let mut title: ?Range = null
+                let mut p3 = p2
+                if p2 > d {
+                    if let t = scan_title{ s = c, at = p2, hi = w.end } {
+                        title = Range{ lo = p2 + 1, hi = t - 1 }
+                        p3 = t
+                    }
+                }
+                let p4 = skip_spnl{ s = c, at = p3, hi = w.end }
+                if p4 < w.end and c[p4] == ')' {
+                    dest_lo = @as(u32, extra.len)
+                    let inner: []u8 = if dest.len >= 2 and dest[0] == '<' { dest[1..dest.len - 1] } else { dest }
+                    try unescape_into{ s = inner, out = &extra }
+                    dest_hi = @as(u32, extra.len)
+                    title_lo = dest_hi
+                    if let t = title { try unescape_into{ s = c[t.lo..t.hi], out = &extra } }
+                    title_hi = @as(u32, extra.len)
+                    w.pos = p4 + 1
+                    matched = true
+                }
+            }
+        }
+        if not matched {
+            // A reference: [label], [] or none (the text's own label).
+            let mut label: ?Range = null
+            let n = scan_label{ s = c, at = w.pos, hi = w.end }
+            if n > 2 {
+                label = Range{ lo = w.pos + 1, hi = w.pos + n - 1 }
+            } else if not opener.after {
+                label = Range{ lo = @as(usize, opener.index), hi = start }
+            }
+            if let l = label {
+                if let r = find_ref{ w = &w, refs, ref_text, label = c[l.lo..l.hi] } {
+                    let rt = list::items{ list = ref_text }
+                    dest_lo = @as(u32, extra.len)
+                    for b in rt[r.dest_lo..r.dest_hi] { try list::push{ list = &extra, item = b } }
+                    dest_hi = @as(u32, extra.len)
+                    title_lo = dest_hi
+                    for b in rt[r.title_lo..r.title_hi] { try list::push{ list = &extra, item = b } }
+                    title_hi = @as(u32, extra.len)
+                    matched = true
+                    if n > 0 { w.pos = w.pos + n }
+                }
+            }
+        }
+        if not matched {
+            w.btop = opener.prev
+            w.pos = after
+            _ = try add_text{ &w, a = start, b = start + 1 }
+            return
+        }
+        let nodes = list::items{ list = w.nodes }
+        let node = try add_node{ &w, node = Node{ kind = if opener.image { Kind::image } else { Kind::link }, start = nodes[opener.node].start, end = to_source{ w, c = w.pos },
+            dest_lo, dest_hi, title_lo, title_hi, .. } }
+        let mut t = list::items{ list = w.nodes }[opener.node].next
+        while t != NONE {
+            let next = list::items{ list = w.nodes }[t].next
+            unlink{ &w, node = t }
+            append_child{ &w, parent = node, child = t }
+            t = next
+        }
+        append_child{ &w, parent = 0, child = node }
+        try process_emphasis{ &w, bottom = opener.prev_delim }
+        w.btop = opener.prev
+        unlink{ &w, node = opener.node }
+        // No link in a link: the brackets of links below it cannot make links any more.
+        if not opener.image {
+            let mut b = w.btop
+            while b != NONE {
+                let bs = list::items{ list = w.brackets }
+                if not bs[b].image { bs[b].active = false }
+                b = bs[b].prev
+            }
+        }
+    }
+
+    struct Range { lo: usize = 0, hi: usize = 0 }
+
+    // Spaces and tabs, with at most one line feed among them.
+    fn skip_spnl { s: []u8, at: usize, hi: usize } -> usize {
+        let mut i = at
+        let mut lines = 0
+        while i < hi {
+            if s[i] == ' ' or s[i] == '\t' {
+                i = i + 1
+            } else if s[i] == '\n' and lines == 0 {
+                lines = 1
+                i = i + 1
+            } else {
+                break
+            }
+        }
+        return i
+    }
+
+    // A link destination at `at`: `<...>` (no line feed, no unescaped `<` or `>`), or bytes with no
+    // space or control character and parentheses balanced (an empty one only before `)`). Where
+    // it ends; null for none.
+    fn scan_destination { s: []u8, at: usize, hi: usize } -> ?usize {
+        if at < hi and s[at] == '<' {
+            let mut i = at + 1
+            while i < hi {
+                let c = s[i]
+                if c == '>' { return i + 1 }
+                if c == '<' or c == '\n' { return null }
+                if c == '\\' and i + 1 < hi and is_ascii_punct{ c = s[i + 1] } {
+                    i = i + 2
+                } else {
+                    i = i + 1
+                }
+            }
+            return null
+        }
+        let mut i = at
+        let mut depth: u32 = 0
+        while i < hi {
+            let c = s[i]
+            if c == '\\' and i + 1 < hi and is_ascii_punct{ c = s[i + 1] } {
+                i = i + 2
+            } else if c == '(' {
+                depth = depth + 1
+                if depth > 32 { return null }
+                i = i + 1
+            } else if c == ')' {
+                if depth == 0 { break }
+                depth = depth - 1
+                i = i + 1
+            } else if c <= 32 or c == 127 {
+                break
+            } else {
+                i = i + 1
+            }
+        }
+        if i == at and not (i < hi and s[i] == ')') { return null }
+        if depth != 0 { return null }
+        return i
+    }
+
+    // A link title at `at`: "...", '...' or (...), escapes allowed: where it ends; null for none.
+    fn scan_title { s: []u8, at: usize, hi: usize } -> ?usize {
+        if at >= hi { return null }
+        let open = s[at]
+        let close: u8 = if open == '"' { '"' } else if open == '\'' { '\'' } else if open == '(' { ')' } else { return null }
+        let mut i = at + 1
+        while i < hi {
+            let c = s[i]
+            if c == '\\' and i + 1 < hi and is_ascii_punct{ c = s[i + 1] } {
+                i = i + 2
+                continue
+            }
+            if c == close { return i + 1 }
+            if open == '(' and c == '(' { return null }
+            i = i + 1
+        }
+        return null
+    }
+
+    // A link label at `at` (`[`, at most 999 bytes with no unescaped bracket, `]`): its length with
+    // the brackets; 0 for none.
+    fn scan_label { s: []u8, at: usize, hi: usize } -> usize {
+        if at >= hi or s[at] != '[' { return 0 }
+        let mut i = at + 1
+        while i < hi {
+            let c = s[i]
+            if c == '\\' and i + 1 < hi and is_ascii_punct{ c = s[i + 1] } {
+                i = i + 2
+            } else if c == '[' {
+                return 0
+            } else if c == ']' {
+                if i - at - 1 > 999 { return 0 }
+                return i + 1 - at
+            } else {
+                i = i + 1
+            }
+            if i - at > 1001 { return 0 }
+        }
+        return 0
+    }
+
+    // A label as definitions are matched: trimmed, its runs of whitespace one space, its letters
+    // folded (`fold_case`), into `w.buf`.
+    fn normalize_label { mut w: Work, label: []u8 } -> ! {
+        w.buf.len = 0
+        let mut space = false
+        let mut i: usize = 0
+        while i < label.len {
+            let c = label[i]
+            if c == ' ' or c == '\t' or c == '\n' or c == '\r' {
+                space = true
+                i = i + 1
+                continue
+            }
+            if space and w.buf.len > 0 { try list::push{ list = &w.buf, item = ' ' } }
+            space = false
+            i = try fold_case{ s = label, at = i, out = &w.buf }
+        }
+    }
+
+    // The definition of `label`, the first one made; null for none (or a label of only spaces).
+    fn find_ref { mut w: Work, refs: list::List(Ref, heap::Heap), ref_text: list::List(u8, heap::Heap), label: []u8 } -> ?Ref {
+        normalize_label{ &w, label } iferr { return null }
+        let key = list::items{ list = w.buf }
+        if key.len == 0 { return null }
+        let h = hash_on{ h = HASH_START, bytes = key }
+        let rt = list::items{ list = ref_text }
+        for r in list::items{ list = refs } {
+            if r.hash == h and rt[r.label_lo..r.label_hi] == key { return r }
+        }
+        return null
+    }
+
+    // Reads the link reference definitions at the start of a paragraph's content into `doc.refs`
+    // (the first of a label is kept): how many of its lines they took.
+    fn read_references { mut doc: Doc, block: Block, text: []u8 } -> !u32 {
+        if block.lines_hi <= block.lines_lo { return 0 }
+        let first = list::items{ list = doc.lines }[block.lines_lo]
+        if first.hi <= first.lo or text[first.lo] != '[' { return 0 }
+        let lines = list::items{ list = doc.lines }[block.lines_lo..block.lines_hi]
+        try gather_content{ w = &doc.work, text, lines }
+        let c = list::items{ list = doc.work.content }
+        let mut pos: usize = 0
+        while pos < c.len {
+            let n = try read_reference{ &doc, at = pos }
+            if n == 0 { break }
+            pos = pos + n
+        }
+        if pos >= c.len { return block.lines_hi - block.lines_lo }
+        let mut k: u32 = 0
+        for b in c[..pos] { if b == '\n' { k = k + 1 } }
+        return k
+    }
+
+    // One definition at content byte `at`: how many bytes it takes (to its line's end, the line
+    // feed included); 0 for none.
+    fn read_reference { mut doc: Doc, at: usize } -> !usize {
+        let c = list::items{ list = doc.work.content }
+        let hi = c.len
+        let n = scan_label{ s = c, at, hi }
+        if n == 0 { return 0 }
+        let label = c[at + 1..at + n - 1]
+        let mut p = at + n
+        if p >= hi or c[p] != ':' { return 0 }
+        p = skip_spnl{ s = c, at = p + 1, hi }
+        let d = scan_destination{ s = c, at = p, hi } ifnull { return 0 }
+        if d == p { return 0 }
+        let dest = c[p..d]
+        let before_title = d
+        let mut q = skip_spnl{ s = c, at = d, hi }
+        let mut title: ?Range = null
+        if q > before_title {
+            if let t = scan_title{ s = c, at = q, hi } {
+                title = Range{ lo = q + 1, hi = t - 1 }
+                q = t
+            }
+        }
+        if title == null { q = before_title }
+        // To the line's end, with nothing but spaces; a title that has more after it is dropped
+        // and the line looked at without it.
+        let mut end = skip_line_end{ s = c, at = q, hi }
+        if end == null {
+            if title == null { return 0 }
+            title = null
+            q = before_title
+            end = skip_line_end{ s = c, at = q, hi }
+        }
+        let stop = end ifnull { return 0 }
+        normalize_label{ w = &doc.work, label } iferr { return 0 }
+        let key = list::items{ list = doc.work.buf }
+        if key.len == 0 { return 0 }
+        let h = hash_on{ h = HASH_START, bytes = key }
+        let rt = list::items{ list = doc.ref_text }
+        for r in list::items{ list = doc.refs } {
+            if r.hash == h and rt[r.label_lo..r.label_hi] == key { return stop - at }
+        }
+        let mut r = Ref{ hash = h, top = @as(u32, doc.tops.len), .. }
+        r.label_lo = @as(u32, doc.ref_text.len)
+        for b in key { try list::push{ list = &doc.ref_text, item = b } }
+        r.label_hi = @as(u32, doc.ref_text.len)
+        r.dest_lo = r.label_hi
+        let inner: []u8 = if dest.len >= 2 and dest[0] == '<' { dest[1..dest.len - 1] } else { dest }
+        try unescape_into{ s = inner, out = &doc.ref_text }
+        r.dest_hi = @as(u32, doc.ref_text.len)
+        r.title_lo = r.dest_hi
+        if let t = title { try unescape_into{ s = list::items{ list = doc.work.content }[t.lo..t.hi], out = &doc.ref_text } }
+        r.title_hi = @as(u32, doc.ref_text.len)
+        try list::push{ list = &doc.refs, item = r }
+        return stop - at
+    }
+
+    // Spaces then a line feed or the end: where the next line starts; null when something else
+    // comes first.
+    fn skip_line_end { s: []u8, at: usize, hi: usize } -> ?usize {
+        let mut i = at
+        while i < hi and (s[i] == ' ' or s[i] == '\t') { i = i + 1 }
+        if i >= hi { return i }
+        if s[i] == '\n' { return i + 1 }
+        return null
+    }
+
+    // `s` with its backslash escapes and character references read, appended to `out`.
+    fn unescape_into { s: []u8, mut out: list::List(u8, heap::Heap) } -> ! {
+        let mut i: usize = 0
+        while i < s.len {
+            let c = s[i]
+            if c == '\\' and i + 1 < s.len and is_ascii_punct{ c = s[i + 1] } {
+                try list::push{ list = &out, item = s[i + 1] }
+                i = i + 2
+            } else if c == '&' {
+                let mut buf: [8]u8
+                if let e = scan_entity{ s, at = i, out = buf[..] } {
+                    for b in buf[..e.len] { try list::push{ list = &out, item = b } }
+                    i = e.end
+                } else {
+                    try list::push{ list = &out, item = c }
+                    i = i + 1
+                }
+            } else {
+                try list::push{ list = &out, item = c }
+                i = i + 1
+            }
+        }
+    }
+
+    // ---- `<` and `&`
+
+    // `<`: an autolink (`<scheme:...>`, `<user@host>`), raw HTML, or text.
+    fn read_angle { mut w: Work, mut extra: list::List(u8, heap::Heap) } -> ! {
+        let c = list::items{ list = w.content }
+        let at = w.pos
+        if let e = scan_uri_autolink{ s = c, at, hi = w.end } {
+            try add_autolink{ &w, &extra, lo = at + 1, hi = e - 1, end = e, mail = false }
+            return
+        }
+        if let e = scan_email_autolink{ s = c, at, hi = w.end } {
+            try add_autolink{ &w, &extra, lo = at + 1, hi = e - 1, end = e, mail = true }
+            return
+        }
+        if let e = scan_html{ s = c[..w.end], at } {
+            let n = try add_node{ &w, node = Node{ kind = Kind::html, start = to_source{ w, c = at }, end = to_source{ w, c = e }, .. } }
+            append_child{ &w, parent = 0, child = n }
+            try add_line_pieces{ &w, parent = n, lo = at, hi = e }
+            w.pos = e
+            return
+        }
+        _ = try add_text{ &w, a = at, b = at + 1 }
+        w.pos = at + 1
+    }
+
+    // An autolink of content bytes `lo` to `hi` (between the brackets, which end at `end`).
+    fn add_autolink { mut w: Work, mut extra: list::List(u8, heap::Heap), lo: usize, hi: usize, end: usize, mail: bool } -> ! {
+        let c = list::items{ list = w.content }
+        let dest_lo = @as(u32, extra.len)
+        if mail { for b in "mailto:" { try list::push{ list = &extra, item = b } } }
+        for b in c[lo..hi] { try list::push{ list = &extra, item = b } }
+        let dest_hi = @as(u32, extra.len)
+        let link = try add_node{ &w, node = Node{ kind = Kind::link, start = to_source{ w, c = lo - 1 }, end = to_source{ w, c = end }, dest_lo, dest_hi, title_lo = dest_hi, title_hi = dest_hi, .. } }
+        append_child{ &w, parent = 0, child = link }
+        let s = to_source{ w, c = lo }
+        let t = try add_node{ &w, node = Node{ kind = Kind::text, start = s, end = s + @as(u32, hi - lo), text_lo = s, text_hi = s + @as(u32, hi - lo), .. } }
+        append_child{ &w, parent = link, child = t }
+        w.pos = end
+    }
+
+    fn scan_uri_autolink { s: []u8, at: usize, hi: usize } -> ?usize {
+        let mut i = at + 1
+        if i >= hi or not is_ascii_letter{ c = s[i] } { return null }
+        let scheme = i
+        while i < hi and (is_ascii_letter{ c = s[i] } or is_ascii_digit{ c = s[i] } or s[i] == '+' or s[i] == '.' or s[i] == '-') { i = i + 1 }
+        let n = i - scheme
+        if n < 2 or n > 32 or i >= hi or s[i] != ':' { return null }
+        i = i + 1
+        while i < hi {
+            let c = s[i]
+            if c == '>' { return i + 1 }
+            if c == '<' or c <= 32 or c == 127 { return null }
+            i = i + 1
+        }
+        return null
+    }
+
+    fn is_email_local { c: u8 } -> bool {
+        return is_ascii_letter{ c } or is_ascii_digit{ c } or c == '.' or c == '!' or c == '#' or c == '$' or c == '%' or c == '&' or c == '\'' or c == '*'
+            or c == '+' or c == '/' or c == '=' or c == '?' or c == '^' or c == '_' or c == '`' or c == '{' or c == '|' or c == '}' or c == '~' or c == '-'
+    }
+
+    fn scan_email_autolink { s: []u8, at: usize, hi: usize } -> ?usize {
+        let mut i = at + 1
+        let local = i
+        while i < hi and is_email_local{ c = s[i] } { i = i + 1 }
+        if i == local or i >= hi or s[i] != '@' { return null }
+        i = i + 1
+        // Labels of letters, digits and inner hyphens (63 at most), joined by dots.
+        while true {
+            let label = i
+            while i < hi and (is_ascii_letter{ c = s[i] } or is_ascii_digit{ c = s[i] } or s[i] == '-') { i = i + 1 }
+            let n = i - label
+            if n == 0 or n > 63 or s[label] == '-' or s[i - 1] == '-' { return null }
+            if i < hi and s[i] == '.' {
+                i = i + 1
+                continue
+            }
+            break
+        }
+        if i < hi and s[i] == '>' { return i + 1 }
+        return null
+    }
+
+    // `&` and a character reference: the character as text; else `&` as text.
+    fn read_entity { mut w: Work, mut extra: list::List(u8, heap::Heap) } -> ! {
+        let c = list::items{ list = w.content }
+        let at = w.pos
+        let mut buf: [8]u8
+        if let e = scan_entity{ s = c[..w.end], at, out = buf[..] } {
+            let start = to_source{ w, c = at }
+            _ = try add_own_text{ &w, &extra, start, end = start + @as(u32, e.end - at), shown = buf[..e.len] }
+            w.pos = e.end
+            return
+        }
+        _ = try add_text{ &w, a = at, b = at + 1 }
+        w.pos = at + 1
+    }
+
+    // ---- what comes after: texts joined, bare links
+
+    // Adjacent texts that are one run of the source become one, under every node.
+    fn join_texts { mut w: Work } {
+        // Every node, in any order: the tree is small, and a join only looks at siblings.
+        let count = w.nodes.len
+        for i in 0..count {
+            let nodes = list::items{ list = w.nodes }
+            if nodes[i].parent == NONE and i != 0 { continue }
+            let mut a = nodes[i].first
+            while a != NONE {
+                let b = nodes[a].next
+                if b == NONE { break }
+                let x = nodes[a]
+                let y = nodes[b]
+                if x.kind == Kind::text and y.kind == Kind::text and not x.own and not y.own
+                    and x.start == x.text_lo and x.end == x.text_hi and y.start == y.text_lo and y.end == y.text_hi and x.end == y.start {
+                    nodes[a].end = y.end
+                    nodes[a].text_hi = y.text_hi
+                    unlink{ &w, node = b }
+                    continue
+                }
+                a = b
+            }
+        }
+    }
+
+    // GitHub's bare links (`www.x.com`, `http://x.com`, `https://x.com`) in the texts that are in
+    // no link, image, code or HTML.
+    fn find_bare_links { mut w: Work, mut extra: list::List(u8, heap::Heap), text: []u8 } -> ! {
+        let mut i: usize = 1
+        while i < w.nodes.len {
+            let n = list::items{ list = w.nodes }[i]
+            if n.kind != Kind::text or n.own or n.parent == NONE or is_inside_link{ w, node = @as(u32, i) } {
+                i = i + 1
+                continue
+            }
+            let t = text[n.text_lo..n.text_hi]
+            let found = find_bare_link{ s = t } ifnull {
+                i = i + 1
+                continue
+            }
+            // Split: the text before, the link, the text after (looked at next).
+            let base = n.text_lo
+            let lo = base + @as(u32, found.lo)
+            let hi = base + @as(u32, found.hi)
+            let dest_lo = @as(u32, extra.len)
+            if found.www { for b in "http://" { try list::push{ list = &extra, item = b } } }
+            if found.mail { for b in "mailto:" { try list::push{ list = &extra, item = b } } }
+            for b in t[found.lo..found.hi] { try list::push{ list = &extra, item = b } }
+            let dest_hi = @as(u32, extra.len)
+            let link = try add_node{ &w, node = Node{ kind = Kind::link, start = lo, end = hi, dest_lo, dest_hi, title_lo = dest_hi, title_hi = dest_hi, .. } }
+            let inner = try add_node{ &w, node = Node{ kind = Kind::text, start = lo, end = hi, text_lo = lo, text_hi = hi, .. } }
+            append_child{ &w, parent = link, child = inner }
+            let after = try add_node{ &w, node = Node{ kind = Kind::text, start = hi, end = n.end, text_lo = hi, text_hi = n.text_hi, .. } }
+            insert_after{ &w, at = @as(u32, i), node = link }
+            if hi < n.text_hi { insert_after{ &w, at = link, node = after } }
+            let nodes = list::items{ list = w.nodes }
+            if lo > n.text_lo {
+                nodes[i].end = lo
+                nodes[i].text_hi = lo
+            } else {
+                unlink{ &w, node = @as(u32, i) }
+            }
+            i = i + 1
+        }
+    }
+
+    fn is_inside_link { w: Work, node: u32 } -> bool {
+        let nodes = list::items{ list = w.nodes }
+        let mut p = nodes[node].parent
+        while p != NONE and p != 0 {
+            let k = nodes[p].kind
+            if k == Kind::link or k == Kind::image or k == Kind::code or k == Kind::html { return true }
+            p = nodes[p].parent
+        }
+        return false
+    }
+
+    struct Bare { lo: usize = 0, hi: usize = 0, www: bool = false, mail: bool = false }
+
+    // The first bare link in `s`: after the start, a space, or one of `*_~(`; `www.` or `http://` or
+    // `https://` and a domain (segments of letters, digits, `_` and `-`, a dot at least, no `_` in
+    // the last two), then what is not a space or `<`, less trailing punctuation, a `)` with no
+    // `(` to match, and an entity-like `&x;`.
+    fn find_bare_link { s: []u8 } -> ?Bare {
+        let mut i: usize = 0
+        while i < s.len {
+            if s[i] == '@' {
+                if let mail = scan_bare_email{ s, at = i } { return mail }
+            }
+            let boundary = i == 0 or s[i - 1] == ' ' or s[i - 1] == '\t' or s[i - 1] == '\n' or s[i - 1] == '*' or s[i - 1] == '_' or s[i - 1] == '~' or s[i - 1] == '('
+            if not boundary {
+                i = i + 1
+                continue
+            }
+            let mut d: usize = 0
+            let mut www = false
+            if has_name_at{ s, at = i, name = "www." } {
+                d = i
+                www = true
+            } else if has_name_at{ s, at = i, name = "http://" } {
+                d = i + 7
+            } else if has_name_at{ s, at = i, name = "https://" } {
+                d = i + 8
+            } else {
+                i = i + 1
+                continue
+            }
+            let dom_end = scan_domain{ s, at = d } ifnull {
+                i = i + 1
+                continue
+            }
+            let mut e = dom_end
+            while e < s.len and s[e] != ' ' and s[e] != '\t' and s[e] != '\n' and s[e] != '<' { e = e + 1 }
+            e = trim_link_end{ s, lo = i, hi = e }
+            return Bare{ lo = i, hi = e, www, .. }
+        }
+        return null
+    }
+
+    fn is_email_char { c: u8 } -> bool { return is_ascii_letter{ c } or is_ascii_digit{ c } or c == '.' or c == '-' or c == '_' or c == '+' }
+
+    // A bare email address around the `@` at `at` (GitHub's rule): letters, digits and `.-_+`
+    // before it; after it segments of letters, digits, `-` and `_` joined by dots, a dot at least,
+    // its last character no `-` or `_` (a dot after it is not its own).
+    fn scan_bare_email { s: []u8, at: usize } -> ?Bare {
+        let mut a = at
+        while a > 0 and is_email_char{ c = s[a - 1] } { a = a - 1 }
+        if a == at { return null }
+        let mut e = at + 1
+        let mut seg = e
+        let mut dots: u32 = 0
+        while e < s.len {
+            let c = s[e]
+            if is_ascii_letter{ c } or is_ascii_digit{ c } or c == '-' or c == '_' {
+                e = e + 1
+            } else if c == '.' and e > seg and e + 1 < s.len and (is_ascii_letter{ c = s[e + 1] } or is_ascii_digit{ c = s[e + 1] } or s[e + 1] == '-' or s[e + 1] == '_') {
+                dots = dots + 1
+                e = e + 1
+                seg = e
+            } else {
+                break
+            }
+        }
+        if e == seg or dots == 0 or s[e - 1] == '-' or s[e - 1] == '_' { return null }
+        return Bare{ lo = a, hi = e, mail = true, .. }
+    }
+
+    // A domain at `at`: where it ends; null when it is not one.
+    fn scan_domain { s: []u8, at: usize } -> ?usize {
+        let mut i = at
+        let mut dots: u32 = 0
+        let mut under_last: bool = false
+        let mut seg = i
+        while i < s.len {
+            let c = s[i]
+            if is_ascii_letter{ c } or is_ascii_digit{ c } or c == '-' or c == '_' or c >= 0x80 {
+                i = i + 1
+            } else if c == '.' and i > seg and i + 1 < s.len and (is_ascii_letter{ c = s[i + 1] } or is_ascii_digit{ c = s[i + 1] } or s[i + 1] == '-' or s[i + 1] == '_' or s[i + 1] >= 0x80) {
+                let mut u = false
+                for b in s[seg..i] { if b == '_' { u = true } }
+                under_last = u
+                dots = dots + 1
+                i = i + 1
+                seg = i
+            } else {
+                break
+            }
+        }
+        if i == seg or dots == 0 { return null }
+        let mut u = false
+        for b in s[seg..i] { if b == '_' { u = true } }
+        if u or under_last { return null }
+        return i
+    }
+
+    // A bare link's end with its trailing punctuation, unmatched `)` and entity-like tail left out.
+    fn trim_link_end { s: []u8, lo: usize, hi: usize } -> usize {
+        let mut e = hi
+        while e > lo {
+            let c = s[e - 1]
+            if c == '?' or c == '!' or c == '.' or c == ',' or c == ':' or c == '*' or c == '_' or c == '~' or c == '\'' or c == '"' {
+                e = e - 1
+                continue
+            }
+            if c == ')' {
+                let mut open: i32 = 0
+                let mut close: i32 = 0
+                for b in s[lo..e] {
+                    if b == '(' { open = open + 1 }
+                    if b == ')' { close = close + 1 }
+                }
+                if close > open {
+                    e = e - 1
+                    continue
+                }
+                break
+            }
+            if c == ';' {
+                let mut k = e - 1
+                while k > lo and (is_ascii_letter{ c = s[k - 1] } or is_ascii_digit{ c = s[k - 1] }) { k = k - 1 }
+                if k > lo and k < e - 1 and s[k - 1] == '&' {
+                    e = k - 1
+                    continue
+                }
+                break
+            }
+            break
+        }
+        return e
+    }
+
+    // ---- writing the tree
+
+    // The tree under node 0 of `nodes`, each node before its children, appended to `out` (a
+    // node's `close` counts from the first appended); `stack` holds the nodes open on the way down.
+    fn write_tree { nodes: []Node, mut stack: list::List(u32, heap::Heap), mut out: list::List(Inline, heap::Heap) } -> ! {
+        if nodes.len == 0 { return }
+        stack.len = 0
+        let base = out.len
+        let mut n = nodes[0].first
+        while n != NONE {
+            let x = nodes[n]
+            let at = @as(u32, out.len - base)
+            try list::push{ list = &out, item = Inline{ kind = x.kind, close = at + 1, start = x.start, end = x.end, text_lo = x.text_lo, text_hi = x.text_hi, own = x.own,
+                dest_lo = x.dest_lo, dest_hi = x.dest_hi, title_lo = x.title_lo, title_hi = x.title_hi } }
+            if x.first != NONE {
+                try list::push{ list = &stack, item = at }
+                n = x.first
+                continue
+            }
+            // Up to the next sibling, closing the parents left behind.
+            let mut m = n
+            while nodes[m].next == NONE {
+                m = nodes[m].parent
+                if m == 0 or m == NONE {
+                    m = NONE
+                    break
+                }
+                let open = list::pop{ list = &stack } ifnull { break }
+                list::items{ list = out }[base + @as(usize, open)].close = @as(u32, out.len - base)
+            }
+            if m == NONE { break }
+            n = nodes[m].next
+        }
+    }
+
+    // ---- characters
+
+    // The code point at `at` of `s` (0 at or past `hi`), and before `at` (0 at `lo`).
+    fn decode_at { s: []u8, at: usize, hi: usize } -> u32 {
+        if at >= hi { return 0 }
+        let c = s[at]
+        if c < 0x80 { return @as(u32, c) }
+        let n: usize = if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else if c >= 0xC0 { 2 } else { 1 }
+        if n == 1 or at + n > hi { return 0xFFFD }
+        let mut cp: u32 = @as(u32, c) & (if n == 2 { 0x1F } else if n == 3 { 0x0F } else { 0x07 })
+        for k in 1..n { cp = (cp << 6) | (@as(u32, s[at + k]) & 0x3F) }
+        return cp
+    }
+
+    fn decode_before { s: []u8, at: usize, lo: usize } -> u32 {
+        if at <= lo { return 0 }
+        let mut i = at - 1
+        while i > lo and s[i] >= 0x80 and s[i] < 0xC0 { i = i - 1 }
+        return decode_at{ s, at = i, hi = at }
+    }
+
+    // Unicode whitespace: Zs, tab, line feed, form feed, carriage return.
+    fn is_unicode_space { cp: u32 } -> bool {
+        return cp == 9 or cp == 10 or cp == 12 or cp == 13 or cp == 32 or cp == 0xA0 or cp == 0x1680
+            or (cp >= 0x2000 and cp <= 0x200A) or cp == 0x202F or cp == 0x205F or cp == 0x3000
+    }
+
+    // Unicode punctuation (the general categories P and S, as CommonMark defines it): ASCII's,
+    // else by halving Unicode's own ranges (punct.ctx, written by md/tools/punct).
+    fn is_unicode_punct { cp: u32 } -> bool {
+        if cp < 128 { return is_ascii_punct{ c = @trunc(u8, cp) } }
+        let mut lo: usize = 0
+        let mut hi = PUNCT_RANGES.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let r = PUNCT_RANGES[mid]
+            if cp < r.lo {
+                hi = mid
+            } else if cp > r.hi {
+                lo = mid + 1
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The letter at `at` of `s` folded for matching labels (ASCII, Latin-1, Greek and Cyrillic
+    // capitals to small, ẞ and ß to "ss"), appended to `out`: where the next character starts.
+    fn fold_case { s: []u8, at: usize, mut out: list::List(u8, heap::Heap) } -> !usize {
+        let c = s[at]
+        if c < 0x80 {
+            try list::push{ list = &out, item = to_lower{ c } }
+            return at + 1
+        }
+        let cp = decode_at{ s, at, hi = s.len }
+        let n: usize = if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else if c >= 0xC0 { 2 } else { 1 }
+        let next = @min(at + n, s.len)
+        let mut f = cp
+        if (cp >= 0xC0 and cp <= 0xDE and cp != 0xD7) or (cp >= 0x391 and cp <= 0x3AB and cp != 0x3A2) or (cp >= 0x410 and cp <= 0x42F) { f = cp + 32 }
+        if cp >= 0x400 and cp <= 0x40F { f = cp + 80 }
+        if cp == 0x1E9E or cp == 0xDF {
+            try list::push{ list = &out, item = 's' }
+            try list::push{ list = &out, item = 's' }
+            return next
+        }
+        if f == cp {
+            for b in s[at..next] { try list::push{ list = &out, item = b } }
+            return next
+        }
+        let mut buf: [4]u8
+        let len = encode_utf8{ cp = f, out = buf[..] }
+        for b in buf[..len] { try list::push{ list = &out, item = b } }
+        return next
+    }
+
+    // `cp` in UTF-8 into `out` (4 bytes of room): how many bytes.
+    fn encode_utf8 { cp: u32, out: []mut u8 } -> usize {
+        if cp < 0x80 {
+            out[0] = @trunc(u8, cp)
+            return 1
+        }
+        if cp < 0x800 {
+            out[0] = @trunc(u8, 0xC0 | (cp >> 6))
+            out[1] = @trunc(u8, 0x80 | (cp & 0x3F))
+            return 2
+        }
+        if cp < 0x10000 {
+            out[0] = @trunc(u8, 0xE0 | (cp >> 12))
+            out[1] = @trunc(u8, 0x80 | ((cp >> 6) & 0x3F))
+            out[2] = @trunc(u8, 0x80 | (cp & 0x3F))
+            return 3
+        }
+        out[0] = @trunc(u8, 0xF0 | (cp >> 18))
+        out[1] = @trunc(u8, 0x80 | ((cp >> 12) & 0x3F))
+        out[2] = @trunc(u8, 0x80 | ((cp >> 6) & 0x3F))
+        out[3] = @trunc(u8, 0x80 | (cp & 0x3F))
+        return 4
+    }
+}

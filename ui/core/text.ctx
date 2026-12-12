@@ -29,7 +29,7 @@
 // `cache.unknown_font`; an outline font with no provider the same in `cache.no_provider` (its
 // characters still step one at a time, with no width).
 
-use std::alloc
+use std::{alloc, heap, list}
 
 namespace ui {
     // Where a glyph of a glyph table is laid out: its quad in whole device pixels and the part of
@@ -304,6 +304,35 @@ namespace ui {
             return total
         }
 
+        // The units of one line of `text` that lie across pixels `from` to `to` (from its start):
+        // bytes `start` to `end`, a unit being in when it ends past `from` (every unit from the
+        // start when `from` is 0 or less) and starts no further than `to`; `x` is where the first
+        // starts (its pen rounded down). What a long line draws of itself: the part that shows.
+        struct UnitSpan { start: usize = 0, end: usize = 0, x: i32 = 0 }
+
+        fn find_units_in { mut cache: Cache, list: DrawList, provider: ?TextProvider, font: Font, size: i32, text: []u8, from: i32, to: i32 } -> UnitSpan {
+            let mut it = start_units{ &cache, list, provider, font, size, text }
+            let mut x: f32 = 0.0
+            let mut started = from <= 0
+            let mut out = UnitSpan{ .. }
+            while true {
+                let u = next_unit{ &it } ifnull { break }
+                if @as(f64, x) > @as(f64, to) { break }
+                if not started and @as(f64, x + u.advance) > @as(f64, from) {
+                    started = true
+                    out.start = u.start
+                    out.x = floor_pixels{ v = x }
+                }
+                x = x + u.advance
+                if started { out.end = u.end }
+            }
+            if not started {
+                out.start = text.len
+                out.end = text.len
+            }
+            return out
+        }
+
         // The width of one line of `text` in whole pixels: the sum of its advances rounded up, so a
         // box this wide holds the line.
         fn measure_text { mut cache: Cache, list: DrawList, provider: ?TextProvider, font: Font, size: i32, text: []u8 } -> i32 {
@@ -391,76 +420,169 @@ namespace ui {
 
         enum Prev: u8 { none, space, hyphen, other }
 
+        // A place in text broken into lines: a byte of one of its runs (a plain text is one run).
+        struct Spot { run: u32 = 0, at: usize = 0 }
+
+        fn is_before_spot { a: Spot, b: Spot } -> bool {
+            return a.run < b.run or (a.run == b.run and a.at < b.at)
+        }
+
+        // Where breaking a paragraph into lines stands (what wrap_paragraph and wrap_runs share):
+        // where the line being made starts, how wide it is so far, and the last place it may break
+        // (the line ends at `brk_end`, `brk_w` wide; the next starts at `brk_next`, past the spaces
+        // that were the break, `brk_x` into this one), and what the last unit was.
+        struct Breaker {
+            limit: f32 = 0.0,
+            line_start: Spot = Spot{ .. }, x: f32 = 0.0,
+            have_brk: bool = false, brk_end: Spot = Spot{ .. }, brk_w: f32 = 0.0, brk_next: Spot = Spot{ .. }, brk_x: f32 = 0.0,
+            prev: Prev = Prev::none,
+        }
+
+        // A line a unit ended: its first byte, the place past its last, and its width.
+        struct BrokenLine { start: Spot = Spot{ .. }, end: Spot = Spot{ .. }, width: f32 = 0.0 }
+        // The lines one unit ends: none, the line up to the last break, and the word split where
+        // the width ran out.
+        struct Fed { count: u32 = 0, lines: [2]BrokenLine = [BrokenLine{ .. }; 2] }
+
+        // Takes one unit (from `start` to `end`, `advance` wide; a space, a hyphen, and whether
+        // what follows a hyphen is no space): the lines it ends. Spaces hang past the edge;
+        // anything else that does not fit goes to the next line, broken at the last space (or
+        // after a hyphen inside a word), or where the width ran out when the line has no place to
+        // break; every line takes a unit at least.
+        fn feed_unit { mut b: Breaker, start: Spot, end: Spot, advance: f32, space: bool, hyphen: bool, word_follows: bool } -> Fed {
+            let mut out = Fed{ .. }
+            if not space and b.x + advance > b.limit + EPS and is_before_spot{ a = b.line_start, b = start } {
+                if b.have_brk {
+                    out.lines[out.count] = BrokenLine{ start = b.line_start, end = b.brk_end, width = b.brk_w }
+                    out.count = out.count + 1
+                    b.line_start = b.brk_next
+                    b.x = b.x - b.brk_x
+                    b.have_brk = false
+                }
+                // No place to break, or the rest of the line is still too long with this unit: split the word here.
+                if is_before_spot{ a = b.line_start, b = start } and b.x + advance > b.limit + EPS {
+                    out.lines[out.count] = BrokenLine{ start = b.line_start, end = start, width = b.x }
+                    out.count = out.count + 1
+                    b.line_start = start
+                    b.x = 0.0
+                }
+            }
+            let before = b.x
+            b.x = b.x + advance
+            if space {
+                if b.prev != Prev::space and is_before_spot{ a = b.line_start, b = start } {
+                    b.have_brk = true
+                    b.brk_end = start
+                    b.brk_w = before
+                    b.brk_next = end
+                    b.brk_x = b.x
+                } else if b.prev == Prev::space and b.have_brk and b.brk_next == start {
+                    b.brk_next = end
+                    b.brk_x = b.x
+                }
+                b.prev = Prev::space
+            } else if hyphen {
+                // After a hyphen that follows a letter and is followed by one, not in "--" or " - ".
+                if b.prev == Prev::other and word_follows {
+                    b.have_brk = true
+                    b.brk_end = end
+                    b.brk_w = b.x
+                    b.brk_next = end
+                    b.brk_x = b.x
+                }
+                b.prev = Prev::hyphen
+            } else {
+                b.prev = Prev::other
+            }
+            return out
+        }
+
         // One paragraph (no newline in it), as lines appended to `lines`. False when `lines` is full.
         fn wrap_paragraph { mut cache: Cache, list: DrawList, provider: ?TextProvider, font: Font, size: i32, text: []u8, from: usize, to: usize,
                             limit: f32, lines: []mut Line, mut out: Wrapped } -> bool {
             let para = text[from..to]
             let mut it = start_units{ &cache, list, provider, font, size, text = para }
-            let mut line_start: usize = 0
-            let mut x: f32 = 0.0                // the width from line_start to the last unit taken
-            let mut have_brk = false            // the last place the line may break
-            let mut brk_end: usize = 0          //   the line ends here
-            let mut brk_w: f32 = 0.0            //   and is this wide
-            let mut brk_next: usize = 0         //   the next line starts here (past the spaces that were the break)
-            let mut brk_x: f32 = 0.0            //   and x was this much by there
-            let mut prev = Prev::none
+            let mut b = Breaker{ limit, .. }
             while true {
                 let u = next_unit{ &it } ifnull { break }
                 let one = u.end - u.start == 1
-                let is_space = one and para[u.start] == ' '
-                let is_hyphen = one and para[u.start] == '-'
-                // Spaces hang past the edge; anything else that does not fit goes to the next line.
-                if not is_space and x + u.advance > limit + EPS and u.start > line_start {
-                    if have_brk {
-                        if not emit_line{ lines, &out, start = from + line_start, end = from + brk_end, width = brk_w } {
-                            out.rest = @as(u32, from + line_start)
-                            return false
-                        }
-                        line_start = brk_next
-                        x = x - brk_x
-                        have_brk = false
+                let space = one and para[u.start] == ' '
+                let hyphen = one and para[u.start] == '-'
+                let fed = feed_unit{ &b, start = Spot{ at = u.start, .. }, end = Spot{ at = u.end, .. }, advance = u.advance, space, hyphen,
+                    word_follows = u.end < para.len and para[u.end] != ' ' }
+                for k in 0..fed.count {
+                    let l = fed.lines[k]
+                    if not emit_line{ lines, &out, start = from + l.start.at, end = from + l.end.at, width = l.width } {
+                        out.rest = @as(u32, from + l.start.at)
+                        return false
                     }
-                    // No place to break, or the rest of the line is still too long with this unit: split the word here.
-                    if u.start > line_start and x + u.advance > limit + EPS {
-                        if not emit_line{ lines, &out, start = from + line_start, end = from + u.start, width = x } {
-                            out.rest = @as(u32, from + line_start)
-                            return false
-                        }
-                        line_start = u.start
-                        x = 0.0
-                    }
-                }
-                let before = x
-                x = x + u.advance
-                if is_space {
-                    if prev != Prev::space and u.start > line_start {
-                        have_brk = true
-                        brk_end = u.start
-                        brk_w = before
-                        brk_next = u.end
-                        brk_x = x
-                    } else if prev == Prev::space and have_brk and brk_next == u.start {
-                        brk_next = u.end
-                        brk_x = x
-                    }
-                    prev = Prev::space
-                } else if is_hyphen {
-                    // After a hyphen that follows a letter and is followed by one, not in "--" or " - ".
-                    if prev == Prev::other and u.end < para.len and para[u.end] != ' ' {
-                        have_brk = true
-                        brk_end = u.end
-                        brk_w = x
-                        brk_next = u.end
-                        brk_x = x
-                    }
-                    prev = Prev::hyphen
-                } else {
-                    prev = Prev::other
                 }
             }
-            if not emit_line{ lines, &out, start = from + line_start, end = to, width = x } {
-                out.rest = @as(u32, from + line_start)
+            if not emit_line{ lines, &out, start = from + b.line_start.at, end = to, width = b.x } {
+                out.rest = @as(u32, from + b.line_start.at)
                 return false
+            }
+            return true
+        }
+
+        // ---- rich text: runs of text in different fonts and sizes, broken into lines as one
+
+        // A run of a rich text: `text` in `font` at `size` pixels, with `before` and `after` pixels
+        // of room at its ends (an inline code's box); `brk`: a line ends after it (a hard line break).
+        struct Run { font: Font = Font{ .. }, size: i32 = 0, text: []u8 = "", before: i32 = 0, after: i32 = 0, brk: bool = false }
+
+        // A line of a rich text: from `start` to `end` (runs and bytes), `width` pixels wide
+        // (rounded up); the next line starts at the next one's `start`, past the spaces that were
+        // its break.
+        struct RunLine { start: Spot = Spot{ .. }, end: Spot = Spot{ .. }, width: i32 = 0 }
+
+        // Breaks `runs` into lines no wider than `width` by wrap_text's rules (a break at a space or
+        // after a hyphen inside a word, in whichever run they are; a word split where the width runs
+        // out; spaces hang past the edge), a line ending after a run that says `brk`, appended to
+        // `out`. A run's `before` and `after` are room at its ends. False when `out` found no memory.
+        fn wrap_runs { mut cache: Cache, list: DrawList, provider: ?TextProvider, runs: []Run, width: i32, mut out: list::List(RunLine, heap::Heap) } -> bool {
+            let limit: f32 = if width > 0 { @as(f32, width) } else { 0.0 }
+            let mut b = Breaker{ limit, .. }
+            // Whether the line being made has anything (a unit, or a run's room).
+            let mut open = false
+            for r at i in runs {
+                let ri = @as(u32, i)
+                // The end of the run before and the start of this one are one place: a line that
+                // starts there starts at this run, so no empty line lies between them.
+                if i > 0 {
+                    let past = Spot{ run = ri - 1, at = runs[i - 1].text.len }
+                    if b.line_start == past { b.line_start = Spot{ run = ri, at = 0 } }
+                    if b.brk_next == past { b.brk_next = Spot{ run = ri, at = 0 } }
+                }
+                b.x = b.x + @as(f32, r.before)
+                if r.before > 0 or r.after > 0 or r.text.len > 0 { open = true }
+                let mut it = start_units{ &cache, list, provider, font = r.font, size = r.size, text = r.text }
+                while true {
+                    let u = next_unit{ &it } ifnull { break }
+                    let one = u.end - u.start == 1
+                    let space = one and r.text[u.start] == ' '
+                    let hyphen = one and r.text[u.start] == '-'
+                    let follows = if u.end < r.text.len { r.text[u.end] != ' ' } else { i + 1 < runs.len and runs[i + 1].text.len > 0 and runs[i + 1].text[0] != ' ' }
+                    // The run's room after it goes with its last unit, so it is fitted with it.
+                    let room = if u.end == r.text.len { @as(f32, r.after) } else { 0.0 }
+                    let fed = feed_unit{ &b, start = Spot{ run = ri, at = u.start }, end = Spot{ run = ri, at = u.end }, advance = u.advance + room, space, hyphen, word_follows = follows }
+                    for k in 0..fed.count {
+                        let l = fed.lines[k]
+                        list::push{ list = &out, item = RunLine{ start = l.start, end = l.end, width = ceil_width{ v = l.width } } } iferr { return false }
+                    }
+                }
+                if r.text.len == 0 { b.x = b.x + @as(f32, r.after) }
+                if r.brk {
+                    list::push{ list = &out, item = RunLine{ start = b.line_start, end = Spot{ run = ri, at = r.text.len }, width = ceil_width{ v = b.x } } } iferr { return false }
+                    b = Breaker{ limit, line_start = Spot{ run = ri + 1, at = 0 }, .. }
+                    open = false
+                }
+            }
+            // The last line, to the end of the last run (an empty text is one empty line).
+            if open or out.len == 0 {
+                let last = if runs.len > 0 { Spot{ run = @as(u32, runs.len - 1), at = runs[runs.len - 1].text.len } } else { Spot{ .. } }
+                let start = if is_before_spot{ a = last, b = b.line_start } { last } else { b.line_start }
+                list::push{ list = &out, item = RunLine{ start, end = last, width = ceil_width{ v = b.x } } } iferr { return false }
             }
             return true
         }

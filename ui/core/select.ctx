@@ -303,7 +303,75 @@ namespace ui {
         let range = select::take_range{ &ui, row, part, len = text.len }
         let element = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ selected = range, .. } }
         if element == tree::NONE { return }
-        select::add_mark{ &ui, key, part, row, id, element, long = true, line_h = @as(i32, long.lh), pad = long.pad, width = long.width }
+        select::add_mark{ &ui, key, part, row, id, element, long = true, line_h = @as(i32, long.lh), pad = long.place.pad, width = long.place.width }
+    }
+
+    // ---- a selectable text its caller lays out and draws
+
+    // A selectable text whose lines its caller lays out and draws itself in one element (ui_md's
+    // markdown: runs of many fonts, blocks, scrolled code), part `part` of the row with `key` in
+    // the scope open now. Its bytes are the caller's (a markdown's source), which it maps to and
+    // from points: begin_drawn_text, then for each point waiting for it (`get_drawn_point`) the
+    // byte there (`pick_drawn_text`), then the selected bytes (`take_drawn_range`) to draw, the
+    // element recorded with `id`, and end_drawn_text with that element. `open` is false outside a
+    // scope (and for a text outside its row's item, reported): it is drawn, not selectable, and
+    // names its element itself.
+    struct DrawnText { open: bool = false, key: u64 = 0, part: u32 = 0, row: u64 = 0, id: Id = NO_ID }
+
+    // A point the pointer asks a drawn text's byte for: `x`, `y` in its lines' box (its element
+    // less its padding) as last laid out, `width` pixels wide; a press's (or a drag's).
+    struct DrawnPoint { x: i32 = 0, y: i32 = 0, width: i32 = 0, press: bool = false }
+
+    // What the caller found at a point: the caret place nearest (`at`), and the word and the
+    // paragraph there (what a double and a triple click select), bytes of its text.
+    struct DrawnPick { at: usize = 0, word: text::Word = text::Word{ start = 0, end = 0 }, paragraph: text::Word = text::Word{ start = 0, end = 0 } }
+
+    fn begin_drawn_text { mut ui: Ui, key: u64, part: u32 } -> DrawnText {
+        if not tree::can_record{ &ui } { return DrawnText{ .. } }
+        let row = select::find_text_row{ &ui, key } ifnull { return DrawnText{ key, part, .. } }
+        return DrawnText{ open = true, key, part, row, id = select::make_text_id{ scope = ui.select.open.id, key, part } }
+    }
+
+    // The point the press (`which` 0) or the drag (1) asks this text's byte for, if one does.
+    fn get_drawn_point { ui: Ui, drawn: DrawnText, which: usize } -> ?DrawnPoint {
+        if not drawn.open or which > 1 { return null }
+        let p = select::get_pick{ ui, key = drawn.key, part = drawn.part, which } ifnull { return null }
+        return DrawnPoint{ x = p.x, y = p.y, width = p.width, press = p.press }
+    }
+
+    // The byte the caller found at point `which`.
+    fn pick_drawn_text { mut ui: Ui, drawn: DrawnText, which: usize, picked: DrawnPick } {
+        if not drawn.open { return }
+        let unit = if ui.select.open.unit == 2 { picked.word } else { picked.paragraph }
+        select::place_pick{ &ui, key = drawn.key, part = drawn.part, row = drawn.row, which, at = picked.at, unit }
+    }
+
+    // The ends in this text held to `text` (its length, a character's start), and the bytes of it
+    // that are selected (start == end for none).
+    fn take_drawn_range { mut ui: Ui, drawn: DrawnText, text: []u8 } -> text::Word {
+        if not drawn.open { return text::Word{ start = 0, end = 0 } }
+        select::hold_ends_in{ &ui, key = drawn.key, part = drawn.part, text, encoding = Encoding::utf8 }
+        return select::take_range{ &ui, row = drawn.row, part = drawn.part, len = text.len }
+    }
+
+    // An element of the text's own besides its own (a scroll region's content inside it, over its
+    // element), which the pointer over is over the text: a press there selects as one on the text.
+    fn add_drawn_part { mut ui: Ui, drawn: DrawnText, id: Id } {
+        if not drawn.open or id == NO_ID { return }
+        let n = @as(usize, ui.select.part_count)
+        if n >= ui.select.parts.len {
+            report_drop{ &ui, kind = ProblemKind::hits_full }
+            return
+        }
+        ui.select.parts[n] = select::Part{ scope = ui.select.open.id, id, key = drawn.key, part = drawn.part }
+        ui.select.part_count = ui.select.part_count + 1
+    }
+
+    // Ends a drawn text: its element (recorded with `drawn.id`), its padding and the width its
+    // lines were laid out at.
+    fn end_drawn_text { mut ui: Ui, drawn: DrawnText, element: u32, pad: Sides, width: i32 } {
+        if not drawn.open or element == tree::NONE { return }
+        select::add_mark{ &ui, key = drawn.key, part = drawn.part, row = drawn.row, id = drawn.id, element, long = true, line_h = 1, pad, width }
     }
 
     // Puts the selected text of `select` on the clipboard (the host's copy request), each text's
@@ -391,6 +459,9 @@ namespace ui {
             x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0,
         }
 
+        // An element of a drawn text's own (add_drawn_part): its scope, its id, and its text's.
+        struct Part { scope: Id = NO_ID, id: Id = NO_ID, key: u64 = 0, part: u32 = 0 }
+
         // A spot with its row's place: the row's index among the scope's rows, or in a scope that
         // is no row list its key.
         struct Place { spot: TextSpot = TextSpot{ .. }, row: u64 = 0 }
@@ -416,6 +487,8 @@ namespace ui {
         struct State {
             marks: []mut Mark, count: u32,          // this frame's selectable texts
             last: []mut Mark, last_count: u32,      // the last finished frame's, laid out
+            parts: []mut Part, part_count: u32,     // this frame's parts of drawn texts
+            last_parts: []mut Part, last_part_count: u32,   // the last finished frame's
             open: Open,
             copy: []mut u8,                         // what copy_selection and copy_text made: Capacity.copy bytes, grown on the Ui's heap
             copy_owned: bool,                       // the heap the program gave holds it (grow_bytes)
@@ -428,12 +501,15 @@ namespace ui {
             let room = @as(usize, cap.hits / 4) + 16
             let marks = try alloc::make(Mark, S){ realloc, &heap, count = room }
             let last = try alloc::make(Mark, S){ realloc, &heap, count = room }
+            let parts = try alloc::make(Part, S){ realloc, &heap, count = room }
+            let last_parts = try alloc::make(Part, S){ realloc, &heap, count = room }
             let copy = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, cap.copy) }
-            return State{ marks, count = 0, last, last_count = 0, open = Open{ .. }, copy, copy_owned = false }
+            return State{ marks, count = 0, last, last_count = 0, parts, part_count = 0, last_parts, last_part_count = 0, open = Open{ .. }, copy, copy_owned = false }
         }
 
         fn reset_state { mut ui: Ui } {
             ui.select.count = 0
+            ui.select.part_count = 0
             ui.select.open = Open{ .. }
         }
 
@@ -455,6 +531,11 @@ namespace ui {
             ui.select.last = done
             ui.select.last_count = ui.select.count
             ui.select.count = 0
+            let parts = ui.select.parts
+            ui.select.parts = ui.select.last_parts
+            ui.select.last_parts = parts
+            ui.select.last_part_count = ui.select.part_count
+            ui.select.part_count = 0
         }
 
         // ---- the ends and their rows
@@ -533,8 +614,14 @@ namespace ui {
         fn find_hovered { ui: Ui, scope: Id } -> ?usize {
             let hover = ui.interact.hover
             if hover == NO_ID { return null }
-            for m at i in ui.select.last[..@as(usize, ui.select.last_count)] {
+            let marks = ui.select.last[..@as(usize, ui.select.last_count)]
+            for m at i in marks {
                 if m.scope == scope and m.id == hover { return i }
+            }
+            // A part of a drawn text: the text it is part of.
+            for p in ui.select.last_parts[..@as(usize, ui.select.last_part_count)] {
+                if p.scope != scope or p.id != hover { continue }
+                for m at i in marks { if m.scope == scope and m.key == p.key and m.part == p.part { return i } }
             }
             return null
         }
@@ -816,7 +903,7 @@ namespace ui {
             let want = @as(i64, p.y) / long.lh
             if want >= @as(i64, all.len) { return Picked{ at = text.len, under = text.len } }
             let line = all[@as(usize, want)]
-            let x = sub_pixels{ a = p.x, b = sub_pixels{ a = text_lines::get_line_x{ long, line }, b = long.pad.left } }
+            let x = sub_pixels{ a = p.x, b = sub_pixels{ a = text_lines::get_line_x{ long, line }, b = long.place.pad.left } }
             return pick_line{ &ui, font = long.font, size = long.size, text, start = @as(usize, line.start), end = @as(usize, line.end), x }
         }
 
@@ -825,20 +912,29 @@ namespace ui {
         // selects the word or paragraph there; a drag puts the far end there (by words or
         // paragraphs, as follow_unit says).
         fn take_pick { mut ui: Ui, key: u64, part: u32, row: u64, text: []u8, font: Font, size: i32, which: usize, picked: Picked } {
-            let at = picked.at
+            let mut unit = text::Word{ start = picked.at, end = picked.at }
+            let by = ui.select.open.unit
+            if by != 1 {
+                let encoding = if let def = draw::get_font{ list = ui.draw, font } { def.encoding } else { Encoding::utf8 }
+                let under = picked.under
+                unit = if by == 2 { text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text, at = under, encoding } } else { text::find_paragraph{ text, at = under } }
+            }
+            place_pick{ &ui, key, part, row, which, at = picked.at, unit }
+        }
+
+        // Pick `which` found byte `at` of its text, and `unit` the word or paragraph there when the
+        // selection goes by words or paragraphs: what take_pick and pick_drawn_text share.
+        fn place_pick { mut ui: Ui, key: u64, part: u32, row: u64, which: usize, at: usize, unit: text::Word } {
             let mut o = ui.select.open
             let p = o.picks[which]
             o.picks[which] = Pick{ .. }
-            let encoding = if let def = draw::get_font{ list = ui.draw, font } { def.encoding } else { Encoding::utf8 }
             let here = Place{ spot = TextSpot{ key, part, at }, row }
             if o.unit == 1 {
                 if not p.press or not o.dragged { o.caret = here }
                 if p.press and not p.extend { o.anchor = here }
             } else {
-                let under = picked.under
-                let w = if o.unit == 2 { text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text, at = under, encoding } } else { text::find_paragraph{ text, at = under } }
-                let start = Place{ spot = TextSpot{ key, part, at = w.start }, row }
-                let end = Place{ spot = TextSpot{ key, part, at = w.end }, row }
+                let start = Place{ spot = TextSpot{ key, part, at = unit.start }, row }
+                let end = Place{ spot = TextSpot{ key, part, at = unit.end }, row }
                 if p.press {
                     o.anchor = start
                     o.caret = end
@@ -855,6 +951,10 @@ namespace ui {
         // length, on a character's start (END_AT stays the end).
         fn hold_ends { mut ui: Ui, key: u64, part: u32, text: []u8, font: Font } {
             let encoding = if let def = draw::get_font{ list = ui.draw, font } { def.encoding } else { Encoding::utf8 }
+            hold_ends_in{ &ui, key, part, text, encoding }
+        }
+
+        fn hold_ends_in { mut ui: Ui, key: u64, part: u32, text: []u8, encoding: Encoding } {
             let mut o = ui.select.open
             o.anchor = hold_place{ place = o.anchor, key, part, text, encoding }
             o.caret = hold_place{ place = o.caret, key, part, text, encoding }

@@ -1,0 +1,11 @@
+use build::Build
+
+// md's tests (`kotor/tools/ctxc test md/tests`): the CommonMark spec's examples (spec.ctx, its
+// JSON and licence in spec/), GitHub's extensions (gfm.ctx), the source bytes every node has
+// (ranges.ctx), and streaming: random markdown grown in random pieces reads as it does whole
+// (grow.ctx). html.ctx writes a tree as the spec's HTML, which the examples compare with.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "md_tests", root = "." }
+    build::add_sources{ &b, exe, dir = "../core" }
+    build::deny_unchecked{ &b, exe, except = [] }
+}

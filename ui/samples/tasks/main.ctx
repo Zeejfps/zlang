@@ -94,10 +94,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     io::print_fmt{ &io, text = @fmt("tasks: font {}; fallback {}; {} of the platform's fallback faces; languages {}\n", font.path, given, platform, l10n::write_chain{ lang, _ }) }
     io::flush{ &io }
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
     let mut log: [16384]u8
     // Where the Ui's copy and paste buffers grow (ui::give_heap).
     let mut clip_heap = heap::new{ &mem }
-    let code = run{ &io, &fs, &sdl, &lib, face, icons, &heap, clip_heap = &clip_heap, opts, lang, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, icons, styles, &heap, clip_heap = &clip_heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -139,14 +140,14 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
 struct Shell { app: tasks::App, scale: f32 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena,
     clip_heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Tasks", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ &desk, &sdl }
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::window_title{ lang } }
 
-    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap = ui::Capacity{ .. } }
     ui::give_heap{ &ui, heap = clip_heap }
     desk.provider = ui_fonts::get_provider{ lib = &lib }
 

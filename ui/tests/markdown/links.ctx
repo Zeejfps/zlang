@@ -1,0 +1,52 @@
+// Links: the hand over a link's pieces (one that wraps is a piece a line, each its own hit
+// region), its destination in a tooltip once the pointer rests, a click answered with it (the
+// program opens it), a drag that starts on a link selecting nothing.
+
+use std::{Mem, Test, heap}
+
+const LINK_TEXT: []u8 = "See [the long link text that wraps onto the next line here](https://x.org/a) and <https://y.org>.\n"
+
+#test
+fn answers_a_click_on_a_link_with_its_destination { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 300.0, height = 200.0 }
+    let mut m = try make_md{ heap = &h, text = LINK_TEXT }
+    _ = settle{ &w, &m }
+    let text = LINK_TEXT
+    // Its second line: the hand over it, and a click answers the destination.
+    let wraps = find_bytes{ text, needle = "line here" }
+    let a = point_at_byte{ w, m, at = wraps + 1 }
+    @require(&t, a != null)
+    move_to{ &w, &m, at = a }
+    step{ &w, &m }
+    @expect(&t, w.d.requests.cursor == ui::Cursor::hand)
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step{ &w, &m }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step{ &w, &m }
+    let dest = m.shown.link
+    @require(&t, dest != null)
+    @expect(&t, dest == "https://x.org/a")
+    // The pointer resting on it: its destination in a tooltip.
+    _ = settle{ &w, &m }
+    ui_test::step_frames{ d = &w.d, ui = &w.ui, show = show_md{ &m, _ }, count = 8 }
+    let mut tip = false
+    for cmd in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if cmd is text{ text } { if ui::draw::get_text{ list = w.ui.draw, span = text } == "https://x.org/a" { tip = true } }
+    }
+    @expect(&t, tip)
+    // The autolink: its own destination; the arrow off the links, and nothing selected.
+    let auto = find_bytes{ text, needle = "y.org" }
+    let b = point_at_byte{ w, m, at = auto }
+    @require(&t, b != null)
+    click_at{ &w, &m, at = b, clicks = 1 }
+    @expect(&t, m.links == 2)
+    let c = point_at_byte{ w, m, at = 1 }
+    @require(&t, c != null)
+    move_to{ &w, &m, at = c }
+    step{ &w, &m }
+    @expect(&t, w.d.requests.cursor == ui::Cursor::text)
+    @expect(&t, not ui::has_selection{ select = m.select })
+    @expect(&t, is_clean{ ui = w.ui })
+}

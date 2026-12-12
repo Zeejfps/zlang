@@ -1,0 +1,503 @@
+// ui_md: markdown shown by ui (ui/PLAN.md section 12.14). md (the top-level package, no UI) reads
+// the text into a tree; this package lays the tree out in pixels and draws it with ui's core and
+// widgets. ui itself knows nothing of markdown: a program that shows markdown adds ui/markdown and
+// md beside ui/core and ui/widgets.
+//
+// The program keeps a `ui_md::Doc` on its heap for each text it shows (a transcript entry), as it
+// keeps a long text's breaks: the md tree, and the layout made of it at one width, scale and theme
+// (`lines`, each a row of `pieces` placed in pixels; `frames`, what is drawn behind lines: a
+// quote's bar, a code block's box, a table's grid, a heading's rule). A frame draws it with
+// `add_markdown` or, inside a selection scope, `add_selectable_markdown` (show.ctx):
+//
+//  - One element as high as the whole text, of which only the lines and frames in view are drawn
+//    (ui's long view, 12.11's foresight): a megabyte costs a frame what it shows.
+//  - Laid out once. When the text only grew (an agent's answer streaming in), md reads it again
+//    from its last top-level block and the layout is made again from that block on; another
+//    width, scale or theme lays it out whole.
+//  - Its bytes are the source's: a selection's ends are bytes of the markdown, and a copy is the
+//    markdown of what is selected (the program's text_of gives the source), as a chat app's copy
+//    of a message is.
+//
+// What shows: headings sized from the theme's font size, in the bold face; emphasis in the italic
+// face, strong in the bold, both in the bold italic (faces the program registered: ui never makes
+// one, and a style without a face shows in the regular one); inline code in the monospace face on
+// a box of the control colour; code blocks in a rounded box, never wrapped, scrolled across with a
+// bar when a line is longer than the box, with a copy button; quotes with a bar at their left in
+// muted text; lists with bullets (by depth) or numbers in a column before a hanging indent; task
+// boxes, read only; tables with columns as wide as their text (up to a most, then wrapped) and
+// scrolled across when wider than the room; thematic breaks as a rule; links underlined in the
+// accent colour with the hand over them, a click answered (the program opens it); images as
+// their description, muted; raw HTML as text, muted. Colours are the theme's only.
+
+use std::{heap, list, utf8}
+use std::math as libm
+
+namespace ui_md {
+    const NONE: u32 = 4294967295
+
+    // A piece's colour: the theme's text, its muted text, a link's (the accent).
+    enum Ink: u8 { text, muted, link }
+
+    // Where a piece's characters are: the source, md's own text (an escape's or an entity's
+    // character), a space (a soft line break), the Doc's marks (a list's bullet or number).
+    enum From: u8 { source, extra, space, mark }
+
+    // A piece's flags.
+    const CODE: u16 = 1         // an inline code's box behind it
+    const PAD_START: u16 = 2    // the box's room before it (the code's start)
+    const PAD_END: u16 = 4      // and after it (its end)
+    const UNDER: u16 = 8        // underlined: a link
+    const STRIKE: u16 = 16      // struck through
+    const TASK: u16 = 32        // a task box, open (no text)
+    const DONE: u16 = 64        // a task box, ticked
+    const DECO: u16 = 128       // not the source's (a bullet, a number, a task box): never picked
+    const BULLET: u16 = 256     // a bullet, drawn as a shape (no text): `text_lo` 0 a disc, 1 a circle, 2 a square
+
+    // What a line or a cell shows of a run of text: source bytes `src_lo` to `src_hi`, showing
+    // bytes `text_lo` to `text_hi` of what `from` says, at `x` across (its text's start) and `y`
+    // down from its line's top (its line box's top), `w` wide and `h` high, in `style` at `size`
+    // pixels and `ink`; `link` its link's place in `links`; `block` the md leaf it is of.
+    struct Piece {
+        src_lo: u32 = 0, src_hi: u32 = 0, text_lo: u32 = 0, text_hi: u32 = 0, from: From = From::source,
+        x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0,
+        style: ui::FontStyle = ui::FontStyle::regular, size: i32 = 0, ink: Ink = Ink::text, flags: u16 = 0,
+        link: u32 = NONE, block: u32 = 0,
+    }
+
+    // A line: text (a paragraph's, a heading's), a list item's mark, a code block's line, a table's
+    // row (its cells' lines, their pieces placed down in it).
+    enum LineKind: u8 { text, mark, code, row }
+
+    // A line `h` high at `y` from the text's top, its baseline `base` below its top; its pieces
+    // `piece_lo` to `piece_hi`; `frame` the code block or table it is drawn in (NONE: the text's
+    // element); the source bytes it covers (`src_lo` to `src_hi`: a pick past its ends); its md
+    // block; a code line's colouring state at its start; a table's header row.
+    struct Line {
+        y: i64 = 0, h: i32 = 0, base: i32 = 0, kind: LineKind = LineKind::text,
+        piece_lo: u32 = 0, piece_hi: u32 = 0, frame: u32 = NONE,
+        src_lo: u32 = 0, src_hi: u32 = 0, block: u32 = 0, state: u32 = 0, head: bool = false,
+    }
+
+    enum FrameKind: u8 { quote, code, table, rule }
+
+    // What is drawn behind lines, `x` across and `w` wide, from `y0` to `y1`: a quote's bar, a code
+    // block's box (its content `inner` wide, scrolled across, with `bar` pixels at its foot for the
+    // scroll bar when it is wider than the box), a table (its column edges `cols[col_lo..col_hi]`,
+    // `inner` wide, `bar` as a code block's), a rule. `block` is its md block, its lines `line_lo`
+    // to `line_hi`.
+    struct Frame {
+        kind: FrameKind = FrameKind::rule, x: i32 = 0, w: i32 = 0, y0: i64 = 0, y1: i64 = 0, inner: i32 = 0, bar: i32 = 0,
+        block: u32 = 0, line_lo: u32 = 0, line_hi: u32 = 0, col_lo: u32 = 0, col_hi: u32 = 0,
+    }
+
+    // A link's destination: bytes of md's extra.
+    struct Link { lo: u32 = 0, hi: u32 = 0 }
+
+    // Where top-level block `k`'s layout begins in each list, and the height before it: what a
+    // layout from that block on keeps.
+    struct TopMark { line: u32 = 0, piece: u32 = 0, frame: u32 = 0, link: u32 = 0, col: u32 = 0, mark: u32 = 0, y: i64 = 0 }
+
+    // A code line's colours (the hook for syntax colouring, zultree/PLAN.md M6 step 13): spans of
+    // its bytes and their colour, in order; a byte in none is the theme's text.
+    struct ColorSpan { start: u32 = 0, end: u32 = 0, color: ui::Color = ui::Color{ .. } }
+    struct ColoredLine { count: u32 = 0, state: u32 = 0 }
+    // Colours `line`, a line of a code block whose info string is `info`, starting in `state` (the
+    // last line's answer; 0 for a block's first): its spans into `out`, how many, and the state the
+    // next line starts in (a comment or a string that goes on). A Doc without one draws code in
+    // the theme's text.
+    type Colors = fn{ info: []u8, line: []u8, state: u32, theme: ui::Theme, out: []mut ColorSpan } -> ColoredLine
+
+    // A run being laid out: its source bytes, what it shows, and how.
+    struct RunInfo {
+        src_lo: u32 = 0, src_hi: u32 = 0, text_lo: u32 = 0, text_hi: u32 = 0, from: From = From::source,
+        style: ui::FontStyle = ui::FontStyle::regular, size: i32 = 0, ink: Ink = Ink::text, flags: u16 = 0, link: u32 = NONE, block: u32 = 0,
+    }
+
+    // A style open while a leaf's inlines are read: until inline `end`, these.
+    struct Style { end: u32 = 0, bold: bool = false, italic: bool = false, mono: bool = false, ink: Ink = Ink::text, flags: u16 = 0, link: u32 = NONE }
+
+    // A markdown text as shown: the program's, on its heap (make_doc), one for each text.
+    // `line_breaks`: a line feed inside a paragraph (CommonMark's soft line break) shows as a line
+    // break, as chat apps and GitHub's comments show text an agent wrote one line at a time (a list
+    // of numbers, an address); false joins the lines with a space, as CommonMark's HTML does. `width`,
+    // `key` (the metrics' hash) and `parses` (md's parse it was laid out from) say what the layout
+    // is of; `height` is its whole height. `layouts` counts the layouts and `laid_from` is the
+    // top-level block the last began at (0: whole). `copied` is the code block whose copy button
+    // was pressed last, at `copied_at` (the frame's time).
+    struct Doc {
+        md: md::Doc,
+        lines: list::List(Line, heap::Heap),
+        pieces: list::List(Piece, heap::Heap),
+        frames: list::List(Frame, heap::Heap),
+        reach: list::List(i64, heap::Heap),
+        links: list::List(Link, heap::Heap),
+        cols: list::List(i32, heap::Heap),
+        marks: list::List(u8, heap::Heap),
+        tops: list::List(TopMark, heap::Heap),
+        runs: list::List(ui::text::Run, heap::Heap),
+        infos: list::List(RunInfo, heap::Heap),
+        broken: list::List(ui::text::RunLine, heap::Heap),
+        styles: list::List(Style, heap::Heap),
+        spans: list::List(ColorSpan, heap::Heap),
+        scratch: list::List(u8, heap::Heap),
+        colors: ?Colors = null, line_breaks: bool = true,
+        width: i32 = -1, key: u64 = 0, version: u32 = 0, parses: u32 = 0, height: i64 = 0, ready: bool = false,
+        layouts: u32 = 0, laid_from: u32 = 0,
+        copied: u32 = NONE, copied_at: f32 = 0.0,
+    }
+
+    // An empty Doc on `heap` (which must outlive it), reading markdown with GitHub's extensions.
+    fn make_doc { heap: *mut heap::Heap } -> Doc {
+        return Doc{
+            md = md::make_doc{ heap, rules = md::Rules{ .. } },
+            lines = list::new(Line){ realloc = heap::alloc, heap }, pieces = list::new(Piece){ realloc = heap::alloc, heap },
+            frames = list::new(Frame){ realloc = heap::alloc, heap }, reach = list::new(i64){ realloc = heap::alloc, heap },
+            links = list::new(Link){ realloc = heap::alloc, heap }, cols = list::new(i32){ realloc = heap::alloc, heap },
+            marks = list::new(u8){ realloc = heap::alloc, heap }, tops = list::new(TopMark){ realloc = heap::alloc, heap },
+            runs = list::new(ui::text::Run){ realloc = heap::alloc, heap }, infos = list::new(RunInfo){ realloc = heap::alloc, heap },
+            broken = list::new(ui::text::RunLine){ realloc = heap::alloc, heap }, styles = list::new(Style){ realloc = heap::alloc, heap },
+            spans = list::new(ColorSpan){ realloc = heap::alloc, heap }, scratch = list::new(u8){ realloc = heap::alloc, heap },
+            ..
+        }
+    }
+
+    fn free_doc { mut doc: Doc } {
+        md::free_doc{ doc = &doc.md }
+        list::free{ list = &doc.lines }
+        list::free{ list = &doc.pieces }
+        list::free{ list = &doc.frames }
+        list::free{ list = &doc.reach }
+        list::free{ list = &doc.links }
+        list::free{ list = &doc.cols }
+        list::free{ list = &doc.marks }
+        list::free{ list = &doc.tops }
+        list::free{ list = &doc.runs }
+        list::free{ list = &doc.infos }
+        list::free{ list = &doc.broken }
+        list::free{ list = &doc.styles }
+        list::free{ list = &doc.spans }
+        list::free{ list = &doc.scratch }
+        doc.ready = false
+    }
+
+    // ---- metrics
+
+    // Everything the layout is in pixels, from the theme at the frame's scale: the faces by style,
+    // the body's size and a code's, the headings' (level 1 to 6), the body's line height and the
+    // leading added to a text line, the gaps (between blocks, a tight list's items, before a
+    // heading), a list's indent and a quote's (its bar's width), a code box's padding and an inline
+    // code's room, a rule's thickness, a cell's padding, a column's most, a task box's side, a
+    // bullet's, a scroll bar's thickness, the corner radius.
+    struct Metrics {
+        fonts: [5]ui::Font = [ui::Font{ .. }; 5], size: i32 = 0, mono: i32 = 0, heads: [6]i32 = [0; 6],
+        lh: i32 = 0, leading: i32 = 0, gap: i32 = 0, tight: i32 = 0, head_gap: i32 = 0,
+        indent: i32 = 0, quote: i32 = 0, bar: i32 = 0, code_pad: i32 = 0, inline_pad: i32 = 0, rule: i32 = 0,
+        cell_x: i32 = 0, cell_y: i32 = 0, max_col: i32 = 0, task: i32 = 0, bullet: i32 = 0, bar_h: i32 = 0, radius: f32 = 0.0,
+    }
+
+    // The headings' sizes against the body's, level 1 first.
+    const HEAD_SCALES: [6]f32 = [1.6, 1.35, 1.15, 1.0, 0.9, 0.85]
+
+    fn make_metrics { mut ui: ui::Ui } -> Metrics {
+        let t = ui.theme
+        let f = t.font_size
+        let mut m = Metrics{ .. }
+        for s at i in [ui::FontStyle::regular, ui::FontStyle::bold, ui::FontStyle::italic, ui::FontStyle::bold_italic, ui::FontStyle::mono] {
+            m.fonts[i] = ui::get_style_font{ theme = t, style = s }
+        }
+        m.size = ui::to_font_size{ ui, size = f }
+        m.mono = ui::to_font_size{ ui, size = f * 0.9 }
+        for k in 0..6 { m.heads[k] = ui::to_font_size{ ui, size = f * HEAD_SCALES[k] } }
+        m.lh = ui::measure_line{ &ui, font = m.fonts[0], size = m.size }.height
+        m.leading = ui::to_pixels{ ui, length = f * 0.25 }
+        m.gap = ui::to_pixels{ ui, length = f * 0.75 }
+        m.tight = ui::to_pixels{ ui, length = f * 0.25 }
+        m.head_gap = ui::to_pixels{ ui, length = f * 1.25 }
+        m.indent = ui::to_pixels{ ui, length = f * 1.75 }
+        m.bar = ui::to_pixels{ ui, length = 3.0 }
+        m.quote = ui::to_pixels{ ui, length = f * 1.0 }
+        m.code_pad = ui::to_pixels{ ui, length = f * 0.6 }
+        m.inline_pad = ui::to_pixels{ ui, length = f * 0.25 }
+        m.rule = ui::to_pixels{ ui, length = t.border_width }
+        m.cell_x = ui::to_pixels{ ui, length = f * 0.6 }
+        m.cell_y = ui::to_pixels{ ui, length = f * 0.3 }
+        m.max_col = ui::to_pixels{ ui, length = f * 24.0 }
+        m.task = ui::to_pixels{ ui, length = f * 0.85 }
+        m.bullet = ui::to_pixels{ ui, length = f * 0.35 }
+        m.bar_h = ui::to_pixels{ ui, length = t.scrollbar }
+        m.radius = ui::to_pixels_f32{ ui, length = t.radius }
+        return m
+    }
+
+    // A hash of the metrics: a layout belongs to the one it was made with.
+    fn hash_metrics { m: Metrics } -> u64 {
+        let mut h: u64 = 14695981039346656037
+        for font in m.fonts { h = (h ^ @as(u64, font.index)) *% 1099511628211 }
+        for v in [m.size, m.mono, m.heads[0], m.heads[1], m.heads[2], m.heads[3], m.heads[4], m.heads[5], m.lh, m.leading, m.gap, m.tight, m.head_gap,
+                  m.indent, m.quote, m.bar, m.code_pad, m.inline_pad, m.rule, m.cell_x, m.cell_y, m.max_col, m.task, m.bullet, m.bar_h] {
+            h = (h ^ @trunc(u64, @as(i64, v))) *% 1099511628211
+        }
+        h = (h ^ @as(u64, libm::f32_to_bits{ x = m.radius })) *% 1099511628211
+        return h
+    }
+
+    // What a layout is made with: the metrics, and whether line feeds break lines.
+    fn hash_layout { m: Metrics, line_breaks: bool } -> u64 {
+        return (hash_metrics{ m } ^ (if line_breaks { 0x9E37 } else { 0x79B9 })) *% 1099511628211
+    }
+
+    fn get_font { m: Metrics, style: ui::FontStyle } -> ui::Font {
+        return m.fonts[@as(usize, @as(u8, style))]
+    }
+
+    // ---- layout
+
+    // Lays `doc` out at `width` pixels with `m`, from top-level block `from` (md's top_from; 0: the
+    // whole), keeping what came before it.
+    fn lay_out { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, width: i32, from: u32 } -> ! {
+        let mut k = @as(usize, from)
+        if k > doc.tops.len { k = 0 }
+        let mut y: i64 = 0
+        if k <= 1 {
+            k = 1
+            doc.lines.len = 0
+            doc.pieces.len = 0
+            doc.frames.len = 0
+            doc.links.len = 0
+            doc.cols.len = 0
+            doc.marks.len = 0
+            doc.tops.len = 0
+            try list::push{ list = &doc.tops, item = TopMark{ .. } }
+            doc.laid_from = 0
+        } else {
+            let t = list::items{ list = doc.tops }[k]
+            doc.lines.len = @as(usize, t.line)
+            doc.pieces.len = @as(usize, t.piece)
+            doc.frames.len = @as(usize, t.frame)
+            doc.links.len = @as(usize, t.link)
+            doc.cols.len = @as(usize, t.col)
+            doc.marks.len = @as(usize, t.mark)
+            doc.tops.len = k
+            y = t.y
+            doc.laid_from = @as(u32, k)
+        }
+        doc.layouts = doc.layouts +% 1
+        // The frames made from here on, whose reach is worked out again (none made: a text of no
+        // block that shows, empty or definitions alone, is no height).
+        let reach_from = doc.frames.len
+        let blocks = list::items{ list = doc.md.blocks }
+        // The top-level blocks from the k-th on.
+        let mut b: u32 = 1
+        let mut seen: usize = 1
+        while @as(usize, b) < blocks.len and seen < k {
+            b = list::items{ list = doc.md.blocks }[b].close
+            seen = seen + 1
+        }
+        while @as(usize, b) < doc.md.blocks.len {
+            try list::push{ list = &doc.tops, item = TopMark{
+                line = @as(u32, doc.lines.len), piece = @as(u32, doc.pieces.len), frame = @as(u32, doc.frames.len), link = @as(u32, doc.links.len),
+                col = @as(u32, doc.cols.len), mark = @as(u32, doc.marks.len), y } }
+            let blk = list::items{ list = doc.md.blocks }[b]
+            if doc.tops.len > 2 { y = y + @as(i64, get_gap{ m, kind = blk.kind, level = blk.level, tight = false }) }
+            y = try lay_block{ &ui, &doc, text, m, b, x = 0, w = width, y, ink = Ink::text, depth = 0, tight = false }
+            b = blk.close
+        }
+        doc.height = if y < @as(i64, ui::MAX_PIXELS) { y } else { @as(i64, ui::MAX_PIXELS) }
+        try fill_reach{ &doc, from = reach_from }
+    }
+
+    // The gap before a block of `kind` after a sibling: a heading's is larger (none in a tight
+    // list's item, whose blocks follow at once).
+    fn get_gap { m: Metrics, kind: md::Kind, level: u8, tight: bool } -> i32 {
+        if tight { return 0 }
+        if kind == md::Kind::heading and level <= 2 { return m.head_gap }
+        return m.gap
+    }
+
+    // `reach[i]`: the lowest a frame of the first i + 1 reaches, so the frames in view are found
+    // by halving (frames are in the order they begin).
+    fn fill_reach { mut doc: Doc, from: usize } -> ! {
+        let frames = list::items{ list = doc.frames }
+        doc.reach.len = @min(doc.reach.len, from)
+        try list::reserve{ list = &doc.reach, extra = frames.len - doc.reach.len }
+        while doc.reach.len < frames.len {
+            let i = doc.reach.len
+            let before: i64 = if i > 0 { list::items{ list = doc.reach }[i - 1] } else { 0 }
+            try list::push{ list = &doc.reach, item = @max(before, frames[i].y1) }
+        }
+    }
+
+    // Lays block `b` out at `x`, `w` wide, from `y`, its text in `ink`; `depth` the lists it is in
+    // (its bullets), `tight` whether it is in a tight list's item. The y past it.
+    fn lay_block { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, b: u32, x: i32, w: i32, y: i64, ink: Ink, depth: u32, tight: bool } -> !i64 {
+        let blk = list::items{ list = doc.md.blocks }[b]
+        match blk.kind {
+            paragraph => {
+                return try lay_text{ &ui, &doc, text, m, block = b, x, w, y, base = Style{ ink, .. }, size = m.size }
+            }
+            heading => {
+                let level = @as(usize, @clamp(blk.level, 1, 6))
+                let hink = if level == 6 { Ink::muted } else { ink }
+                let mut end = try lay_text{ &ui, &doc, text, m, block = b, x, w, y, base = Style{ bold = true, ink = hink, .. }, size = m.heads[level - 1] }
+                if level <= 2 {
+                    // A rule under the first two levels.
+                    end = end + @as(i64, m.gap / 3)
+                    try list::push{ list = &doc.frames, item = Frame{ kind = FrameKind::rule, x, w, y0 = end, y1 = end + @as(i64, m.rule), block = b, .. } }
+                    end = end + @as(i64, m.rule)
+                }
+                return end
+            }
+            thematic_break => {
+                let mid = y + @as(i64, (m.lh - m.rule) / 2)
+                try list::push{ list = &doc.frames, item = Frame{ kind = FrameKind::rule, x, w, y0 = mid, y1 = mid + @as(i64, m.rule), block = b, .. } }
+                return y + @as(i64, m.lh)
+            }
+            code_block => { return try lay_code{ &ui, &doc, text, m, block = b, x, w, y } }
+            html_block => { return try lay_html{ &ui, &doc, text, m, block = b, x, w, y } }
+            quote => {
+                let f = doc.frames.len
+                try list::push{ list = &doc.frames, item = Frame{ kind = FrameKind::quote, x, w = m.bar, y0 = y, y1 = y, block = b, .. } }
+                let end = try lay_children{ &ui, &doc, text, m, parent = b, x = ui::add_pixels{ a = x, b = m.quote }, w = @max(ui::sub_pixels{ a = w, b = m.quote }, 1), y, ink = Ink::muted, depth, tight = false }
+                list::items{ list = doc.frames }[f].y1 = end
+                return end
+            }
+            list => { return try lay_list{ &ui, &doc, text, m, block = b, x, w, y, ink, depth } }
+            table => { return try lay_table{ &ui, &doc, text, m, block = b, x, w, y, ink } }
+            else => { return y }
+        }
+    }
+
+    // The children of `parent` one under another, a gap between each two.
+    fn lay_children { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, parent: u32, x: i32, w: i32, y: i64, ink: Ink, depth: u32, tight: bool } -> !i64 {
+        let close = list::items{ list = doc.md.blocks }[parent].close
+        let mut c = parent + 1
+        let mut at = y
+        let mut first = true
+        while c < close {
+            let blk = list::items{ list = doc.md.blocks }[c]
+            if not first { at = at + @as(i64, get_gap{ m, kind = blk.kind, level = blk.level, tight }) }
+            at = try lay_block{ &ui, &doc, text, m, b = c, x, w, y = at, ink, depth, tight }
+            first = false
+            c = blk.close
+        }
+        return at
+    }
+
+    // A list's items: each a mark (a bullet by depth, a number, or a task box) in a column of the
+    // list's indent, right-aligned to a gap before the item's content, which hangs at the indent;
+    // a tight list's items a little apart, a loose one's a gap.
+    fn lay_list { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64, ink: Ink, depth: u32 } -> !i64 {
+        let lst = list::items{ list = doc.md.blocks }[block]
+        let indent = try find_list_indent{ &ui, &doc, m, block }
+        let mut item = block + 1
+        let mut at = y
+        let mut n = lst.number
+        let mut first = true
+        while item < lst.close {
+            let it = list::items{ list = doc.md.blocks }[item]
+            if not first { at = at + @as(i64, if lst.tight { m.tight } else { m.gap }) }
+            // The mark's line, placed once the content's first line is known.
+            let mark_line = @as(u32, doc.lines.len)
+            let mark_piece = @as(u32, doc.pieces.len)
+            try add_mark{ &ui, &doc, m, item = it, number = n, depth, block = item }
+            let line_h = ui::add_pixels{ a = m.lh, b = m.leading }
+            try list::push{ list = &doc.lines, item = Line{ y = at, h = line_h, base = ui::add_pixels{ a = m.leading / 2, b = ui::measure_line{ &ui, font = m.fonts[0], size = m.size }.ascent },
+                kind = LineKind::mark, piece_lo = mark_piece, piece_hi = @as(u32, doc.pieces.len), src_lo = it.start, src_hi = it.start, block = item, .. } }
+            let end = try lay_children{ &ui, &doc, text, m, parent = item, x = ui::add_pixels{ a = x, b = indent }, w = @max(ui::sub_pixels{ a = w, b = indent }, 1), y = at, ink, depth = depth + 1, tight = lst.tight }
+            try place_mark{ &ui, &doc, m, line = mark_line, x, indent }
+            at = if end > at { end } else { at + @as(i64, line_h) }
+            n = n +% 1
+            first = false
+            item = it.close
+        }
+        return at
+    }
+
+    // A list's indent: the metrics' unless its widest number (its last, with its delimiter) and
+    // the gap after it are wider, so no number starts left of the list.
+    fn find_list_indent { mut ui: ui::Ui, mut doc: Doc, m: Metrics, block: u32 } -> !i32 {
+        let lst = list::items{ list = doc.md.blocks }[block]
+        if not lst.ordered { return m.indent }
+        let mut count: u32 = 0
+        let mut item = block + 1
+        while item < lst.close {
+            count = count + 1
+            item = list::items{ list = doc.md.blocks }[item].close
+        }
+        let at = doc.marks.len
+        try write_number{ &doc, number = lst.number +% (if count > 0 { count - 1 } else { 0 }), marker = lst.marker }
+        let widest = ui::measure_text{ &ui, font = m.fonts[0], size = m.size, text = list::items{ list = doc.marks }[at..] }
+        doc.marks.len = at
+        return @max(m.indent, ui::add_pixels{ a = widest, b = ui::add_pixels{ a = m.inline_pad, b = m.inline_pad } })
+    }
+
+    // A number and a list's delimiter, appended to `marks` (the Doc's own memory, which a frame's
+    // text is not).
+    fn write_number { mut doc: Doc, number: u32, marker: u8 } -> ! {
+        let mut b = utf8::Builder{ bytes = doc.marks }
+        try utf8::push_fmt{ &b, text = @fmt("{}", number) }
+        doc.marks = b.bytes
+        try list::push{ list = &doc.marks, item = marker }
+    }
+
+    // An item's mark as a piece: a task box, a number and the list's delimiter (its text in
+    // `marks`), or a bullet by depth (a disc, a circle, a square: shapes, which no face lacks).
+    fn add_mark { mut ui: ui::Ui, mut doc: Doc, m: Metrics, item: md::Block, number: u32, depth: u32, block: u32 } -> ! {
+        if item.task != md::Task::none {
+            let flags = DECO | (if item.task == md::Task::done { DONE } else { TASK })
+            try list::push{ list = &doc.pieces, item = Piece{ src_lo = item.task_at, src_hi = item.task_at, w = m.task, h = m.task, size = m.size, flags, block, .. } }
+            return
+        }
+        let lo = @as(u32, doc.marks.len)
+        if item.ordered {
+            try write_number{ &doc, number, marker = item.marker }
+        } else {
+            try list::push{ list = &doc.pieces, item = Piece{ src_lo = item.start, src_hi = item.start, text_lo = @min(depth, 2), w = m.bullet, h = m.bullet, size = m.size,
+                ink = Ink::muted, flags = DECO | BULLET, block, .. } }
+            return
+        }
+        let hi = @as(u32, doc.marks.len)
+        let shown = list::items{ list = doc.marks }[lo..hi]
+        let w = ui::measure_text{ &ui, font = m.fonts[0], size = m.size, text = shown }
+        let lb = ui::measure_line{ &ui, font = m.fonts[0], size = m.size }
+        try list::push{ list = &doc.pieces, item = Piece{ src_lo = item.start, src_hi = item.start, text_lo = lo, text_hi = hi, from = From::mark, w, h = lb.height,
+            size = m.size, ink = Ink::muted, flags = DECO, block, .. } }
+    }
+
+    // The mark of line `line` beside its item's first line: level with it (its baseline, or the
+    // top of a box), right-aligned in the indent's column a gap before the content (a task box
+    // ends where a bullet would).
+    fn place_mark { mut ui: ui::Ui, mut doc: Doc, m: Metrics, line: u32, x: i32, indent: i32 } -> ! {
+        let lines = list::items{ list = doc.lines }
+        let mut ml = lines[line]
+        let gap = m.inline_pad * 2
+        if @as(usize, line) + 1 < lines.len {
+            let next = lines[line + 1]
+            ml.y = next.y
+            if next.kind == LineKind::text {
+                ml.h = next.h
+                ml.base = next.base
+            } else if next.kind == LineKind::code {
+                ml.y = next.y
+                ml.h = next.h
+            }
+        }
+        lines[line] = ml
+        let pieces = list::items{ list = doc.pieces }
+        for i in @as(usize, ml.piece_lo)..@as(usize, ml.piece_hi) {
+            let mut p = pieces[i]
+            p.x = ui::sub_pixels{ a = ui::add_pixels{ a = x, b = indent }, b = ui::add_pixels{ a = gap, b = p.w } }
+            if (p.flags & (TASK | DONE)) != 0 {
+                // A box standing on the baseline, a little below it as a letter's descent goes.
+                p.y = @max(0, ui::sub_pixels{ a = ml.base, b = m.task - m.task / 8 })
+            } else if (p.flags & BULLET) != 0 {
+                // Centred on a small letter's middle.
+                p.y = @max(0, ui::hold_pixels{ v = @as(i64, ml.base) - @as(i64, m.size) * 3 / 10 - @as(i64, p.h / 2) })
+            } else {
+                let lb = ui::measure_line{ &ui, font = m.fonts[0], size = p.size }
+                p.y = ui::sub_pixels{ a = ml.base, b = lb.ascent }
+            }
+            pieces[i] = p
+        }
+    }
+}

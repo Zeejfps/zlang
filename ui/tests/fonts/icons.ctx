@@ -22,7 +22,7 @@ fn measures_lucide_icons_as_squares_of_their_size { mut t: Test, mut mem: Mem, m
     @require(&t, icons.face != null)
     let face = icons.face
     // Its text face is the same face: only the icon font is looked at.
-    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons = icons.face, lang = l10n::Lang{ .. }, cap = ui::Capacity{ elements = 64, text = 4096, cmds = 256, hits = 64, states = 16, nodes = 64, lines = 64, .. } }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons = icons.face, styles = ui_fonts::StyleFaces{ .. }, lang = l10n::Lang{ .. }, cap = ui::Capacity{ elements = 64, text = 4096, cmds = 256, hits = 64, states = 16, nodes = 64, lines = 64, .. } }
     // icons: make_text_ui registers the icon face as the theme's icon font
     let font = ui.theme.icons ifnull {
         @expect(&t, false)

@@ -12,7 +12,7 @@ namespace ui {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [126]l10n::Piece = [
+        const PIECES: [130]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Tab", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀ ŏñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Enter", .. },
@@ -139,6 +139,10 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ðéļéţé ŏñé ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Select all", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝéļéçţ åļļ ŏñé ţŵŏ ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Copy code", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþý çöðé ŏñé ţŵŏŝ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Copied", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþîéð ŏñé ţ⟧", .. },
         ]
 
         const VARIANTS: [1]l10n::Variant = [
@@ -456,5 +460,17 @@ namespace ui {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_55[..] }
         }
         const SPANS_55: [2]l10n::Span = [l10n::Span{ first = 124, count = 1, present = true }, l10n::Span{ first = 125, count = 1, present = true }]
+
+        // The tooltip of the button.
+        fn markdown_copy_code { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_56[..] }
+        }
+        const SPANS_56: [2]l10n::Span = [l10n::Span{ first = 126, count = 1, present = true }, l10n::Span{ first = 127, count = 1, present = true }]
+
+        // The tooltip for a moment after it copied.
+        fn markdown_copied { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_57[..] }
+        }
+        const SPANS_57: [2]l10n::Span = [l10n::Span{ first = 128, count = 1, present = true }, l10n::Span{ first = 129, count = 1, present = true }]
     }
 }

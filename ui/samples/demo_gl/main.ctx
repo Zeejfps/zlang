@@ -79,10 +79,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         return 1
     }
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
     let mut log: [16384]u8
     // The list page's rows, which grow while it runs, on the platform's heap.
     let mut rows_heap = heap::new{ &mem }
-    let code = run{ &io, &fs, &sdl, &lib, face, icons, titles, &heap, rows_heap = &rows_heap, opts, lang, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, icons, styles, titles, &heap, rows_heap = &rows_heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -125,7 +126,7 @@ struct Demo {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, titles: ui_fonts::Face, mut heap: arena::Arena,
     rows_heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "ui gallery", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
@@ -133,7 +134,7 @@ fn run {
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = gallery::tr::gallery_window_title{ lang } }
     io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::RENDERER }) }
 
-    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap = ui::Capacity{ .. } }
     ui::give_heap{ &ui, heap = rows_heap }
     desk.provider = ui_fonts::get_provider{ lib = &lib }
 
@@ -144,6 +145,7 @@ fn run {
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
     try gallery::give_list_memory{ page = &g.list, heap = rows_heap }
     try gallery::give_editor_memory{ page = &g.editor, heap = rows_heap }
+    try gallery::give_markdown_memory{ page = &g.markdown, heap = rows_heap }
     g.theme = opts.host.theme
     g.system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
     if let title = opts.page {

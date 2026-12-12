@@ -34,6 +34,7 @@ namespace ui_sdl {
     // whose language is null.
     struct Locale { language: ?*u8, country: ?*u8 }
     extern fn SDL_GetPreferredLocales { mut sdl: Sdl } -> ?*mut Locale      // SDL 2.0.14; freed with SDL_free
+    extern fn SDL_OpenURL { mut sdl: Sdl, url: *u8 } -> i32                  // SDL 2.0.14; a C string; 0 on success
 
     // The OS's languages, most wanted first, as a chain (l10n::pick): what a program shows when it
     // has no setting of its own. SDL reads GetUserPreferredUILanguages on Windows,

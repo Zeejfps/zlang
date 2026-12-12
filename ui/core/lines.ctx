@@ -163,13 +163,93 @@ namespace ui {
         return select::pick_line{ &ui, font = lines.font, size = lines.size, text, start = @as(usize, l.start), end = @as(usize, l.end), x }
     }
 
+    // ---- a tall element its caller draws a view at a time
+
+    // Where a tall element whose content its caller lays out and draws as paints (a long text;
+    // ui_md's markdown) is, before it is recorded: its id and padding, the width its content gets
+    // (its inner width in the last frame, else its region's view's less the padding, else the
+    // surface's), where it was in the last frame (`last`), the region it is in now (`at`, its
+    // place) and that region in the last frame (`seen`).
+    struct LongPlace { id: Id = NO_ID, pad: Sides = Sides{ .. }, width: i32 = 0, last: ?scroll::TextMark = null, at: u32 = tree::NONE, seen: ?scroll::Region = null }
+
+    // The element of a LongPlace once begun: its scope and element (`open`: it was recorded), and the pixels of its content
+    // (from the content's top, inside the padding) to draw this frame: `lo` to `hi`, what its
+    // view will show foreseen at the frame's start (as a long text foresees it) with a view's
+    // height more each side, not held to the content.
+    struct LongView { scope: Scope = Scope{ .. }, element: u32 = tree::NONE, open: bool = false, lo: i64 = 0, hi: i64 = 0 }
+
+    // Where the element `id`, laid out by `box`, is (LongPlace).
+    fn find_long_place { ui: Ui, id: Id, box: Box } -> LongPlace {
+        let pad = to_pixel_sides{ ui, insets = box.padding ifnull Insets{ .. } }
+        let pads_x = @as(i64, pad.left) + @as(i64, pad.right)
+        let last = scroll::find_last_text{ ui, id }
+        let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
+        let seen: ?scroll::Region = if at != tree::NONE { scroll::find_last{ ui, id = ui.scroll.regions[at].id } } else { null }
+        let mut width = hold_pixels{ v = @as(i64, ui.draw.width) - pads_x }
+        if let r = last {
+            width = r.inner
+        } else if let l = seen {
+            width = hold_pixels{ v = @as(i64, l.view_w) - pads_x }
+        }
+        if width < 0 { width = 0 }
+        return LongPlace{ id, pad, width, last, at, seen }
+    }
+
+    // Records the element of `place`, laid out by `box` (GROW across unless it says) and as high as
+    // `height` pixels of content and its padding, open for the caller's paints and children, and
+    // what of it to draw (LongView; `least` pixels more each side at least).
+    fn begin_long_view { mut ui: Ui, place: LongPlace, box: Box, height: i64, least: i64 } -> LongView {
+        let pad = place.pad
+        let pads_y = @as(i64, pad.top) + @as(i64, pad.bottom)
+        let at = place.at
+        // What the view shows, foreseen: the region's area in the last frame and where the
+        // element's top will be on the screen.
+        let mut view_lo: i64 = 0
+        let mut view_hi = @as(i64, ui.draw.height)
+        let mut view_top: ?i64 = null
+        let mut moved: i64 = 0
+        if at != tree::NONE {
+            moved = @as(i64, ui.scroll.regions[at].moved_y)
+            if let l = place.seen {
+                view_lo = @as(i64, l.area.y)
+                view_hi = @as(i64, l.area.y) + @as(i64, l.area.h)
+                view_top = @as(i64, l.origin_y) + @as(i64, l.y)
+            }
+        }
+        let mut top = view_lo
+        if let r = place.last {
+            top = @as(i64, r.y) - moved
+        } else if let v = view_top {
+            if ui.scroll.item_region == at and at != tree::NONE { top = v + @as(i64, ui.scroll.item_top) }
+        }
+        top = top + @as(i64, pad.top)
+        let margin = if view_hi - view_lo > least { view_hi - view_lo } else { least }
+        let mut b = box
+        b.width = box.width ifnull GROW
+        b.height = fix_pixels{ size = hold_pixels{ v = height + pads_y } }
+        let scope = begin_element{ &ui, id = place.id, axis = Axis::column, box = b }
+        let element = tree::get_open{ ui }
+        return LongView{ scope, element, open = element != tree::NONE, lo = view_lo - top - margin, hi = view_hi - top + margin }
+    }
+
+    // Ends the element of `view`, noting the pixels of its content the caller drew (`drawn_lo` to
+    // `drawn_hi`, of `full`) and the width it laid it out at: once the frame is solved, an element
+    // that did not draw what shows of it, or got another width, asks for another frame
+    // (ui/core/scroll.ctx, is_covered), which foresees from this one.
+    fn end_long_view { mut ui: Ui, place: LongPlace, view: LongView, drawn_lo: i64, drawn_hi: i64, full: i64 } {
+        end{ &ui, scope = view.scope }
+        if view.element != tree::NONE {
+            scroll::add_text_mark{ &ui, mark = scroll::TextMark{ id = place.id, region = place.at, element = view.element, lo = hold_pixels{ v = drawn_lo }, hi = hold_pixels{ v = drawn_hi },
+                full = hold_pixels{ v = full }, width = place.width, .. } }
+        }
+    }
+
     namespace text_lines {
-        // A long text being recorded, once its breaks are made: its id, how it draws, its padding,
-        // the width it was broken at, where it was in the last frame (`last`), the region it is in
-        // now (`at`, its place) and that region in the last frame (`seen`).
+        // A long text being recorded, once its breaks are made: how it draws, its line height,
+        // and where it is (`place`: its id, padding, the width it was broken at).
         struct Long {
-            own: Id, font: Font, size: i32, color: Color, effect: TextEffect, align: Align,
-            lh: i64, pad: Sides, width: i32, last: ?scroll::TextMark, at: u32, seen: ?scroll::Region,
+            font: Font, size: i32, color: Color, effect: TextEffect, align: Align,
+            lh: i64, place: LongPlace,
         }
 
         // A long text's look, where it was, and its breaks made at the width it will get: its
@@ -183,31 +263,20 @@ namespace ui {
                 return null
             }
             let lh = @as(i64, pick_max_i32{ a = 1, b = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }.height })
-            let pad = to_pixel_sides{ ui, insets = box.padding ifnull Insets{ .. } }
-            let pads_x = @as(i64, pad.left) + @as(i64, pad.right)
             // Where it was laid out in the last frame (as the layout left it: its top and its inner
             // width, held at 0), which the check after the solve compares with too.
-            let last = scroll::find_last_text{ ui, id = own }
-            let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
-            let seen: ?scroll::Region = if at != tree::NONE { scroll::find_last{ ui, id = ui.scroll.regions[at].id } } else { null }
-            let mut width = hold_pixels{ v = @as(i64, ui.draw.width) - pads_x }
-            if let r = last {
-                width = r.inner
-            } else if let l = seen {
-                width = hold_pixels{ v = @as(i64, l.view_w) - pads_x }
-            }
-            if width < 0 { width = 0 }
-            break_text{ &ui, &lines, text, font, size, width, version }
+            let place = find_long_place{ ui, id = own, box }
+            break_text{ &ui, &lines, text, font, size, width = place.width, version }
             return Long{
-                own, font, size, color = style.color ifnull ui.theme.text, effect = to_pixel_effect{ ui, effect = style.effect }, align = style.align,
-                lh, pad, width, last, at, seen,
+                font, size, color = style.color ifnull ui.theme.text, effect = to_pixel_effect{ ui, effect = style.effect }, align = style.align,
+                lh, place,
             }
         }
 
         // Where line `index` of a long text starts across, from its element's left edge (its
         // padding and its alignment in the width it was broken at).
         fn get_line_x { long: Long, line: text::Line } -> i32 {
-            return add_pixels{ a = long.pad.left, b = layout::align_spare{ spare = sub_pixels{ a = long.width, b = line.width }, align = long.align } }
+            return add_pixels{ a = long.place.pad.left, b = layout::align_spare{ spare = sub_pixels{ a = long.place.width, b = line.width }, align = long.align } }
         }
 
         // The element of a long text broken by break_long, laid out by `box`, and the lines of it
@@ -218,9 +287,8 @@ namespace ui {
             let lo = marks.selected.start
             let hi = marks.selected.end
             let lh = long.lh
-            let pad = long.pad
+            let pad = long.place.pad
             let pads_y = @as(i64, pad.top) + @as(i64, pad.bottom)
-            let at = long.at
             // As high as its lines, up to MAX_PIXELS.
             let n = lines.lines.len
             let most = (@as(i64, MAX_PIXELS) - pads_y) / lh
@@ -228,41 +296,15 @@ namespace ui {
             if shown < n { report_drop{ &ui, kind = ProblemKind::lines_full } }
             let full = @as(i64, shown) * lh
 
-            // What the view shows, foreseen: the region's area in the last frame and where the text's
-            // top will be on the screen.
-            let mut view_lo: i64 = 0
-            let mut view_hi = @as(i64, ui.draw.height)
-            let mut view_top: ?i64 = null
-            let mut moved: i64 = 0
-            if at != tree::NONE {
-                moved = @as(i64, ui.scroll.regions[at].moved_y)
-                if let l = long.seen {
-                    view_lo = @as(i64, l.area.y)
-                    view_hi = @as(i64, l.area.y) + @as(i64, l.area.h)
-                    view_top = @as(i64, l.origin_y) + @as(i64, l.y)
-                }
-            }
-            let mut top = view_lo
-            if let r = long.last {
-                top = @as(i64, r.y) - moved
-            } else if let v = view_top {
-                if ui.scroll.item_region == at and at != tree::NONE { top = v + @as(i64, ui.scroll.item_top) }
-            }
-            top = top + @as(i64, pad.top)
-            let margin = if view_hi - view_lo > lh { view_hi - view_lo } else { lh }
-            let lo_px = view_lo - top - margin
-            let hi_px = view_hi - top + margin
+            let view = begin_long_view{ &ui, place = long.place, box, height = full, least = lh }
+            let element = view.element
+            let lo_px = view.lo
+            let hi_px = view.hi
             let mut first: i64 = if lo_px > 0 { lo_px / lh } else { 0 }
             let mut stop: i64 = if hi_px > 0 { (hi_px + lh - 1) / lh } else { 0 }
             if first > @as(i64, shown) { first = @as(i64, shown) }
             if stop > @as(i64, shown) { stop = @as(i64, shown) }
             if stop < first { stop = first }
-
-            let mut b = box
-            b.width = box.width ifnull GROW
-            b.height = fix_pixels{ size = hold_pixels{ v = full + pads_y } }
-            let scope = begin_element{ &ui, id = long.own, axis = Axis::column, box = b }
-            let element = tree::get_open{ ui }
             let plain = long.effect == TextEffect{ .. }
             let all = list::items{ list = lines.lines }
             let font = long.font
@@ -290,7 +332,7 @@ namespace ui {
                 // as far as the element is wide.
                 let mut end = @as(usize, line.end)
                 if end - @as(usize, line.start) > CUT_BYTES {
-                    end = @as(usize, line.start) + cut_line{ &ui, font, size, text = text[line.start..line.end], width = @as(i64, long.width) + lh }
+                    end = @as(usize, line.start) + cut_line{ &ui, font, size, text = text[line.start..line.end], width = @as(i64, long.place.width) + lh }
                 }
                 let bytes = text[line.start..end]
                 // The part of the line that is selected, behind its glyphs.
@@ -318,16 +360,13 @@ namespace ui {
                 // lines were broken at.
                 let c = locate_text_caret{ &ui, lines, text, at = marks.caret, up = marks.up }
                 if @as(i64, c.line) >= first and @as(i64, c.line) < stop {
-                    let room = pick_max_i32{ a = 0, b = sub_pixels{ a = long.width, b = marks.width } }
+                    let room = pick_max_i32{ a = 0, b = sub_pixels{ a = long.place.width, b = marks.width } }
                     let x = add_pixels{ a = get_line_x{ long, line = all[c.line] }, b = clamp_i32{ v = c.x, lo = 0, hi = room } }
                     let y = hold_pixels{ v = @as(i64, pad.top) + @as(i64, c.line) * lh }
                     paint_rect{ &ui, rect = Rect{ x, y, w = marks.width, h = @as(i32, lh) }, style = RectStyle{ fill = marks.color, .. } }
                 }
             }
-            end{ &ui, scope }
-            if element != tree::NONE {
-                scroll::add_text_mark{ &ui, mark = scroll::TextMark{ id = long.own, region = at, element, lo = hold_pixels{ v = first * lh }, hi = hold_pixels{ v = stop * lh }, full = hold_pixels{ v = full }, width = long.width, .. } }
-            }
+            end_long_view{ &ui, place = long.place, view, drawn_lo = first * lh, drawn_hi = stop * lh, full }
             return element
         }
 
@@ -346,16 +385,7 @@ namespace ui {
         // How many bytes of `text` (one line) are drawn within `width` pixels: up to the first unit
         // that starts past it.
         fn cut_line { mut ui: Ui, font: Font, size: i32, text: []u8, width: i64 } -> usize {
-            let mut it = text::start_units{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
-            let mut x: f32 = 0.0
-            let mut end: usize = 0
-            while true {
-                let u = text::next_unit{ &it } ifnull { break }
-                if @as(f64, x) > @as(f64, width) { break }
-                x = x + u.advance
-                end = u.end
-            }
-            return end
+            return text::find_units_in{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text, from = 0, to = hold_pixels{ v = width } }.end
         }
 
         // The line of `lines` to break again from when `text` grew past what they were broken

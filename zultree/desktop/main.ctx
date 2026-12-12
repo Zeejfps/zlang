@@ -43,7 +43,7 @@
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, mem, net, random, slice, sync, task, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, list, mem, net, random, slice, sync, task, utf8}
 
 const PROGRAM: []u8 = "zultree"
 const WIDTH_LEAST: f32 = 760.0
@@ -119,6 +119,7 @@ fn main {
         return 1
     }
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
 
     // The client's data, the settings and layouts, and the mailbox the client shares with the
     // connection's task, from std's heap.
@@ -171,7 +172,7 @@ fn main {
     }
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         if linked { _ = task::cancel{ &threads, task = &link } }
         return 1
@@ -264,7 +265,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mut mailbox: sync::Guarded(client::Mailbox),
-    face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
+    face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
     folder: []u8, fresh: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
@@ -277,7 +278,7 @@ fn run {
     let cap = ui::Capacity{ elements = 16384, .. }
     let mut uis: [10]ui::Ui
     for k in 0..DOCK_UIS {
-        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap }
+        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap }
         // Where its copy and paste buffers grow: a composer's paste of any length.
         ui::give_heap{ ui = &uis[k], heap = clip_heap }
     }
@@ -345,6 +346,11 @@ fn take_turn {
             if let r = shell.app.raise {
                 if let w = shell.docks.roots[@as(usize, r) % ui::DOCK_ROOTS] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
                 shell.app.raise = null
+            }
+            // A link clicked in a transcript: the OS opens it (the browser for a web address).
+            if shell.app.opened.len > 0 {
+                _ = ui_sdl::open_url{ &sdl, url = list::items{ list = shell.app.opened } }
+                shell.app.opened.len = 0
             }
             set_title{ &shell, &desk, &sdl, &ui, window, root }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }

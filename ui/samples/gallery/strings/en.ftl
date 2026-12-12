@@ -33,6 +33,7 @@ page-split = Split
 page-dock = Dock
 page-list = List
 page-editor = Editor
+page-markdown = Markdown
 
 ## The basic page.
 basic-buttons = Buttons
@@ -368,3 +369,16 @@ editor-read-only = Read only
 # The read-only editor's text.
 editor-note-text = A read-only editor: the caret moves, its text is selected and copied, and nothing changes it. Its lines wrap as any editor's do.
 editor-no-memory = This page keeps its texts in memory its program gives it, and this program gave none.
+
+## The markdown page: markdown as ui/markdown shows it (ui/PLAN.md section 12.14).
+# The three documents to pick from.
+markdown-sample = Sample
+markdown-stream = Streaming
+markdown-megabyte = A megabyte
+# Starts the stream again from nothing.
+markdown-stream-again = Stream again
+# The document shown: its size, its lines as laid out, and how many times it was laid out.
+markdown-size = { NUMBER($bytes) } bytes, { NUMBER($lines) } lines, laid out { NUMBER($layouts) } times
+# A link clicked: the gallery opens nothing, it says what a program would be asked.
+markdown-link = A link asked to open { $url }
+markdown-no-memory = This page keeps its documents in memory its program gives it, and this program gave none.
