@@ -97,6 +97,17 @@ fn read_hint { ui: ui::Ui, veil: ui::Rect, into: []mut u8 } -> []u8 {
 }
 
 // The line a drop into a strip draws: the accent's fill, 2 units wide.
+// The tab a join draws in a strip: the strip's colour tinted by the accent, as the dock fills it.
+fn find_ghost_tab { ui: ui::Ui } -> ?ui::Rect {
+    let t = ui.theme
+    let fill = ui::mix_color{ a = t.surface, b = t.accent, amount = @as(f32, ui::DOCK_TINT) / 255.0 }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == fill { return rect }
+    }
+    return null
+}
+
+// An insert line in a strip, which the dock no longer draws: the ghost tab shows where a tab goes.
 fn find_line { ui: ui::Ui } -> ?ui::Rect {
     let w = ui::to_pixels{ ui, length = 2.0 }
     for i in 0..@as(usize, ui.draw.count) {
@@ -236,14 +247,16 @@ fn check_reorder { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let header = find_rect{ ui, path = "#3" }
     let at = find_point{ r = header, u = 0.25, v = 0.5 }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
-    let line = find_line{ ui } ifnull ui::Rect{ .. }
+    let line = find_line{ ui }
+    let ghost = find_ghost_tab{ ui } ifnull ui::Rect{ .. }
     let veiled = find_preview{ ui } != null
     let ghosts = count_text_in{ ui, text = "todo.txt", r = header }
     let changes = s.changes
     drop_tab{ &d, &ui, &s }
     let tabs = list_tabs{ s, g = 1 }
-    // reorder: the line is at main.ctx's left edge while the tab is over it
-    @expect(&t, line.x == header.x - line.w / 2 and line.w == ui::scale_length{ length = 2.0, scale })
+    // reorder: the ghost tab starts at main.ctx's left edge while the tab is over it; no line
+    @expect(&t, ghost.x == header.x and ghost.y == header.y)
+    @expect(&t, line == null)
     // reorder: todo.txt drawn where it goes, over main.ctx's header; its own group not veiled
     @expect(&t, ghosts == 1 and not veiled)
     // reorder: todo.txt, main.ctx, notes.txt, todo.txt shown; no change during the drag, one after
@@ -271,7 +284,8 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let search = find_rect{ ui, path = "#2" }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
-    let line = find_line{ ui } ifnull ui::Rect{ .. }
+    let line = find_line{ ui }
+    let ghost = find_ghost_tab{ ui } ifnull ui::Rect{ .. }
     let strip = ui::scale_length{ length = 28.0, scale }
     let after = search.x + search.w
     let slot = ui::Rect{ x = after, y = left.y, w = left.x + left.w - after, h = strip }
@@ -282,9 +296,9 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let tabs = list_tabs{ s, g = 0 }
     // join: the veil is the group's content below its strip, as it is now
     @expect(&t, preview == ui::Rect{ x = left.x, y = left.y + strip, w = left.w, h = left.h - strip })
-    // join: the caret after Search, the strip's last tab drawn (Output is under its list), and
-    // notes.txt drawn there in the strip; what letting go does, in the veil
-    @expect(&t, line.x == after - line.w / 2)
+    // join: the ghost tab after Search, the strip's last tab drawn (Output is under its list), with
+    // notes.txt in it; no line; what letting go does, in the veil
+    @expect(&t, ghost.x == after and line == null)
     @expect(&t, ghosts == 1 and hinted)
     // join: Files, Search, Output, notes.txt, which is shown; one change
     @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 6 and tabs[3] == 4)

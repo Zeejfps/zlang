@@ -113,7 +113,7 @@ fn drops_a_tab_into_another_window { mut t: Test, mut mem: Mem } -> ! {
     let after = todo.x + todo.w
     @expect(&t, count_text_in{ ui = b, text = "notes.txt", r = ui::Rect{ x = after, y = 0, w = 400 - after, h = control } } == 1)
     @expect(&t, count_text_in{ ui = b, text = "notes.txt", r = ui::Rect{ x = 200, y = 160, w = 200, h = 140 } } == 1)
-    @expect(&t, (find_line{ ui = b } ifnull ui::Rect{ .. }).x == after - 1)
+    @expect(&t, (find_ghost_tab{ ui = b } ifnull ui::Rect{ .. }).x == after and find_line{ ui = b } == null)
     step_root{ d = &da, ui = &a, &f, root = 0 }
     @expect(&t, find_preview{ ui = a } == null)
     // let go (in the main window, which has the pointer): the tab is in the floating group

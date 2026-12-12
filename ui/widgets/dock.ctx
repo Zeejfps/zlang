@@ -40,8 +40,8 @@
 //    quarter on a side the group splits in two, half each, and the tab gets that side; in its
 //    middle the tab joins it at its strip's end.
 //  - The preview (`add_dock_preview`) is drawn over the dock as it is: nothing moves or closes
-//    before the release. A tab joining a group is drawn in that group's strip where it goes, the
-//    shown tab's look, a caret before it, over the tabs after it; the group's content is veiled
+//    before the release. A tab joining a group is drawn in that group's strip where it goes,
+//    tinted, over the tabs after it; the group's content is veiled
 //    in the accent with what letting go does ("Release to add as tab"), unless the tab is the
 //    group's own (a reorder). A split or an edge veils the part the new group takes, the side's
 //    half of the group or the band along the dock's side, titled by a strip of the tab and saying
@@ -173,11 +173,11 @@ namespace ui {
     // dock as it is drawn now: `drop` what letting go does, on `side` for a split or an edge;
     // `veil`, the part that shows the content of what is dragged: a join's group content below its
     // strip (null for a reorder in its own group), the side's half of the group a split halves, the
-    // band along the dock's side an edge group takes; for a join, `caret`, the line in the strip
-    // where the tabs go, and `slot`, the strip from there to its end, where they are drawn.
+    // band along the dock's side an edge group takes; for a join, `slot`, the strip from where the
+    // tabs go to its end, where they are drawn.
     struct DockTarget {
         place: ?DockPlace = null, drop: DockDrop = DockDrop::none, side: DockSide = DockSide::left,
-        veil: ?Rect = null, caret: ?Rect = null, slot: ?Rect = null,
+        veil: ?Rect = null, slot: ?Rect = null,
     }
 
     // The walk's phases; DOCK_GHOST: after the walk, asking for the headers of another window's tabs
@@ -734,7 +734,7 @@ namespace ui {
     // ring. `id` is the header's (NO_ID: a drop's preview, which takes no pointer).
     // `ghost`: the tab as a drop previews it, filled with the colour given (transparent over a
     // tinted veil, the strip's colour under the tint in a strip so the tab it covers does not show
-    // through), with no frame and the accent along its foot, as it will stand once dropped.
+    // through), with no frame.
     fn add_dock_tab_look { mut ui: Ui, id: Id, info: DockLabel, width: i32, on: bool, accent: bool, over: bool, close: ?Interaction, ring: bool, ghost: ?Color } {
         let t = ui.theme
         let label = get_text{ ui, span = info.text }
@@ -744,10 +744,6 @@ namespace ui {
         }
         if let fill = ghost {
             box.fill = fill
-            if on {
-                box.border = SideColors{ bottom = t.accent, .. }
-                box.border_width = Insets{ bottom = t.border_width * 2.0, .. }
-            }
         } else if on {
             box.fill = t.surface
             box.border = SideColors{ top = if accent { t.accent } else { t.border }, left = t.border, right = t.border, bottom = t.surface }
@@ -1068,22 +1064,19 @@ namespace ui {
         return x
     }
 
-    // A join of `group` at `index`, its tabs drawn in its strip from `x`, a caret down the strip
-    // there, and the group's content veiled unless the tab is the group's own; nothing when the
+    // A join of `group` at `index`, its tabs drawn in its strip from `x`, and the group's content
+    // veiled unless the tab is the group's own; nothing when the
     // layout refuses the move or it changes nothing. A join makes no group smaller, so there is no
     // least size to check.
     fn check_dock_join { mut ui: Ui, dock: Dock, load: DockCarry, group: u8, index: u32, x: i32, strip: Rect } -> DockTarget {
         let to = DockPlace::in_group{ group, index }
         let mut copy = dock.layout.*
         if not move_dock_load{ layout = &copy, load, to } { return DockTarget{ .. } }
-        let w = to_pixels{ ui, length = 2.0 }
-        let inset = to_pixels{ ui, length = 3.0 }
-        let caret = Rect{ x = sub_pixels{ a = x, b = w / 2 }, y = add_pixels{ a = strip.y, b = inset }, w, h = pick_max_i32{ a = 0, b = sub_pixels{ a = strip.h, b = 2 * inset } } }
         let at = @min(@max(x, strip.x), add_pixels{ a = strip.x, b = strip.w })
         let slot = Rect{ x = at, y = strip.y, w = sub_pixels{ a = add_pixels{ a = strip.x, b = strip.w }, b = at }, h = strip.h }
         let own = not load.whole and find_dock_group{ layout = dock.layout.*, tab = load.tab } == group
         let veil = if own { null } else { get_rect{ ui, id = make_dock_id{ dock, part = "content", node = group } } }
-        return DockTarget{ place = to, drop = DockDrop::join, veil, caret, slot, .. }
+        return DockTarget{ place = to, drop = DockDrop::join, veil, slot, .. }
     }
 
     // Whether `load` may go `to`: the layout takes the move, and every group of the result keeps its
@@ -1143,7 +1136,7 @@ namespace ui {
     // The preview of `load` dropped at `target`, in front of everything, over the dock as it is
     // (nothing moves before the release): the veil, titled by a strip of what is dragged for a split
     // or an edge, saying what letting go does; for a join, what is dragged in the group's strip
-    // where it goes, over the tabs after it, and the caret before it.
+    // where it goes, over the tabs after it.
     fn add_dock_preview { mut ui: Ui, dock: Dock, load: DockCarry, target: DockTarget } {
         let t = ui.theme
         let lang = ui.lang
@@ -1172,12 +1165,6 @@ namespace ui {
             let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
             add_dock_ghost_tabs{ &ui, dock, load, fill = mix_color{ a = t.surface, b = t.accent, amount = @as(f32, DOCK_TINT) / 255.0 } }
             end{ &ui, scope = row }
-        }
-        if let caret = target.caret {
-            let mut box = place_pixels{ rect = caret }
-            box.fill = t.accent
-            let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
-            end{ &ui, scope = el }
         }
         end{ &ui, scope = overlay }
     }
