@@ -268,7 +268,7 @@ fn get_role { s: Sample, window: ui_sdl::Window } -> usize {
 fn take_turn { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
         frame{ window } => {
-            follow_theme{ &s, &desk, &sdl, &ui, window }
+            follow_theme{ &desk, &sdl, &ui, window, choice = s.theme, system_dark = s.system_dark, given = s.dark[..] }
             let before = @hash(s.sides) +% @hash(s.pressed)
             match get_role{ s, window } {
                 0 => { show_list{ &s, &desk, &sdl, &ui, window, side = 0 } }
@@ -294,14 +294,15 @@ fn take_turn { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut
     return ui_desk::Reply{ .. }
 }
 
-// The palette asked for, given to each window's Ui and title bar when it changes.
-fn follow_theme { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window } {
-    let dark = ui::is_choice_dark{ choice = s.theme, system_dark = s.system_dark }
+// The palette `choice` asks for, given to a window's Ui and title bar when it changes; `given` is
+// what each window was given last, by slot (the cards' and the dock's windows alike).
+fn follow_theme { mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, choice: ui::ThemeChoice, system_dark: bool, given: []mut ?bool } {
+    let dark = ui::is_choice_dark{ choice, system_dark }
     let slot = @as(usize, window.slot)
-    if slot >= UIS or s.dark[slot] == dark { return }
+    if slot >= given.len or given[slot] == dark { return }
     ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
     if not desk.headless { ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark } }
-    s.dark[slot] = dark
+    given[slot] = dark
 }
 
 // Closes the second or the tools window; the second's cards go back to the main window.

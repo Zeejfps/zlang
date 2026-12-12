@@ -511,7 +511,7 @@ ui/
                                    test over layouts, frames, scales and positions, saved places read back)
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_driver, make_dump, write_frame, write_nodes, count_text,
-                                   find_rect, is_rect, hover_node, click_right, has_node_flag
+                                   find_rect, is_rect, hover_node, press_and_move, click_right, has_node_flag
   tests/dock/                      the dock (12.4, 12.6): main.ctx (the scene), layout.ctx (the calls without a Ui, the
                                    property test over random moves and the floating calls, pixels, saving), widget.ctx
                                    (every behaviour at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x,

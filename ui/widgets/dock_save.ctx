@@ -190,8 +190,10 @@ namespace ui {
             if json::match_string{ text, s = "version" } {
                 let number{ text } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
                 version = try json::decode_i64{ text }
-            } else if json::match_string{ text, s = "roots" } {
-                has_roots = true
+            } else if json::match_string{ text, s = "roots" } or json::match_string{ text, s = "places" } {
+                // An array a root, each a node or a place, or null.
+                let roots = json::match_string{ text, s = "roots" }
+                if roots { has_roots = true }
                 if not (try json::read_token{ &reader } is begin_array) { return bad_dock{ fault = DockFault::bad_value } }
                 let mut r: usize = 0
                 while true {
@@ -199,21 +201,11 @@ namespace ui {
                     if item is end_array { break }
                     if r >= DOCK_ROOTS { return bad_dock{ fault = DockFault::too_many } }
                     if item is begin_object {
-                        layout.roots[r] = try read_dock_node{ &reader, &layout, parent = DOCK_NONE }
-                    } else if not (item is null_) {
-                        return bad_dock{ fault = DockFault::bad_value }
-                    }
-                    r = r + 1
-                }
-            } else if json::match_string{ text, s = "places" } {
-                if not (try json::read_token{ &reader } is begin_array) { return bad_dock{ fault = DockFault::bad_value } }
-                let mut r: usize = 0
-                while true {
-                    let item = try json::read_token{ &reader }
-                    if item is end_array { break }
-                    if r >= DOCK_ROOTS { return bad_dock{ fault = DockFault::too_many } }
-                    if item is begin_object {
-                        layout.places[r] = try read_dock_place{ &reader }
+                        if roots {
+                            layout.roots[r] = try read_dock_node{ &reader, &layout, parent = DOCK_NONE }
+                        } else {
+                            layout.places[r] = try read_dock_place{ &reader }
+                        }
                     } else if not (item is null_) {
                         return bad_dock{ fault = DockFault::bad_value }
                     }
@@ -423,9 +415,7 @@ namespace ui {
         }
         let s = size ifnull { return bad_dock{ fault = DockFault::bad_value } }
         if child == DOCK_NONE { return bad_dock{ fault = DockFault::bad_value } }
-        let k = @as(usize, layout.nodes[split].count)
-        layout.nodes[split].children[k] = child
-        layout.nodes[split].sizes[k] = s
-        layout.nodes[split].count = @as(u8, k + 1)
+        let at = @as(usize, layout.nodes[split].count)
+        insert_dock_child{ &layout, split, at, child, size = s }
     }
 }

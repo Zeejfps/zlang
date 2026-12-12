@@ -116,6 +116,21 @@ fn drag_in_steps { mut d: ui_test::Driver, mut ui: ui::Ui, path: []u8, dx: i32, 
     return true
 }
 
+// Presses the left button at the node's centre and moves the pointer to (x, y) in two moves, a
+// frame each (four frames): a drag on, its button held. False when the node is not there.
+fn press_and_move { mut d: ui_test::Driver, mut ui: ui::Ui, path: []u8, x: i32, y: i32, show: &fn{ mut ui: ui::Ui } } -> bool {
+    let at = ui_test::find_center{ ui, path } ifnull { return false }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = (at.x + x) / 2, y = (at.y + y) / 2 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x, y }
+    ui_test::step_frame{ &d, &ui, show }
+    return true
+}
+
 // A right click at (x, y): move, press and release over three frames.
 fn click_right { mut d: ui_test::Driver, mut ui: ui::Ui, x: i32, y: i32, show: &fn{ mut ui: ui::Ui } } {
     _ = ui_test::move_pointer{ &ui, x, y }

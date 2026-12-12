@@ -47,16 +47,7 @@ fn settle_root { mut d: ui_test::Driver, mut ui: ui::Ui, mut f: Floating, root: 
 // Presses tab `path` in `ui` and moves the pointer to (x, y) in steps, a frame each: the drag on.
 fn start_drag { mut d: ui_test::Driver, mut ui: ui::Ui, mut f: Floating, path: []u8, x: i32, y: i32 } -> bool {
     settle_root{ &d, &ui, &f, root = 0 }
-    let at = ui_test::find_center{ ui, path } ifnull { return false }
-    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
-    step_root{ &d, &ui, &f, root = 0 }
-    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    step_root{ &d, &ui, &f, root = 0 }
-    _ = ui_test::move_pointer{ &ui, x = (at.x + x) / 2, y = (at.y + y) / 2 }
-    step_root{ &d, &ui, &f, root = 0 }
-    _ = ui_test::move_pointer{ &ui, x, y }
-    step_root{ &d, &ui, &f, root = 0 }
-    return true
+    return press_and_move{ &d, &ui, path, x, y, show = show_root{ &f, root = 0, _ } }
 }
 
 fn make_window_place {} -> ui::Placement {

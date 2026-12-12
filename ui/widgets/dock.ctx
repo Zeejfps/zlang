@@ -188,18 +188,8 @@ namespace ui {
     // The focused group: `wanted` when it is a group of the dock's root, else its first group.
     fn find_focused_group { dock: Dock, wanted: i64 } -> u8 {
         let layout = dock.layout.*
-        if wanted >= 0 and wanted < @as(i64, DOCK_NODES) {
-            let g = @as(u8, wanted)
-            if is_dock_group{ layout, node = g } and find_dock_root{ layout, node = g } == dock.root { return g }
-        }
-        if @as(usize, dock.root) >= DOCK_ROOTS { return DOCK_NONE }
-        let mut n = layout.roots[dock.root]
-        for _ in 0..DOCK_NODES {
-            if n == DOCK_NONE or n >= DOCK_NODES { return DOCK_NONE }
-            if layout.nodes[n].kind == DockKind::group { return n }
-            n = layout.nodes[n].children[0]
-        }
-        return DOCK_NONE
+        if wanted >= 0 and wanted < @as(i64, DOCK_NODES) and is_dock_group_in{ layout, node = @as(u8, wanted), root = dock.root } { return @as(u8, wanted) }
+        return find_first_dock_group{ layout, root = dock.root }
     }
 
     // Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W on the focused group, in the order the strokes came, each
@@ -745,21 +735,17 @@ namespace ui {
         let layout = dock.layout.*
         match dock.action {
             none => {}
-            close{ tab } => close_dock_tabs{ &dock, tab, from = 0, to = 0, keep = tab, every = false }
+            close{ tab } => close_one_dock_tab{ &dock, tab }
             close_others{ tab } => {
                 let g = find_dock_group{ layout, tab } ifnull { return }
-                close_dock_tabs{ &dock, tab, from = 0, to = count_dock_tabs{ layout, group = g }, keep = tab, every = true }
+                close_dock_tabs{ &dock, group = g, from = 0, keep = tab }
             }
             close_right{ tab } => {
                 let g = find_dock_group{ layout, tab } ifnull { return }
                 let at = find_dock_index{ layout, tab } ifnull { return }
-                close_dock_tabs{ &dock, tab, from = at + 1, to = count_dock_tabs{ layout, group = g }, keep = tab, every = true }
+                close_dock_tabs{ &dock, group = g, from = at + 1, keep = tab }
             }
-            close_group{ group } => {
-                let mut tabs: [256]u64 = [0; 256]
-                let n = list_dock_tabs{ layout, group, into = tabs[..] }
-                for k in 0..n { close_one_dock_tab{ &dock, tab = tabs[k] } }
-            }
+            close_group{ group } => close_dock_tabs{ &dock, group, from = 0, keep = null }
             move{ tab, to } => { if move_dock_tab{ layout = dock.layout, tab, to } { dock.changed = true } }
             show{ tab } => { if show_dock_tab{ layout = dock.layout, tab } { dock.changed = true } }
             float{ tab, place } => {
@@ -779,16 +765,11 @@ namespace ui {
         dock.action = DockAction::none
     }
 
-    // Closes `tab` (`every` false), or the tabs from `from` to `to` of its group but `keep`.
-    fn close_dock_tabs { mut dock: Dock, tab: u64, from: u32, to: u32, keep: u64, every: bool } {
-        if not every {
-            close_one_dock_tab{ &dock, tab }
-            return
-        }
-        let g = find_dock_group{ layout = dock.layout.*, tab } ifnull { return }
+    // Closes the tabs of `group` from its tab at `from` to its last, but `keep`.
+    fn close_dock_tabs { mut dock: Dock, group: u8, from: u32, keep: ?u64 } {
         let mut tabs: [256]u64 = [0; 256]
-        let n = list_dock_tabs{ layout = dock.layout.*, group = g, into = tabs[..] }
-        for k in @as(usize, from)..@min(@as(usize, to), n) {
+        let n = list_dock_tabs{ layout = dock.layout.*, group, into = tabs[..] }
+        for k in @as(usize, from)..@min(n, tabs.len) {
             if tabs[k] != keep { close_one_dock_tab{ &dock, tab = tabs[k] } }
         }
     }
@@ -811,7 +792,7 @@ namespace ui {
     // the dock's root.
     fn focus_dock_tab { mut ui: Ui, mut dock: Dock, tab: u64 } -> bool {
         let g = find_dock_group{ layout = dock.layout.*, tab } ifnull { return false }
-        if find_dock_root{ layout = dock.layout.*, node = g } != dock.root { return false }
+        if not is_dock_group_in{ layout = dock.layout.*, node = g, root = dock.root } { return false }
         if show_dock_tab{ layout = dock.layout, tab } { dock.changed = true }
         dock.focused = g
         dock.pressed = g
@@ -837,7 +818,7 @@ namespace ui {
         // Over a tab in a strip.
         for n in 0..DOCK_NODES {
             let g = @as(u8, n)
-            if not is_dock_group{ layout, node = g } or find_dock_root{ layout, node = g } != dock.root { continue }
+            if not is_dock_group_in{ layout, node = g, root = dock.root } { continue }
             let strip = get_rect{ ui, id = make_dock_id{ dock, part = "strip", node = g } } ifnull { continue }
             if not has_dock_point{ r = strip, x = p.x, y = p.y } { continue }
             let mut tabs: [256]u64 = [0; 256]
@@ -873,7 +854,7 @@ namespace ui {
         // Over the rest of a strip, or a group.
         for n in 0..DOCK_NODES {
             let g = @as(u8, n)
-            if not is_dock_group{ layout, node = g } or find_dock_root{ layout, node = g } != dock.root { continue }
+            if not is_dock_group_in{ layout, node = g, root = dock.root } { continue }
             let rect = get_rect{ ui, id = make_dock_id{ dock, part = "group", node = g } } ifnull { continue }
             if not has_dock_point{ r = rect, x = p.x, y = p.y } { continue }
             let count = count_dock_tabs{ layout, group = g }
@@ -935,7 +916,7 @@ namespace ui {
         let h = to_pixels{ ui, length = dock.opts.least.h }
         for n in 0..DOCK_NODES {
             let g = @as(u8, n)
-            if join or not is_dock_group{ layout = copy, node = g } or find_dock_root{ layout = copy, node = g } != dock.root { continue }
+            if join or not is_dock_group_in{ layout = copy, node = g, root = dock.root } { continue }
             if rects[n].w < w or rects[n].h < h { return DockTarget{ .. } }
         }
         let g = find_dock_load_node{ before = dock.layout.*, after = copy, load, to } ifnull { return DockTarget{ .. } }

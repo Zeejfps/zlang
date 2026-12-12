@@ -173,7 +173,7 @@ fn write_layout_file { mut s: DockSample, mut io: Io, mut fs: Fs } {
 fn take_dock_turn { mut s: DockSample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
         frame{ window } => {
-            follow_dock_theme{ &s, &desk, &sdl, &ui, window }
+            follow_theme{ &desk, &sdl, &ui, window, choice = s.theme, system_dark = s.system_dark, given = s.dark[..] }
             s.changed = false
             if ui_desk::is_docks_preview{ docks = s.docks, window } {
                 ui::add_dock_outline{ &ui }
@@ -200,16 +200,6 @@ fn take_dock_turn { mut s: DockSample, mut desk: ui_desk::Desk, mut sdl: ui_sdl:
         else => {}
     }
     return ui_desk::Reply{ .. }
-}
-
-// The palette asked for, given to each window's Ui and title bar when it changes.
-fn follow_dock_theme { mut s: DockSample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window } {
-    let dark = ui::is_choice_dark{ choice = s.theme, system_dark = s.system_dark }
-    let slot = @as(usize, window.slot)
-    if slot >= DOCK_UIS or s.dark[slot] == dark { return }
-    ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
-    if not desk.headless { ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark } }
-    s.dark[slot] = dark
 }
 
 // Root `root`'s dock filling the window.

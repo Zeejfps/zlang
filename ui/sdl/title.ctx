@@ -146,15 +146,14 @@ namespace ui_sdl {
             return null
         }
         let p = get_screen_pointer{ &sdl }
-        if (p.buttons & 1) == 0 {
-            if not host.follow.by_os {
+        let ended = (p.buttons & 1) == 0
+        if not host.follow.by_os {
+            if ended {
                 if let release = host.title.release_capture { _ = release{ &sdl } }
-                move_window{ &sdl, host, window, x = p.x - host.follow.dx, y = p.y - host.follow.dy }
             }
-            host.follow = TitleFollow{ .. }
-            return TitleDrag{ window, x = p.x, y = p.y, ended = true }
+            move_window{ &sdl, host, window, x = p.x - host.follow.dx, y = p.y - host.follow.dy }
         }
-        if not host.follow.by_os { move_window{ &sdl, host, window, x = p.x - host.follow.dx, y = p.y - host.follow.dy } }
-        return TitleDrag{ window, x = p.x, y = p.y, ended = false }
+        if ended { host.follow = TitleFollow{ .. } }
+        return TitleDrag{ window, x = p.x, y = p.y, ended }
     }
 }

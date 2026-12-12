@@ -26,15 +26,7 @@ fn find_point { r: ui::Rect, u: f32, v: f32 } -> ui::Point {
 // another: the drag is on and its preview drawn. False when the node is not there.
 fn drag_tab { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene, path: []u8, x: i32, y: i32 } -> bool {
     let show = show_dock_scene{ &s, _ }
-    let at = ui_test::find_center{ ui, path } ifnull { return false }
-    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
-    ui_test::step_frame{ &d, &ui, show }
-    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show }
-    _ = ui_test::move_pointer{ &ui, x = (at.x + x) / 2, y = (at.y + y) / 2 }
-    ui_test::step_frame{ &d, &ui, show }
-    _ = ui_test::move_pointer{ &ui, x, y }
-    ui_test::step_frame{ &d, &ui, show }
+    if not press_and_move{ &d, &ui, path, x, y, show } { return false }
     ui_test::step_frame{ &d, &ui, show }
     return true
 }
