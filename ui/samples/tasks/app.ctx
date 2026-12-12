@@ -280,7 +280,7 @@ namespace tasks {
         {
             let file = ui::begin_menu{ &ui, label = tr::menu_file{ lang }, opts }
             if file.open {
-                if ui::add_menu_item{ &ui, label = tr::menu_new_task{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::n, mods = ctrl }, .. } } {
+                if ui::add_menu_item{ &ui, label = tr::menu_new_task{ lang }, opts = ui::Opts{ icon = ui::lucide::plus, shortcut = key{ key = ui::Key::n, mods = ctrl }, .. } } {
                     ui::set_focus{ &ui, id = app.entry_id }
                     ui::set_focus_visible{ &ui, visible = true }
                 }
@@ -288,24 +288,24 @@ namespace tasks {
                 let done = count_done{ app }
                 ui::write_fmt{ &ui, text = tr::menu_clear_done{ lang, count = @as(i64, done), _ } }
                 let clear = ui::take_text{ &ui }
-                if ui::add_menu_item{ &ui, label = clear, opts = ui::Opts{ id = "Clear completed", enabled = done > 0, .. } } { clear_done{ &app } }
+                if ui::add_menu_item{ &ui, label = clear, opts = ui::Opts{ id = "Clear completed", icon = ui::lucide::list_x, enabled = done > 0, .. } } { clear_done{ &app } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::menu_quit{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::q, mods = ctrl }, .. } } { app.quit = true }
+                if ui::add_menu_item{ &ui, label = tr::menu_quit{ lang }, opts = ui::Opts{ icon = ui::lucide::log_out, shortcut = key{ key = ui::Key::q, mods = ctrl }, .. } } { app.quit = true }
             }
             ui::end{ &ui, scope = file }
         }
         {
             let edit = ui::begin_menu{ &ui, label = tr::menu_edit{ lang }, opts }
             if edit.open {
-                if ui::add_menu_item{ &ui, label = tr::menu_undo_delete{ lang }, opts = ui::Opts{ enabled = app.can_undo, shortcut = key{ key = ui::Key::z, mods = ctrl }, .. } } { restore_task{ &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_undo_delete{ lang }, opts = ui::Opts{ icon = ui::lucide::undo_2, enabled = app.can_undo, shortcut = key{ key = ui::Key::z, mods = ctrl }, .. } } { restore_task{ &app } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::menu_cut{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::x, mods = ctrl }, .. } } { cut_task{ &ui, &app } }
-                if ui::add_menu_item{ &ui, label = tr::menu_copy{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::c, mods = ctrl }, .. } } { copy_task{ &ui, &app } }
-                if ui::add_menu_item{ &ui, label = tr::menu_paste{ lang }, opts = ui::Opts{ tip = tr::menu_paste_tooltip{ lang }, shortcut = key{ key = ui::Key::v, mods = ctrl }, .. } } { ask_paste{ &ui, &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_cut{ lang }, opts = ui::Opts{ icon = ui::lucide::scissors, enabled = has, shortcut = key{ key = ui::Key::x, mods = ctrl }, .. } } { cut_task{ &ui, &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_copy{ lang }, opts = ui::Opts{ icon = ui::lucide::copy, enabled = has, shortcut = key{ key = ui::Key::c, mods = ctrl }, .. } } { copy_task{ &ui, &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_paste{ lang }, opts = ui::Opts{ icon = ui::lucide::clipboard_paste, tip = tr::menu_paste_tooltip{ lang }, shortcut = key{ key = ui::Key::v, mods = ctrl }, .. } } { ask_paste{ &ui, &app } }
                 ui::add_menu_separator{ &ui }
                 show_task_items{ &ui, &app }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::menu_preferences{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::comma, mods = ctrl }, .. } } { app.prefs = true }
+                if ui::add_menu_item{ &ui, label = tr::menu_preferences{ lang }, opts = ui::Opts{ icon = ui::lucide::settings, shortcut = key{ key = ui::Key::comma, mods = ctrl }, .. } } { app.prefs = true }
             }
             ui::end{ &ui, scope = edit }
         }
@@ -315,8 +315,8 @@ namespace tasks {
                 _ = ui::add_menu_check{ &ui, label = tr::menu_hide_done{ lang }, value = &app.hide_done, opts = ui::Opts{ shortcut = key{ key = ui::Key::h, mods = ctrl }, .. } }
                 _ = ui::add_menu_check{ &ui, label = tr::menu_dark_theme{ lang }, value = &app.dark, opts }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::menu_zoom_in{ lang }, opts = ui::Opts{ enabled = app.zoom < @as(i32, ZOOM_COUNT) - 1, shortcut = key{ key = ui::Key::equals, mods = ctrl }, .. } } { app.zoom = app.zoom + 1 }
-                if ui::add_menu_item{ &ui, label = tr::menu_zoom_out{ lang }, opts = ui::Opts{ enabled = app.zoom > 0, shortcut = key{ key = ui::Key::minus, mods = ctrl }, .. } } { app.zoom = app.zoom - 1 }
+                if ui::add_menu_item{ &ui, label = tr::menu_zoom_in{ lang }, opts = ui::Opts{ icon = ui::lucide::zoom_in, enabled = app.zoom < @as(i32, ZOOM_COUNT) - 1, shortcut = key{ key = ui::Key::equals, mods = ctrl }, .. } } { app.zoom = app.zoom + 1 }
+                if ui::add_menu_item{ &ui, label = tr::menu_zoom_out{ lang }, opts = ui::Opts{ icon = ui::lucide::zoom_out, enabled = app.zoom > 0, shortcut = key{ key = ui::Key::minus, mods = ctrl }, .. } } { app.zoom = app.zoom - 1 }
                 if ui::add_menu_item{ &ui, label = tr::menu_actual_size{ lang }, opts = ui::Opts{ enabled = app.zoom != ZOOM_NORMAL, shortcut = key{ key = ui::Key::digit_0, mods = ctrl }, .. } } { app.zoom = ZOOM_NORMAL }
             }
             ui::end{ &ui, scope = view }
@@ -324,7 +324,7 @@ namespace tasks {
         {
             let help = ui::begin_menu{ &ui, label = tr::menu_help{ lang }, opts }
             if help.open {
-                if ui::add_menu_item{ &ui, label = tr::menu_about{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::f1, mods = 0 }, .. } } { app.about = true }
+                if ui::add_menu_item{ &ui, label = tr::menu_about{ lang }, opts = ui::Opts{ icon = ui::lucide::info, shortcut = key{ key = ui::Key::f1, mods = 0 }, .. } } { app.about = true }
             }
             ui::end{ &ui, scope = help }
         }
@@ -340,13 +340,13 @@ namespace tasks {
         let at = sel ifnull 0
         let done = has and app.tasks[at].done
         let lang = ui.lang
-        if ui::add_menu_item{ &ui, label = if done { tr::menu_mark_not_done{ lang } } else { tr::menu_mark_done{ lang } }, opts = ui::Opts{ id = "Mark done", enabled = has, shortcut = key{ key = ui::Key::space, mods = 0 }, .. } } {
+        if ui::add_menu_item{ &ui, label = if done { tr::menu_mark_not_done{ lang } } else { tr::menu_mark_done{ lang } }, opts = ui::Opts{ id = "Mark done", icon = if done { ui::lucide::circle } else { ui::lucide::circle_check }, enabled = has, shortcut = key{ key = ui::Key::space, mods = 0 }, .. } } {
             app.tasks[at].done = not app.tasks[at].done
         }
-        if ui::add_menu_item{ &ui, label = tr::menu_rename{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::f2, mods = 0 }, .. } } { begin_rename{ &app, at } }
-        if ui::add_menu_item{ &ui, label = tr::menu_move_up{ lang }, opts = ui::Opts{ enabled = has and at > 0, shortcut = key{ key = ui::Key::up, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = -1 } }
-        if ui::add_menu_item{ &ui, label = tr::menu_move_down{ lang }, opts = ui::Opts{ enabled = has and at + 1 < app.count, shortcut = key{ key = ui::Key::down, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = 1 } }
-        if ui::add_menu_item{ &ui, label = tr::menu_delete{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::delete, mods = 0 }, .. } } { remove_task{ &app, at } }
+        if ui::add_menu_item{ &ui, label = tr::menu_rename{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, enabled = has, shortcut = key{ key = ui::Key::f2, mods = 0 }, .. } } { begin_rename{ &app, at } }
+        if ui::add_menu_item{ &ui, label = tr::menu_move_up{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_up, enabled = has and at > 0, shortcut = key{ key = ui::Key::up, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = -1 } }
+        if ui::add_menu_item{ &ui, label = tr::menu_move_down{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_down, enabled = has and at + 1 < app.count, shortcut = key{ key = ui::Key::down, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = 1 } }
+        if ui::add_menu_item{ &ui, label = tr::menu_delete{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, enabled = has, shortcut = key{ key = ui::Key::delete, mods = 0 }, .. } } { remove_task{ &app, at } }
     }
 
 
@@ -399,7 +399,7 @@ namespace tasks {
             opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::entry_tooltip{ lang }, .. } }
         app.draft_len = draft.len
         let empty = trim_text{ text = app.draft[..app.draft_len] }.len == 0
-        let add = ui::add_button{ &ui, label = tr::entry_add{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
+        let add = ui::add_button{ &ui, label = tr::entry_add{ lang }, opts = ui::Opts{ icon = ui::lucide::plus, enabled = not empty, .. } }
         if (entered or add) and not empty {
             if add_task{ &app, title = app.draft[..app.draft_len] } { app.draft_len = 0 }
         }
@@ -454,7 +454,7 @@ namespace tasks {
         if menu.open {
             show_task_items{ &ui, &app }
             ui::add_menu_separator{ &ui }
-            if ui::add_menu_item{ &ui, label = tr::menu_copy{ lang }, opts = ui::Opts{ enabled = get_selected{ app } != null, shortcut = key{ key = ui::Key::c, mods = ui::MOD_CTRL }, .. } } { copy_task{ &ui, &app } }
+            if ui::add_menu_item{ &ui, label = tr::menu_copy{ lang }, opts = ui::Opts{ icon = ui::lucide::copy, enabled = get_selected{ app } != null, shortcut = key{ key = ui::Key::c, mods = ui::MOD_CTRL }, .. } } { copy_task{ &ui, &app } }
         }
         ui::end{ &ui, scope = menu }
     }
@@ -477,7 +477,7 @@ namespace tasks {
         ui::describe_text{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "title", value = 0.0, flags = if task.done { ui::NODE_CHECKED } else { 0 }, text = title }
         let side = t.control_height * 0.8
         let small = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, padding = ui::inset{ by = 0.0 }, .. }
-        if ui::add_button{ &ui, label = "×", opts = ui::Opts{ id = "delete", box = small, tip = tr::task_delete_tooltip{ lang }, tab_stop = false, .. } } {
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "delete", icon = ui::lucide::trash_2, box = small, tip = tr::task_delete_tooltip{ lang }, tab_stop = false, .. } } {
             remove_task{ &app, at }
             ui::set_focus{ &ui, id = list }
         }

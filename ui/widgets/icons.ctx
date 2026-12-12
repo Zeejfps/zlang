@@ -1,56 +1,98 @@
-// ui: the stock marks (plan section 3.3, "The stock marks need no font and no picture"). A check
-// mark, a cross, the four arrows and three dots are drawn as round-capped lines at fixed fractions of the
-// pixel rectangle they are given, so a checkbox, a tree node, a combo and a window's close button
-// draw the same with any font the program registered, or with none, and no font glyph or picture
-// is ever needed for them.
+// ui: icons (plan section 3.3, "Icons"). An icon is a character of the theme's icon font
+// (`Theme.icons`, a font the program registered as it registers its text font: Lucide's, from
+// ui/icons/lucide, by `ui_fonts::add_icon_face`), named by `ui::lucide` (lucide.ctx, generated).
+// It is drawn as text: a whole pixel size, the em square centred in the rectangle it is given and
+// put on whole pixels by the text rule (plan section 2.7), so an icon is as sharp as the text
+// beside it at any scale. Lucide's em square is its 24-unit grid: its advance is the em, and it
+// stands on the baseline (its ascent is the em, its descent 0; its line is a little higher, by
+// the font's line gap), so the advance and the em above the baseline are what is centred.
 //
-// Units: the rectangle is device pixels in the open element's own coordinates, as every paint
-// call's is; a mark's end points are fractions of it and stay fractional (a line is the one shape
-// that is not on the pixel grid). The stroke is a theme length, an eighth of the text size, scaled
-// and not rounded (`ui::to_pixels_f32`), so a mark is as heavy as the text beside it at any scale.
-namespace ui {
-    // `dots`: three dots one above the other (a menu of more, as a dock's strip has at its end).
-    enum Icon: u8 { check, cross, arrow_right, arrow_down, arrow_up, arrow_left, dots }
+// A program without an icon font (kotor's, whose text is glyph tables) still gets the stock
+// widgets' marks: the icons the stock widgets draw (check, x, the four chevrons, the vertical
+// ellipsis) are drawn as round-capped lines at fixed fractions of the icon's square, and any other
+// icon draws nothing. Lines are the one shape that is not on the pixel grid; their stroke is a
+// theme length, an eighth of the text size, scaled and not rounded (`ui::to_pixels_f32`).
+//
+// Units: `paint_icon` is pixels in the open element's own coordinates, as every paint call is;
+// `add_icon` is logical units, as every widget is.
+use std::utf8
 
-    // A stock mark in `rect` (pixels, the open element's coordinates) in `color`.
-    fn paint_icon { mut ui: Ui, icon: Icon, rect: Rect, color: Color } {
+namespace ui {
+    // `icon` at `size` pixels (a text size: whole pixels) in `color`, its em square centred in
+    // `rect` (pixels, the open element's coordinates), the spare pixels halved and rounded down.
+    // With no icon font, the line mark of a stock icon in a `size` square centred the same way.
+    fn paint_icon { mut ui: Ui, icon: Icon, size: i32, rect: Rect, color: Color } {
+        if let font = ui.theme.icons {
+            if not utf8::is_scalar{ c = icon.code } { return }
+            let mut bytes: [4]u8
+            let text = utf8::encode{ c = icon.code, into = bytes[..] }.bytes
+            // The em square is the advance wide and stands on the baseline, `size` high: its top
+            // is the ascent less the size below the line's top.
+            let width = measure_text{ &ui, font, size, text }
+            let line = measure_line{ &ui, font, size }
+            let x = add_pixels{ a = rect.x, b = halve_down{ v = sub_pixels{ a = rect.w, b = width } } }
+            let top = add_pixels{ a = rect.y, b = halve_down{ v = sub_pixels{ a = rect.h, b = size } } }
+            let y = sub_pixels{ a = add_pixels{ a = top, b = size }, b = line.ascent }
+            paint_text{ &ui, font, size, x, y, text, color }
+            return
+        }
+        let side = pick_max_i32{ a = size, b = 1 }
+        let square = Rect{
+            x = add_pixels{ a = rect.x, b = halve_down{ v = sub_pixels{ a = rect.w, b = side } } },
+            y = add_pixels{ a = rect.y, b = halve_down{ v = sub_pixels{ a = rect.h, b = side } } },
+            w = side, h = side,
+        }
+        paint_icon_lines{ &ui, icon, rect = square, color }
+    }
+
+    // An icon as an element of the flow: a square `size` logical units a side, with `icon` drawn
+    // at that size (`to_font_size`) in `color`; empty with no icon, which keeps a column of icons
+    // aligned (a menu's marks, a tree's arrows). It takes no input and has no id.
+    fn add_icon { mut ui: Ui, icon: ?Icon, size: f32, color: Color } {
+        let box = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size }, height = fix{ size }, .. } }
+        if let i = icon {
+            let side = to_pixels{ ui, length = size }
+            paint_icon{ &ui, icon = i, size = to_font_size{ ui, size }, rect = Rect{ x = 0, y = 0, w = side, h = side }, color }
+        }
+        end{ &ui, scope = box }
+    }
+
+    // Half of `v` rounded down, a negative `v` too: where the spare room around a thing goes.
+    fn halve_down { v: i32 } -> i32 {
+        return if v >= 0 { v / 2 } else { -((1 - v) / 2) }
+    }
+
+    // The line mark of a stock icon in `rect` (pixels), filling it; nothing for another icon.
+    fn paint_icon_lines { mut ui: Ui, icon: Icon, rect: Rect, color: Color } {
         let width = to_pixels_f32{ ui, length = get_mark_stroke{ theme = ui.theme } }
         let x = @as(f32, rect.x)
         let y = @as(f32, rect.y)
         let w = @as(f32, rect.w)
         let h = @as(f32, rect.h)
-        match icon {
-            check => {
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.2, v0 = 0.52, u1 = 0.41, v1 = 0.72 }
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.41, v0 = 0.72, u1 = 0.8, v1 = 0.3 }
-            }
-            cross => {
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.25, v0 = 0.25, u1 = 0.75, v1 = 0.75 }
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.75, v0 = 0.25, u1 = 0.25, v1 = 0.75 }
-            }
-            arrow_right => {
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.38, v0 = 0.22, u1 = 0.64, v1 = 0.5 }
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.64, v0 = 0.5, u1 = 0.38, v1 = 0.78 }
-            }
-            arrow_left => {
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.62, v0 = 0.22, u1 = 0.36, v1 = 0.5 }
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.36, v0 = 0.5, u1 = 0.62, v1 = 0.78 }
-            }
-            arrow_down => {
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.22, v0 = 0.38, u1 = 0.5, v1 = 0.64 }
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = 0.64, u1 = 0.78, v1 = 0.38 }
-            }
-            dots => {
-                // Each dot a stroke a tenth as long as it is thick, its round caps making it round.
-                let d = width * 0.05 / pick_max_f32{ a = 1.0, b = h }
-                let places: [3]f32 = [0.28, 0.5, 0.72]
-                for v in places {
-                    paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = v - d, u1 = 0.5, v1 = v + d }
-                }
-            }
-            arrow_up => {
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.22, v0 = 0.62, u1 = 0.5, v1 = 0.36 }
-                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = 0.36, u1 = 0.78, v1 = 0.62 }
+        if icon == lucide::check {
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.2, v0 = 0.52, u1 = 0.41, v1 = 0.72 }
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.41, v0 = 0.72, u1 = 0.8, v1 = 0.3 }
+        } else if icon == lucide::x {
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.25, v0 = 0.25, u1 = 0.75, v1 = 0.75 }
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.75, v0 = 0.25, u1 = 0.25, v1 = 0.75 }
+        } else if icon == lucide::chevron_right {
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.38, v0 = 0.22, u1 = 0.64, v1 = 0.5 }
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.64, v0 = 0.5, u1 = 0.38, v1 = 0.78 }
+        } else if icon == lucide::chevron_left {
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.62, v0 = 0.22, u1 = 0.36, v1 = 0.5 }
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.36, v0 = 0.5, u1 = 0.62, v1 = 0.78 }
+        } else if icon == lucide::chevron_down {
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.22, v0 = 0.38, u1 = 0.5, v1 = 0.64 }
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = 0.64, u1 = 0.78, v1 = 0.38 }
+        } else if icon == lucide::chevron_up {
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.22, v0 = 0.62, u1 = 0.5, v1 = 0.36 }
+            paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = 0.36, u1 = 0.78, v1 = 0.62 }
+        } else if icon == lucide::ellipsis_vertical {
+            // Each dot a stroke a tenth as long as it is thick, its round caps making it round.
+            let d = width * 0.05 / pick_max_f32{ a = 1.0, b = h }
+            let places: [3]f32 = [0.28, 0.5, 0.72]
+            for v in places {
+                paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = v - d, u1 = 0.5, v1 = v + d }
             }
         }
     }
@@ -61,7 +103,7 @@ namespace ui {
         paint_line{ &ui, x0 = x + w * u0, y0 = y + h * v0, x1 = x + w * u1, y1 = y + h * v1, width, color, cap = Cap::round }
     }
 
-    // How thick a mark's strokes are, in logical units: an eighth of the text size, so a mark
+    // How thick a line mark's strokes are, in logical units: an eighth of the text size, so a mark
     // weighs about what a letter beside it does.
     fn get_mark_stroke { theme: Theme } -> f32 {
         return pick_max_f32{ a = 1.0, b = theme.font_size * 0.125 }

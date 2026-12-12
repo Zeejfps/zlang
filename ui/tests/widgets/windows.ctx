@@ -394,8 +394,9 @@ fn record_menu { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, ou
     @expect(&t, open.y >= file.y + file.h and open.x > file.x and open.h == 24)
     // menu golden: the submenu is beside its item, level with it
     @expect(&t, notes.x > recent.x + recent.w and notes.y > recent.y - 8 and notes.y < recent.y + 8)
-    // menu golden: the text is three titles, four items of File and two of Recent: no mark is text
-    @expect(&t, count_text{ ui } == 9)
+    // menu golden: the text is three titles, four items of File and two of Recent, and two icons:
+    // Autosave's check and Recent's chevron
+    @expect(&t, count_text{ ui } == 11)
     // menu golden: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
 }

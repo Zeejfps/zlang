@@ -241,6 +241,19 @@ namespace ui_desk {
         given[slot] = dark
     }
 
+    // ---- the icon font
+
+    // The program's icon font (`--icons PATH`, else Lucide's: ui_fonts::add_icon_face). Without it,
+    // said on the console, the program goes on with its marks drawn as lines.
+    fn add_icons { mut io: Io, mut lib: ui_fonts::Library, program: []u8, opts: Options } -> ?ui_fonts::Face {
+        let icons = ui_fonts::add_icon_face{ &lib, path = opts.icons }
+        if icons.face == null {
+            let why = if icons.missing { "no icon font at" } else { "not an icon font the library can read:" }
+            io::print_fmt{ &io, text = @fmt("{}: {} {} (pass --icons PATH); the marks are drawn as lines\n", program, why, icons.path) }
+        }
+        return icons.face
+    }
+
     // ---- what goes wrong
 
     // A failure of `open` or of the run, said on the console: the shader's or the program's log, the

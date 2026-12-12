@@ -11,39 +11,33 @@ rect 0,0 200x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B
 rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=2
 text 8,7 font=0 size=14 E4E7EDFF clip=2 "Files"
 text 59,7 font=0 size=14 A6ACB8FF clip=2 "Search"
-line 160.4,11.6 166,16.8 width=1.75 cap=round A6ACB8FF clip=2
-line 166,16.8 171.6,11.6 width=1.75 cap=round A6ACB8FF clip=2
-line 186,9.5125 186,9.6875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,13.9125 186,14.0875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,18.3125 186,18.4875 width=1.75 cap=round A6ACB8FF clip=2
+text 158,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x81\xAD"
+text 178,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,28 200x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 text 0,28 font=0 size=14 E4E7EDFF clip=3 "Files"
 rect 204,0 436x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 204,0 108x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=5
+rect 204,0 104x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=5
 rect 212,10 8x8 fill=6CCB8CFF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
 text 224,7 font=0 size=14 E4E7EDFF clip=5 "main.ctx"
-line 289,9 299,19 width=1.75 cap=round A6ACB8FF clip=5
-line 299,9 289,19 width=1.75 cap=round A6ACB8FF clip=5
-text 320,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
-text 423,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
-line 626,9.5125 626,9.6875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,13.9125 626,14.0875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,18.3125 626,18.4875 width=1.75 cap=round A6ACB8FF clip=5
+text 286,8 font=1 size=12 A6ACB8FF clip=5 "\xEE\x86\xB2"
+text 316,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
+text 415,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
+text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 == at rest
 node panel "dock/s2/g0" 0,0 200x400 flags=16 value=0
 node tab "dock/s2/g0/#1" 0,0 51x28 flags=4 value=0
-node tab "dock/s2/g0/#2" 51,0 82x28 flags=0 value=1
+node tab "dock/s2/g0/#2" 51,0 78x28 flags=0 value=1
 node button "dock/s2/g0/.list" 156,4 20x20 flags=0 value=0
 node button "dock/s2/g0/.more" 176,4 20x20 flags=0 value=0
 node tabs "dock/s2/g0/.strip" 0,0 200x28 flags=0 value=0
 node panel "dock/s2/g1" 204,0 436x400 flags=0 value=0
-node button "dock/s2/g1/#3/.close" 284,4 20x20 flags=0 value=0
-node tab "dock/s2/g1/#3" 204,0 108x28 flags=4 value=0
-node tab "dock/s2/g1/#4" 312,0 103x28 flags=0 value=1
-node tab "dock/s2/g1/#5" 415,0 96x28 flags=0 value=2
+node button "dock/s2/g1/#3/.close" 284,6 16x16 flags=0 value=0
+node tab "dock/s2/g1/#3" 204,0 104x28 flags=4 value=0
+node tab "dock/s2/g1/#4" 308,0 99x28 flags=0 value=1
+node tab "dock/s2/g1/#5" 407,0 92x28 flags=0 value=2
 node button "dock/s2/g1/.more" 616,4 20x20 flags=0 value=0
 node tabs "dock/s2/g1/.strip" 204,0 436x28 flags=0 value=0
 node separator "dock/s2/.bar1" 200,0 4x400 flags=0 value=0.3145
@@ -61,24 +55,18 @@ rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,222
 text 8,7 font=0 size=14 E4E7EDFF clip=2 "Files"
 text 59,7 font=0 size=14 A6ACB8FF clip=2 "Search"
 rect 156,4 20x20 fill=424B59FF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
-line 160.4,11.6 166,16.8 width=1.75 cap=round A6ACB8FF clip=2
-line 166,16.8 171.6,11.6 width=1.75 cap=round A6ACB8FF clip=2
-line 186,9.5125 186,9.6875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,13.9125 186,14.0875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,18.3125 186,18.4875 width=1.75 cap=round A6ACB8FF clip=2
+text 158,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x81\xAD"
+text 178,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,28 200x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 text 0,28 font=0 size=14 E4E7EDFF clip=3 "Files"
 rect 204,0 436x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 204,0 108x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=5
+rect 204,0 104x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=5
 rect 212,10 8x8 fill=6CCB8CFF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
 text 224,7 font=0 size=14 E4E7EDFF clip=5 "main.ctx"
-line 289,9 299,19 width=1.75 cap=round A6ACB8FF clip=5
-line 299,9 289,19 width=1.75 cap=round A6ACB8FF clip=5
-text 320,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
-text 423,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
-line 626,9.5125 626,9.6875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,13.9125 626,14.0875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,18.3125 626,18.4875 width=1.75 cap=round A6ACB8FF clip=5
+text 286,8 font=1 size=12 A6ACB8FF clip=5 "\xEE\x86\xB2"
+text 316,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
+text 415,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
+text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
@@ -97,36 +85,33 @@ rect 0,0 200x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B
 rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
 text 8,7 font=0 size=14 E4E7EDFF clip=2 "Files"
 text 59,7 font=0 size=14 A6ACB8FF clip=2 "Search"
-line 160.4,11.6 166,16.8 width=1.75 cap=round A6ACB8FF clip=2
-line 166,16.8 171.6,11.6 width=1.75 cap=round A6ACB8FF clip=2
-line 186,9.5125 186,9.6875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,13.9125 186,14.0875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,18.3125 186,18.4875 width=1.75 cap=round A6ACB8FF clip=2
+text 158,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x81\xAD"
+text 178,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,28 200x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 text 0,28 font=0 size=14 E4E7EDFF clip=3 "Files"
 rect 204,0 436x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 204,0 108x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
+rect 204,0 104x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
 rect 212,10 8x8 fill=6CCB8CFF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
 text 224,7 font=0 size=14 E4E7EDFF clip=5 "main.ctx"
-line 289,9 299,19 width=1.75 cap=round A6ACB8FF clip=5
-line 299,9 289,19 width=1.75 cap=round A6ACB8FF clip=5
-text 320,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
-text 423,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
-line 626,9.5125 626,9.6875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,13.9125 626,14.0875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,18.3125 626,18.4875 width=1.75 cap=round A6ACB8FF clip=5
+text 286,8 font=1 size=12 A6ACB8FF clip=5 "\xEE\x86\xB2"
+text 316,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
+text 415,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
+text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-rect 363,14 238x162 fill=22252CFF radius=4,4,4,4 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
-text 391,23 font=0 size=14 E4E7EDFF clip=0 "Close"
-text 391,47 font=0 size=14 E4E7EDFF clip=0 "Close others in this group"
-text 391,71 font=0 size=14 E4E7EDFF clip=0 "Close tabs to the right"
-rect 371,92 222x1 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-text 391,100 font=0 size=14 E4E7EDFF clip=0 "Split right"
-text 391,124 font=0 size=14 E4E7EDFF clip=0 "Split down"
-rect 371,145 222x1 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-text 391,153 font=0 size=14 E4E7EDFF clip=0 "Reveal"
+rect 357,14 238x162 fill=22252CFF radius=4,4,4,4 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 365,22 font=1 size=16 A6ACB8FF clip=0 "\xEE\x86\xB2"
+text 385,23 font=0 size=14 E4E7EDFF clip=0 "Close"
+text 385,47 font=0 size=14 E4E7EDFF clip=0 "Close others in this group"
+text 385,71 font=0 size=14 E4E7EDFF clip=0 "Close tabs to the right"
+rect 365,92 222x1 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 365,99 font=1 size=16 A6ACB8FF clip=0 "\xEE\x82\x98"
+text 385,100 font=0 size=14 E4E7EDFF clip=0 "Split right"
+text 365,123 font=1 size=16 A6ACB8FF clip=0 "\xEE\x90\xB9"
+text 385,124 font=0 size=14 E4E7EDFF clip=0 "Split down"
+rect 365,145 222x1 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 385,153 font=0 size=14 E4E7EDFF clip=0 "Reveal"
 == the right group's menu
 frame 640x400
 clip 1 0,0 200x400
@@ -140,32 +125,29 @@ rect 0,0 200x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B
 rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
 text 8,7 font=0 size=14 E4E7EDFF clip=2 "Files"
 text 59,7 font=0 size=14 A6ACB8FF clip=2 "Search"
-line 160.4,11.6 166,16.8 width=1.75 cap=round A6ACB8FF clip=2
-line 166,16.8 171.6,11.6 width=1.75 cap=round A6ACB8FF clip=2
-line 186,9.5125 186,9.6875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,13.9125 186,14.0875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,18.3125 186,18.4875 width=1.75 cap=round A6ACB8FF clip=2
+text 158,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x81\xAD"
+text 178,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,28 200x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 text 0,28 font=0 size=14 E4E7EDFF clip=3 "Files"
 rect 204,0 436x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 204,0 108x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
+rect 204,0 104x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
 rect 212,10 8x8 fill=6CCB8CFF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
 text 224,7 font=0 size=14 E4E7EDFF clip=5 "main.ctx"
-line 289,9 299,19 width=1.75 cap=round A6ACB8FF clip=5
-line 299,9 289,19 width=1.75 cap=round A6ACB8FF clip=5
-text 320,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
-text 423,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
+text 286,8 font=1 size=12 A6ACB8FF clip=5 "\xEE\x86\xB2"
+text 316,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
+text 415,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
 rect 616,4 20x20 fill=424B59FF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-line 626,9.5125 626,9.6875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,13.9125 626,14.0875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,18.3125 626,18.4875 width=1.75 cap=round A6ACB8FF clip=5
+text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 377,24 259x85 fill=22252CFF radius=4,4,4,4 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 385,32 font=1 size=16 A6ACB8FF clip=0 "\xEE\x86\xB2"
 text 405,33 font=0 size=14 E4E7EDFF clip=0 "Close every tab in this group"
 rect 385,54 243x1 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 385,61 font=1 size=16 A6ACB8FF clip=0 "\xEE\x82\x98"
 text 405,62 font=0 size=14 E4E7EDFF clip=0 "Split right"
+text 385,85 font=1 size=16 A6ACB8FF clip=0 "\xEE\x90\xB9"
 text 405,86 font=0 size=14 E4E7EDFF clip=0 "Split down"
 == todo.txt over the right quarter
 frame 640x400
@@ -180,24 +162,18 @@ rect 0,0 200x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B
 rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
 text 8,7 font=0 size=14 E4E7EDFF clip=2 "Files"
 text 59,7 font=0 size=14 A6ACB8FF clip=2 "Search"
-line 160.4,11.6 166,16.8 width=1.75 cap=round A6ACB8FF clip=2
-line 166,16.8 171.6,11.6 width=1.75 cap=round A6ACB8FF clip=2
-line 186,9.5125 186,9.6875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,13.9125 186,14.0875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,18.3125 186,18.4875 width=1.75 cap=round A6ACB8FF clip=2
+text 158,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x81\xAD"
+text 178,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,28 200x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 text 0,28 font=0 size=14 E4E7EDFF clip=3 "Files"
 rect 204,0 436x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 204,0 108x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
+rect 204,0 104x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
 rect 212,10 8x8 fill=6CCB8CFF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
 text 224,7 font=0 size=14 E4E7EDFF clip=5 "main.ctx"
-line 289,9 299,19 width=1.75 cap=round A6ACB8FF clip=5
-line 299,9 289,19 width=1.75 cap=round A6ACB8FF clip=5
-text 320,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
-text 423,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
-line 626,9.5125 626,9.6875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,13.9125 626,14.0875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,18.3125 626,18.4875 width=1.75 cap=round A6ACB8FF clip=5
+text 286,8 font=1 size=12 A6ACB8FF clip=5 "\xEE\x86\xB2"
+text 316,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
+text 415,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
+text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
@@ -217,27 +193,21 @@ rect 0,0 200x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B
 rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
 text 8,7 font=0 size=14 E4E7EDFF clip=2 "Files"
 text 59,7 font=0 size=14 A6ACB8FF clip=2 "Search"
-line 160.4,11.6 166,16.8 width=1.75 cap=round A6ACB8FF clip=2
-line 166,16.8 171.6,11.6 width=1.75 cap=round A6ACB8FF clip=2
-line 186,9.5125 186,9.6875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,13.9125 186,14.0875 width=1.75 cap=round A6ACB8FF clip=2
-line 186,18.3125 186,18.4875 width=1.75 cap=round A6ACB8FF clip=2
+text 158,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x81\xAD"
+text 178,6 font=1 size=16 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,28 200x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 text 0,28 font=0 size=14 E4E7EDFF clip=3 "Files"
 rect 204,0 436x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 204,0 108x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
+rect 204,0 104x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
 rect 212,10 8x8 fill=6CCB8CFF radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
 text 224,7 font=0 size=14 E4E7EDFF clip=5 "main.ctx"
-line 289,9 299,19 width=1.75 cap=round A6ACB8FF clip=5
-line 299,9 289,19 width=1.75 cap=round A6ACB8FF clip=5
-text 320,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
-text 423,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
-line 626,9.5125 626,9.6875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,13.9125 626,14.0875 width=1.75 cap=round A6ACB8FF clip=5
-line 626,18.3125 626,18.4875 width=1.75 cap=round A6ACB8FF clip=5
+text 286,8 font=1 size=12 A6ACB8FF clip=5 "\xEE\x86\xB2"
+text 316,7 font=0 size=14 A6ACB8FF clip=5 "notes.txt"
+text 415,7 font=0 size=14 A6ACB8FF clip=5 "todo.txt"
+text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-rect 243,26 72x22 fill=2E3138E6 radius=4,4,4,4 border=1,1,1,1 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
-text 251,30 font=0 size=14 E4E7EDE6 clip=0 "todo.txt"
+rect 242,26 72x22 fill=2E3138E6 radius=4,4,4,4 border=1,1,1,1 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
+text 250,30 font=0 size=14 E4E7EDE6 clip=0 "todo.txt"
 rect 203,3 2x22 fill=356FE0FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0

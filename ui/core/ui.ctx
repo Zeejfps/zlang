@@ -62,7 +62,9 @@ namespace ui {
     // 2.9), so assigning a field in the middle of a frame changes what comes after. Every metric is
     // in logical units and becomes pixels when a widget records an element with it. `font` is a font
     // the program registered: there is no default for it, and text recorded before the program sets
-    // it is reported and not drawn. A role that is `?Color` is one the widget package can work out
+    // it is reported and not drawn. `icons` is the icon font the program registered, as `font` is
+    // (ui_fonts::add_icon_face and make_text_ui: Lucide's), which `ui::paint_icon` draws an
+    // `Icon` in; without one the stock widgets draw their marks as lines. A role that is `?Color` is one the widget package can work out
     // from the others (plan section 12.1): null is unset, and `ui::set_theme` (ui/widgets/theme.ctx)
     // assigns a theme with every null filled in, so `ui.theme` has none after it; a role set to a
     // transparent colour stays transparent. The widget package also has the dark and the light
@@ -74,6 +76,7 @@ namespace ui {
     // program gives to things it tells apart (zultree's agents).
     struct Theme {
         font: Font = Font{ .. }, font_size: f32 = 16.0,
+        icons: ?Font = null,            // the icon font (Lucide: ui/icons/lucide); null: the stock marks as lines
         background: Color = Color{ r = 24, g = 26, b = 31, .. },
         surface: Color = Color{ r = 32, g = 35, b = 42, .. },
         control: Color = Color{ r = 48, g = 52, b = 62, .. },

@@ -265,7 +265,7 @@ namespace desk {
                         ui::set_dock_tab{ &ui, &dock, label, dot = if running { t.focus_ring } else { t.text_disabled }, closable = true }
                         let menu = ui::begin_dock_tab_menu{ &ui, &dock }
                         if menu.open {
-                            if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ .. } } { show_in_threads = thread }
+                            if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ icon = ui::lucide::list, .. } } { show_in_threads = thread }
                         }
                         ui::end{ &ui, scope = menu }
                     } else {
@@ -308,9 +308,22 @@ namespace desk {
 
     // ---- the menu bar
 
-    // A menu item of `command`, with its key; done when picked.
+    // A menu item of `command`, with its key and its icon; done when picked.
     fn add_command_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, command: Command } {
-        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ shortcut = get_command_key{ command }, .. } } { do_command{ &app, &mailbox, &mem, command } }
+        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ shortcut = get_command_key{ command }, icon = get_command_icon{ command }, .. } } { do_command{ &app, &mailbox, &mem, command } }
+    }
+
+    // What a command's menu item shows before its label (Lucide's), if anything: the panels'
+    // items are checks.
+    fn get_command_icon { command: Command } -> ?ui::Icon {
+        return match command {
+            new_thread => ui::lucide::message_square_plus,
+            add_project => ui::lucide::folder_plus,
+            quit => ui::lucide::log_out,
+            settings => ui::lucide::settings,
+            about => ui::lucide::info,
+            threads | changes | todos => null,
+        }
     }
 
     fn show_menu_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
@@ -383,11 +396,11 @@ namespace desk {
             }
             ui::end{ &ui, scope = key_scope }
         }
-        if ui::add_menu_item{ &ui, label = tr::menu_save_layout{ lang }, opts = ui::Opts{ .. } } {
+        if ui::add_menu_item{ &ui, label = tr::menu_save_layout{ lang }, opts = ui::Opts{ icon = ui::lucide::save, .. } } {
             app.saving = true
             app.name_len = 0
         }
-        if ui::add_menu_item{ &ui, label = tr::menu_reset_layout{ lang }, opts = ui::Opts{ .. } } {
+        if ui::add_menu_item{ &ui, label = tr::menu_reset_layout{ lang }, opts = ui::Opts{ icon = ui::lucide::rotate_ccw, .. } } {
             reset_layout{ layouts = &app.layouts }
             app.focus = move_focus{ focus = app.focus }
             app.dirty = true
@@ -399,7 +412,7 @@ namespace desk {
         let lang = ui.lang
         let mut floating = false
         for r in 1..ui::DOCK_ROOTS { if app.layouts.layout.roots[r] != ui::DOCK_NONE { floating = true } }
-        if ui::add_menu_item{ &ui, label = tr::menu_dock_all{ lang }, opts = ui::Opts{ enabled = floating, .. } } {
+        if ui::add_menu_item{ &ui, label = tr::menu_dock_all{ lang }, opts = ui::Opts{ icon = ui::lucide::panel_left_close, enabled = floating, .. } } {
             for r in 1..ui::DOCK_ROOTS { _ = ui::close_dock_root{ layout = &app.layouts.layout, root = @as(u8, r) } }
             app.dirty = true
         }
@@ -412,7 +425,7 @@ namespace desk {
             any = true
             let label = if let th = find_thread{ client = app.client, id = thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
             let key_scope = ui::push_key{ &ui, key = layout.tabs[i] }
-            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", .. } } { show_thread{ &app, &mailbox, &mem, thread } }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", icon = ui::lucide::message_square, .. } } { show_thread{ &app, &mailbox, &mem, thread } }
             ui::end{ &ui, scope = key_scope }
         }
         if not any { _ = ui::add_menu_item{ &ui, label = tr::menu_no_threads{ lang }, opts = ui::Opts{ enabled = false, .. } } }
@@ -441,7 +454,7 @@ namespace desk {
         } }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.75, align_y = ui::Align::center, .. }, .. } }
-            add_dot{ &ui, color = get_state_color{ ui, state = app.client.state } }
+            add_state_icon{ &ui, state = app.client.state }
             ui::add_text{ &ui, text = get_server_name{ server = app.server, lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::add_text{ &ui, text = get_state_word{ state = app.client.state, lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = row }
@@ -457,14 +470,21 @@ namespace desk {
         let name = get_layout_name{ layouts = app.layouts, at = app.layouts.current, lang }
         ui::write_fmt{ &ui, text = tr::status_layout{ lang, name, _ } }
         let label = ui::take_text{ &ui }
-        let open = ui::add_button{ &ui, label, opts = ui::Opts{ id = "layout", box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } }
+        let open = ui::add_button{ &ui, label, opts = ui::Opts{ id = "layout", icon = ui::lucide::layout_dashboard, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } }
         let menu = ui::begin_button_menu{ &ui, id = "layout menu", anchor = ui::make_id{ ui, name = "layout" }, open, opts = ui::Opts{ .. } }
         if menu.open { show_layout_items{ &ui, &app } }
         ui::end{ &ui, scope = menu }
         ui::end{ &ui, scope = bar }
     }
 
-    // A dot of `color`, 8 units across: a thread's state, a connection's.
+    // How the connection stands, as an icon in its colour: a plug while connected, a plug with a
+    // spark while connecting, a plug pulled apart while down or refused.
+    fn add_state_icon { mut ui: ui::Ui, state: client::State } {
+        let icon = match state { connected => ui::lucide::plug, connecting => ui::lucide::plug_zap, down | refused => ui::lucide::unplug }
+        ui::add_icon{ &ui, icon, size = ui.theme.font_size, color = get_state_color{ ui, state } }
+    }
+
+    // A dot of `color`, 8 units across: a thread's state.
     fn add_dot { mut ui: ui::Ui, color: ui::Color } {
         let dot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
             width = ui::fix{ size = 8.0 }, height = ui::fix{ size = 8.0 }, fill = color, radius = ui::round{ radius = 4.0 }, ..

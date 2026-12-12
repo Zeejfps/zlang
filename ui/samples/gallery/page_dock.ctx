@@ -59,9 +59,9 @@ namespace gallery {
         let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "dock page", box = ui::Box{ width = ui::GROW, gap = t.gap * 1.5, .. }, .. } }
         ui::add_text{ &ui, text = tr::dock_intro{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-        if ui::add_button{ &ui, label = tr::dock_save{ lang }, opts = ui::Opts{ .. } } { save_dock_page{ &page } }
-        if ui::add_button{ &ui, label = tr::dock_load{ lang }, opts = ui::Opts{ .. } } { load_dock_page{ &page } }
-        if ui::add_button{ &ui, label = tr::dock_reset{ lang }, opts = ui::Opts{ .. } } {
+        if ui::add_button{ &ui, label = tr::dock_save{ lang }, opts = ui::Opts{ icon = ui::lucide::save, .. } } { save_dock_page{ &page } }
+        if ui::add_button{ &ui, label = tr::dock_load{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_open, .. } } { load_dock_page{ &page } }
+        if ui::add_button{ &ui, label = tr::dock_reset{ lang }, opts = ui::Opts{ icon = ui::lucide::rotate_ccw, .. } } {
             page.layout = make_dock_default{}
             page.note = DockNote::none
         }

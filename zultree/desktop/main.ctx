@@ -17,6 +17,8 @@
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree-dock-NAME.png
 //                        (main, preview, float1 to float7)
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
+//   --icons PATH         the icon font (default: Lucide's, ui/icons/lucide/lucide.ttf from the
+//                        repository's root; without one the marks are drawn as lines)
 //   --lang TAG           the language, a BCP 47 tag: en, de-AT, en-XA (the test language); over
 //                        the settings' (which default to the OS's languages). The words are strings/*.ftl
 //   --theme dark|light|system   zultree's palettes (theme.ctx), over the settings' for this run
@@ -62,7 +64,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--app-data DIR] [--shots DIR] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -110,6 +112,7 @@ fn main {
         io::print_fmt{ &io, text = @fmt("zultree: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
         return 1
     }
+    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
 
     // The client's data, the settings and layouts, and the mailbox the client shares with the
     // connection's task, from std's heap.
@@ -146,7 +149,7 @@ fn main {
     let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, &heap, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, &heap, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         _ = task::cancel{ &threads, task = &link }
         return 1
@@ -234,7 +237,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mut mailbox: sync::Guarded(client::Mailbox),
-    face: ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
+    face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
     folder: []u8, fresh: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
@@ -246,7 +249,7 @@ fn run {
     // Room for a transcript's worth of wrapped text a frame (panels.ctx, SHOWN_BYTES), in any window.
     let cap = ui::Capacity{ elements = 16384, text = 1048576, cmds = 131072, lines = 65536, .. }
     let mut uis: [10]ui::Ui
-    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap } }
+    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap } }
     let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }
     let mut shell = Shell{
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,

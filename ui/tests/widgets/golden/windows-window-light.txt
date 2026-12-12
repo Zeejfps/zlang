@@ -6,11 +6,9 @@ rect 60,120 80x28 fill=E7EBF1FF radius=4,4,4,4 border=1,1,1,1 BBC3CFFF,BBC3CFFF,
 text 79,127 font=0 size=14 242A35FF clip=0 "Behind"
 rect 40,40 200x150 fill=F0F2F5FF radius=4,4,4,4 border=1,1,1,1 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=0
 rect 41,41 198x28 fill=E7EBF1FF radius=0,0,0,0 border=0,0,1,0 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=1
-line 49.4,52.6 55,57.8 width=1.75 cap=round 5D6675FF clip=1
-line 55,57.8 60.6,52.6 width=1.75 cap=round 5D6675FF clip=1
+text 47,47 font=1 size=16 5D6675FF clip=1 "\xEE\x81\xAD"
 text 69,48 font=0 size=14 242A35FF clip=1 "Tasks"
-line 220,50 230,60 width=1.75 cap=round 5D6675FF clip=1
-line 230,50 220,60 width=1.75 cap=round 5D6675FF clip=1
+text 217,47 font=1 size=16 5D6675FF clip=1 "\xEE\x86\xB2"
 line 232.2,187.8 237.8,182.2 width=1 cap=round 5D6675FF clip=1
 line 235.8,187.8 237.8,185.8 width=1 cap=round 5D6675FF clip=1
 rect 49,77 38x28 fill=E7EBF1FF radius=4,4,4,4 border=1,1,1,1 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=2
@@ -25,11 +23,9 @@ rect 60,120 80x28 fill=E7EBF1FF radius=4,4,4,4 border=1,1,1,1 BBC3CFFF,BBC3CFFF,
 text 79,127 font=0 size=14 242A35FF clip=0 "Behind"
 rect 40,40 200x150 fill=F0F2F5FF radius=4,4,4,4 border=1,1,1,1 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=0
 rect 41,41 198x28 fill=E7EBF1FF radius=0,0,0,0 border=0,0,1,0 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=1
-line 49.4,52.6 55,57.8 width=1.75 cap=round 5D6675FF clip=1
-line 55,57.8 60.6,52.6 width=1.75 cap=round 5D6675FF clip=1
+text 47,47 font=1 size=16 5D6675FF clip=1 "\xEE\x81\xAD"
 text 69,48 font=0 size=14 242A35FF clip=1 "Tasks"
-line 220,50 230,60 width=1.75 cap=round 5D6675FF clip=1
-line 230,50 220,60 width=1.75 cap=round 5D6675FF clip=1
+text 217,47 font=1 size=16 5D6675FF clip=1 "\xEE\x86\xB2"
 rect 215,45 20x20 fill=00000000 radius=4,4,4,4 border=2,2,2,2 245FCCFF,245FCCFF,245FCCFF,245FCCFF clip=1
 line 232.2,187.8 237.8,182.2 width=1 cap=round 5D6675FF clip=1
 line 235.8,187.8 237.8,185.8 width=1 cap=round 5D6675FF clip=1

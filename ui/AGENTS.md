@@ -179,16 +179,19 @@ kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples
 kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock-over.txt --layout ui/out/windows-dock.json --shots ui/out   # read back: the window where it was, a tab over it
 kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr        # after editing ui/strings/*.ftl
 kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
+kotor/tools/ctxc run ui/tools/lucide -- ui/icons/lucide ui/widgets/lucide.ctx   # after replacing the vendored Lucide font: ui::lucide's names
+kotor/tools/ctxc run ui/tools/lucide -- ui/icons/lucide ui/widgets/lucide.ctx --check   # exit 1 if lucide.ctx is not what the map gives
 kotor/tools/ctxc test l10n/tests                       # l10n itself: the generator's checks, CLDR's plural samples, the chain, numbers
 kotor/tools/ctxc run kotor/tools/uicompat              # ui built beside kotor's libraries
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --out kotor/out/uispike.png     # the gallery through kotor's renderer
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --font C:/Windows/Fonts/segoeui.ttf --against ui/out/gallery-basic.png
                                                        # the same in an outline font, against demo_gl's picture: 0 pixels differ
-ui/tools/check                                         # everything: the shader check, `ctxc test` on every package, the three tours, uicompat
+ui/tools/check                                         # everything: the shader check, the icon names, `ctxc test` on every package, the three tours, uicompat
 ```
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
-Windows), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
+Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
+repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
 bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
@@ -252,6 +255,20 @@ A font may carry OpenType features: `ui_fonts::make_font_with{ &lib, &ui, face, 
 (`value` 1 on, 0 off; at most `MAX_FEATURES`), for lining (`lnum`) or tabular (`tnum`) figures and
 the like. It is a style of the face, a handle of its own: its runs are cached apart from the face's,
 its sized variants and glyphs are the face's. A feature the face lacks changes nothing.
+
+**Icons** (PLAN.md section 12.8). An icon is a `ui::Icon`, a character of the theme's icon font
+(`ui.theme.icons`), named by `ui::lucide` (`ui/widgets/lucide.ctx`, generated from
+`ui/icons/lucide/codepoints.json` by `ui/tools/lucide`: never edit it by hand). Draw one with
+`ui::add_icon{ &ui, icon, size, color }` (an element `size` units square) or
+`ui::paint_icon{ &ui, icon, size, rect, color }` (pixels), or give a button or a menu item
+`opts.icon`; never put a symbol character (`×`, `▾`, `⋮`, `✓`, `+`) in a label for one. A program
+adds the font with `ui_fonts::add_icon_face{ &lib, path }` (null: Lucide's, from the repository's
+root) and passes it to `make_text_ui`, as ui/desk's programs do through `ui_desk::add_icons`
+(`--icons PATH`). Without an icon font the stock marks (check, x, chevrons, vertical ellipsis) are
+lines and other icons nothing, which is no problem. The scripted tests' Ui has the tests' icon font
+(`ui_test::make_test_icon_font`, a 16-pixel square for every character from U+E000 to U+E8FF), so a
+mark in a golden is a `text` shape with its character's UTF-8 bytes (`"\xEE\x86\xB2"` is `x`,
+U+E1B2): check it against `lucide.ctx` when a golden changes.
 
 **Tests.** A test is a `#test` fn (ctxlang spec section 20) in a package under `ui/tests/<name>/`,
 run by `ctxc test`, each in a process of its own. The runner prints one line a failure, at the
@@ -321,7 +338,7 @@ are ignored in the compare, so a checkout with Windows line ends still matches.
 ui/
   AGENTS.md PLAN.md .gitignore     (.gitignore: /out/ and *.actual.txt)
   core/       namespace ui         values, draw list, numbers, fonts and text, the Ui, ids, tree, layout, emit
-    types.ctx   Rect (i32 pixels), Placement (a window's saved place, 12.5's, kept by a dock's layout), Color, Uv,
+    types.ctx   Rect (i32 pixels), Placement (a window's saved place, 12.5's, kept by a dock's layout), Color, Icon, Uv,
                 Sides (i32), RectStyle, TextEffect, Cmd, Clip, Region, FontDef, DrawList
     draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_text_effect, add_host
     num.ctx     pick_min/max, clamp_f32, clamp_i32; the pixel helpers: MAX_PIXELS,
@@ -333,13 +350,13 @@ ui/
     text.ctx    lay_glyphs, LineBox; ui::text: Cache, measure_text (i32, rounded up), sum_text, get_line_metrics,
                 wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, ceil_width, round_metrics
     strings.ctx ui::tr: ui's words in every language, generated from ui/strings by l10n/tools/strings (do not edit)
-    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity, Theme (its derivable roles `?Color`), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
+    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity, Theme (its derivable roles `?Color`; `icons`, the icon font), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
                 report_drop; add_font, set_provider, measure_text, measure_line; the conversions (to_pixels,
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
     id.ctx      Id, Scope, make_id, push_id, push_key, push_key_at (a key's scope from a given id: the same ids
                 wherever it is recorded), end; ui::id: the scope stack, write_path
-    tree.ctx    Box (its `nine` and `transform` too), Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
+    tree.ctx    Box (its `nine` and `transform` too), Size, Place, Insets, TextStyle, Opts (logical units; `icon`); fix, fix_pixels, take, place, place_pixels, inset;
                 begin_element, add_text, add_host_slot, paint_* (pixels, paint_text_effect among them); ui::tree:
                 Element (pixels), Extent, open_element
     nine.ctx    9-slice pictures (PLAN.md section 11.1): Nine (logical), NineFill, NinePixels, scale_nine, to_nine_pixels,
@@ -379,11 +396,14 @@ ui/
                 ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
                 find_low_contrast (PLAN.md section 12.1)
-    icons.ctx   Icon, paint_icon (the stock marks as lines; `dots` is the ⋮), get_mark_stroke
+    icons.ctx   paint_icon (pixels: an icon at a text size, centred), add_icon (an element; null keeps the room),
+                halve_down; the line marks drawn without an icon font (paint_icon_lines, get_mark_stroke)
+    lucide.ctx  ui::lucide: a named Icon for each of Lucide's icons and COUNT (generated by ui/tools/lucide: do not edit)
     basic.ctx   add_label, add_button, add_checkbox, add_radio, add_progress, add_image, add_separator,
                 add_spacer, begin_row, begin_column, begin_panel, begin_group, add_tooltip
     slider.ctx  add_slider
-    window.ctx  WindowOpts, begin_window (move, resize, fold, close, held reachable), begin_dialog
+    window.ctx  WindowOpts, begin_window (move, resize, fold, close, held reachable), begin_dialog,
+                add_title_button (an icon in a square button: the title bar's, the dock strip's), get_title_button_side
     popup.ctx   add_combo; make_global_id, pack_id, unpack_id, write_popup_name (what popup widgets share)
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
                 add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
@@ -419,7 +439,7 @@ ui/
                 versions 1 and 2 read; every fault refuses: bad_dock{ fault })
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
-                                   page a file (page_basic.ctx shows the kinds, a diff and the marks), page_basic.ctx, page_text.ctx,
+                                   page a file (page_basic.ctx shows the kinds, a diff and Lucide's icons), page_basic.ctx, page_text.ctx,
                                    page_windows.ctx, page_data.ctx, page_frames.ctx (9-slices; the
                                    program puts its frame picture in `frames.frame`), page_titles.ctx
                                    (distance-field text in the host's `title_font`), page_motion.ctx
@@ -440,9 +460,9 @@ ui/
                                    outside both; tour.txt, over.txt, strings/en.ftl (its build makes tr::);
                                    with --dock (dock.ctx, 12.6) a dock whose tabs tear off into floating
                                    windows, --layout saved; dock.txt, dock-over.txt, dock-out.txt
-  desk/       namespace ui_desk    the host the programs share, on sdl, gl and stage (12.5): options.ctx
+  desk/       namespace ui_desk    the host the programs share, on sdl, gl, stage and fonts (12.5): options.ctx
                                    (Options, read_option, get_value, finish_options), desk.ctx (Desk, open,
-                                   close, add_window, open_preview, remove_window, owe_frame, set_zoom, follow_theme,
+                                   close, add_window, open_preview, remove_window, owe_frame, set_zoom, follow_theme, add_icons,
                                    write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
                                    Reply: the event-driven loop over a Ui a window, scripts, idle), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
@@ -459,7 +479,10 @@ ui/
                                    fallback.ctx: list_fallback_files, add_fallback_files (the platform's
                                    CJK faces, the language's first, and a face of symbols);
                                    text_face.ctx: add_text_face (a `--font` path, else the platform's
-                                   text font), make_text_ui (a window's Ui in that face and a language)
+                                   text font), add_icon_face (an `--icons` path, else Lucide's: ICON_FONT),
+                                   make_text_ui (a window's Ui in that face, its icons and a language)
+  icons/lucide/                    Lucide's icon font, vendored (lucide-static's lucide.ttf and
+                                   codepoints.json, unchanged), its LICENSE (ISC) and VERSION
   shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
                                    of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend
@@ -483,7 +506,7 @@ ui/
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
-  test/       namespace ui_test    make_test_font, Driver (the scripted host, which speaks device pixels:
+  test/       namespace ui_test    make_test_font, make_test_icon_font, Driver (the scripted host, which speaks device pixels:
                                    click, drag, tap_key, ...); the samples add it too, so nothing here takes a Test
     script.ctx  run_script: the text scripts demo_gl's --script runs (the commands are its top comment)
     frame.ctx   make_frame_texels, get_frame_color, make_frame_nine: a 12 by 12 9-slice picture made in code
@@ -505,7 +528,8 @@ ui/
                                    hits, tint, the extremes)
   tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window;
                                    each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png);
-                                   fonts/features.ctx: OpenType features (lnum, tnum, the cache kept apart)
+                                   fonts/features.ctx: OpenType features (lnum, tnum, the cache kept apart);
+                                   fonts/icons.ctx: the vendored Lucide font's em square (advance and ascent the size)
   tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
   tests/sdl/                       the SDL host without a window: main.ctx (raw SDL_Event bytes, the conversions, a Ui
                                    through them, the windows' events), place.ctx (the placement rule: a property
@@ -521,12 +545,14 @@ ui/
                                    a marked tab), windows.ctx (two Uis sharing a DockWindows, the test playing the host)
   tests/widgets/                   main.ctx (what each file has)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
-                                   (12), with goldens golden/basic-*, field-*, windows-*, data-*; theme.ctx (12.1: derived
+                                   (12), with goldens golden/basic-*, field-*, windows-*, data-*; icons.ctx (12.8: ui::lucide's
+                                   characters, an icon's size and place at scales 1 and 1.5, lines without an icon font); theme.ctx (12.1: derived
                                    roles, set_theme, the built-in palettes' contrast); split.ctx (12.3: the splitter's
                                    drags, resizes, scales, keys, double click, extremes; goldens golden/split-1x,
                                    split-1.5x); keys.ctx and data.ctx each draw a scene in en-XA (the menus' shortcuts,
                                    the colour edit)
   tests/draw/strings.ctx           the checked-in strings files are what the generator makes of their .ftl
+  tools/lucide/                    writes widgets/lucide.ctx from icons/lucide/codepoints.json (--check: only compares)
   tools/check                      the shader check, `ctxc test` on every package, the samples' tours, uicompat
   out/                             (ignored) screenshots
 ```

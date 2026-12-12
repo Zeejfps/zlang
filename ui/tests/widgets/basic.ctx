@@ -210,21 +210,18 @@ fn show_statics { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
     ui::add_label{ &ui, text = "In a panel", opts }
     ui::end{ &ui, scope = panel }
     let marks = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
-    add_mark{ &ui, icon = ui::Icon::check }
-    add_mark{ &ui, icon = ui::Icon::cross }
-    add_mark{ &ui, icon = ui::Icon::arrow_right }
-    add_mark{ &ui, icon = ui::Icon::arrow_down }
-    add_mark{ &ui, icon = ui::Icon::arrow_up }
-    add_mark{ &ui, icon = ui::Icon::arrow_left }
+    add_mark{ &ui, icon = ui::lucide::check }
+    add_mark{ &ui, icon = ui::lucide::x }
+    add_mark{ &ui, icon = ui::lucide::chevron_right }
+    add_mark{ &ui, icon = ui::lucide::chevron_down }
+    add_mark{ &ui, icon = ui::lucide::chevron_up }
+    add_mark{ &ui, icon = ui::lucide::chevron_left }
     ui::end{ &ui, scope = marks }
 }
 
-// A mark in a box 16 units square, painted on its pixels.
+// An icon in a box 16 units square.
 fn add_mark { mut ui: ui::Ui, icon: ui::Icon } {
-    let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 16.0 }, height = ui::fix{ size = 16.0 }, .. } }
-    let side = ui::to_pixels{ ui, length = 16.0 }
-    ui::paint_icon{ &ui, icon, rect = ui::Rect{ x = 0, y = 0, w = side, h = side }, color = ui.theme.text }
-    ui::end{ &ui, scope = el }
+    ui::add_icon{ &ui, icon, size = 16.0, color = ui.theme.text }
 }
 
 // The path a scene's widget is found by.
@@ -450,37 +447,50 @@ fn record_nodes { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, o
 
 // ---- properties
 
-// No mark is text: the six marks alone draw lines only, and a ticked checkbox draws its label as
-// its one text.
+// Marks are icons: with the icon font the six marks are six text shapes and no line, and a
+// ticked checkbox draws its check as text beside its label; with none (a program whose text is
+// glyph tables) the same six are twelve lines and no text, and the checkbox's only text is its
+// label.
 #test
-fn draws_marks_as_lines_not_text { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+fn draws_marks_as_icons_or_lines { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 240, height = 80, scale = 1.0 }
     let mut s = make_scene{ widget = Widget::checkbox }
     s.checked = true
     ui_test::step_frame{ &d, &ui, show = show_marks }
-    let mut lines: u32 = 0
-    for i in 0..@as(usize, ui.draw.count) {
-        if ui.draw.cmds[i] is line { lines = lines + 1 }
-    }
-    // marks: the six marks are twelve lines and no text
-    @expect(&t, count_text{ ui } == 0 and lines == 12)
+    // marks: with the icon font, the six marks are six texts and no line
+    @expect(&t, count_text{ ui } == 6 and count_lines{ ui } == 0)
     ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
-    // marks: a ticked checkbox's only text is its label
-    @expect(&t, count_text{ ui } == 1)
+    // marks: a ticked checkbox draws its label and its check
+    @expect(&t, count_text{ ui } == 2 and count_lines{ ui } == 0)
+    ui.theme.icons = null
+    ui_test::step_frame{ &d, &ui, show = show_marks }
+    // marks: without an icon font, the six marks are twelve lines and no text
+    @expect(&t, count_text{ ui } == 0 and count_lines{ ui } == 12)
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    // marks: a ticked checkbox's only text is then its label
+    @expect(&t, count_text{ ui } == 1 and count_lines{ ui } == 2)
     // marks: every frame is clean
     @expect(&t, d.unclean == 0)
 }
 
+fn count_lines { ui: ui::Ui } -> u32 {
+    let mut lines: u32 = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is line { lines = lines + 1 }
+    }
+    return lines
+}
+
 fn show_marks { mut ui: ui::Ui } {
     let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
-    add_mark{ &ui, icon = ui::Icon::check }
-    add_mark{ &ui, icon = ui::Icon::cross }
-    add_mark{ &ui, icon = ui::Icon::arrow_right }
-    add_mark{ &ui, icon = ui::Icon::arrow_down }
-    add_mark{ &ui, icon = ui::Icon::arrow_up }
-    add_mark{ &ui, icon = ui::Icon::arrow_left }
+    add_mark{ &ui, icon = ui::lucide::check }
+    add_mark{ &ui, icon = ui::lucide::x }
+    add_mark{ &ui, icon = ui::lucide::chevron_right }
+    add_mark{ &ui, icon = ui::lucide::chevron_down }
+    add_mark{ &ui, icon = ui::lucide::chevron_up }
+    add_mark{ &ui, icon = ui::lucide::chevron_left }
     ui::end{ &ui, scope = row }
 }
 

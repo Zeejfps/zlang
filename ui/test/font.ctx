@@ -49,3 +49,32 @@ namespace ui_test {
         }
     }
 }
+
+// The icon font the tests draw icons in (`Theme.icons`): a glyph table built in code over the
+// private use characters U+E000 to U+E8FF, which hold every icon of `ui::lucide`. Every glyph is
+// the same 16 by 16 square (a frame and a diagonal), its advance 16, the line 16 high with the
+// ascent 16, so its em square is its line as Lucide's is: an icon at a size is that many pixels
+// square. A test tells icons apart by their characters in the dump, not by their pictures.
+namespace ui_test {
+    const ICON_FIRST: u32 = 0xE000
+    const ICON_COUNT: usize = 0x900
+    const ICON_SIDE: usize = 16
+
+    fn make_test_icon_font(S) { realloc: alloc::Fn(S), mut heap: S } -> !ui::FontDef {
+        let glyphs = try alloc::make(ui::Glyph, S){ realloc, &heap, count = ICON_COUNT }
+        let pixels = try alloc::make(u8, S){ realloc, &heap, count = ICON_SIDE * ICON_SIDE }
+        for y in 0..ICON_SIDE {
+            for x in 0..ICON_SIDE {
+                let edge = x == 0 or y == 0 or x == ICON_SIDE - 1 or y == ICON_SIDE - 1
+                if edge or x == y { pixels[y * ICON_SIDE + x] = 255 }
+            }
+        }
+        for &g in glyphs {
+            g = ui::Glyph{ uv = ui::Uv{ u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0 }, width = 16.0, height = 16.0, left = 0.0, top = 0.0, advance = 16.0 }
+        }
+        return ui::FontDef{
+            kind = ui::FontKind::bitmap{ image = ui::Image{ .. }, glyphs, first = ICON_FIRST, pixels, pixels_width = 16, pixels_height = 16 },
+            encoding = ui::Encoding::utf8, height = 16.0, ascent = 16.0,
+        }
+    }
+}

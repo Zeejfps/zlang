@@ -194,24 +194,30 @@ namespace ui {
             padding = Insets{ left = half, right = half, .. }, gap = half, align_y = Align::center,
             fill = t.control, border = color_sides{ color = t.border }, border_width = Insets{ bottom = rule, .. }, ..
         } }
-        add_title_button{ &ui, it = fold, icon = if folded { Icon::arrow_right } else { Icon::arrow_down }, label = ".collapse", enabled = opts.enabled, flags = if folded { 0 } else { NODE_OPEN } }
+        add_title_button{ &ui, it = fold, icon = if folded { lucide::chevron_right } else { lucide::chevron_down }, size = get_mark_size{ theme = t }, side = get_title_button_side{ theme = t }, label = ".collapse", enabled = opts.enabled, flags = if folded { 0 } else { NODE_OPEN } }
         let color = if opts.enabled { t.text } else { t.text_disabled }
         add_text{ &ui, text = title, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
-        if closable { add_title_button{ &ui, it = close, icon = Icon::cross, label = ".close", enabled = opts.enabled, flags = 0 } }
+        if closable { add_title_button{ &ui, it = close, icon = lucide::x, size = get_mark_size{ theme = t }, side = get_title_button_side{ theme = t }, label = ".close", enabled = opts.enabled, flags = 0 } }
         end{ &ui, scope = bar }
         describe{ &ui, id = bar_id, role = Role::row, label = ".title", value = 0.0, flags = if opts.enabled { 0 } else { NODE_DISABLED } }
     }
 
-    // A square button of the title bar with a mark: hovered, pressed and focused as a button is.
-    fn add_title_button { mut ui: Ui, it: Interaction, icon: Icon, label: []u8, enabled: bool, flags: u8 } {
+    // A title bar's buttons' side, in logical units: a mark and two units around it.
+    fn get_title_button_side { theme: Theme } -> f32 {
+        return get_mark_size{ theme } + 4.0
+    }
+
+    // A square button `side` logical units a side with `icon` at `size` units in its middle,
+    // hovered, pressed and focused as a button is, its fill rounded: a title bar's (a fold arrow, a
+    // close cross), a dock strip's (the ▾ list, the ⋮ menu) and a dock tab's close.
+    fn add_title_button { mut ui: Ui, it: Interaction, icon: Icon, size: f32, side: f32, label: []u8, enabled: bool, flags: u8 } {
         let t = ui.theme
-        let side = get_mark_size{ theme = t } + 4.0
         let fill = if not enabled { Color{ a = 0, .. } } else if it.held and it.hovered { get_control_pressed{ theme = t } } else if it.hovered { get_control_hovered{ theme = t } } else { Color{ a = 0, .. } }
         let el = begin_element{ &ui, id = it.id, axis = Axis::row, box = Box{
             width = fix{ size = side }, height = fix{ size = side }, fill, radius = round{ radius = t.radius }, ..
         } }
         let px = to_pixels{ ui, length = side }
-        paint_icon{ &ui, icon, rect = Rect{ x = 0, y = 0, w = px, h = px }, color = if enabled { t.text_muted } else { t.text_disabled } }
+        paint_icon{ &ui, icon, size = to_font_size{ ui, size }, rect = Rect{ x = 0, y = 0, w = px, h = px }, color = if enabled { t.text_muted } else { t.text_disabled } }
         if it.focused { add_focus_ring{ &ui, radius = t.radius } }
         end{ &ui, scope = el }
         let f = flags | get_widget_flags{ opts = Opts{ enabled, .. }, it }
@@ -291,7 +297,7 @@ namespace ui {
         {
             let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = GROW, gap = t.gap, align_y = Align::center, .. } }
             add_text{ &ui, text = title, style = TextStyle{ size = t.font_size * 1.15, color = t.text, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
-            add_title_button{ &ui, it = close, icon = Icon::cross, label = ".close", enabled = opts.enabled, flags = 0 }
+            add_title_button{ &ui, it = close, icon = lucide::x, size = get_mark_size{ theme = t }, side = get_title_button_side{ theme = t }, label = ".close", enabled = opts.enabled, flags = 0 }
             end{ &ui, scope = row }
         }
         return outer

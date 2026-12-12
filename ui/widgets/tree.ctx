@@ -22,7 +22,7 @@
 //    tab the same way.
 //
 // Units. The header is `row_height` high, its arrow a box of the theme's mark size (`font_size`
-// plus 2) in which `paint_icon` draws on the box's pixels, and the indent is that box and half a
+// plus 2) in which `add_icon` draws a chevron, and the indent is that box and half a
 // gap, all logical units the core converts.
 namespace ui {
     // A node being recorded: `scope` is closed by `ui::end`; `open` says whether to record its
@@ -108,13 +108,8 @@ namespace ui {
             align_y = Align::center, fill, ..
         } }
         let mark = get_mark_size{ theme = t }
-        let arrow = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = mark }, height = fix{ size = mark }, .. } }
-        if not leaf {
-            let side = to_pixels{ ui, length = mark }
-            let ink = if opts.enabled { t.text_muted } else { t.text_disabled }
-            paint_icon{ &ui, icon = if open { Icon::arrow_down } else { Icon::arrow_right }, rect = Rect{ x = 0, y = 0, w = side, h = side }, color = ink }
-        }
-        end{ &ui, scope = arrow }
+        let arrow: ?Icon = if leaf { null } else if open { lucide::chevron_down } else { lucide::chevron_right }
+        add_icon{ &ui, icon = arrow, size = mark, color = if opts.enabled { t.text_muted } else { t.text_disabled } }
         let color = if opts.enabled { t.text } else { t.text_disabled }
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ .. } }
         if it.focused { add_focus_ring{ &ui, radius = 0.0 } }

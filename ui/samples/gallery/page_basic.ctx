@@ -54,7 +54,7 @@ namespace gallery {
         let opts = ui::Opts{ .. }
         let panel = begin_section{ &ui, id = "buttons", title = tr::basic_buttons{ lang } }
         let row = ui::begin_row{ &ui, opts }
-        if ui::add_button{ &ui, label = tr::basic_save{ lang }, opts = ui::Opts{ tip = tr::basic_save_tip{ lang }, .. } } { page.clicks = page.clicks + 1 }
+        if ui::add_button{ &ui, label = tr::basic_save{ lang }, opts = ui::Opts{ icon = ui::lucide::save, tip = tr::basic_save_tip{ lang }, .. } } { page.clicks = page.clicks + 1 }
         if ui::add_button{ &ui, label = tr::basic_cancel{ lang }, opts } { page.clicks = 0 }
         _ = ui::add_button{ &ui, label = tr::basic_disabled{ lang }, opts = ui::Opts{ enabled = false, .. } }
         ui::end{ &ui, scope = row }
@@ -63,7 +63,7 @@ namespace gallery {
         ui::add_label{ &ui, text, opts }
         let wide = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
         _ = ui::add_button{ &ui, label = tr::basic_grows{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        _ = ui::add_button{ &ui, label = "x", opts = ui::Opts{ id = "close", tip = tr::basic_close{ lang }, .. } }
+        _ = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "close", icon = ui::lucide::x, tip = tr::basic_close{ lang }, .. } }
         ui::end{ &ui, scope = wide }
         ui::end{ &ui, scope = panel }
     }
@@ -97,30 +97,41 @@ namespace gallery {
         ui::end{ &ui, scope = panel }
     }
 
-    // The six stock marks, drawn as lines in boxes of the text's size.
+    // Icons of Lucide's set (ui::lucide) in tiles a control high, each at a mark's size: the stock
+    // widgets' marks first, then some a program's commands use; as many a row as fit. Without an
+    // icon font the stock ones are lines and the others empty tiles.
     fn show_marks { mut ui: ui::Ui } {
         let lang = ui.lang
         let t = ui.theme
+        let icons: [16]ui::Icon = [
+            ui::lucide::check, ui::lucide::x, ui::lucide::chevron_left, ui::lucide::chevron_right,
+            ui::lucide::chevron_up, ui::lucide::chevron_down, ui::lucide::ellipsis_vertical, ui::lucide::plus,
+            ui::lucide::search, ui::lucide::settings, ui::lucide::save, ui::lucide::rotate_ccw,
+            ui::lucide::folder_plus, ui::lucide::message_square_plus, ui::lucide::server, ui::lucide::send_horizontal,
+        ]
+        let room = get_room{ ui, name = "marks", inset = get_section_inset{ ui } }
         let panel = begin_section{ &ui, id = "marks", title = tr::basic_marks{ lang } }
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 2.0, .. }, .. } }
-        show_mark{ &ui, icon = ui::Icon::check }
-        show_mark{ &ui, icon = ui::Icon::cross }
-        show_mark{ &ui, icon = ui::Icon::arrow_left }
-        show_mark{ &ui, icon = ui::Icon::arrow_right }
-        show_mark{ &ui, icon = ui::Icon::arrow_up }
-        show_mark{ &ui, icon = ui::Icon::arrow_down }
-        ui::end{ &ui, scope = row }
+        let tile = ui::to_pixels{ ui, length = t.control_height }
+        let gap = ui::to_pixels{ ui, length = t.gap }
+        let widths: [16]i32 = [tile; 16]
+        let mut at: usize = 0
+        while at < icons.len {
+            let n = count_fitting{ widths = widths[..], from = at, room, gap }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
+            for i in at..at + n { show_mark{ &ui, icon = icons[i] } }
+            ui::end{ &ui, scope = row }
+            at = at + n
+        }
         ui::end{ &ui, scope = panel }
     }
 
     fn show_mark { mut ui: ui::Ui, icon: ui::Icon } {
         let t = ui.theme
-        let size = t.control_height
         let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            width = ui::fix{ size }, height = ui::fix{ size }, fill = t.control, radius = ui::round{ radius = t.radius }, ..
+            width = ui::fix{ size = t.control_height }, height = ui::fix{ size = t.control_height },
+            align_x = ui::Align::center, align_y = ui::Align::center, fill = t.control, radius = ui::round{ radius = t.radius }, ..
         } }
-        let side = ui::to_pixels{ ui, length = size }
-        ui::paint_icon{ &ui, icon, rect = ui::Rect{ x = 0, y = 0, w = side, h = side }, color = t.text }
+        ui::add_icon{ &ui, icon, size = ui::get_mark_size{ theme = t }, color = t.text }
         ui::end{ &ui, scope = el }
     }
 

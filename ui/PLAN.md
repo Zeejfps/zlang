@@ -202,7 +202,7 @@ The plan keeps that structure, ports the shaders, and cuts the set where a cut h
 |---|---|---|
 | `DrawRect` (radius per corner, border size and colour per side) | **kept as it is**: `rect` | The shader-drawn primitive, with the shader ported unchanged. |
 | `DrawCircle` (disc, ring) | **a case of `rect`** | A square with every radius `w / 2`, with or without a border. It then batches with the other rectangles. |
-| `DrawLine` | **kept**: `line` with a width, a colour and a cap | ZGF's rectangle shader has no turn, and it is ported unchanged, so a line cannot be a turned rectangle. The stock widgets' marks (check, arrows, cross) are drawn as lines, because there is no built-in font to take them from. Drawn by ZGF's `canvas_shape` shader. |
+| `DrawLine` | **kept**: `line` with a width, a colour and a cap | ZGF's rectangle shader has no turn, and it is ported unchanged, so a line cannot be a turned rectangle. The stock widgets' marks (check, arrows, cross) are drawn as lines when the program has no icon font (section 12.8); with one they are text. Drawn by ZGF's `canvas_shape` shader. |
 | `DrawImage` (string id, aspect fit, corner radius, rotation) | **kept**: `image` with an explicit rectangle, a UV region, tint, rotation and corner radius, plus exact quarter turns and a blend | The games primitive. Aspect fit belongs to layout. Images are numbers, not strings. |
 | `DrawText` (shaped) | **kept**: `text`, one run | Staged to one glyph instance per glyph from the atlas, as ZGF does. |
 | `DrawGlyphRun` (monospace grid) | dropped | A terminal's primitive; no widget here needs it. |
@@ -1080,7 +1080,8 @@ namespace ui {
 its platform (`C:\Windows\Fonts\segoeui.ttf`, `/System/Library/Fonts/Helvetica.ttc`,
 `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`), adds the face from the file with
 `ui_fonts::add_face_file` (it never reads the font itself), and exits with a message naming the path
-it tried and the option when none is found. Nothing font-shaped is committed.
+it tried and the option when none is found. Nothing font-shaped is committed but the icon font,
+Lucide's (`ui/icons/lucide`, section 12.8), which no system has.
 
 **Encoding.** `bytes`: one byte is one character and indexes the glyph table (KOTOR's cp1252 text).
 `utf8`: text is decoded by code point. The encoding also decides how a text field's caret steps in a
@@ -1172,6 +1173,8 @@ namespace ui {
   (`ui::to_pixels`, `ui::to_font_size`).
 - `font` is a font the program registered. The theme has no default for it: a program sets
   `ui.theme.font` from what `ui::add_font` or `ui_fonts::make_font` returned.
+- `icons: ?Font` is the icon font the program registered the same way (section 12.8); null draws
+  the stock marks as lines. `ui::set_theme` keeps both fonts.
 - `ui::make_dark_theme{}` and `ui::make_light_theme{}` are the two built in.
 - Section 12.1 adds the roles `success`, `warning`, `info`, the diff roles and `marks`, makes an
   unset role `?Color` instead of alpha 0, assigns a theme through `ui::set_theme`, and follows the
@@ -1601,8 +1604,9 @@ fn paint_region { mut ui: Ui, rect: Rect, region: Region, tint: Color }         
 fn paint_rounded_image { mut ui: Ui, rect: Rect, region: Region, tint: Color, radius: Corners }
 fn paint_text { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color }   // a whole pixel size and position
 fn paint_line { mut ui: Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap }   // pixels, may be fractional
-enum Icon: u8 { check, cross, arrow_right, arrow_down, arrow_up, arrow_left }
-fn paint_icon { mut ui: Ui, icon: Icon, rect: Rect, color: Color }                 // a stock mark, drawn as lines
+struct Icon { code: u32 = 0 }                                   // a character of the icon font: ui::lucide::x, ...
+fn paint_icon { mut ui: Ui, icon: Icon, size: i32, rect: Rect, color: Color }      // at a pixel size, its em square centred in rect
+fn add_icon { mut ui: Ui, icon: ?Icon, size: f32, color: Color }                   // an element `size` units square; empty with null
 struct PressOpts { enabled: bool = true, focusable: bool = true, focus_on_hover: bool = false, button: u8 = 0, tab_stop: bool = true }
 struct Interaction {
     id: Id,
@@ -1638,11 +1642,14 @@ from the core (`ui::to_pixels{ ui, length = ui.theme.padding }`, `measure_text`,
 pixels and rounds down, as the layout does. `ui/tests/layout/placed.ctx` (`show_button`, `scale_rect`)
 is that pattern in the tests.
 
-**The stock marks need no font and no picture.** A check mark, a cross and the four arrows are each two
-round-capped lines scaled to the pixel rectangle they are given, so a checkbox, a tree node, a combo and
-a window's close button draw the same with any font the program registered, or with none. Lines are
-the one shape that is not on the pixel grid: a mark's end points are fractions of its rectangle. A radio
-button's dot and a slider's knob are rectangles with every radius half their size.
+**Icons.** The stock marks were lines, so that they needed no font and no picture; the owner then
+chose Lucide's icon font for them and for every icon a program draws (section 12.8). An icon is a
+character of the theme's icon font, drawn as text, centred in its rectangle by the text rule. A
+program with no icon font (kotor's, whose text is glyph tables) still gets the stock marks: check,
+x, the four chevrons and the vertical ellipsis are drawn as round-capped lines at fractions of the
+icon's square, the one shape not on the pixel grid; any other icon draws nothing. A radio button's
+dot and a slider's knob are rectangles with every radius half their size: Lucide's glyphs are
+outlines, and a filled disc reads better at a mark's size.
 
 **On names.** Every function is a verb or verb phrase (decided): `begin_*` and `end` for containers,
 `add_*` for a widget or element that the call adds to this frame's tree, `paint_*` for drawing in the
@@ -2221,7 +2228,8 @@ ctxlang: the tests are found by the compiler. Measured on this machine: the whol
   `ui/tests/widgets/{build.ctx, main.ctx, basic.ctx, golden/basic-*.txt}` plus shells `field.ctx`,
   `windows.ctx`, `data.ctx`.
 - **Acceptance.** Golden dumps (test font) of each widget at rest, hovered, pressed, focused and
-  disabled in both themes; no golden of a widget's mark contains a `text` shape; node snapshots;
+  disabled in both themes; no golden of a widget's mark contains a `text` shape (section 12.8 made
+  them icons: with the tests' icon font they are `text`, without one lines); node snapshots;
   scripted: a click toggles a checkbox, a drag moves a slider by the right amount and respects `step`,
   Enter and Space activate a focused button; the grep of section 2.1 finds no use of core internals;
   one golden of each widget at scale 1.5, in which every border is the same number of pixels on all
@@ -2803,7 +2811,8 @@ What a desktop program of several panels needs of the library: zultree's desktop
 "zultree desktop wireframes", boards Main and Docking) are the reference for how they behave. ZGF
 (`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
 version of most of them; each part below says what is taken from it and what is done differently.
-The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate. Each follows the
+The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
+came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -3137,7 +3146,7 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (drag.ctx: a release that ends a drag, even a cancelled one, is no click), `SplitOpts.least_pixels`,
   `MAX_SPLIT_SIZE` and a double click reported as `released` (split.ctx),
   `begin_button_menu` (menu.ctx, the menu a button opens, sharing context menus' tail),
-  `Icon::dots` (icons.ctx, the ⋮), and `ui/tests/scene/` (the scripted widget tests' harness,
+  a ⋮ mark (icons.ctx; Lucide's `ellipsis_vertical` since section 12.8), and `ui/tests/scene/` (the scripted widget tests' harness,
   moved out of `ui/tests/widgets/main.ctx` so the dock's tests share it).
 - **Acceptance.** The layout calls tested without a `Ui`: every move keeps the layout well formed
   (a property test over random moves), and a saved layout reads back the same. Scripted, with
@@ -3350,6 +3359,66 @@ A package of its own at the repository's root, `l10n/`, because programs without
   right-to-left test language (`en-XB`) is out with it.
 - Section 2.9: the roles of 12.1.
 - Section 5: rows for 12.1 to 12.6.
+- Sections 2.6, 2.7, 2.9 and 3.3: icons (12.8), the icon font in the theme, the one font committed.
+
+### 12.8 Icons: Lucide through an icon font
+
+The owner's decision, after the dock's tab close (a title bar's button, its cross an eighth of the
+text size thick) came out far too big: icons are Lucide's (lucide.dev, ISC), drawn from its font.
+
+- **The font is vendored.** `ui/icons/lucide/`: `lucide.ttf` and `codepoints.json` from the npm
+  package `lucide-static` (1.91.0), unchanged, with its `LICENSE` (ISC, and the MIT notice of
+  Feather, which Lucide grew from) and a `VERSION` naming the package and its tarball. Nothing else
+  of the package is kept. To take a newer one: replace the two files and VERSION, then run the
+  generator below.
+- **Names are generated.** `ui/tools/lucide` (ctxlang; it reads the map with std's JSON reader)
+  writes `ui/widgets/lucide.ctx`, checked in: a `const NAME: Icon = Icon{ code = 0x... }` in
+  `ui::lucide` for each of the map's 2,529 icons and `COUNT`. A name is Lucide's with `_` for `-`
+  (`ui::lucide::ellipsis_vertical`); a ctxlang keyword takes a `_` after it, as the compiler
+  suggests (`type_`), and a name that starts with a digit one before it; a name with another
+  character, or two that come to one constant, stop it. `--check` says whether the file is what
+  the map gives.
+- **The API.** `ui::Icon{ code }` (core/types.ctx), so `Opts` can carry one; `Theme.icons: ?Font`;
+  `ui::paint_icon{ &ui, icon, size, rect, color }` (pixels: `size` a whole pixel text size) and
+  `ui::add_icon{ &ui, icon: ?Icon, size, color }` (logical units: an element `size` square, empty
+  for null, which keeps a column aligned). An icon is the font's advance wide, and its em square
+  stands on the baseline (`size` high above it; Lucide's ascent is its em, its descent 0, and its
+  line a little higher by its line gap), so `paint_icon` centres the advance across and the em
+  square down, the spare pixels halved and rounded down, and puts the text there: whole pixels,
+  the text rule, nothing new to stage. `Opts.icon` is drawn by a button before its label (or alone,
+  with an empty label) and by a menu item or submenu in its mark column, the check column, which
+  every item keeps, so the labels line up whether an item has an icon, a check or neither.
+- **Fonts in a program.** `ui_fonts::add_icon_face{ &lib, path }` adds the file at `path`, or
+  Lucide's (`ICON_FONT`, `ui/icons/lucide/lucide.ttf` from the repository's root, the working
+  directory the programs are documented to run from), mapped as every face is;
+  `make_text_ui{ .., face, icons, lang, cap }` registers it as the Ui's `theme.icons`. ui/desk takes
+  `--icons PATH` and `ui_desk::add_icons` adds the face and says on the console when there is none
+  (the program goes on, its marks lines). demo_gl, tasks, the windows sample, zultree's desktop app
+  and uispike's outline-font run (which must match demo_gl to the pixel) add it.
+- **One icon system, with a fallback.** The `Icon` enum of line marks is gone: every icon is named
+  by Lucide's codepoint, and the lines are only how `paint_icon` draws the stock subset when the
+  theme has no icon font. Considered and refused: keeping the enum beside the codepoints (two names
+  for one mark, and two ways to draw it everywhere); dropping the lines (kotor's overlay and every
+  program on glyph tables would lose its checks and arrows, or have to link FreeType for them).
+  Without a font another icon draws nothing and is no problem: a program that has no icon font is
+  not misusing anything.
+- **The stock widgets' icons.** Checkbox and menu check: `check`; tree, combo, submenu and window
+  fold arrows: `chevron_right`, `chevron_down`; window and dialog close: `x`; a dock strip's ▾
+  list and ⋮ menu: `chevron_down`, `ellipsis_vertical`; all at the mark size (`font_size + 2`)
+  in their buttons (`get_title_button_side`, the mark and 4). A dock tab's close is quieter:
+  Lucide's `x` at 12 units in a 16-unit square that takes the pointer, `text_muted`, with the
+  hovered fill rounded (`DOCK_CLOSE_ICON`, `DOCK_CLOSE_SIDE`). The dock's menus: Close and Close
+  every tab `x`, Split right `columns_2`, Split down `rows_2`, Open in a new window `app_window`,
+  Dock back `panel_left_close`. A radio's dot, a slider's knob, a window's grip, the splitters and
+  scroll bars stay shapes: no Lucide glyph is a filled disc or a resize corner.
+- **Tests.** The scene harness gives every scripted test's Ui an icon font, a glyph table built in
+  code over U+E000 to U+E8FF whose every glyph is a 16-pixel square on its baseline
+  (`ui_test::make_test_icon_font`), so a mark in a golden is a `text` shape naming its character.
+  `ui/tests/widgets/icons.ctx`: the names map to the map's characters, an icon is drawn at the
+  pixel size asked and centred at scales 1 and 1.5, and without an icon font the stock icons are
+  lines and the others nothing, with no problem; `basic.ctx` counts marks as texts with the font and
+  as lines without. `ui/tests/fonts/icons.ctx` measures Lucide's own font through ui_fonts at every
+  size a mark is drawn at, at scales 1 and 1.5: advance and ascent are the size.
 
 ---
 

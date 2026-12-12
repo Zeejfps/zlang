@@ -1,0 +1,104 @@
+// Icons (plan section 3.3, "Icons"): the generated `ui::lucide` names map to Lucide's characters,
+// an icon is a text shape of the icon font at the whole pixel size asked, its em square centred
+// in its rectangle with the spare pixels halved and rounded down, at scales 1 and 1.5; and with no
+// icon font the stock icons are lines and any other draws nothing, with no problem recorded.
+
+use std::{Mem, Test}
+
+// The names are Lucide's own, `-` as `_`, a keyword with a `_` after it, each the character
+// ui/icons/lucide/codepoints.json gives it (written here from that file, not from the generator).
+#test
+fn names_lucide_icons_by_their_characters { mut t: Test } {
+    // icons: x, check and the chevrons are the characters the map gives
+    @expect(&t, ui::lucide::x.code == 57778)
+    @expect(&t, ui::lucide::check.code == 57452)
+    @expect(&t, ui::lucide::chevron_down.code == 57453)
+    @expect(&t, ui::lucide::chevron_right.code == 57455)
+    // icons: a name with dashes has underscores, and a keyword takes a `_`
+    @expect(&t, ui::lucide::ellipsis_vertical.code == 57527)
+    @expect(&t, ui::lucide::message_square_plus.code == 0xE40C)
+    @expect(&t, ui::lucide::type_.code == 0xE198)
+    // icons: every icon of the map is there
+    @expect(&t, ui::lucide::COUNT == 2529)
+}
+
+#test
+fn draws_an_icon_at_the_size_asked_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_sizes{ &t, &mem, scale = 1.0, side = 16, inner = 20 }
+}
+
+#test
+fn draws_an_icon_at_the_size_asked_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_sizes{ &t, &mem, scale = 1.5, side = 24, inner = 30 }
+}
+
+// `add_icon` of 16 units is one text shape of the icon font at `side` pixels (16 units at the
+// scale) on its element's corner; `paint_icon` of 20 units in a rectangle of 31 by 30 pixels at
+// (7, 9) puts the em square `inner` pixels a side with the spare halved, rounded down.
+fn check_sizes { mut t: Test, mut mem: Mem, scale: f32, side: i32, inner: i32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 200, height = 100, scale }
+    ui_test::step_frame{ &d, &ui, show = show_icons }
+    let icons = ui.theme.icons ifnull { @require(&t, false); return }
+    let mut found: u32 = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        let text{ font, size, x, y } = ui.draw.cmds[i] else { continue }
+        found = found + 1
+        // icons: an icon is a text in the icon font
+        @expect(&t, font == icons)
+        if found == 1 {
+            // icons: add_icon draws at 16 units' pixel size on its element's corner
+            @expect(&t, size == side)
+            @expect(&t, x == 0 and y == 0)
+        } else {
+            // icons: paint_icon centres the em square, the spare rounded down
+            @expect(&t, size == inner)
+            @expect(&t, x == 7 + (31 - inner) / 2)
+            @expect(&t, y == 9 + (30 - inner) / 2)
+        }
+    }
+    // icons: the two icons are two texts
+    @expect(&t, found == 2)
+    // icons: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+fn show_icons { mut ui: ui::Ui } {
+    let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::place_pixels{ rect = ui::Rect{ x = 0, y = 0, w = 100, h = 60 } } }
+    ui::add_icon{ &ui, icon = ui::lucide::x, size = 16.0, color = ui.theme.text }
+    let size = ui::to_font_size{ ui, size = 20.0 }
+    ui::paint_icon{ &ui, icon = ui::lucide::plus, size, rect = ui::Rect{ x = 7, y = 9, w = 31, h = 30 }, color = ui.theme.text }
+    ui::end{ &ui, scope = row }
+}
+
+// With no icon font a stock icon is its line mark, in its size's square centred as the em square
+// is; another icon draws nothing, and neither is a problem.
+#test
+fn draws_stock_icons_as_lines_without_an_icon_font { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    ui.theme.icons = null
+    let mut d = try make_driver{ &heap, width = 200, height = 100, scale = 1.0 }
+    ui_test::step_frame{ &d, &ui, show = show_lines }
+    let mut lines: u32 = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        let line{ x0, y0, x1, y1 } = ui.draw.cmds[i] else { continue }
+        lines = lines + 1
+        // icons: the x's strokes run a quarter in from the corners of its 20-pixel square at (12, 4)
+        let a = x0 == 17.0 and y0 == 9.0 and x1 == 27.0 and y1 == 19.0
+        let b = x0 == 27.0 and y0 == 9.0 and x1 == 17.0 and y1 == 19.0
+        @expect(&t, a or b)
+    }
+    // icons: the x is two lines, the plus nothing, and no text is drawn
+    @expect(&t, lines == 2 and count_text{ ui } == 0)
+    // icons: the frame is clean (nothing reported)
+    @expect(&t, d.unclean == 0)
+}
+
+fn show_lines { mut ui: ui::Ui } {
+    let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::place_pixels{ rect = ui::Rect{ x = 0, y = 0, w = 100, h = 60 } } }
+    ui::paint_icon{ &ui, icon = ui::lucide::x, size = 20, rect = ui::Rect{ x = 7, y = 0, w = 31, h = 28 }, color = ui.theme.text }
+    ui::paint_icon{ &ui, icon = ui::lucide::plus, size = 20, rect = ui::Rect{ x = 40, y = 0, w = 20, h = 20 }, color = ui.theme.text }
+    ui::end{ &ui, scope = row }
+}

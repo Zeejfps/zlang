@@ -82,9 +82,9 @@ namespace gallery {
         {
             let file = ui::begin_menu{ &ui, label = tr::windows_file{ lang }, opts }
             if file.open {
-                if ui::add_menu_item{ &ui, label = tr::windows_new{ lang }, opts } { page.last = tr::windows_new{ lang } }
-                if ui::add_menu_item{ &ui, label = tr::windows_open{ lang }, opts } { page.last = tr::windows_opened{ lang } }
-                let recent = ui::begin_menu{ &ui, label = tr::windows_open_recent{ lang }, opts }
+                if ui::add_menu_item{ &ui, label = tr::windows_new{ lang }, opts = ui::Opts{ icon = ui::lucide::file_plus, .. } } { page.last = tr::windows_new{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_open{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_open, .. } } { page.last = tr::windows_opened{ lang } }
+                let recent = ui::begin_menu{ &ui, label = tr::windows_open_recent{ lang }, opts = ui::Opts{ icon = ui::lucide::history, .. } }
                 if recent.open {
                     if ui::add_menu_item{ &ui, label = "notes.txt", opts } { page.last = tr::windows_open_notes{ lang } }
                     if ui::add_menu_item{ &ui, label = "plan.md", opts } { page.last = tr::windows_open_plan{ lang } }
@@ -98,7 +98,7 @@ namespace gallery {
                 ui::add_menu_separator{ &ui }
                 if ui::add_menu_check{ &ui, label = tr::windows_autosave{ lang }, value = &page.autosave, opts } { page.last = tr::windows_autosave{ lang } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::windows_close_windows{ lang }, opts } {
+                if ui::add_menu_item{ &ui, label = tr::windows_close_windows{ lang }, opts = ui::Opts{ icon = ui::lucide::x, .. } } {
                     page.tasks = false
                     page.notes = false
                     page.last = tr::windows_close_windows{ lang }
@@ -109,11 +109,11 @@ namespace gallery {
         {
             let edit = ui::begin_menu{ &ui, label = tr::windows_edit{ lang }, opts }
             if edit.open {
-                if ui::add_menu_item{ &ui, label = tr::windows_undo{ lang }, opts = ui::Opts{ enabled = false, tip = tr::windows_nothing_to_undo{ lang }, .. } } { page.last = tr::windows_undo{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_undo{ lang }, opts = ui::Opts{ icon = ui::lucide::undo_2, enabled = false, tip = tr::windows_nothing_to_undo{ lang }, .. } } { page.last = tr::windows_undo{ lang } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = tr::windows_cut{ lang }, opts } { page.last = tr::windows_cut{ lang } }
-                if ui::add_menu_item{ &ui, label = tr::windows_copy{ lang }, opts } { page.last = tr::windows_copy{ lang } }
-                if ui::add_menu_item{ &ui, label = tr::windows_paste{ lang }, opts } { page.last = tr::windows_paste{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_cut{ lang }, opts = ui::Opts{ icon = ui::lucide::scissors, .. } } { page.last = tr::windows_cut{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_copy{ lang }, opts = ui::Opts{ icon = ui::lucide::copy, .. } } { page.last = tr::windows_copy{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_paste{ lang }, opts = ui::Opts{ icon = ui::lucide::clipboard_paste, .. } } { page.last = tr::windows_paste{ lang } }
             }
             ui::end{ &ui, scope = edit }
         }
@@ -196,12 +196,12 @@ namespace gallery {
         ui::describe{ &ui, id, role = ui::Role::panel, label = "target", value = 0.0, flags = if it.focused { ui::NODE_FOCUSED } else { 0 } }
         let menu = ui::begin_context_menu{ &ui, id = "target menu", target = id, opts }
         if menu.open {
-            if ui::add_menu_item{ &ui, label = tr::windows_copy{ lang }, opts } { page.last = tr::windows_copy_context{ lang } }
-            if ui::add_menu_item{ &ui, label = tr::windows_paste{ lang }, opts = ui::Opts{ enabled = false, .. } } { page.last = tr::windows_paste_context{ lang } }
+            if ui::add_menu_item{ &ui, label = tr::windows_copy{ lang }, opts = ui::Opts{ icon = ui::lucide::copy, .. } } { page.last = tr::windows_copy_context{ lang } }
+            if ui::add_menu_item{ &ui, label = tr::windows_paste{ lang }, opts = ui::Opts{ icon = ui::lucide::clipboard_paste, enabled = false, .. } } { page.last = tr::windows_paste_context{ lang } }
             let more = ui::begin_menu{ &ui, label = tr::windows_more{ lang }, opts }
             if more.open {
-                if ui::add_menu_item{ &ui, label = tr::windows_rename{ lang }, opts } { page.last = tr::windows_rename_context{ lang } }
-                if ui::add_menu_item{ &ui, label = tr::windows_delete{ lang }, opts } { page.last = tr::windows_delete_context{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_rename{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, .. } } { page.last = tr::windows_rename_context{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_delete{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, .. } } { page.last = tr::windows_delete_context{ lang } }
             }
             ui::end{ &ui, scope = more }
         }

@@ -44,12 +44,12 @@ server-connecting = connecting
 server-connected = connected
 server-down = offline
 server-refused = refused
-threads-no-projects = No projects yet. Add a git repo with + Project.
+threads-no-projects = No projects yet. Add a git repo with the Project button below.
 threads-no-threads = No threads.
 threads-no-match = No thread matches.
-threads-new = + New thread
+threads-new = New thread
     .tooltip = Start a thread in the project of the thread you follow, or the one you picked
-threads-add-project = + Project
+threads-add-project = Project
     .tooltip = Add a git repo on the server's machine
 thread-running = running
 # A thread's title before it has one.
@@ -121,7 +121,7 @@ status-running = { $count ->
    *[other] { $count } agents running
 }
 # The layout shown; a button that opens the layouts' menu.
-status-layout = Layout: { $name } ▾
+status-layout = Layout: { $name }
 
 ## Layouts.
 layout-default = Default

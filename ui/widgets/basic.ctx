@@ -51,8 +51,9 @@ namespace ui {
 
     // ---- buttons
 
-    // A push button: `label` centred on a control-coloured face, `control_height` high and at least
-    // as wide, padded across by one and a half paddings. True on the frame it is clicked, or worked
+    // A push button: `label` centred on a control-coloured face, after `opts.icon` if it has one (a
+    // mark's size, in the label's colour; the icon alone with an empty label), `control_height`
+    // high and at least as wide, padded across by one and a half paddings. True on the frame it is clicked, or worked
     // by Enter or Space while it has the focus. Pressed, it takes `control_pressed`; hovered,
     // `control_hovered`; not enabled, it loses its border, its label is `text_disabled` and it takes
     // no input.
@@ -67,7 +68,7 @@ namespace ui {
         let side = t.padding * 1.5
         let base = Box{
             width = Size{ kind = SizeKind::fit, min = t.control_height, .. }, height = fix{ size = t.control_height },
-            padding = Insets{ left = side, right = side, .. },
+            padding = Insets{ left = side, right = side, .. }, gap = t.gap * 0.5,
             align_x = Align::center, align_y = Align::center,
             fill, border = color_sides{ color = t.border }, border_width = inset{ by = if opts.enabled { t.border_width } else { 0.0 } },
             radius = round{ radius = t.radius }, ..
@@ -75,7 +76,8 @@ namespace ui {
         let box = merge_box{ box = opts.box, base }
         let el = begin_element{ &ui, id, axis = Axis::row, box }
         let color = if opts.enabled { t.text } else { t.text_disabled }
-        add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ .. } }
+        if let icon = opts.icon { add_icon{ &ui, icon, size = get_mark_size{ theme = t }, color } }
+        if label.len > 0 or opts.icon == null { add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ .. } } }
         if it.focused { add_focus_ring{ &ui, radius = t.radius } }
         end{ &ui, scope = el }
         describe{ &ui, id, role = Role::button, label = name, value = 0.0, flags = get_widget_flags{ opts, it } }
@@ -126,8 +128,8 @@ namespace ui {
     }
 
     // A tick box and its label. A click, or Enter or Space while it has the focus, flips `value`,
-    // and the call is true on that frame. Ticked, its box is the accent with a check mark drawn in
-    // lines; otherwise a field with a border, which strengthens under the pointer.
+    // and the call is true on that frame. Ticked, its box is the accent with Lucide's check (lines
+    // without an icon font); otherwise a field with a border, which strengthens under the pointer.
     fn add_checkbox { mut ui: Ui, label: []u8, mut value: bool, opts: Opts } -> bool {
         let t = ui.theme
         let name = get_widget_name{ opts, label }
@@ -140,7 +142,7 @@ namespace ui {
         let look = get_mark_look{ theme = t, on = value, enabled = opts.enabled, it }
         let radius = t.radius * 0.5
         let m = begin_mark_row{ &ui, id, opts, look, radius }
-        if value { paint_icon{ &ui, icon = Icon::check, rect = Rect{ x = 0, y = 0, w = m.side, h = m.side }, color = look.ink } }
+        if value { paint_icon{ &ui, icon = lucide::check, size = to_font_size{ ui, size = get_mark_size{ theme = t } }, rect = Rect{ x = 0, y = 0, w = m.side, h = m.side }, color = look.ink } }
         if it.focused { add_focus_ring{ &ui, radius } }
         end{ &ui, scope = m.mark }
         if label.len > 0 { add_text{ &ui, text = label, style = TextStyle{ color = look.text, overflow = Overflow::ellipsis, .. }, box = Box{ .. } } }

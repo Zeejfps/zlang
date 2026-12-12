@@ -105,9 +105,10 @@ namespace ui {
     // list's row; a press still gives it the focus, and Tab from it goes on from its place; HTML's
     // tabindex -1), and its shortcut: a key that works it when no widget took the key (`take_shortcut`;
     // a menu item, a menu check, a button and a checkbox honour it, and a menu item shows it in its
-    // shortcut column). The core's own widget-like calls take them too (`begin_scroll`, `begin_popup`,
-    // `begin_modal`).
-    struct Opts { id: []u8 = "", box: Box = Box{ .. }, enabled: bool = true, tip: []u8 = "", tab_stop: bool = true, shortcut: Shortcut = Shortcut{ .. } }
+    // shortcut column), and its icon (a button draws it before its label, a menu item in its mark
+    // column; the other widgets have none). The core's own widget-like calls take them too
+    // (`begin_scroll`, `begin_popup`, `begin_modal`).
+    struct Opts { id: []u8 = "", box: Box = Box{ .. }, enabled: bool = true, tip: []u8 = "", tab_stop: bool = true, shortcut: Shortcut = Shortcut{ .. }, icon: ?Icon = null }
 
     // An explicit rectangle in the parent's own coordinates, out of the flow, in logical units.
     // The position is rounded to the nearest pixel and the size by the length rule, each on its

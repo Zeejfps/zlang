@@ -8,6 +8,8 @@
 //
 //   --font PATH       the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows);
 //                     the platform's fallback faces follow it (ui_fonts::add_fallback_files)
+//   --icons PATH      the icon font (default: Lucide's, ui/icons/lucide/lucide.ttf from the
+//                     repository's root; without one the marks are drawn as lines)
 //   --lang TAG        the language, a BCP 47 tag: en, de-AT, en-XA (the test language); default
 //                     the OS's languages. The gallery's words are ui/samples/gallery/strings/*.ftl
 //   --theme dark|light|system   the theme switch's first position; system follows the OS's choice
@@ -37,7 +39,7 @@ struct Options { host: ui_desk::Options, page: ?[]u8 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--lang TAG] [--theme dark|light|system] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::pages{ &mem, size = 268435456 } ifnull {
@@ -75,8 +77,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         io::flush{ &io }
         return 1
     }
+    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &lib, face, titles, &heap, opts, lang, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, icons, titles, &heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -119,7 +122,7 @@ struct Demo {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
     opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "ui gallery", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
@@ -127,13 +130,8 @@ fn run {
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = gallery::tr::gallery_window_title{ lang } }
     io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::RENDERER }) }
 
-    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
-    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
-    let provider = ui_fonts::get_provider{ lib = &lib }
-    ui::set_provider{ &ui, provider }
-    desk.provider = provider
-    ui.theme.font = text_font
-    ui.lang = lang
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    desk.provider = ui_fonts::get_provider{ lib = &lib }
 
     let picture = try make_picture{ dev = &desk.dev, &heap }
     let frame = try make_frame{ dev = &desk.dev, &heap }

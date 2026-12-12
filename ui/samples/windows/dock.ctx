@@ -47,7 +47,7 @@ struct DockSample {
 }
 
 fn run_dock {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena,
     opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 480.0, least_height = 360.0, log }
@@ -55,7 +55,7 @@ fn run_dock {
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::dock_main_title{ lang } }
     desk.provider = ui_fonts::get_provider{ lib = &lib }
     let mut uis: [10]ui::Ui
-    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } } }
+    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } } }
     let docks = try ui_desk::open_docks{ &desk, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::dock_float_title{ lang } }
     let scratch_bytes = try std::alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 1048576 }
     let mut s = DockSample{
@@ -224,7 +224,7 @@ fn show_dock_panel { mut s: DockSample, mut ui: ui::Ui, tab: u64 } {
     }
     ui::store_state{ &ui, id, values = v }
     if tab == TAB_FILES {
-        if ui::add_button{ &ui, label = tr::dock_reset{ lang }, opts = ui::Opts{ id = "reset", .. } } { s.reset = true }
+        if ui::add_button{ &ui, label = tr::dock_reset{ lang }, opts = ui::Opts{ id = "reset", icon = ui::lucide::rotate_ccw, .. } } { s.reset = true }
     }
     ui::end{ &ui, scope = col }
 }

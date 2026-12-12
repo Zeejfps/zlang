@@ -1,10 +1,12 @@
 // ui_fonts: a program's text face, from the file its `--font` names or else the platform's own
-// (Segoe UI on Windows, SF on macOS, DejaVu or Noto Sans on Linux), as the samples and zultree's
-// desktop add it:
+// (Segoe UI on Windows, SF on macOS, DejaVu or Noto Sans on Linux), and its icon face, from the
+// file its `--icons` names or else Lucide's (ui/icons/lucide), as the samples and zultree's desktop
+// add them:
 //
 //   let font = ui_fonts::add_text_face{ &lib, path = opts.font }
 //   let face = font.face ifnull { ...say which file, by font.path and font.missing... }
-//   let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }   // a window's Ui
+//   let icons = ui_fonts::add_icon_face{ &lib, path = opts.icons }.face                      // Lucide's, or null
+//   let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }   // a window's Ui
 
 use std::{arena, target}
 
@@ -21,12 +23,7 @@ namespace ui_fonts {
     // Adds the face of the file at `path`, or with no path the first of the platform's text fonts
     // that adds (add_face_file: the file is mapped, never read by the program).
     fn add_text_face { mut lib: Library, path: ?[]u8 } -> TextFace {
-        if let p = path {
-            let face = add_face_file{ &lib, path = p, index = 0 } iferr err{ error } {
-                return TextFace{ path = p, face = null, missing = error is no_file | bad_path }
-            }
-            return TextFace{ path = p, face, missing = false }
-        }
+        if let p = path { return add_face_at{ &lib, path = p } }
         let defaults: [][]u8 = match target::OS { windows => TEXT_FONTS_WINDOWS[..], macos => TEXT_FONTS_MACOS[..], linux => TEXT_FONTS_LINUX[..] }
         for p in defaults {
             let face = add_face_file{ &lib, path = p, index = 0 } iferr { continue }
@@ -34,16 +31,38 @@ namespace ui_fonts {
         }
         return TextFace{ path = defaults[0], face = null, missing = true }
     }
+
+    // Lucide's font, vendored in ui/icons/lucide (its LICENSE and VERSION beside it), as a path
+    // from the repository's root: the working directory every program in ui/ and zultree's
+    // desktop app is run from.
+    const ICON_FONT: []u8 = "ui/icons/lucide/lucide.ttf"
+
+    // Adds the icon font (a program's `Theme.icons`) from the file at `path`, or with no path
+    // Lucide's (`ICON_FONT`). Without a face the program draws the stock widgets' marks as lines
+    // and its other icons not at all, so it may go on.
+    fn add_icon_face { mut lib: Library, path: ?[]u8 } -> TextFace {
+        return add_face_at{ &lib, path = path ifnull ICON_FONT }
+    }
+
+    // The face of the file at `path` (add_face_file), or none, and why.
+    fn add_face_at { mut lib: Library, path: []u8 } -> TextFace {
+        let face = add_face_file{ &lib, path, index = 0 } iferr err{ error } {
+            return TextFace{ path, face = null, missing = error is no_file | bad_path }
+        }
+        return TextFace{ path, face, missing = false }
+    }
 }
 
 namespace ui_fonts {
-    // A Ui for one window of a program: room by `cap`, text in `face` through the library's
-    // provider, words in `lang`. A program on ui/desk makes one for each window it may have.
-    fn make_text_ui { mut lib: Library, mut heap: arena::Arena, face: Face, lang: l10n::Lang, cap: ui::Capacity } -> !ui::Ui {
+    // A Ui for one window of a program: room by `cap`, text in `face` and icons in `icons` (when
+    // the program has an icon face: `add_icon_face`) through the library's provider, words in
+    // `lang`. A program on ui/desk makes one for each window it may have.
+    fn make_text_ui { mut lib: Library, mut heap: arena::Arena, face: Face, icons: ?Face, lang: l10n::Lang, cap: ui::Capacity } -> !ui::Ui {
         let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap }
         let text_font = make_font{ &lib, &ui, face } ifnull { return closed }
         ui::set_provider{ &ui, provider = get_provider{ lib = &lib } }
         ui.theme.font = text_font
+        if let i = icons { ui.theme.icons = make_font{ &lib, &ui, face = i } }
         ui.lang = lang
         return ui
     }

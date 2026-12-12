@@ -163,6 +163,9 @@ fn run {
             return 2
         }
         gui.theme.font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+        // The icons in Lucide's font, as demo_gl draws them (ui/icons/lucide, from the repository's
+        // root); with the console font there is none, and the stock marks are lines.
+        if let icons = ui_fonts::add_icon_face{ &lib, path = null }.face { gui.theme.icons = ui_fonts::make_font{ &lib, ui = &gui, face = icons } }
         let p = ui_fonts::get_provider{ lib = &lib }
         ui::set_provider{ ui = &gui, provider = p }
         provider = p

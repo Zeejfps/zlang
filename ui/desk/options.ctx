@@ -14,6 +14,8 @@
 //   ui_desk::finish_options{ opts = &o }
 //
 //   --font PATH       the font (default: the platform's)
+//   --icons PATH      the icon font (default: Lucide's, ui/icons/lucide/lucide.ttf from the
+//                     repository's root; without one the marks are drawn as lines)
 //   --lang TAG        the language, a BCP 47 tag (default: the OS's languages)
 //   --theme dark|light|system
 //   --scale S         device pixels a logical unit; in a window, the monitor's scale times S
@@ -26,7 +28,7 @@ use std::{Args, Io, io, slice}
 
 namespace ui_desk {
     struct Options {
-        font: ?[]u8 = null, lang: ?[]u8 = null, script: ?[]u8 = null, shot: ?[]u8 = null,
+        font: ?[]u8 = null, icons: ?[]u8 = null, lang: ?[]u8 = null, script: ?[]u8 = null, shot: ?[]u8 = null,
         headless: bool = false, theme: ui::ThemeChoice = ui::ThemeChoice::dark,
         scale: f32 = 1.0, width: f32 = 640.0, height: f32 = 480.0,
         frames: i32 = -1,                          // -1: until the window closes (or the script ends)
@@ -48,13 +50,15 @@ namespace ui_desk {
             opts.headless = true
             return OptionRead::taken{ next = at + 1 }
         }
-        let known: [8][]u8 = ["--font", "--lang", "--script", "--shot", "--theme", "--scale", "--frames", "--size"]
+        let known: [9][]u8 = ["--font", "--icons", "--lang", "--script", "--shot", "--theme", "--scale", "--frames", "--size"]
         let mut ours = false
         for k in known { if slice::eq_bytes{ a, b = k } { ours = true } }
         if not ours { return OptionRead::other }
         let v = get_value{ &io, program, args, at } ifnull { return OptionRead::bad }
         if slice::eq_bytes{ a, b = "--font" } {
             opts.font = v
+        } else if slice::eq_bytes{ a, b = "--icons" } {
+            opts.icons = v
         } else if slice::eq_bytes{ a, b = "--lang" } {
             if l10n::make_tag{ text = v } == null {
                 io::print_fmt{ &io, text = @fmt("{}: {} is not a language tag\n", program, v) }

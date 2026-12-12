@@ -96,6 +96,10 @@ namespace ui {
     const DOCK_DEPTH: usize = 32
     // The side of a dot before a tab's label, in logical units.
     const DOCK_DOT: f32 = 8.0
+    // A tab's close button: its icon (Lucide's x) and the square it takes the pointer in, rounded
+    // and filled under the pointer, in logical units; quieter than a title bar's.
+    const DOCK_CLOSE_ICON: f32 = 12.0
+    const DOCK_CLOSE_SIDE: f32 = 16.0
 
     // `windows`: what the docks of the program's windows share, for floating windows; null for a
     // dock in one window (no drag leaves it, and the menu has no window items).
@@ -367,7 +371,7 @@ namespace ui {
         if not menu.open { return menu }
         let lang = ui.lang
         let count = dock.count
-        if add_menu_item{ &ui, label = tr::dock_close{ lang }, opts = Opts{ enabled = dock.labels[k].closable, .. } } { dock.action = DockAction::close{ tab } }
+        if add_menu_item{ &ui, label = tr::dock_close{ lang }, opts = Opts{ icon = lucide::x, enabled = dock.labels[k].closable, .. } } { dock.action = DockAction::close{ tab } }
         if add_menu_item{ &ui, label = tr::dock_close_others{ lang }, opts = Opts{ enabled = count > 1, .. } } { dock.action = DockAction::close_others{ tab } }
         if add_menu_item{ &ui, label = tr::dock_close_right{ lang }, opts = Opts{ enabled = dock.asked + 1 < count, .. } } { dock.action = DockAction::close_right{ tab } }
         add_menu_separator{ &ui }
@@ -387,12 +391,12 @@ namespace ui {
             let place = make_dock_window_place{ &ui, dock, at = w.places[@as(usize, dock.root) % DOCK_ROOTS] }
             let mut copy = dock.layout.*
             let can = float_dock_tab{ layout = &copy, tab, place } != null
-            if add_menu_item{ &ui, label = tr::dock_open_window{ lang }, opts = Opts{ enabled = can, .. } } { dock.action = DockAction::float{ tab, place } }
+            if add_menu_item{ &ui, label = tr::dock_open_window{ lang }, opts = Opts{ icon = lucide::app_window, enabled = can, .. } } { dock.action = DockAction::float{ tab, place } }
         }
         if dock.root != 0 {
             let mut copy = dock.layout.*
             let can = return_dock_tab{ layout = &copy, tab }
-            if add_menu_item{ &ui, label = tr::dock_back{ lang }, opts = Opts{ enabled = can, .. } } { dock.action = DockAction::back{ tab } }
+            if add_menu_item{ &ui, label = tr::dock_back{ lang }, opts = Opts{ icon = lucide::panel_left_close, enabled = can, .. } } { dock.action = DockAction::back{ tab } }
         }
     }
 
@@ -418,8 +422,8 @@ namespace ui {
         let load = DockCarry{ tab, root = dock.root, .. }
         let can_right = check_dock_area{ &ui, dock, load, to = right, join = false }.place != null
         let can_down = check_dock_area{ &ui, dock, load, to = down, join = false }.place != null
-        if add_menu_item{ &ui, label = tr::dock_split_right{ lang }, opts = Opts{ enabled = can_right, .. } } { dock.action = DockAction::move{ tab, to = right } }
-        if add_menu_item{ &ui, label = tr::dock_split_down{ lang }, opts = Opts{ enabled = can_down, .. } } { dock.action = DockAction::move{ tab, to = down } }
+        if add_menu_item{ &ui, label = tr::dock_split_right{ lang }, opts = Opts{ icon = lucide::columns_2, enabled = can_right, .. } } { dock.action = DockAction::move{ tab, to = right } }
+        if add_menu_item{ &ui, label = tr::dock_split_down{ lang }, opts = Opts{ icon = lucide::rows_2, enabled = can_down, .. } } { dock.action = DockAction::move{ tab, to = down } }
     }
 
     // ---- a group
@@ -505,8 +509,9 @@ namespace ui {
         }
 
         // The headers' widths, and which fit.
-        let side = get_mark_size{ theme = t } + 4.0
+        let side = get_title_button_side{ theme = t }
         let button = to_pixels{ ui, length = side }
+        let close_side = to_pixels{ ui, length = DOCK_CLOSE_SIDE }
         let gap = to_pixels{ ui, length = t.gap * 0.5 }
         let pad = to_pixels{ ui, length = t.padding }
         let size = to_font_size{ ui, size = t.font_size }
@@ -518,7 +523,7 @@ namespace ui {
             let label = get_text{ ui, span = dock.labels[k].text }
             let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * pad }
             if dock.labels[k].dot != null { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_DOT } + gap } }
-            if dock.labels[k].closable { w = add_pixels{ a = w, b = button + gap } }
+            if dock.labels[k].closable { w = add_pixels{ a = w, b = close_side + gap } }
             widths[k] = pick_max_i32{ a = w, b = least }
             total = total + @as(i64, widths[k])
             if dock.tabs[k] == shown { at = k }
@@ -562,7 +567,7 @@ namespace ui {
         if hidden > 0 {
             let list_id = make_id{ ui, name = ".list" }
             let list = press{ &ui, id = list_id, opts = PressOpts{ focusable = false, .. } }
-            add_title_button{ &ui, it = list, icon = Icon::arrow_down, label = ".list", enabled = true, flags = 0 }
+            add_title_button{ &ui, it = list, icon = lucide::chevron_down, size = get_mark_size{ theme = t }, side, label = ".list", enabled = true, flags = 0 }
             add_tooltip{ &ui, anchor = list_id, text = tr::dock_more_tabs{ lang } }
             let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-list-", id = gid, into = buffer[..] }, anchor = list_id, open = list.clicked, opts = Opts{ .. } }
             if menu.open {
@@ -577,11 +582,11 @@ namespace ui {
         }
         let more_id = make_id{ ui, name = ".more" }
         let more = press{ &ui, id = more_id, opts = PressOpts{ focusable = false, .. } }
-        add_title_button{ &ui, it = more, icon = Icon::dots, label = ".more", enabled = true, flags = 0 }
+        add_title_button{ &ui, it = more, icon = lucide::ellipsis_vertical, size = get_mark_size{ theme = t }, side, label = ".more", enabled = true, flags = 0 }
         add_tooltip{ &ui, anchor = more_id, text = tr::dock_group_menu{ lang } }
         let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-group-", id = gid, into = buffer[..] }, anchor = more_id, open = more.clicked, opts = Opts{ .. } }
         if menu.open {
-            if add_menu_item{ &ui, label = tr::dock_close_all{ lang }, opts = Opts{ enabled = count > 0, .. } } { dock.action = DockAction::close_group{ group = g } }
+            if add_menu_item{ &ui, label = tr::dock_close_all{ lang }, opts = Opts{ icon = lucide::x, enabled = count > 0, .. } } { dock.action = DockAction::close_group{ group = g } }
             add_menu_separator{ &ui }
             add_dock_split_items{ &ui, &dock, tab = shown }
         }
@@ -636,11 +641,9 @@ namespace ui {
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if info.closable {
             if on or over {
-                add_title_button{ &ui, it = close, icon = Icon::cross, label = ".close", enabled = true, flags = 0 }
+                add_title_button{ &ui, it = close, icon = lucide::x, size = DOCK_CLOSE_ICON, side = DOCK_CLOSE_SIDE, label = ".close", enabled = true, flags = 0 }
             } else {
-                let side = get_mark_size{ theme = t } + 4.0
-                let room = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = side }, height = fix{ size = side }, .. } }
-                end{ &ui, scope = room }
+                add_icon{ &ui, icon = null, size = DOCK_CLOSE_SIDE, color = t.text_muted }
             }
         }
         if on and strip_focused { add_focus_ring{ &ui, radius = t.radius } }

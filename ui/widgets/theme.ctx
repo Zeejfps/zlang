@@ -48,11 +48,14 @@ namespace ui {
 
     // ---- assigning a theme, and the derived roles
 
-    // Assigns `theme` to the Ui with every null role derived, keeping the font the program set.
+    // Assigns `theme` to the Ui with every null role derived, keeping the fonts the program set
+    // (`font` and `icons`).
     fn set_theme { mut ui: Ui, theme: Theme } {
         let font = ui.theme.font
+        let icons = ui.theme.icons
         ui.theme = derive_theme{ theme }
         ui.theme.font = font
+        ui.theme.icons = icons
     }
 
     // `theme` with every null role filled in from its base role; the roles that are set, to a

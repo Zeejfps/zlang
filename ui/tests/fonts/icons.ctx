@@ -1,0 +1,50 @@
+// The vendored icon font (ui/icons/lucide/lucide.ttf), through ui_fonts as programs add it: its em
+// square is its advance and stands on its baseline, which is what `ui::paint_icon` centres. At
+// every whole pixel size a stock icon is drawn at (12 to 27 units at scales 1 and 1.5) an icon's
+// advance and its line's ascent are that many pixels, and its line is no lower; and `make_text_ui` gives the Ui the
+// icon font as `theme.icons`. The file is the repository's, found from this file's directory, so
+// nothing here is skipped.
+
+use std::{Mem, Test, arena}
+
+// Lucide's x (U+E1B2) and check (U+E06C), as UTF-8.
+const ICON_X: []u8 = "\u{E1B2}"
+const ICON_CHECK: []u8 = "\u{E06C}"
+
+#test
+fn measures_lucide_icons_as_squares_of_their_size { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let mut buffer: [1024]u8
+    let path = ui_check::make_path{ &t, relative = "../../icons/lucide/lucide.ttf", out = buffer[..] }
+    let icons = ui_fonts::add_icon_face{ &lib, path }
+    // icons: the vendored font is a face the library reads
+    @require(&t, icons.face != null)
+    let face = icons.face
+    // Its text face is the same face: only the icon font is looked at.
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons = icons.face, lang = l10n::Lang{ .. }, cap = ui::Capacity{ elements = 64, text = 4096, cmds = 256, hits = 64, states = 16, nodes = 64, lines = 64, .. } }
+    // icons: make_text_ui registers the icon face as the theme's icon font
+    let font = ui.theme.icons ifnull {
+        @expect(&t, false)
+        return
+    }
+    let mut wrong: u32 = 0
+    let scales: [2]f32 = [1.0, 1.5]
+    let texts: [2][]u8 = [ICON_X, ICON_CHECK]
+    for scale in scales {
+        ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 320, height = 200, scale, dt = 0.016 } }
+        for units in 12..28 {
+            let size = ui::to_font_size{ ui, size = @as(f32, units) }
+            for icon in texts {
+                let w = ui::measure_text{ &ui, font, size, text = icon }
+                let line = ui::measure_line{ &ui, font, size }
+                if w != size or line.ascent != size or line.height < size { wrong = wrong + 1 }
+            }
+        }
+        ui::end_frame{ &ui }
+    }
+    // icons: at every size, an icon's advance and ascent are its size in pixels
+    @expect(&t, wrong == 0)
+    // icons: nothing was reported
+    @expect(&t, ui.stats.problems == 0)
+}

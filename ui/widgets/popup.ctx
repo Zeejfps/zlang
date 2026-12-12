@@ -116,11 +116,7 @@ namespace ui {
         let shown: []u8 = if value >= 0 and value < count { items[value] } else { "" }
         let color = if opts.enabled { t.text } else { t.text_disabled }
         add_text{ &ui, text = shown, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
-        let mark = get_mark_size{ theme = t }
-        let arrow = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = mark }, height = fix{ size = mark }, .. } }
-        let side = to_pixels{ ui, length = mark }
-        paint_icon{ &ui, icon = Icon::arrow_down, rect = Rect{ x = 0, y = 0, w = side, h = side }, color = if opts.enabled { t.text_muted } else { t.text_disabled } }
-        end{ &ui, scope = arrow }
+        add_icon{ &ui, icon = lucide::chevron_down, size = get_mark_size{ theme = t }, color = if opts.enabled { t.text_muted } else { t.text_disabled } }
         if it.focused { add_focus_ring{ &ui, radius = t.radius } }
         end{ &ui, scope = el }
         let mut flags = get_widget_flags{ opts, it }
@@ -185,7 +181,7 @@ namespace ui {
                 width = GROW, height = fix{ size = t.row_height },
                 padding = Insets{ left = t.padding * 0.5, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, fill, ..
             } }
-            add_menu_mark{ &ui, check = on, color = t.text }
+            add_icon{ &ui, icon = if on { lucide::check } else { null }, size = get_mark_size{ theme = t }, color = t.text }
             add_text{ &ui, text = items[i], style = TextStyle{ color = t.text, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
             end{ &ui, scope = el }
             let mut flags: u8 = 0

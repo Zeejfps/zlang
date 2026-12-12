@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verifies ui/ in one command, and exits non-zero if anything failed: the shader check, every test
+# Verifies ui/ in one command, and exits non-zero if anything failed: the shader check, the icon
+# names' check, every test
 # package under ui/tests through `ctxc test` (each prints its failures and a summary line), l10n's
 # tests (ui's words go through it), the
 # samples' scripted tours (the only end-to-end checks of the programs), then kotor/tools/uicompat.
@@ -34,6 +35,8 @@ run_step() {
 if command -v glslc >/dev/null 2>&1 || [ -x /g/Dev/msys64/mingw64/bin/glslc ]; then
     run_step ui/tools/build_shaders --check
 fi
+# ui::lucide's names (ui/widgets/lucide.ctx) are what the vendored map gives (plan section 12.8).
+run_step kotor/tools/ctxc run ui/tools/lucide -- ui/icons/lucide ui/widgets/lucide.ctx --check
 for dir in ui/tests/*/; do
     dir="${dir%/}"
     [ -f "$dir/build.ctx" ] || continue

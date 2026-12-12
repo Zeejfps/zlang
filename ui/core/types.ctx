@@ -18,6 +18,11 @@ namespace ui {
     // its floating windows' places (plan section 12.6); ui_sdl's placement rule reads it.
     struct Placement { monitor: [64]u8 = [0; 64], monitor_len: u8 = 0, x: f32 = 0.0, y: f32 = 0.0, width: f32 = 0.0, height: f32 = 0.0 }
     struct Color { r: u8 = 0, g: u8 = 0, b: u8 = 0, a: u8 = 255 }
+
+    // An icon: a character of the theme's icon font (`Theme.icons`), one of `ui::lucide`'s
+    // (ui/widgets/lucide.ctx) or of a font of the program's own. `ui::paint_icon` and
+    // `ui::add_icon` draw it (ui/widgets/icons.ctx).
+    struct Icon { code: u32 = 0 }
     struct Uv { u0: f32 = 0.0, v0: f32 = 0.0, u1: f32 = 1.0, v1: f32 = 1.0 }
     struct Span { start: u32 = 0, len: u32 = 0 }                       // bytes of DrawList.text
     struct Image { id: u32 = 0, width: i32 = 0, height: i32 = 0 }      // made by a backend, its size in texels; id 0 is none

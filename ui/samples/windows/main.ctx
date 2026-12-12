@@ -62,7 +62,7 @@ struct Options { host: ui_desk::Options, second_zoom: f32, shots: ?[]u8, dock: b
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: windows [--dock [--layout PATH]] [--second-zoom Z] [--shots DIR] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: windows [--dock [--layout PATH]] [--second-zoom Z] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::reserve{ &mem, size = 536870912 } ifnull {
@@ -82,16 +82,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     }
     let lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
     _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
     let mut log: [16384]u8
     if opts.dock {
-        let code = run_dock{ &io, &fs, &sdl, &lib, face, &heap, opts, lang, log = log[..] } iferr err{ error } {
+        let code = run_dock{ &io, &fs, &sdl, &lib, face, icons, &heap, opts, lang, log = log[..] } iferr err{ error } {
             ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
             return 1
         }
         io::flush{ &io }
         return code
     }
-    let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, lang, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, icons, &heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -158,17 +159,17 @@ struct Sample {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena,
     opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 360.0, least_height = 300.0, log }
     defer ui_desk::close{ &desk, &sdl }
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::main_title{ lang } }
     desk.provider = ui_fonts::get_provider{ lib = &lib }
-    let a = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
-    let b = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
-    let c = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
-    let d = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
+    let a = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    let b = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    let c = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    let d = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
     let mut uis: [4]ui::Ui = [a, b, c, d]
 
     let mut s = Sample{

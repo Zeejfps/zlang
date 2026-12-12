@@ -1,0 +1,168 @@
+// ui/tools/lucide: writes ui/widgets/lucide.ctx, a named `ui::Icon` for every icon of the
+// vendored Lucide font, from the name-to-codepoint map that ships with it
+// (ui/icons/lucide/codepoints.json) and its VERSION. From the repository's root:
+//
+//   kotor/tools/ctxc run ui/tools/lucide -- ui/icons/lucide ui/widgets/lucide.ctx            # writes OUT
+//   kotor/tools/ctxc run ui/tools/lucide -- ui/icons/lucide ui/widgets/lucide.ctx --check    # exit 1 if OUT is not what DIR gives
+//
+// A name is Lucide's with `_` for `-` (`ellipsis-vertical` is `ui::lucide::ellipsis_vertical`); a
+// name that is a ctxlang keyword takes a `_` after it, as the compiler suggests (`type` is
+// `type_`), and one that starts with a digit a `_` before it. A name with any other character, or
+// two names that come to the same constant, stop it with an error, and it writes nothing.
+
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, json, mem, slice, utf8}
+
+const KEYWORDS: [31][]u8 = [
+    "fn", "struct", "union", "enum", "type", "const", "namespace", "let", "mut", "if", "else", "while", "for", "break",
+    "continue", "match", "return", "defer", "and", "or", "not", "true", "false", "null", "extern", "capability",
+    "ifnull", "iferr", "ifoverflow", "try", "use",
+]
+
+// Room for this many icons (Lucide 1.91 has 2,529).
+const MAX_ICONS: usize = 8192
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
+    if args.len < 2 or args.len > 3 or (args.len == 3 and args[2] != "--check") {
+        io::eprint_fmt{ &io, text = @fmt("usage: lucide DIR OUT [--check]\n") }
+        return 2
+    }
+    let dir = args[0]
+    let out = args[1]
+    let pages = mem::reserve{ &mem, size = 268435456 } ifnull { return 1 }
+    let mut heap = arena::new{ buf = pages }
+    let map_path = join_path{ &heap, a = dir, b = "codepoints.json" }
+    let version_path = join_path{ &heap, a = dir, b = "VERSION" }
+    let map = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = map_path } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("lucide: can't read {}: {}\n", map_path, error) }
+        return 1
+    }
+    let version = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = version_path } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("lucide: can't read {}: {}\n", version_path, error) }
+        return 1
+    }
+    let text = write_constants{ &io, &heap, map, version = get_first_line{ text = version } } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("lucide: {}: {}\n", map_path, error) }
+        return 1
+    } ifnull { return 1 }
+    if args.len == 3 {
+        let have = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = out } iferr {
+            io::eprint_fmt{ &io, text = @fmt("lucide: {} is missing: run this without --check\n", out) }
+            return 1
+        }
+        if not is_same_text{ a = have, b = text } {
+            io::eprint_fmt{ &io, text = @fmt("lucide: {} is not what {} gives: run this without --check\n", out, dir) }
+            return 1
+        }
+        return 0
+    }
+    _ = fs::write_all{ &fs, path = out, bytes = text } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("lucide: can't write {}: {}\n", out, error) }
+        return 1
+    }
+    io::print_fmt{ &io, text = @fmt("lucide: wrote {}\n", out) }
+    return 0
+}
+
+// The file: a header, then `const NAME: Icon = Icon{ code = 0xXXXX }` for each entry of the map,
+// in its order. Null, after saying why on standard error, for a name it can't make a constant of.
+fn write_constants { mut io: Io, mut heap: arena::Arena, map: []u8, version: []u8 } -> !?[]u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("// ui::lucide: every icon of the Lucide font (ui/icons/lucide, {}), as a ui::Icon of\n", version) }
+    try utf8::push_fmt{ &b, text = @fmt("// the font's character for it. Written by ui/tools/lucide from ui/icons/lucide/codepoints.json:\n") }
+    try utf8::push_fmt{ &b, text = @fmt("// do not edit. A name is Lucide's with `_` for `-`; a keyword takes a `_` after it (`type_`).\n") }
+    try utf8::push_fmt{ &b, text = @fmt("namespace ui {{\n    namespace lucide {{\n") }
+    let names = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, &heap, count = MAX_ICONS }
+    let mut named: usize = 0
+    let mut reader = json::Reader{ input = map, .. }
+    let first = try json::read_token{ &reader }
+    if not (first is begin_object) {
+        io::eprint_fmt{ &io, text = @fmt("lucide: the map is not an object\n") }
+        return null
+    }
+    while true {
+        let token = try json::read_token{ &reader }
+        if token is end_object { break }
+        let key{ text } = token else {
+            io::eprint_fmt{ &io, text = @fmt("lucide: expected a name at {}\n", reader.at) }
+            return null
+        }
+        let value = try json::read_token{ &reader }
+        let number{ text = digits } = value else {
+            io::eprint_fmt{ &io, text = @fmt("lucide: {}'s value is not a number\n", text) }
+            return null
+        }
+        let code = try json::decode_u64{ text = digits }
+        if code < 0xE000 or code > 0x10FFFF {
+            io::eprint_fmt{ &io, text = @fmt("lucide: {}'s character {} is out of range\n", text, code) }
+            return null
+        }
+        let name = make_name{ &heap, text } ifnull {
+            io::eprint_fmt{ &io, text = @fmt("lucide: {} is not a name of letters, digits and `-`\n", text) }
+            return null
+        }
+        for seen in names[..named] {
+            if slice::eq_bytes{ a = seen, b = name } {
+                io::eprint_fmt{ &io, text = @fmt("lucide: two names come to {}\n", name) }
+                return null
+            }
+        }
+        if named == MAX_ICONS {
+            io::eprint_fmt{ &io, text = @fmt("lucide: more than {} icons\n", MAX_ICONS) }
+            return null
+        }
+        names[named] = name
+        named = named + 1
+        try utf8::push_fmt{ &b, text = @fmt("        const {}: Icon = Icon{{ code = 0x{:X} }}\n", name, code) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("        const COUNT: usize = {}\n    }}\n}}\n", named) }
+    return utf8::view{ b }.bytes
+}
+
+// Lucide's name as a constant's: `-` becomes `_`, a keyword takes a `_` after it, a leading digit
+// a `_` before it. Null for a name with anything but lower-case letters, digits and `-`.
+fn make_name { mut heap: arena::Arena, text: []u8 } -> ?[]u8 {
+    if text.len == 0 { return null }
+    let lead: usize = if text[0] is '0'..='9' { 1 } else { 0 }
+    let mut keyword = false
+    for k in KEYWORDS { if slice::eq_bytes{ a = text, b = k } { keyword = true } }
+    let tail: usize = if keyword { 1 } else { 0 }
+    let out = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = text.len + lead + tail } iferr { return null }
+    if lead == 1 { out[0] = '_' }
+    for c at i in text {
+        if c == '-' {
+            out[lead + i] = '_'
+        } else if c is 'a'..='z' | '0'..='9' {
+            out[lead + i] = c
+        } else {
+            return null
+        }
+    }
+    if keyword { out[out.len - 1] = '_' }
+    return out
+}
+
+fn join_path { mut heap: arena::Arena, a: []u8, b: []u8 } -> []u8 {
+    let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+    _ = utf8::push_fmt{ b = &path, text = @fmt("{}/{}", a, b) } iferr { return b }
+    return utf8::view{ b = path }.bytes
+}
+
+fn get_first_line { text: []u8 } -> []u8 {
+    for c at i in text { if c == '\n' or c == '\r' { return text[..i] } }
+    return text
+}
+
+// Whether two texts are the same but for carriage returns (a checkout with Windows line ends).
+fn is_same_text { a: []u8, b: []u8 } -> bool {
+    let mut i: usize = 0
+    let mut j: usize = 0
+    while true {
+        while i < a.len and a[i] == '\r' { i = i + 1 }
+        while j < b.len and b[j] == '\r' { j = j + 1 }
+        if i == a.len or j == b.len { return i == a.len and j == b.len }
+        if a[i] != b[j] { return false }
+        i = i + 1
+        j = j + 1
+    }
+    return false
+}
