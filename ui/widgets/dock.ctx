@@ -719,7 +719,7 @@ namespace ui {
 
         let over = is_pointer_over{ ui, id }
         let button: ?Interaction = if on or over { close } else { null }
-        add_dock_tab_look{ &ui, id, info, width, on, accent = focused, over, close = button, ring = on and strip_focused }
+        add_dock_tab_look{ &ui, id, info, width, on, accent = focused, over, close = button, ring = on and strip_focused, ghost = null }
         let mut flags: u8 = 0
         if on { flags = flags | NODE_SELECTED }
         if it.held { flags = flags | NODE_PRESSED }
@@ -732,14 +732,23 @@ namespace ui {
     // room left empty. `on`: the tab shown, joined to its group's content, with an accent line along
     // its top when `accent` (its group is focused); `over`: under the pointer; `ring`: the focus
     // ring. `id` is the header's (NO_ID: a drop's preview, which takes no pointer).
-    fn add_dock_tab_look { mut ui: Ui, id: Id, info: DockLabel, width: i32, on: bool, accent: bool, over: bool, close: ?Interaction, ring: bool } {
+    // `ghost`: the tab as a drop previews it, filled with the colour given (transparent over a
+    // tinted veil, the strip's colour under the tint in a strip so the tab it covers does not show
+    // through), with no frame and the accent along its foot, as it will stand once dropped.
+    fn add_dock_tab_look { mut ui: Ui, id: Id, info: DockLabel, width: i32, on: bool, accent: bool, over: bool, close: ?Interaction, ring: bool, ghost: ?Color } {
         let t = ui.theme
         let label = get_text{ ui, span = info.text }
         let mut box = Box{
             width = fix_pixels{ size = width }, height = fix{ size = t.control_height },
             padding = Insets{ left = t.padding, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, ..
         }
-        if on {
+        if let fill = ghost {
+            box.fill = fill
+            if on {
+                box.border = SideColors{ bottom = t.accent, .. }
+                box.border_width = Insets{ bottom = t.border_width * 2.0, .. }
+            }
+        } else if on {
             box.fill = t.surface
             box.border = SideColors{ top = if accent { t.accent } else { t.border }, left = t.border, right = t.border, bottom = t.surface }
             box.border_width = Insets{ left = t.border_width, top = if accent { t.border_width * 2.0 } else { t.border_width }, right = t.border_width, .. }
@@ -755,9 +764,9 @@ namespace ui {
             } }
             end{ &ui, scope = dot }
         }
-        let color = if on { t.text } else { t.text_muted }
+        let color = if on or ghost != null { t.text } else { t.text_muted }
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
-        if info.closable {
+        if info.closable and ghost == null {
             if let it = close {
                 add_title_button{ &ui, it, icon = lucide::x, size = DOCK_CLOSE_ICON, side = DOCK_CLOSE_SIDE, label = ".close", enabled = true, flags = 0 }
             } else {
@@ -1161,7 +1170,7 @@ namespace ui {
             box.clip = true
             box.align_y = Align::center
             let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
-            add_dock_ghost_tabs{ &ui, dock, load }
+            add_dock_ghost_tabs{ &ui, dock, load, fill = mix_color{ a = t.surface, b = t.accent, amount = @as(f32, DOCK_TINT) / 255.0 } }
             end{ &ui, scope = row }
         }
         if let caret = target.caret {
@@ -1190,7 +1199,7 @@ namespace ui {
         let strip = to_pixels{ ui, length = t.control_height }
         if titled and @as(i64, rect.h) >= 3 * @as(i64, strip) {
             let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = make_dock_strip_box{ theme = t } }
-            add_dock_ghost_tabs{ &ui, dock, load }
+            add_dock_ghost_tabs{ &ui, dock, load, fill = Color{ a = 0, .. } }
             end{ &ui, scope = row }
         }
         let body = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
@@ -1205,14 +1214,14 @@ namespace ui {
     // What is dragged as tabs, side by side, each with its header as the program gave it this frame
     // and the look it will have: the front one (the tab, or the shown tab of a floating root's
     // first group) shown, with the accent line, the others beside it.
-    fn add_dock_ghost_tabs { mut ui: Ui, dock: Dock, load: DockCarry } {
+    fn add_dock_ghost_tabs { mut ui: Ui, dock: Dock, load: DockCarry, fill: Color } {
         let mut tabs: [256]u64 = [0; 256]
         let count = @min(list_dock_load{ layout = dock.layout.*, load, into = tabs[..] }, tabs.len)
         let front = find_dock_front_tab{ layout = dock.layout.*, load }
         for k in 0..count {
             let info = find_dock_name{ dock, tab = tabs[k] }
             let width = measure_dock_header{ &ui, info }
-            add_dock_tab_look{ &ui, id = NO_ID, info, width, on = tabs[k] == front, accent = true, over = false, close = null, ring = false }
+            add_dock_tab_look{ &ui, id = NO_ID, info, width, on = tabs[k] == front, accent = true, over = false, close = null, ring = false, ghost = fill }
         }
     }
 
