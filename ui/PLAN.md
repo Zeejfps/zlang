@@ -3123,8 +3123,53 @@ A package of its own at the repository's root, `l10n/`, because programs without
   - A group whose last tab leaves closes, and its neighbours take the room, unless it is
     `keep_when_empty`, which shows the program's empty content instead.
 - **Strips.** Each tab has its label, an optional dot (a colour), and a close button on hover and
-  on the shown tab. A strip too narrow for its tabs keeps the shown one and lists the rest under
-  ▾. At the strip's end a ⋮ button opens the group's menu.
+  on the shown tab. A strip too narrow for its tabs keeps every one of them, as StickMotion's
+  does (ZGF's `UiTabStrip`: horizontal scrolling with faded edges and a list of every tab):
+  - **The row.** The tabs, in order, each at its own width, are a row that scrolls across: a
+    scroll region (`.tabs`) between the strip's start and ▾ and ⋮, which stay at the strip's end
+    and do not scroll. Only a tab wider than the whole row is cut to it, its label ellipsized (never
+    below a control's height). The wheel over the strip scrolls it, by core/scroll.ctx's routing
+    and its notch (40 units): the horizontal wheel or a trackpad's sideways move, and the vertical
+    wheel too (down is right): the row asks for it (`ScrollLook.sideways`), so it takes the
+    vertical wheel before a page around it that scrolls down, while it can move that way, and
+    passes it on at its end; Shift and the wheel is the vertical wheel, so it scrolls the strip
+    alike. A
+    smooth wheel's fractions of a pixel are kept and add up, as every region's do (12.11's list's
+    too). **No bar**, as ZGF's strip has none: the strip is a control high and a bar would either
+    cover the tabs' labels or make the strip taller; the fades and ▾ say there is more. The
+    offset is the region's state, so it lasts as long as the group and goes with it (its ids are
+    the group's); every frame holds it to its range, so a strip made wider gives up what it no
+    longer needs and one made wide enough for its tabs is at 0 with no fade and no ▾; a change of
+    scale keeps it in logical units (the pixels times the new scale over the last).
+  - **The fades.** At an end of the row with tabs past it (the start while the offset is above 0,
+    the end while it is below the largest), the tabs fade into the dock's colour over 24 units
+    (`DOCK_FADE`); at an end with nothing past it there is none. A fade is drawn from shapes the
+    core already has: one rectangle a pixel wide and the row high for each of its pixels, in the
+    dock's colour, column d from the edge of W at the colour's alpha times (2(W - d) - 1) / 2W
+    (the ramp sampled at each pixel's middle), so it is exact to the pixel at any scale and costs
+    every backend nothing new. A gradient fill in the core was not added: every backend (the GL
+    instance kinds, kotor's renderer, the uicompat stage) would need a new instance kind or
+    shader input for one widget's 24-unit edge, and a gradient's interpolation would differ by
+    backend where the rectangles are the same bytes in every golden. The fades are the region's
+    (`ScrollLook{ bars = false, fade }`, `begin_scroll_look`): their elements are recorded with
+    the region and placed after each solve, as bars are, so whether one shows is decided on the
+    solved frame it is drawn in, never on the last frame's.
+  - **▾ and the tab shown.** While the tabs overflow the row, ▾ lists every tab, in order, the
+    shown one checked; it navigates: picking a tab shows it, and picking the shown one brings it
+    into view. The tab shown is brought whole into view, clear of the fades (a fade's depth from
+    each end, but at the row's own ends), by the least scroll, whenever it changes: a click, the
+    list, Ctrl+Tab, `focus_dock_tab`, a drop, a tab the program adds and shows; and when the strip
+    takes the keyboard focus, so the focus ring on it is seen. A click on a tab partly hidden
+    brings it whole into view too.
+  - **Drags.** While a tab (or a floating root's tabs, 12.6) is dragged over the window, every
+    row keeps room at its end as wide as what is dragged; a join previewed at a strip's end
+    scrolls that row to its end, so the tab drawn there shows; and the pointer within a fade's
+    depth of a row's end, or past it in the strip, scrolls the row that way frame by frame, at
+    the speed a selection dragged past its region's edge scrolls (`select::get_autoscroll`). The
+    drop's places and preview are worked out on the tabs as the last frame drew them, scrolled
+    (a tab counts where it shows in its row), and the preview's tab in a strip is cut to its
+    row.
+  At the strip's end a ⋮ button opens the group's menu.
 - **Menus.** Right-clicking a tab opens: Close, Close others in this group, Close tabs to the right,
   Split right, Split down, Open in a new window, Dock back (in a floating window), and the
   program's own items after a separator (`ui::begin_dock_tab_menu`, called in the tab's `tab`
@@ -3179,6 +3224,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (drag.ctx: a release that ends a drag, even a cancelled one, is no click), `SplitOpts.least_pixels`,
   `MAX_SPLIT_SIZE` and a double click reported as `released` (split.ctx),
   `begin_button_menu` (menu.ctx, the menu a button opens, sharing context menus' tail),
+  `ScrollLook` and `begin_scroll_look` (core/scroll.ctx: a region with no bars, and fades placed
+  after each solve as the bars are),
   `follow_drag`, `begin_drag_card` and `place_drag_card` (drag.ctx: a drag without its card, and
   the card where its source chooses), the `dock-drop-*` messages (`ui/strings/en.ftl`),
   a ⋮ mark (icons.ctx; Lucide's `ellipsis_vertical` since section 12.8), and `ui/tests/scene/` (the scripted widget tests' harness,
@@ -3189,7 +3236,10 @@ A package of its own at the repository's root, `l10n/`, because programs without
   each preview's rectangles in the dock as drawn (the veil, the caret, the tab in the strip or in
   the veil's strip, the hint), a lone tab's join and its split taken by the result but drawn
   where things are, and across windows (12.6's tests); refused drops showing nothing;
-  Escape; close a group's last tab, with and without `keep_when_empty`; the ▾ list; both menus;
+  Escape; close a group's last tab, with and without `keep_when_empty`; the ▾ list; a strip that
+  overflows (every tab in order, the wheel each way and smooth, held on resize and kept in units
+  through a scale change, the fades only where tabs are hidden, the tab shown brought into view
+  by each way it is shown, autoscrolling during a drag and the preview in a scrolled row); both menus;
   Ctrl+Tab and Ctrl+W; a splitter between groups; a panel's scroll offset kept through a move;
   all at scales 1 and 1.5; and in `en-XA`.
 

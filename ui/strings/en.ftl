@@ -63,7 +63,7 @@ dock-back = Dock back
 dock-close-all = Close every tab in this group
 ## The tips of the buttons at a strip's end.
 # The button that lists the tabs the strip has no room for.
-dock-more-tabs = Tabs that do not fit
+dock-all-tabs = All tabs
 dock-group-menu = Group menu
 ## A drop's preview while a tab is dragged over a dock: what letting it go there does.
 # Into a group, among its tabs.

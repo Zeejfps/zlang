@@ -9,16 +9,20 @@
 //                 closing a floating root, moving one, last places, saving version 2
 //   windows.ctx   the widget across two Uis sharing a ui::DockWindows, the test playing the host
 //   cursor.ctx    the pointer's look over the dock, a tab's drag in one window and across two (12.9)
+//   strip.ctx     a strip whose tabs overflow it: its row scrolled by the wheel, held on resize and
+//                 kept in units through a scale change, its fades (goldens dock-strip-1x, -1.5x),
+//                 the tab shown brought into view, autoscrolling during a drag and the preview
+//                 while scrolled, at scales 1 and 1.5, and in en-XA
 //
 //   kotor/tools/ctxc test ui/tests/dock                          (from anywhere)
 //   kotor/tools/ctxc test ui/tests/dock -- --update-goldens   (after an intended change)
 //
 // This file is the scene the widget tests drive: the sample layout (layout.ctx) in a dock filling
 // the surface, 640 by 400 units: on the left a group that keeps 200 units (Files, which cannot be
-// closed, Search, Output: too many for its strip, so Output is under ▾), on the right one that
-// shares the rest (main.ctx with a dot, notes.txt, whose panel scrolls, todo.txt). Each tab's
-// menu has the program's item Reveal. Node 0 is the left group (`g0`), node 1 the right (`g1`),
-// node 2 the split (`s2`).
+// closed, Search, Output: too many for its strip, whose row scrolls, Output cut at its end), on
+// the right one that shares the rest (main.ctx with a dot, notes.txt, whose panel scrolls,
+// todo.txt). Each tab's menu has the program's item Reveal. Node 0 is the left group (`g0`), node
+// 1 the right (`g1`), node 2 the split (`s2`).
 
 struct DockScene {
     layout: ui::DockLayout,

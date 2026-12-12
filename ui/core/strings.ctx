@@ -99,8 +99,8 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ðöçķ ƀåçķ ŏñé ţŵŏŝ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Close every tab in this group", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çļöŝé éṽéŕý ţåƀ îñ ţĥîŝ ĝŕöûþ ŏñé ţŵŏ ţĥŕéé ƒöû⟧", .. },
-            l10n::Piece{ kind = l10n::PieceKind::text, text = "Tabs that do not fit", .. },
-            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀŝ ţĥåţ ðö ñöţ ƒîţ ŏñé ţŵŏ ţĥŕéé ƒ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "All tabs", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Åļļ ţåƀŝ ŏñé ţŵŏ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Group menu", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ĝŕöûþ ɱéñû ŏñé ţŵŏ ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to add as tab", .. },
@@ -345,7 +345,7 @@ namespace ui {
         const SPANS_35: [2]l10n::Span = [l10n::Span{ first = 84, count = 1, present = true }, l10n::Span{ first = 85, count = 1, present = true }]
 
         // The button that lists the tabs the strip has no room for.
-        fn dock_more_tabs { lang: l10n::Lang } -> []u8 {
+        fn dock_all_tabs { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_36[..] }
         }
         const SPANS_36: [2]l10n::Span = [l10n::Span{ first = 86, count = 1, present = true }, l10n::Span{ first = 87, count = 1, present = true }]

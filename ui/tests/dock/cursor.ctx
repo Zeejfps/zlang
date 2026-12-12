@@ -29,7 +29,7 @@ fn keeps_the_arrow_over_a_tab_and_grabs_while_it_drags { mut t: Test, mut mem: M
     @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
     @expect(&t, d.requests.cursor == ui::Cursor::grabbing)
     // tab look: over the left group's strip, where it goes in that strip: the closed hand
-    let strip = find_rect{ ui, path = "#1" }
+    let strip = find_rect{ ui, path = "g0/.tabs" }
     _ = ui_test::move_pointer{ &ui, x = strip.x + 4, y = strip.y + strip.h / 2 }
     ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
     @expect(&t, d.requests.cursor == ui::Cursor::grabbing)

@@ -1,8 +1,9 @@
 // gallery: the dock page (plan section 12.4): a dock of seven tabs in four groups, the layout the
 // page's own data, saved as JSON into the page and loaded back. On the left a group that keeps its
-// width (Files, which cannot be closed, Search, Outline: more than its strip has room for), in the
-// middle the files, a group kept when its last tab closes, below them a group docked at the
-// bottom edge (Output, Problems, with a dot).
+// width (Files, which cannot be closed, Search, Outline), in the middle the files, a group kept
+// when its last tab closes (its strip scrolls, faded at its ends, in a window too narrow for its
+// tabs: --size 560x720), below them a group docked at the bottom edge (Output, Problems, with a
+// dot).
 use std::{fixed, json, slice}
 
 namespace gallery {

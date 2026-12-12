@@ -174,7 +174,7 @@ fn record_dock { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, ou
     try write_frame{ &sink, ui, name = "at rest" }
     try write_nodes{ &sink, ui, name = "at rest" }
     let listed = ui_test::click{ &d, &ui, path = "g0/.list", show }
-    try write_frame{ &sink, ui, name = "the list of the tabs that do not fit" }
+    try write_frame{ &sink, ui, name = "the list of every tab" }
     _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
     ui_test::step_frame{ &d, &ui, show }
     let tab = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
@@ -281,14 +281,18 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
     let left = find_group_rect{ ui, g = 0 }
     let at = find_point{ r = left, u = 0.5, v = 0.5 }
-    let search = find_rect{ ui, path = "#2" }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    // Two frames more: the strips keep room at their ends for the tab, and the left one's row
+    // scrolls to its end, where the tab goes.
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    let output = find_rect{ ui, path = "#6" }
+    let view = find_rect{ ui, path = "g0/.tabs" }
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
     let line = find_line{ ui }
     let ghost = find_ghost_tab{ ui } ifnull ui::Rect{ .. }
     let strip = ui::scale_length{ length = 28.0, scale }
-    let after = search.x + search.w
-    let slot = ui::Rect{ x = after, y = left.y, w = left.x + left.w - after, h = strip }
+    let after = output.x + output.w
+    let slot = ui::Rect{ x = after, y = left.y, w = view.x + view.w - after, h = strip }
     let ghosts = count_text_in{ ui, text = "notes.txt", r = slot }
     let mut buffer: [128]u8
     let hinted = read_hint{ ui, veil = preview, into = buffer[..] } == ui::tr::dock_drop_tab{ lang = ui.lang }
@@ -296,9 +300,10 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let tabs = list_tabs{ s, g = 0 }
     // join: the veil is the group's content below its strip, as it is now
     @expect(&t, preview == ui::Rect{ x = left.x, y = left.y + strip, w = left.w, h = left.h - strip })
-    // join: the ghost tab after Search, the strip's last tab drawn (Output is under its list), with
-    // notes.txt in it; no line; what letting go does, in the veil
+    // join: the ghost tab after Output, the strip's last tab, whole in the row scrolled to its end
+    // (the room kept for it), with notes.txt in it; no line; what letting go does, in the veil
     @expect(&t, ghost.x == after and line == null)
+    @expect(&t, slot.w >= ghost.w and output.x + output.w < view.x + view.w)
     @expect(&t, ghosts == 1 and hinted)
     // join: Files, Search, Output, notes.txt, which is shown; one change
     @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 6 and tabs[3] == 4)
@@ -545,12 +550,13 @@ fn check_close_last { mut t: Test, mut mem: Mem, scale: f32, keep: bool } -> ! {
 // ---- the list and the menus
 
 #test
-fn lists_the_tabs_that_do_not_fit_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_list{ &t, &mem, scale = 1.0 } }
+fn lists_every_tab_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_list{ &t, &mem, scale = 1.0 } }
 #test
-fn lists_the_tabs_that_do_not_fit_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_list{ &t, &mem, scale = 1.5 } }
+fn lists_every_tab_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_list{ &t, &mem, scale = 1.5 } }
 
-// The left group's strip has room for Files and Search: Output is under ▾, and picking it there
-// shows it, in the strip, with the tab before it listed instead.
+// The left group's strip is too narrow for Files, Search and Output: all three are in it, Output
+// cut by the row's end, and ▾ lists all three, Files (shown) checked; picking Output there shows
+// it, scrolled whole into view at the row's end.
 fn check_list { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try make_dock_ui{ &heap }
@@ -558,15 +564,21 @@ fn check_list { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let mut s = make_dock_scene{}
     let show = show_dock_scene{ &s, _ }
     ui_test::step_frames{ &d, &ui, show, count = 3 }
-    let hidden = not has_node{ ui, path = "g0/#6" } and has_node{ ui, path = "g0/#1" } and has_node{ ui, path = "g0/#2" }
+    let all = has_node{ ui, path = "g0/#1" } and has_node{ ui, path = "g0/#2" } and has_node{ ui, path = "g0/#6" }
+    let cut = find_rect{ ui, path = "#6" }.x + find_rect{ ui, path = "#6" }.w > find_rect{ ui, path = "g0/.tabs" }.x + find_rect{ ui, path = "g0/.tabs" }.w
     let opened = ui_test::click{ &d, &ui, path = "g0/.list", show }
+    let listed = has_node_flag{ ui, path = "#1/Files", flag = ui::NODE_CHECKED } and has_node{ ui, path = "#2/Search" } and not has_node_flag{ ui, path = "#6/Output", flag = ui::NODE_CHECKED }
     let picked = ui_test::click{ &d, &ui, path = "#6/Output", show }
     ui_test::step_frame{ &d, &ui, show }
-    // the list: Output not in the strip, then picked there, shown in it
-    @expect(&t, hidden and opened and picked)
-    @expect(&t, s.layout.nodes[0].shown == 6 and has_node{ ui, path = "g0/#6" } and s.changes == 1)
-    // the strip keeps the tab shown and as many others in order as fit: Files
-    @expect(&t, has_node{ ui, path = "g0/#1" } and not has_node{ ui, path = "g0/#2" })
+    let view = find_rect{ ui, path = "g0/.tabs" }
+    let output = find_rect{ ui, path = "#6" }
+    // the strip: every tab, Output cut by the row's end
+    @expect(&t, all and cut)
+    // the list: every tab, the shown one checked; Output picked there is shown
+    @expect(&t, opened and listed and picked)
+    @expect(&t, s.layout.nodes[0].shown == 6 and s.changes == 1)
+    // and brought whole into view: the row scrolled to its end, where Output ends
+    @expect(&t, output.x + output.w == view.x + view.w and output.x >= view.x)
     @expect(&t, d.unclean == 0)
 }
 
@@ -689,7 +701,7 @@ fn focuses_a_tab_wherever_it_is { mut t: Test, mut mem: Mem } -> ! {
     ui_test::step_frames{ &d, &ui, show, count = 3 }
     s.focus = 6
     ui_test::step_frames{ &d, &ui, show, count = 3 }
-    // focus_dock_tab: Output shown (out of the ▾ list into the strip), its strip focused
+    // focus_dock_tab: Output shown, its strip focused
     @expect(&t, s.layout.nodes[0].shown == 6 and has_node{ ui, path = "g0/#6" })
     @expect(&t, has_node_flag{ ui, path = "g0/.strip", flag = ui::NODE_FOCUSED })
     // and Ctrl+Tab now goes along that group

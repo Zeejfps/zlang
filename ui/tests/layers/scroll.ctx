@@ -1,7 +1,7 @@
 // Stage 8's tests of scroll regions: bars that appear in the frame the content overflows, the wheel
 // routed to the innermost region that can move, thumb drags, virtual rows, and the pixel
 // properties (an offset moves every edge by exactly its pixels and changes no size; a bar is the
-// same thickness at every offset).
+// same thickness at every offset); a region with no bars that fades at its edges (ScrollLook).
 
 use std::{Fs, Io, Mem, Test, alloc, arena}
 
@@ -708,5 +708,68 @@ fn draws_scroll_bars_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut me
     try write_frame{ &sink, ui, name = "the same at offset 40, 30" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "bars", actual = ui_rec::get_text{ sink }, scratch })
     // the golden frames are clean
+    @expect(&t, d.unclean == 0)
+}
+
+// A region with no bars, fading into PURPLE over 10 units at an edge its content runs past
+// (ScrollLook): 200 by 100 holding eight rows of 20, at scale `scale`.
+fn show_bare_pane { mut ui: ui::Ui } {
+    let look = ui::ScrollLook{ bars = false, fade = PURPLE, fade_width = 10.0, .. }
+    let pane = ui::begin_scroll_look{ &ui, id = "pane", axes = ui::ScrollAxes::vertical, axis = ui::Axis::column, opts = ui::Opts{ box = ui::place{ x = 0.0, y = 0.0, w = 200.0, h = 100.0 }, .. }, look }
+    for i in 0..8 { add_row{ &ui, index = i, width = ui::GROW, height = 20.0 } }
+    ui::end{ &ui, scope = pane }
+}
+
+// The fade the last frame drew along the top (`top`) or the bottom of `view`: its rows, each a
+// rectangle the view wide and a pixel high in PURPLE, whose alpha is (2(W - d) - 1) / 2W of 255,
+// rounded, at d pixels from the edge of W; how many, and whether each is in its place.
+fn count_fade_rows { ui: ui::Ui, view: ui::Rect, top: bool, deep: i32 } -> i32 {
+    let mut n: i32 = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } {
+            let c = style.fill
+            if rect.h != 1 or c.r != PURPLE.r or c.g != PURPLE.g or c.b != PURPLE.b { continue }
+            let d = if top { rect.y - view.y } else { view.y + view.h - 1 - rect.y }
+            if d < 0 or d >= deep { continue }
+            let w = @as(i64, deep)
+            let alpha = (255 * (2 * (w - @as(i64, d)) - 1) + w) / (2 * w)
+            if @as(i64, c.a) == alpha and rect.x == view.x and rect.w == view.w { n = n + 1 }
+        }
+    }
+    return n
+}
+
+#test
+fn fades_a_bare_region_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_bare{ &t, &mem, scale = 1.0 } }
+#test
+fn fades_a_bare_region_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_bare{ &t, &mem, scale = 1.5 } }
+
+// No bar, so the rows keep the region's whole width; at the top a fade at the bottom only, a
+// notch down a fade at both, at the end at the top only; each fade a row of pixels for each of
+// its 10 units' pixels.
+fn check_bare { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 400.0, scale }, height = ui::scale_length{ length = 300.0, scale }, scale }
+    let show = show_bare_pane
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let view = ui::Rect{ x = 0, y = 0, w = ui::scale_length{ length = 200.0, scale }, h = ui::scale_length{ length = 100.0, scale } }
+    let deep = ui::to_pixels{ ui, length = 10.0 }
+    let v = get_view{ ui, name = "pane" }
+    // no bar: the rows as wide as the region, no thumb recorded, and one solve
+    @expect(&t, find_row{ ui, index = 0 }.w == view.w and v.view_w == view.w and ui::get_rect{ ui, id = ui::scroll::get_part_id{ id = ui::make_id{ ui, name = "pane" }, part = "\x00thumb_y" } } == null)
+    @expect(&t, ui.stats.solves == 1 and v.max_y == ui::scale_length{ length = 60.0, scale })
+    let at_top = count_fade_rows{ ui, view, top = true, deep } == 0 and count_fade_rows{ ui, view, top = false, deep } == deep
+    _ = ui_test::move_pointer{ &ui, x = 10, y = 10 }
+    ui_test::step_frame{ &d, &ui, show }
+    turn{ &ui, dx = 0.0, dy = -1.0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let middle = count_fade_rows{ ui, view, top = true, deep } == deep and count_fade_rows{ ui, view, top = false, deep } == deep
+    turn{ &ui, dx = 0.0, dy = -10.0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let at_end = count_fade_rows{ ui, view, top = true, deep } == deep and count_fade_rows{ ui, view, top = false, deep } == 0
+    // a fade only at an edge the content runs past
+    @expect(&t, at_top and middle and at_end)
+    @expect(&t, get_view{ ui, name = "pane" }.y == v.max_y)
     @expect(&t, d.unclean == 0)
 }

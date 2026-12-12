@@ -446,7 +446,7 @@ ui/
                 a pointer press hides it)
     layers.ctx  begin_overlay, begin_modal, begin_window_layer, raise_window, open_popup, open_popup_on, begin_popup,
                 close_popup, close_popups, is_popup_open, get_open_popup, make_popup_id, is_tip_due, begin_tooltip
-    scroll.ctx  begin_scroll, begin_scroll_with, get_scroll, set_scroll, find_rows (a virtual list's rows in view);
+    scroll.ctx  begin_scroll, begin_scroll_with, begin_scroll_look (ScrollLook: no bars, edge fades), get_scroll, set_scroll, find_rows (a virtual list's rows in view);
                 scroll::open_region (what a region and a row list share), Region.moved_y (how far the content moves
                 this frame, foreseen), RowRegion (a row list's anchor and pin, kept in settle_regions), the rows'
                 marks (measured at finish_frame), is_covered (asks for a frame when what was recorded fell short),
@@ -520,7 +520,7 @@ ui/
                 (a root in pixels, as the splitters lay it out: a drop's preview and its least-size check)
     dock.ctx    DockOpts (`windows`: the DockWindows the docks of several windows share), DockStep, Dock, begin_dock,
                 next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
-                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden; strips (▾ list, ⋮ menu), drags (drag.ctx), drops, keys; across
+                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden; strips (a row of every tab that scrolls, faded where tabs are past its ends; ▾ list of every tab, ⋮ menu), drags (drag.ctx), drops, keys; across
                 windows (12.6): DockCarry (what is dragged), the drag published, another window's previewed, the tab
                 menu's Open in a new window and Dock back, add_dock_outline (the preview window's picture);
                 `changed` and `closed` after the loop
@@ -664,7 +664,9 @@ ui/
   tests/dock/                      the dock (12.4, 12.6): main.ctx (the scene), layout.ctx (the calls without a Ui, the
                                    property test over random moves and the floating calls, pixels, saving), widget.ctx
                                    (every behaviour at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x,
-                                   dock-en-XA), float.ctx (floating roots, last places, saving version 2 without a
+                                   dock-en-XA), strip.ctx (a strip that overflows: the wheel, resizing, the scale, the fades,
+                                   the tab shown brought into view, autoscroll, the preview scrolled; goldens
+                                   golden/dock-strip-1x, dock-strip-1.5x), float.ctx (floating roots, last places, saving version 2 without a
                                    Ui), hidden.ctx (hidden tabs: shown again where they were, saved, the widget hiding
                                    a marked tab), windows.ctx (two Uis sharing a DockWindows, the test playing the host),
                                    cursor.ctx (12.9: the look over a tab and while it drags, in one window and across two)

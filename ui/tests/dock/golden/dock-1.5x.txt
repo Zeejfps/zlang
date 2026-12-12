@@ -2,38 +2,80 @@
 frame 960x600
 clip 1 0,0 300x600
 clip 2 0,0 300x42
-clip 3 0,42 300x558
-clip 4 306,0 654x600
-clip 5 306,0 654x42
-clip 6 306,42 654x558
+clip 3 0,0 234x42
+clip 4 0,42 300x558
+clip 5 306,0 654x600
+clip 6 306,0 654x42
+clip 7 306,0 618x42
+clip 8 306,42 654x558
 rect 0,0 960x600 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 300x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=2
-text 12,10 font=0 size=21 E4E7EDFF clip=2 "Files"
-text 89,10 font=0 size=21 A6ACB8FF clip=2 "Search"
+rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=3
+text 12,10 font=0 size=21 E4E7EDFF clip=3 "Files"
+text 89,10 font=0 size=21 A6ACB8FF clip=3 "Search"
+text 206,10 font=0 size=21 A6ACB8FF clip=3 "Output"
+rect 198,0 1x40 fill=1B1E2404 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 199,0 1x40 fill=1B1E240B radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 200,0 1x40 fill=1B1E2412 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 201,0 1x40 fill=1B1E2419 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 202,0 1x40 fill=1B1E2420 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 203,0 1x40 fill=1B1E2427 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 204,0 1x40 fill=1B1E242E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 205,0 1x40 fill=1B1E2435 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 206,0 1x40 fill=1B1E243C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 207,0 1x40 fill=1B1E2443 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 208,0 1x40 fill=1B1E244A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 209,0 1x40 fill=1B1E2451 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 210,0 1x40 fill=1B1E2459 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 211,0 1x40 fill=1B1E2460 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 212,0 1x40 fill=1B1E2467 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 213,0 1x40 fill=1B1E246E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 214,0 1x40 fill=1B1E2475 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 215,0 1x40 fill=1B1E247C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 216,0 1x40 fill=1B1E2483 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 217,0 1x40 fill=1B1E248A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 218,0 1x40 fill=1B1E2491 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 219,0 1x40 fill=1B1E2498 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 220,0 1x40 fill=1B1E249F radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 221,0 1x40 fill=1B1E24A6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 222,0 1x40 fill=1B1E24AE radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 223,0 1x40 fill=1B1E24B5 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 224,0 1x40 fill=1B1E24BC radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 225,0 1x40 fill=1B1E24C3 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 226,0 1x40 fill=1B1E24CA radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 227,0 1x40 fill=1B1E24D1 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 228,0 1x40 fill=1B1E24D8 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 229,0 1x40 fill=1B1E24DF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 230,0 1x40 fill=1B1E24E6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 231,0 1x40 fill=1B1E24ED radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 232,0 1x40 fill=1B1E24F4 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 233,0 1x40 fill=1B1E24FB radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
 text 237,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x81\xAD"
 text 267,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,42 300x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-text 0,42 font=0 size=21 E4E7EDFF clip=3 "Files"
-rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=5
-rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 336,10 font=0 size=21 E4E7EDFF clip=5 "main.ctx"
-text 429,12 font=1 size=18 A6ACB8FF clip=5 "\xEE\x86\xB2"
-text 474,10 font=0 size=21 A6ACB8FF clip=5 "notes.txt"
-text 623,10 font=0 size=21 A6ACB8FF clip=5 "todo.txt"
-text 927,9 font=1 size=24 A6ACB8FF clip=5 "\xEE\x82\xB7"
-rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-text 306,42 font=0 size=21 E4E7EDFF clip=6 "main.ctx"
+text 0,42 font=0 size=21 E4E7EDFF clip=4 "Files"
+rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=7
+rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 336,10 font=0 size=21 E4E7EDFF clip=7 "main.ctx"
+text 429,12 font=1 size=18 A6ACB8FF clip=7 "\xEE\x86\xB2"
+text 474,10 font=0 size=21 A6ACB8FF clip=7 "notes.txt"
+text 623,10 font=0 size=21 A6ACB8FF clip=7 "todo.txt"
+text 927,9 font=1 size=24 A6ACB8FF clip=6 "\xEE\x82\xB7"
+rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+text 306,42 font=0 size=21 E4E7EDFF clip=8 "main.ctx"
 rect 302,0 2x600 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 == at rest
 node panel "dock/s2/g0" 0,0 300x600 flags=16 value=0
+node scroll "dock/s2/g0/.tabs" 0,0 234x42 flags=0 value=0
 node tab "dock/s2/g0/#1" 0,0 77x42 flags=4 value=0
 node tab "dock/s2/g0/#2" 77,0 117x42 flags=0 value=1
+node tab "dock/s2/g0/#6" 194,0 117x42 flags=0 value=2
 node button "dock/s2/g0/.list" 234,6 30x30 flags=0 value=0
 node button "dock/s2/g0/.more" 264,6 30x30 flags=0 value=0
 node tabs "dock/s2/g0/.strip" 0,0 300x42 flags=0 value=0
 node panel "dock/s2/g1" 306,0 654x600 flags=0 value=0
+node scroll "dock/s2/g1/.tabs" 306,0 618x42 flags=0 value=0
 node button "dock/s2/g1/#3/.close" 426,9 24x24 flags=0 value=0
 node tab "dock/s2/g1/#3" 306,0 156x42 flags=4 value=0
 node tab "dock/s2/g1/#4" 462,0 149x42 flags=0 value=1
@@ -41,64 +83,145 @@ node tab "dock/s2/g1/#5" 611,0 138x42 flags=0 value=2
 node button "dock/s2/g1/.more" 924,6 30x30 flags=0 value=0
 node tabs "dock/s2/g1/.strip" 306,0 654x42 flags=0 value=0
 node separator "dock/s2/.bar1" 300,0 6x600 flags=0 value=0.3145
-== the list of the tabs that do not fit
+== the list of every tab
 frame 960x600
 clip 1 0,0 300x600
 clip 2 0,0 300x42
-clip 3 0,42 300x558
-clip 4 306,0 654x600
-clip 5 306,0 654x42
-clip 6 306,42 654x558
+clip 3 0,0 234x42
+clip 4 0,42 300x558
+clip 5 306,0 654x600
+clip 6 306,0 654x42
+clip 7 306,0 618x42
+clip 8 306,42 654x558
 rect 0,0 960x600 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 300x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=2
-text 12,10 font=0 size=21 E4E7EDFF clip=2 "Files"
-text 89,10 font=0 size=21 A6ACB8FF clip=2 "Search"
+rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=3
+text 12,10 font=0 size=21 E4E7EDFF clip=3 "Files"
+text 89,10 font=0 size=21 A6ACB8FF clip=3 "Search"
+text 206,10 font=0 size=21 A6ACB8FF clip=3 "Output"
+rect 198,0 1x40 fill=1B1E2404 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 199,0 1x40 fill=1B1E240B radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 200,0 1x40 fill=1B1E2412 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 201,0 1x40 fill=1B1E2419 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 202,0 1x40 fill=1B1E2420 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 203,0 1x40 fill=1B1E2427 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 204,0 1x40 fill=1B1E242E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 205,0 1x40 fill=1B1E2435 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 206,0 1x40 fill=1B1E243C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 207,0 1x40 fill=1B1E2443 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 208,0 1x40 fill=1B1E244A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 209,0 1x40 fill=1B1E2451 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 210,0 1x40 fill=1B1E2459 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 211,0 1x40 fill=1B1E2460 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 212,0 1x40 fill=1B1E2467 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 213,0 1x40 fill=1B1E246E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 214,0 1x40 fill=1B1E2475 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 215,0 1x40 fill=1B1E247C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 216,0 1x40 fill=1B1E2483 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 217,0 1x40 fill=1B1E248A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 218,0 1x40 fill=1B1E2491 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 219,0 1x40 fill=1B1E2498 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 220,0 1x40 fill=1B1E249F radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 221,0 1x40 fill=1B1E24A6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 222,0 1x40 fill=1B1E24AE radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 223,0 1x40 fill=1B1E24B5 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 224,0 1x40 fill=1B1E24BC radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 225,0 1x40 fill=1B1E24C3 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 226,0 1x40 fill=1B1E24CA radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 227,0 1x40 fill=1B1E24D1 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 228,0 1x40 fill=1B1E24D8 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 229,0 1x40 fill=1B1E24DF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 230,0 1x40 fill=1B1E24E6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 231,0 1x40 fill=1B1E24ED radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 232,0 1x40 fill=1B1E24F4 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 233,0 1x40 fill=1B1E24FB radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
 rect 234,6 30x30 fill=424B59FF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
 text 237,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x81\xAD"
 text 267,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,42 300x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-text 0,42 font=0 size=21 E4E7EDFF clip=3 "Files"
-rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=5
-rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 336,10 font=0 size=21 E4E7EDFF clip=5 "main.ctx"
-text 429,12 font=1 size=18 A6ACB8FF clip=5 "\xEE\x86\xB2"
-text 474,10 font=0 size=21 A6ACB8FF clip=5 "notes.txt"
-text 623,10 font=0 size=21 A6ACB8FF clip=5 "todo.txt"
-text 927,9 font=1 size=24 A6ACB8FF clip=5 "\xEE\x82\xB7"
-rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-text 306,42 font=0 size=21 E4E7EDFF clip=6 "main.ctx"
+text 0,42 font=0 size=21 E4E7EDFF clip=4 "Files"
+rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=7
+rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 336,10 font=0 size=21 E4E7EDFF clip=7 "main.ctx"
+text 429,12 font=1 size=18 A6ACB8FF clip=7 "\xEE\x86\xB2"
+text 474,10 font=0 size=21 A6ACB8FF clip=7 "notes.txt"
+text 623,10 font=0 size=21 A6ACB8FF clip=7 "todo.txt"
+text 927,9 font=1 size=24 A6ACB8FF clip=6 "\xEE\x82\xB7"
+rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+text 306,42 font=0 size=21 E4E7EDFF clip=8 "main.ctx"
 rect 302,0 2x600 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-rect 234,36 210x48 fill=22252CFF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
-text 276,49 font=0 size=21 E4E7EDFF clip=0 "Output"
+rect 234,36 210x120 fill=22252CFF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 246,48 font=1 size=24 E4E7EDFF clip=0 "\xEE\x81\xAC"
+text 276,49 font=0 size=21 E4E7EDFF clip=0 "Files"
+text 276,85 font=0 size=21 E4E7EDFF clip=0 "Search"
+text 276,121 font=0 size=21 E4E7EDFF clip=0 "Output"
 == notes.txt's menu
 frame 960x600
 clip 1 0,0 300x600
 clip 2 0,0 300x42
-clip 3 0,42 300x558
-clip 4 306,0 654x600
-clip 5 306,0 654x42
-clip 6 306,42 654x558
+clip 3 0,0 234x42
+clip 4 0,42 300x558
+clip 5 306,0 654x600
+clip 6 306,0 654x42
+clip 7 306,0 618x42
+clip 8 306,42 654x558
 rect 0,0 960x600 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 300x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
-text 12,10 font=0 size=21 E4E7EDFF clip=2 "Files"
-text 89,10 font=0 size=21 A6ACB8FF clip=2 "Search"
+rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=3
+text 12,10 font=0 size=21 E4E7EDFF clip=3 "Files"
+text 89,10 font=0 size=21 A6ACB8FF clip=3 "Search"
+text 206,10 font=0 size=21 A6ACB8FF clip=3 "Output"
+rect 198,0 1x40 fill=1B1E2404 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 199,0 1x40 fill=1B1E240B radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 200,0 1x40 fill=1B1E2412 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 201,0 1x40 fill=1B1E2419 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 202,0 1x40 fill=1B1E2420 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 203,0 1x40 fill=1B1E2427 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 204,0 1x40 fill=1B1E242E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 205,0 1x40 fill=1B1E2435 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 206,0 1x40 fill=1B1E243C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 207,0 1x40 fill=1B1E2443 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 208,0 1x40 fill=1B1E244A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 209,0 1x40 fill=1B1E2451 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 210,0 1x40 fill=1B1E2459 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 211,0 1x40 fill=1B1E2460 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 212,0 1x40 fill=1B1E2467 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 213,0 1x40 fill=1B1E246E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 214,0 1x40 fill=1B1E2475 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 215,0 1x40 fill=1B1E247C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 216,0 1x40 fill=1B1E2483 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 217,0 1x40 fill=1B1E248A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 218,0 1x40 fill=1B1E2491 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 219,0 1x40 fill=1B1E2498 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 220,0 1x40 fill=1B1E249F radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 221,0 1x40 fill=1B1E24A6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 222,0 1x40 fill=1B1E24AE radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 223,0 1x40 fill=1B1E24B5 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 224,0 1x40 fill=1B1E24BC radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 225,0 1x40 fill=1B1E24C3 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 226,0 1x40 fill=1B1E24CA radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 227,0 1x40 fill=1B1E24D1 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 228,0 1x40 fill=1B1E24D8 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 229,0 1x40 fill=1B1E24DF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 230,0 1x40 fill=1B1E24E6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 231,0 1x40 fill=1B1E24ED radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 232,0 1x40 fill=1B1E24F4 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 233,0 1x40 fill=1B1E24FB radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
 text 237,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x81\xAD"
 text 267,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,42 300x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-text 0,42 font=0 size=21 E4E7EDFF clip=3 "Files"
-rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
-rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 336,10 font=0 size=21 E4E7EDFF clip=5 "main.ctx"
-text 429,12 font=1 size=18 A6ACB8FF clip=5 "\xEE\x86\xB2"
-text 474,10 font=0 size=21 A6ACB8FF clip=5 "notes.txt"
-text 623,10 font=0 size=21 A6ACB8FF clip=5 "todo.txt"
-text 927,9 font=1 size=24 A6ACB8FF clip=5 "\xEE\x82\xB7"
-rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-text 306,42 font=0 size=21 E4E7EDFF clip=6 "main.ctx"
+text 0,42 font=0 size=21 E4E7EDFF clip=4 "Files"
+rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=7
+rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 336,10 font=0 size=21 E4E7EDFF clip=7 "main.ctx"
+text 429,12 font=1 size=18 A6ACB8FF clip=7 "\xEE\x86\xB2"
+text 474,10 font=0 size=21 A6ACB8FF clip=7 "notes.txt"
+text 623,10 font=0 size=21 A6ACB8FF clip=7 "todo.txt"
+text 927,9 font=1 size=24 A6ACB8FF clip=6 "\xEE\x82\xB7"
+rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+text 306,42 font=0 size=21 E4E7EDFF clip=8 "main.ctx"
 rect 302,0 2x600 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 536,21 357x244 fill=22252CFF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
 text 548,33 font=1 size=24 A6ACB8FF clip=0 "\xEE\x86\xB2"
@@ -116,30 +239,69 @@ text 578,230 font=0 size=21 E4E7EDFF clip=0 "Reveal"
 frame 960x600
 clip 1 0,0 300x600
 clip 2 0,0 300x42
-clip 3 0,42 300x558
-clip 4 306,0 654x600
-clip 5 306,0 654x42
-clip 6 306,42 654x558
+clip 3 0,0 234x42
+clip 4 0,42 300x558
+clip 5 306,0 654x600
+clip 6 306,0 654x42
+clip 7 306,0 618x42
+clip 8 306,42 654x558
 rect 0,0 960x600 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 300x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
-text 12,10 font=0 size=21 E4E7EDFF clip=2 "Files"
-text 89,10 font=0 size=21 A6ACB8FF clip=2 "Search"
+rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=3
+text 12,10 font=0 size=21 E4E7EDFF clip=3 "Files"
+text 89,10 font=0 size=21 A6ACB8FF clip=3 "Search"
+text 206,10 font=0 size=21 A6ACB8FF clip=3 "Output"
+rect 198,0 1x40 fill=1B1E2404 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 199,0 1x40 fill=1B1E240B radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 200,0 1x40 fill=1B1E2412 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 201,0 1x40 fill=1B1E2419 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 202,0 1x40 fill=1B1E2420 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 203,0 1x40 fill=1B1E2427 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 204,0 1x40 fill=1B1E242E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 205,0 1x40 fill=1B1E2435 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 206,0 1x40 fill=1B1E243C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 207,0 1x40 fill=1B1E2443 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 208,0 1x40 fill=1B1E244A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 209,0 1x40 fill=1B1E2451 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 210,0 1x40 fill=1B1E2459 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 211,0 1x40 fill=1B1E2460 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 212,0 1x40 fill=1B1E2467 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 213,0 1x40 fill=1B1E246E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 214,0 1x40 fill=1B1E2475 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 215,0 1x40 fill=1B1E247C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 216,0 1x40 fill=1B1E2483 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 217,0 1x40 fill=1B1E248A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 218,0 1x40 fill=1B1E2491 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 219,0 1x40 fill=1B1E2498 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 220,0 1x40 fill=1B1E249F radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 221,0 1x40 fill=1B1E24A6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 222,0 1x40 fill=1B1E24AE radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 223,0 1x40 fill=1B1E24B5 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 224,0 1x40 fill=1B1E24BC radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 225,0 1x40 fill=1B1E24C3 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 226,0 1x40 fill=1B1E24CA radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 227,0 1x40 fill=1B1E24D1 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 228,0 1x40 fill=1B1E24D8 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 229,0 1x40 fill=1B1E24DF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 230,0 1x40 fill=1B1E24E6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 231,0 1x40 fill=1B1E24ED radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 232,0 1x40 fill=1B1E24F4 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 233,0 1x40 fill=1B1E24FB radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
 text 237,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x81\xAD"
 text 267,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,42 300x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-text 0,42 font=0 size=21 E4E7EDFF clip=3 "Files"
-rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
-rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 336,10 font=0 size=21 E4E7EDFF clip=5 "main.ctx"
-text 429,12 font=1 size=18 A6ACB8FF clip=5 "\xEE\x86\xB2"
-text 474,10 font=0 size=21 A6ACB8FF clip=5 "notes.txt"
-text 623,10 font=0 size=21 A6ACB8FF clip=5 "todo.txt"
-rect 924,6 30x30 fill=424B59FF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 927,9 font=1 size=24 A6ACB8FF clip=5 "\xEE\x82\xB7"
-rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-text 306,42 font=0 size=21 E4E7EDFF clip=6 "main.ctx"
+text 0,42 font=0 size=21 E4E7EDFF clip=4 "Files"
+rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=7
+rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 336,10 font=0 size=21 E4E7EDFF clip=7 "main.ctx"
+text 429,12 font=1 size=18 A6ACB8FF clip=7 "\xEE\x86\xB2"
+text 474,10 font=0 size=21 A6ACB8FF clip=7 "notes.txt"
+text 623,10 font=0 size=21 A6ACB8FF clip=7 "todo.txt"
+rect 924,6 30x30 fill=424B59FF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=6
+text 927,9 font=1 size=24 A6ACB8FF clip=6 "\xEE\x82\xB7"
+rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+text 306,42 font=0 size=21 E4E7EDFF clip=8 "main.ctx"
 rect 302,0 2x600 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 565,36 389x128 fill=22252CFF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
 text 577,48 font=1 size=24 A6ACB8FF clip=0 "\xEE\x86\xB2"
@@ -153,68 +315,146 @@ text 607,129 font=0 size=21 E4E7EDFF clip=0 "Split down"
 frame 960x600
 clip 1 0,0 300x600
 clip 2 0,0 300x42
-clip 3 0,42 300x558
-clip 4 306,0 654x600
-clip 5 306,0 654x42
-clip 6 306,42 654x558
-clip 7 633,0 327x600 round 633,0 327x600 r=6
-clip 8 633,0 327x42 round 633,0 327x600 r=6
+clip 3 0,0 234x42
+clip 4 0,42 300x558
+clip 5 306,0 654x600
+clip 6 306,0 654x42
+clip 7 306,0 618x42
+clip 8 306,42 654x558
+clip 9 633,0 327x600 round 633,0 327x600 r=6
+clip 10 633,0 327x42 round 633,0 327x600 r=6
 rect 0,0 960x600 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 300x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
-text 12,10 font=0 size=21 E4E7EDFF clip=2 "Files"
-text 89,10 font=0 size=21 A6ACB8FF clip=2 "Search"
+rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=3
+text 12,10 font=0 size=21 E4E7EDFF clip=3 "Files"
+text 89,10 font=0 size=21 A6ACB8FF clip=3 "Search"
+text 206,10 font=0 size=21 A6ACB8FF clip=3 "Output"
+rect 198,0 1x40 fill=1B1E2404 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 199,0 1x40 fill=1B1E240B radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 200,0 1x40 fill=1B1E2412 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 201,0 1x40 fill=1B1E2419 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 202,0 1x40 fill=1B1E2420 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 203,0 1x40 fill=1B1E2427 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 204,0 1x40 fill=1B1E242E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 205,0 1x40 fill=1B1E2435 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 206,0 1x40 fill=1B1E243C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 207,0 1x40 fill=1B1E2443 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 208,0 1x40 fill=1B1E244A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 209,0 1x40 fill=1B1E2451 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 210,0 1x40 fill=1B1E2459 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 211,0 1x40 fill=1B1E2460 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 212,0 1x40 fill=1B1E2467 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 213,0 1x40 fill=1B1E246E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 214,0 1x40 fill=1B1E2475 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 215,0 1x40 fill=1B1E247C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 216,0 1x40 fill=1B1E2483 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 217,0 1x40 fill=1B1E248A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 218,0 1x40 fill=1B1E2491 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 219,0 1x40 fill=1B1E2498 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 220,0 1x40 fill=1B1E249F radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 221,0 1x40 fill=1B1E24A6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 222,0 1x40 fill=1B1E24AE radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 223,0 1x40 fill=1B1E24B5 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 224,0 1x40 fill=1B1E24BC radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 225,0 1x40 fill=1B1E24C3 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 226,0 1x40 fill=1B1E24CA radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 227,0 1x40 fill=1B1E24D1 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 228,0 1x40 fill=1B1E24D8 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 229,0 1x40 fill=1B1E24DF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 230,0 1x40 fill=1B1E24E6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 231,0 1x40 fill=1B1E24ED radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 232,0 1x40 fill=1B1E24F4 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 233,0 1x40 fill=1B1E24FB radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
 text 237,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x81\xAD"
 text 267,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,42 300x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-text 0,42 font=0 size=21 E4E7EDFF clip=3 "Files"
-rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
-rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 336,10 font=0 size=21 E4E7EDFF clip=5 "main.ctx"
-text 429,12 font=1 size=18 A6ACB8FF clip=5 "\xEE\x86\xB2"
-text 474,10 font=0 size=21 A6ACB8FF clip=5 "notes.txt"
-text 623,10 font=0 size=21 A6ACB8FF clip=5 "todo.txt"
-text 927,9 font=1 size=24 A6ACB8FF clip=5 "\xEE\x82\xB7"
-rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-text 306,42 font=0 size=21 E4E7EDFF clip=6 "main.ctx"
+text 0,42 font=0 size=21 E4E7EDFF clip=4 "Files"
+rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=7
+rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 336,10 font=0 size=21 E4E7EDFF clip=7 "main.ctx"
+text 429,12 font=1 size=18 A6ACB8FF clip=7 "\xEE\x86\xB2"
+text 474,10 font=0 size=21 A6ACB8FF clip=7 "notes.txt"
+text 623,10 font=0 size=21 A6ACB8FF clip=7 "todo.txt"
+text 927,9 font=1 size=24 A6ACB8FF clip=6 "\xEE\x82\xB7"
+rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+text 306,42 font=0 size=21 E4E7EDFF clip=8 "main.ctx"
 rect 302,0 2x600 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 633,0 327x600 fill=22252CD8 radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 633,0 327x600 fill=356FE022 radius=6,6,6,6 border=2,2,2,2 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
-rect 633,0 327x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=7
-text 645,10 font=0 size=21 E4E7EDFF clip=8 "todo.txt"
-text 681,310 font=0 size=21 A6ACB8FF clip=7 "Release to split right"
+rect 633,0 327x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=9
+text 645,10 font=0 size=21 E4E7EDFF clip=10 "todo.txt"
+text 681,310 font=0 size=21 A6ACB8FF clip=9 "Release to split right"
 rect 768,318 108x33 fill=2E3138E6 radius=6,6,6,6 border=2,2,2,2 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
 text 780,324 font=0 size=21 E4E7EDE6 clip=0 "todo.txt"
 == todo.txt over main.ctx
 frame 960x600
 clip 1 0,0 300x600
 clip 2 0,0 300x42
-clip 3 0,42 300x558
-clip 4 306,0 654x600
-clip 5 306,0 654x42
-clip 6 306,42 654x558
+clip 3 0,0 234x42
+clip 4 0,42 300x558
+clip 5 306,0 654x600
+clip 6 306,0 654x42
+clip 7 306,0 618x42
+clip 8 306,42 654x558
 rect 0,0 960x600 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 300x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
-text 12,10 font=0 size=21 E4E7EDFF clip=2 "Files"
-text 89,10 font=0 size=21 A6ACB8FF clip=2 "Search"
+rect 0,0 77x42 fill=22252CFF radius=6,6,0,0 border=2,2,0,2 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=3
+text 12,10 font=0 size=21 E4E7EDFF clip=3 "Files"
+text 89,10 font=0 size=21 A6ACB8FF clip=3 "Search"
+text 206,10 font=0 size=21 A6ACB8FF clip=3 "Output"
+rect 198,0 1x40 fill=1B1E2404 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 199,0 1x40 fill=1B1E240B radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 200,0 1x40 fill=1B1E2412 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 201,0 1x40 fill=1B1E2419 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 202,0 1x40 fill=1B1E2420 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 203,0 1x40 fill=1B1E2427 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 204,0 1x40 fill=1B1E242E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 205,0 1x40 fill=1B1E2435 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 206,0 1x40 fill=1B1E243C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 207,0 1x40 fill=1B1E2443 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 208,0 1x40 fill=1B1E244A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 209,0 1x40 fill=1B1E2451 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 210,0 1x40 fill=1B1E2459 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 211,0 1x40 fill=1B1E2460 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 212,0 1x40 fill=1B1E2467 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 213,0 1x40 fill=1B1E246E radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 214,0 1x40 fill=1B1E2475 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 215,0 1x40 fill=1B1E247C radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 216,0 1x40 fill=1B1E2483 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 217,0 1x40 fill=1B1E248A radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 218,0 1x40 fill=1B1E2491 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 219,0 1x40 fill=1B1E2498 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 220,0 1x40 fill=1B1E249F radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 221,0 1x40 fill=1B1E24A6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 222,0 1x40 fill=1B1E24AE radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 223,0 1x40 fill=1B1E24B5 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 224,0 1x40 fill=1B1E24BC radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 225,0 1x40 fill=1B1E24C3 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 226,0 1x40 fill=1B1E24CA radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 227,0 1x40 fill=1B1E24D1 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 228,0 1x40 fill=1B1E24D8 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 229,0 1x40 fill=1B1E24DF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 230,0 1x40 fill=1B1E24E6 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 231,0 1x40 fill=1B1E24ED radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 232,0 1x40 fill=1B1E24F4 radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
+rect 233,0 1x40 fill=1B1E24FB radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=3
 text 237,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x81\xAD"
 text 267,9 font=1 size=24 A6ACB8FF clip=2 "\xEE\x82\xB7"
 rect 0,42 300x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
-text 0,42 font=0 size=21 E4E7EDFF clip=3 "Files"
-rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
-rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 336,10 font=0 size=21 E4E7EDFF clip=5 "main.ctx"
-text 429,12 font=1 size=18 A6ACB8FF clip=5 "\xEE\x86\xB2"
-text 474,10 font=0 size=21 A6ACB8FF clip=5 "notes.txt"
-text 623,10 font=0 size=21 A6ACB8FF clip=5 "todo.txt"
-text 927,9 font=1 size=24 A6ACB8FF clip=5 "\xEE\x82\xB7"
-rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
-text 306,42 font=0 size=21 E4E7EDFF clip=6 "main.ctx"
+text 0,42 font=0 size=21 E4E7EDFF clip=4 "Files"
+rect 306,0 654x42 fill=00000000 radius=0,0,0,0 border=0,0,2,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+rect 306,0 156x42 fill=22252CFF radius=6,6,0,0 border=3,2,0,2 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=7
+rect 318,15 12x12 fill=6CCB8CFF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 336,10 font=0 size=21 E4E7EDFF clip=7 "main.ctx"
+text 429,12 font=1 size=18 A6ACB8FF clip=7 "\xEE\x86\xB2"
+text 474,10 font=0 size=21 A6ACB8FF clip=7 "notes.txt"
+text 623,10 font=0 size=21 A6ACB8FF clip=7 "todo.txt"
+text 927,9 font=1 size=24 A6ACB8FF clip=6 "\xEE\x82\xB7"
+rect 306,42 654x558 fill=22252CFF radius=0,0,6,6 border=0,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=5
+text 306,42 font=0 size=21 E4E7EDFF clip=8 "main.ctx"
 rect 302,0 2x600 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-rect 306,0 138x42 fill=252F44FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=5
-text 318,10 font=0 size=21 E4E7EDFF clip=5 "todo.txt"
+rect 306,0 138x42 fill=252F44FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=7
+text 318,10 font=0 size=21 E4E7EDFF clip=7 "todo.txt"
 rect 363,39 108x33 fill=2E3138E6 radius=6,6,6,6 border=2,2,2,2 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
 text 375,45 font=0 size=21 E4E7EDE6 clip=0 "todo.txt"

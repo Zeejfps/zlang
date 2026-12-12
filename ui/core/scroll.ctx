@@ -20,6 +20,9 @@
 //    its bar and its narrowed content, and a second bar that only the first made necessary is
 //    there in that frame too. How the bars are found, and why the solves are bounded, is the
 //    comment at `settle_regions`.
+//  - A region begun with a `ScrollLook` may show no bars (its content is not narrowed, and only
+//    the wheel and set_scroll move it) and may fade its content out into a colour at each edge
+//    it runs past; the fades are placed after each solve, as the bars are (`place_fades`).
 //  - The thumb's length is the track's share of what is in view, rounded down, and never less than
 //    16 units (or the track); its place is the travel's share of the offset, rounded down, so it
 //    touches the track's end exactly at the largest offset. A thumb drag moves the offset by the
@@ -35,8 +38,9 @@
 //    region takes it from the frame's input when it is chosen (`take_wheel` gets nothing more) and
 //    applies it when it is begun. With no region that can move along the vertical wheel's axis, the
 //    innermost region that scrolls only sideways takes the vertical wheel as sideways (down is
-//    right). A region that is not enabled takes neither the wheel nor a drag, and passes the wheel
-//    on.
+//    right). A region that scrolls only across and asks for it (`ScrollLook.sideways`) takes the
+//    vertical wheel that way before any region around it that scrolls down, while it can move.
+//    A region that is not enabled takes neither the wheel nor a drag, and passes the wheel on.
 //
 // A region needs its size from outside (fixed, `take`, or GROW in a parent with a size): fitted,
 // or GROW in a parent that fits its content, it is as large as its content and has nothing to
@@ -73,15 +77,40 @@ namespace ui {
         return begin_scroll_with{ &ui, id, axes = ScrollAxes::vertical, axis = Axis::column, opts }
     }
 
+    // How a region shows that it scrolls: its bars (`bars` false: none, the wheel and set_scroll
+    // still move it), and with `fade` a colour, at each edge its content runs past, a fade from
+    // transparent into that colour `fade_width` logical units deep (`to_pixels`), drawn over the
+    // content as one rectangle a pixel thick for each pixel of it, the alpha stepping by the
+    // pixel: column (or row) d from the edge, of W, has the colour's alpha times (2(W - d) - 1) /
+    // 2W, rounded. A fade is shown only where something is hidden past its edge in the solved
+    // frame (the offset above 0 at the start, below the largest at the end), decided when the
+    // bars are, so it is right in the frame it is drawn in. The dock's tab strip (plan section
+    // 12.4) is one: no bars, fades in the strip's colour. `sideways`: a region that scrolls only
+    // across takes the vertical wheel over it (down is right) before any region around it that
+    // scrolls down, while it can move that way: a row of tabs in a page that scrolls.
+    // `fade_inset`: how far in from each side of the region (inside its border) the fades stop,
+    // logical units: a rule drawn by what the region lies over (the dock strip's line along its
+    // foot, which the tabs overlap) stays whole under a fade.
+    struct ScrollLook { bars: bool = true, fade: ?Color = null, fade_width: f32 = 24.0, fade_inset: Insets = Insets{ .. }, sideways: bool = false }
+
     // A region that scrolls along `axes`, its content laid out along `axis`.
     fn begin_scroll_with { mut ui: Ui, id: []u8, axes: ScrollAxes, axis: Axis, opts: Opts } -> Scope {
+        return begin_scroll_look{ &ui, id, axes, axis, opts, look = ScrollLook{ .. } }
+    }
+
+    // begin_scroll_with, shown as `look` says.
+    fn begin_scroll_look { mut ui: Ui, id: []u8, axes: ScrollAxes, axis: Axis, opts: Opts, look: ScrollLook } -> Scope {
         if not tree::can_record{ &ui } { return Scope{ .. } }
         let region = make_id{ ui, name = id }
         let wide = axes != ScrollAxes::vertical
         let tall = axes != ScrollAxes::horizontal
         let last = scroll::find_last{ ui, id = region }
         let mut values = load_state{ &ui, id = region }
-        let mut r = scroll::Region{ id = region, axes, enabled = opts.enabled, .. }
+        let mut r = scroll::Region{ id = region, axes, enabled = opts.enabled, bars = look.bars, fade = look.fade, sideways = look.sideways and axes == ScrollAxes::horizontal, .. }
+        if look.fade != null {
+            r.fade_w = to_pixels{ ui, length = look.fade_width }
+            r.fade_in = to_pixel_sides{ ui, insets = look.fade_inset }
+        }
         if wide { r.x = scroll::hold_offset{ v = values.i[0] } }
         if tall { r.y = scroll::hold_offset{ v = values.i[1] } }
         let max_x = if let l = last { l.max_x } else { 0 }
@@ -110,7 +139,7 @@ namespace ui {
 
         // The thumbs, held as any widget is: from the last frame's regions.
         let grip = PressOpts{ enabled = opts.enabled, focusable = false, .. }
-        if wide {
+        if wide and look.bars {
             let it = press{ &ui, id = scroll::get_part_id{ id = region, part = "\x00thumb_x" }, opts = grip }
             r.look_x = scroll::get_look{ it }
             r.press_x = if it.pressed { r.x } else if let l = last { l.press_x } else { r.x }
@@ -118,7 +147,7 @@ namespace ui {
             // A thumb dragged keeps the arrow wherever the pointer goes (over a text field too).
             if it.held { hold_cursor{ &ui, cursor = Cursor::arrow } }
         }
-        if tall {
+        if tall and look.bars {
             let it = press{ &ui, id = scroll::get_part_id{ id = region, part = "\x00thumb_y" }, opts = grip }
             r.look_y = scroll::get_look{ it }
             r.press_y = if it.pressed { r.y } else if let l = last { l.press_y } else { r.y }
@@ -227,7 +256,10 @@ namespace ui {
         // pointer and `order` its tree's, and `origin_y` where its content's top was, as emitted.
         // `moved_y` is how far its content moves up this frame, as foreseen when it was begun (the
         // wheel, the thumb, a set_scroll): what a long text predicts its place by (lines.ctx).
-        // `list` is its row list's place in `lists`, when it is one (rows.ctx).
+        // `list` is its row list's place in `lists`, when it is one (rows.ctx). `bars`, `fade`,
+        // `sideways`: its look (ScrollLook), the fade `fade_w` pixels deep and `fade_in` in from
+        // each side (ScrollLook.fade_inset, pixels), its elements `fades`
+        // (the start and the end across, the start and the end down; NONE where it has none).
         struct Region {
             id: Id = NO_ID, element: u32 = tree::NONE, parent: u32 = tree::NONE, order: u32 = 0,
             axes: ScrollAxes = ScrollAxes::vertical, enabled: bool = true,
@@ -240,6 +272,8 @@ namespace ui {
             travel_x: i32 = 0, travel_y: i32 = 0, press_x: i32 = 0, press_y: i32 = 0,
             area: Rect = Rect{ .. }, origin_y: i32 = 0,
             moved_y: i32 = 0, list: u32 = tree::NONE,
+            bars: bool = true, fade: ?Color = null, fade_w: i32 = 0, fade_in: Sides = Sides{ .. }, fades: [4]u32 = [tree::NONE; 4],
+            sideways: bool = false,
         }
 
         // A row list's region this frame (rows.ctx, plan section 12.11), kept by its content: with
@@ -559,8 +593,8 @@ namespace ui {
 
         struct Bar { track: u32, thumb: u32 }
 
-        // The end of a region's scope: its bars, over its content. Their places and sizes are
-        // settle_regions'.
+        // The end of a region's scope: its bars and its fades, over its content. Their places and
+        // sizes are settle_regions'.
         fn end_region { mut ui: Ui, element: u32 } {
             let n = @as(usize, ui.scroll.open_count)
             if n == 0 { return }
@@ -568,6 +602,14 @@ namespace ui {
             if ui.scroll.regions[at].element != element { return }
             ui.scroll.open_count = ui.scroll.open_count - 1
             let r = ui.scroll.regions[at]
+            if let color = r.fade {
+                for k in 0..4 {
+                    let wide = k < 2
+                    if (wide and r.axes == ScrollAxes::vertical) or (not wide and r.axes == ScrollAxes::horizontal) { continue }
+                    ui.scroll.regions[at].fades[k] = add_fade{ &ui, color, size = r.fade_w, start = k % 2 == 0 }
+                }
+            }
+            if not r.bars { return }
             if r.axes != ScrollAxes::vertical {
                 let bar = add_bar{ &ui, id = r.id, wide = true, look = r.look_x }
                 ui.scroll.regions[at].track_x = bar.track
@@ -593,6 +635,69 @@ namespace ui {
             end{ &ui, scope = thumb }
             end{ &ui, scope = track }
             return Bar{ track = track_at, thumb = thumb_at }
+        }
+
+        // A fade (ScrollLook) `size` pixels deep into `color`, from the region's edge at its start
+        // (`start`) or its end: a placed element with a placed child a pixel thick for each pixel
+        // of it, the one `d` pixels from the edge `color` at its alpha times (2(size - d) - 1) /
+        // 2 size, rounded; all with no size until place_fades. Its element.
+        fn add_fade { mut ui: Ui, color: Color, size: i32, start: bool } -> u32 {
+            let fade = tree::open_element{ &ui, id = NO_ID, axis = Axis::row, box = place_pixels{ rect = Rect{ .. } }, root = null, on_end = null }
+            let at = tree::get_open{ ui }
+            let n = @as(i64, pick_max_i32{ a = 0, b = size })
+            for k in 0..n {
+                let d = if start { k } else { n - 1 - k }
+                let alpha = (@as(i64, color.a) * (2 * (n - d) - 1) + n) / (2 * n)
+                let fill = Color{ r = color.r, g = color.g, b = color.b, a = @as(u8, alpha) }
+                let px = tree::open_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ pixels = Rect{ .. }, fill, .. }, root = null, on_end = null }
+                end{ &ui, scope = px }
+            }
+            end{ &ui, scope = fade }
+            return at
+        }
+
+        // The fades of region `at` on its solved rectangle (inside its border, beside its bars),
+        // each shown where its content runs past that edge: a fade across at the start while the
+        // offset across is above 0, at the end while it is below the largest; down alike.
+        fn place_fades { mut ui: Ui, at: usize, size: i32 } {
+            let r = ui.scroll.regions[at]
+            let e = ui.tree.elements[r.element]
+            // The fades' area: inside the border and the fade inset, beside the bars.
+            let b = e.style.border
+            let i = r.fade_in
+            let edge = Sides{ left = add_pixels{ a = b.left, b = i.left }, top = add_pixels{ a = b.top, b = i.top }, right = add_pixels{ a = b.right, b = i.right }, bottom = add_pixels{ a = b.bottom, b = i.bottom } }
+            let w = hold_pixels{ v = @as(i64, e.w) - @as(i64, edge.left) - @as(i64, edge.right) - @as(i64, if r.bar_y { size } else { 0 }) }
+            let h = hold_pixels{ v = @as(i64, e.h) - @as(i64, edge.top) - @as(i64, edge.bottom) - @as(i64, if r.bar_x { size } else { 0 }) }
+            let deep_x = pick_max_i32{ a = 0, b = pick_min_i32{ a = r.fade_w, b = w } }
+            let deep_y = pick_max_i32{ a = 0, b = pick_min_i32{ a = r.fade_w, b = h } }
+            for k in 0..4 {
+                let element = r.fades[k]
+                if element == tree::NONE or element >= ui.tree.count { continue }
+                let wide = k < 2
+                let start = k % 2 == 0
+                let shown = if wide { if start { r.x > 0 } else { r.x < r.max_x } } else { if start { r.y > 0 } else { r.y < r.max_y } }
+                let rect = if not shown {
+                    Rect{ .. }
+                } else if wide {
+                    Rect{ x = if start { edge.left } else { add_pixels{ a = edge.left, b = w - deep_x } }, y = edge.top, w = deep_x, h }
+                } else {
+                    Rect{ x = edge.left, y = if start { edge.top } else { add_pixels{ a = edge.top, b = h - deep_y } }, w, h = deep_y }
+                }
+                put_rect{ &ui, element, rect, radius = 0.0 }
+                // Its pixels in order, from its left (or top): where the region is narrower than a
+                // fade, those nearest the edge.
+                let deep = if wide { deep_x } else { deep_y }
+                let skip = if start { 0 } else { r.fade_w - deep }
+                let mut c = ui.tree.elements[element].first_child
+                let mut n: i32 = 0
+                while c != tree::NONE {
+                    let o = n - skip
+                    let one = if not shown or o < 0 or o >= deep { Rect{ .. } } else if wide { Rect{ x = o, y = 0, w = 1, h } } else { Rect{ x = 0, y = o, w, h = 1 } }
+                    put_rect{ &ui, element = c, rect = one, radius = 0.0 }
+                    c = ui.tree.elements[c].next
+                    n = n + 1
+                }
+            }
         }
 
         // Puts a placed child of a solved tree on `rect` of its parent, with corners of `radius`.
@@ -677,8 +782,8 @@ namespace ui {
             let r = ui.scroll.regions[at]
             let e = ui.tree.elements[r.element]
             return Need{
-                x = r.axes != ScrollAxes::vertical and e.content_w > get_inner{ e, wide = true },
-                y = r.axes != ScrollAxes::horizontal and e.content_h > get_inner{ e, wide = false },
+                x = r.bars and r.axes != ScrollAxes::vertical and e.content_w > get_inner{ e, wide = true },
+                y = r.bars and r.axes != ScrollAxes::horizontal and e.content_h > get_inner{ e, wide = false },
             }
         }
 
@@ -743,6 +848,7 @@ namespace ui {
             ui.scroll.regions[at].content_h = e.content_h
             write_offsets{ &ui, id = r.id, x, y, cut_x = x != r.want_x, cut_y = y != want_y }
             place_bars{ &ui, at, size }
+            place_fades{ &ui, at, size }
         }
 
         // The held offsets back into the region's state, without asking for it (which would forget
@@ -834,6 +940,17 @@ namespace ui {
             }
             if now.wheel_y != 0.0 {
                 let k = find_mover{ ui, from = inner, wide = false, forward = now.wheel_y < 0.0, sideways = false }
+                // A region that turns the vertical wheel sideways, inside the one that would
+                // scroll down (or with none), takes it first.
+                let turner = find_turner{ ui, from = inner, forward = now.wheel_y < 0.0 }
+                if turner != tree::NONE and (k == tree::NONE or turner > k) {
+                    let id = ui.scroll.last[turner].id
+                    if ui.scroll.wheel_x_to != NO_ID and ui.scroll.wheel_x_to != id { return }
+                    ui.scroll.wheel_x_to = id
+                    ui.scroll.wheel_x = ui.scroll.wheel_x - now.wheel_y
+                    ui.input.now.wheel_y = 0.0
+                    return
+                }
                 if k != tree::NONE {
                     ui.scroll.wheel_y_to = ui.scroll.last[k].id
                     ui.scroll.wheel_y = now.wheel_y
@@ -881,6 +998,20 @@ namespace ui {
                 let moves = if forward { offset < max } else { offset > 0 }
                 if g.enabled and g.id != NO_ID and along and fits and moves { return k }
                 // A region's parent was begun before it, so this ends.
+                if g.parent >= k { return tree::NONE }
+                k = g.parent
+            }
+            return tree::NONE
+        }
+
+        // From region `from` outwards, the first that turns the vertical wheel sideways
+        // (ScrollLook.sideways) and can move across that way (`forward`: towards the end).
+        fn find_turner { ui: Ui, from: u32, forward: bool } -> u32 {
+            let mut k = from
+            while k != tree::NONE and k < ui.scroll.last_count {
+                let g = ui.scroll.last[k]
+                let moves = if forward { g.x < g.max_x } else { g.x > 0 }
+                if g.enabled and g.id != NO_ID and g.sideways and moves { return k }
                 if g.parent >= k { return tree::NONE }
                 k = g.parent
             }

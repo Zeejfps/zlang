@@ -1,0 +1,499 @@
+// A strip whose tabs overflow it (ui/widgets/dock.ctx, plan section 12.4), on main.ctx's scene:
+// the left group's Files, Search and Output in a row (`g0/.tabs`) narrower than they are. Every
+// tab is in it in order at its own width; the row scrolls across by the wheel, held to its range
+// when it is resized and kept in units through a scale change; it fades into the dock's colour at
+// an end its tabs run past (golden/dock-strip-1x, dock-strip-1.5x: the row scrolled to its
+// middle); the tab shown is brought whole into view on each way it comes to be shown; a drag
+// near an end of the row scrolls it, and the drop's preview is drawn where the tabs are drawn.
+//
+// The numbers, at scale 1: the row is the left group's 200 less ⋮ and ▾ (20 each) and half a
+// padding (4): 156 wide. Files is 51, Search and Output 78 each, 207 in all, so the row scrolls
+// 51 at most. A notch of the wheel is 40, a fade 24. At 1.5 the lengths are half as long again,
+// but for the font's whole pixel sizes (the row and the headers are read from the frame).
+
+use std::{Fs, Io, Mem, Test, arena}
+
+// The left group's row of tabs as the last frame left it: its offset across and the largest.
+fn get_row { ui: ui::Ui } -> ui::ScrollView {
+    let n = ui::find_node{ ui, path = "g0/.tabs" } ifnull { return ui::ScrollView{ .. } }
+    return ui::get_scroll{ ui, id = n.id } ifnull ui::ScrollView{ .. }
+}
+
+// The fade the last frame drew at the start (`start`) or the end of `view` (the row as drawn):
+// how many of its pixels there are, each a rectangle a pixel wide and the row's height in the
+// dock's colour, whose alpha is the colour's times (2(W - d) - 1) / 2W, rounded, at d pixels from
+// the edge of W; `exact` while every one found is at its place with its alpha.
+struct Fade { count: i32 = 0, exact: bool = true }
+
+fn find_fade { ui: ui::Ui, view: ui::Rect, start: bool } -> Fade {
+    let deep = ui::to_pixels{ ui, length = ui::DOCK_FADE }
+    // the fade stops above the strip's rule along its foot, which stays whole under it
+    let rule = ui::to_pixels{ ui, length = ui.theme.border_width }
+    let bg = ui.theme.background
+    let lo = if start { view.x } else { view.x + view.w - deep }
+    let mut f = Fade{ .. }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } {
+            let c = style.fill
+            if rect.w != 1 or c.r != bg.r or c.g != bg.g or c.b != bg.b or c.a == 255 { continue }
+            if rect.x < lo or rect.x >= lo + deep { continue }
+            let d = @as(i64, if start { rect.x - view.x } else { view.x + view.w - 1 - rect.x })
+            let w = @as(i64, deep)
+            let alpha = (@as(i64, bg.a) * (2 * (w - d) - 1) + w) / (2 * w)
+            if @as(i64, c.a) != alpha or rect.y != view.y or rect.h != view.h - rule { f.exact = false }
+            f.count = f.count + 1
+        }
+    }
+    return f
+}
+
+// Whether the last frame drew a whole fade at the start or the end of the left group's row, and
+// nothing else in the dock's colour there.
+fn has_fade { ui: ui::Ui, start: bool } -> bool {
+    let f = find_fade{ ui, view = find_rect{ ui, path = "g0/.tabs" }, start }
+    return f.exact and f.count == ui::to_pixels{ ui, length = ui::DOCK_FADE }
+}
+
+fn has_no_fade { ui: ui::Ui, start: bool } -> bool {
+    return find_fade{ ui, view = find_rect{ ui, path = "g0/.tabs" }, start }.count == 0
+}
+
+// The pointer over the left group's row, then the wheel turned (dx, dy) there and two frames.
+fn turn_over_row { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene, dx: f32, dy: f32 } {
+    let show = show_dock_scene{ &s, _ }
+    let at = ui_test::find_center{ ui, path = "g0/.tabs" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::turn_wheel{ &ui, dx, dy }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+}
+
+// A Ui, a driver and the scene, three frames in.
+struct Rig { ui: ui::Ui, d: ui_test::Driver, s: DockScene }
+
+fn make_rig { mut heap: arena::Arena, scale: f32 } -> !Rig {
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 640.0, scale }, height = ui::scale_length{ length = 400.0, scale }, scale }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    return Rig{ ui, d, s }
+}
+
+// ---- every tab, in order
+
+#test
+fn records_every_tab_in_order_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_order{ &t, &mem, scale = 1.0, xa = false } }
+#test
+fn records_every_tab_in_order_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_order{ &t, &mem, scale = 1.5, xa = false } }
+#test
+fn records_every_tab_in_order_in_the_test_language { mut t: Test, mut mem: Mem } -> ! { try check_order{ &t, &mem, scale = 1.0, xa = true } }
+
+// Files, Search and Output side by side in that order, each at its own width (Search and Output,
+// six letters each, alike), running past the row's end; ▾ shown; a fade at the end, none at the
+// start. The right group's tabs fit (in en-XA, whose words are longer, they do not): no ▾ there.
+fn check_order { mut t: Test, mut mem: Mem, scale: f32, xa: bool } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    if xa { ui_check::set_test_language{ &ui } }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 640.0, scale }, height = ui::scale_length{ length = 400.0, scale }, scale }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    let view = find_rect{ ui, path = "g0/.tabs" }
+    let a = find_rect{ ui, path = "#1" }
+    let b = find_rect{ ui, path = "#2" }
+    let c = find_rect{ ui, path = "#6" }
+    // in order, touching, from the row's start, Search and Output alike
+    @expect(&t, a.x == view.x and b.x == a.x + a.w and c.x == b.x + b.w)
+    @expect(&t, b.w == c.w and b.w > 0)
+    // past the row's end: the list, a fade at the end only
+    @expect(&t, c.x + c.w > view.x + view.w and has_node{ ui, path = "g0/.list" })
+    @expect(&t, has_fade{ ui, start = false } and has_no_fade{ ui, start = true })
+    @expect(&t, get_row{ ui }.max_x == c.x + c.w - view.x - view.w)
+    // the right group: its tabs in order, a list only where they run past its row
+    let r = find_rect{ ui, path = "g1/.tabs" }
+    let m = find_rect{ ui, path = "#3" }
+    let n = find_rect{ ui, path = "#4" }
+    let o = find_rect{ ui, path = "#5" }
+    @expect(&t, m.x == r.x and n.x == m.x + m.w and o.x == n.x + n.w)
+    @expect(&t, has_node{ ui, path = "g1/.list" } == (o.x + o.w > r.x + r.w))
+    @expect(&t, d.unclean == 0)
+}
+
+// ---- the wheel
+
+#test
+fn scrolls_by_the_wheel_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_wheel{ &t, &mem, scale = 1.0 } }
+#test
+fn scrolls_by_the_wheel_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_wheel{ &t, &mem, scale = 1.5 } }
+
+// Over the row: the vertical wheel down scrolls it right a notch (held at its end), up back; the
+// horizontal wheel alike; Shift and the wheel down alike; a smooth wheel's fractions of a pixel
+// add up (a 32nd of a notch a frame: 1.25 pixels at scale 1, 1.875 at 1.5).
+fn check_wheel { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    let step = ui::to_pixels{ ui = r.ui, length = 40.0 }
+    let max = get_row{ ui = r.ui }.max_x
+    let notch = @min(step, max)
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = -1.0 }
+    let down = get_row{ ui = r.ui }.x
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = 1.0 }
+    let up = get_row{ ui = r.ui }.x
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 1.0, dy = 0.0 }
+    let right = get_row{ ui = r.ui }.x
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = -1.0, dy = 0.0 }
+    let left = get_row{ ui = r.ui }.x
+    _ = ui::push_event{ &r.ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_SHIFT } }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = -1.0 }
+    let shifted = get_row{ ui = r.ui }.x
+    _ = ui::push_event{ &r.ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = 5.0 }
+    let back = get_row{ ui = r.ui }.x
+    // a notch each way, by either wheel, and Shift's
+    @expect(&t, down == notch and up == 0)
+    @expect(&t, right == notch and left == 0)
+    @expect(&t, shifted == notch and back == 0)
+    // the fractions add up: after one frame the whole pixels of a 32nd, after four of four
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = -0.03125 }
+    let one = get_row{ ui = r.ui }.x
+    for _ in 0..3 {
+        _ = ui_test::turn_wheel{ &r.ui, dx = 0.0, dy = -0.03125 }
+        ui_test::step_frame{ &r.d, &r.ui, show }
+    }
+    let four = get_row{ ui = r.ui }.x
+    @expect(&t, one == step / 32 and four == step / 8)
+    // the wheel turned far: held at the row's end
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = -20.0 }
+    @expect(&t, get_row{ ui = r.ui }.x == max)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- resizing and the scale
+
+#test
+fn holds_the_offset_when_resized_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_resize{ &t, &mem, scale = 1.0 } }
+#test
+fn holds_the_offset_when_resized_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_resize{ &t, &mem, scale = 1.5 } }
+
+// Scrolled to its end, the left group widened by 30 units: the row is 30 units wider and its end
+// as much nearer, the offset held to it; widened to 300, every tab fits: offset 0, no ▾, no fade;
+// back to 200, it stays at its start.
+fn check_resize { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = -20.0 }
+    let before = get_row{ ui = r.ui }
+    r.s.layout.nodes[2].sizes[0] = ui::SplitSize::keep{ size = 230.0 }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let wider = get_row{ ui = r.ui }
+    // held: at the new end, which is the 30 units nearer
+    @expect(&t, before.x == before.max_x and before.x > 0)
+    @expect(&t, wider.max_x == before.max_x - ui::scale_length{ length = 30.0, scale } and wider.x == wider.max_x)
+    r.s.layout.nodes[2].sizes[0] = ui::SplitSize::keep{ size = 300.0 }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    // every tab fits: no offset, no list, no fade
+    @expect(&t, get_row{ ui = r.ui }.x == 0 and get_row{ ui = r.ui }.max_x == 0 and not has_node{ ui = r.ui, path = "g0/.list" })
+    @expect(&t, has_no_fade{ ui = r.ui, start = true } and has_no_fade{ ui = r.ui, start = false })
+    r.s.layout.nodes[2].sizes[0] = ui::SplitSize::keep{ size = 200.0 }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    @expect(&t, get_row{ ui = r.ui }.x == 0 and has_fade{ ui = r.ui, start = false })
+    @expect(&t, r.d.unclean == 0)
+}
+
+// Scrolled 20 units at scale 1, then shown at 1.5: 30 pixels, the same 20 units; and back.
+#test
+fn keeps_the_offset_in_units_through_a_scale_change { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale = 1.0 }
+    let show = show_dock_scene{ &r.s, _ }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.5, dy = 0.0 }
+    let at_1 = get_row{ ui = r.ui }.x
+    r.d.info = ui::FrameInfo{ width = 960, height = 600, scale = 1.5, dt = r.d.info.dt }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let at_15 = get_row{ ui = r.ui }.x
+    r.d.info = ui::FrameInfo{ width = 640, height = 400, scale = 1.0, dt = r.d.info.dt }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    @expect(&t, at_1 == 20 and at_15 == 30 and get_row{ ui = r.ui }.x == 20)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- the fades
+
+#test
+fn fades_where_tabs_are_hidden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! { try check_fades{ &io, &fs, &t, &mem, scale = 1.0, name = "dock-strip-1x" } }
+#test
+fn fades_where_tabs_are_hidden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! { try check_fades{ &io, &fs, &t, &mem, scale = 1.5, name = "dock-strip-1.5x" } }
+
+// At its start the row fades at its end only; scrolled to its middle (20 units) at both, the
+// frame as the golden; at its end at its start only. Each fade a pixel's rectangle for each of
+// its 24 units' pixels, its alpha stepping by the pixel.
+fn check_fades { mut io: Io, mut fs: Fs, mut t: Test, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    let mut r = try make_rig{ &heap, scale }
+    let at_start = has_no_fade{ ui = r.ui, start = true } and has_fade{ ui = r.ui, start = false }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.5, dy = 0.0 }
+    try write_frame{ &sink, ui = r.ui, name = "scrolled to the middle" }
+    let middle = get_row{ ui = r.ui }
+    let both = has_fade{ ui = r.ui, start = true } and has_fade{ ui = r.ui, start = false }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 5.0, dy = 0.0 }
+    let at_end = has_fade{ ui = r.ui, start = true } and has_no_fade{ ui = r.ui, start = false }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    // a fade only at an end something is hidden past
+    @expect(&t, at_start and both and at_end)
+    @expect(&t, middle.x == ui::scale_length{ length = 20.0, scale } and middle.x < middle.max_x)
+    @expect(&t, r.d.unclean == 0 and sink.lost == 0)
+}
+
+// ---- the tab shown, brought into view
+
+// Whether tab `path` is whole in the left group's row and clear of its fades: a fade's depth
+// inside each end, but at the row's own start and end.
+fn is_in_view { ui: ui::Ui, path: []u8 } -> bool {
+    let view = find_rect{ ui, path = "g0/.tabs" }
+    let tab = find_rect{ ui, path }
+    let row = get_row{ ui }
+    let fade = ui::to_pixels{ ui, length = ui::DOCK_FADE }
+    let lo = if row.x == 0 { view.x } else { view.x + fade }
+    let hi = if row.x == row.max_x { view.x + view.w } else { view.x + view.w - fade }
+    return tab.w > 0 and tab.x >= lo and tab.x + tab.w <= hi
+}
+
+#test
+fn shows_the_tab_shown_by_keys_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_keys_shown{ &t, &mem, scale = 1.0 } }
+#test
+fn shows_the_tab_shown_by_keys_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_keys_shown{ &t, &mem, scale = 1.5 } }
+
+// Tab (as often as it takes) focuses the left strip; Ctrl+Tab twice shows Output: the row at its end, Output whole, its
+// focus ring drawn whole in the row; Ctrl+Tab once more wraps to Files: the row at its start.
+fn check_keys_shown { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    for _ in 0..8 {
+        if has_node_flag{ ui = r.ui, path = "g0/.strip", flag = ui::NODE_FOCUSED } { break }
+        _ = ui_test::tap_key{ &r.ui, key = ui::Key::tab, mods = 0 }
+        ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    }
+    @require(&t, has_node_flag{ ui = r.ui, path = "g0/.strip", flag = ui::NODE_FOCUSED })
+    for _ in 0..2 {
+        _ = ui_test::tap_key{ &r.ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+        ui_test::step_frames{ &r.d, &r.ui, show, count = 3 }
+    }
+    let output = find_rect{ ui = r.ui, path = "#6" }
+    let view = find_rect{ ui = r.ui, path = "g0/.tabs" }
+    let mut ring: ?ui::Rect = null
+    for i in 0..@as(usize, r.ui.draw.count) {
+        if r.ui.draw.cmds[i] is rect{ rect, style } and style.border_color.top == r.ui.theme.focus_ring { ring = rect }
+    }
+    let ringed = ring ifnull ui::Rect{ .. }
+    // Output shown, whole at the row's end, its ring on it inside the row
+    @expect(&t, r.s.layout.nodes[0].shown == 6 and get_row{ ui = r.ui }.x == get_row{ ui = r.ui }.max_x)
+    @expect(&t, is_in_view{ ui = r.ui, path = "#6" })
+    @expect(&t, ringed == output and ringed.x >= view.x and ringed.x + ringed.w <= view.x + view.w)
+    _ = ui_test::tap_key{ &r.ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 3 }
+    @expect(&t, r.s.layout.nodes[0].shown == 1 and get_row{ ui = r.ui }.x == 0)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn shows_a_tab_focused_by_the_program { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale = 1.0 }
+    r.s.focus = 6
+    ui_test::step_frames{ &r.d, &r.ui, show = show_dock_scene{ &r.s, _ }, count = 2 }
+    // focus_dock_tab: Output shown and whole, the row at its end (51)
+    @expect(&t, r.s.layout.nodes[0].shown == 6 and is_in_view{ ui = r.ui, path = "#6" } and get_row{ ui = r.ui }.x == 51)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn shows_a_clicked_tab_whole_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_click_shown{ &t, &mem, scale = 1.0 } }
+#test
+fn shows_a_clicked_tab_whole_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_click_shown{ &t, &mem, scale = 1.5 } }
+
+// Output, cut by the row's end, clicked where it shows (under the fade): shown, and the row at
+// its end; scrolled back by the wheel and clicked again (shown already): at its end again.
+fn check_click_shown { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    let view = find_rect{ ui = r.ui, path = "g0/.tabs" }
+    let output = find_rect{ ui = r.ui, path = "#6" }
+    let x = output.x + (view.x + view.w - output.x) / 2
+    let y = view.y + view.h / 2
+    click_at{ &r.d, &r.ui, x, y, show }
+    let first = get_row{ ui = r.ui }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 0.0, dy = 20.0 }
+    let back = get_row{ ui = r.ui }.x
+    click_at{ &r.d, &r.ui, x, y, show }
+    // shown, whole: the row at its end; and again when it was shown already
+    @expect(&t, r.s.layout.nodes[0].shown == 6 and first.x == first.max_x and first.x > 0)
+    @expect(&t, back == 0 and get_row{ ui = r.ui }.x == first.max_x and is_in_view{ ui = r.ui, path = "#6" })
+    @expect(&t, r.d.unclean == 0)
+}
+
+// A left click at (x, y) over three frames: move, press, release; and one frame more.
+fn click_at { mut d: ui_test::Driver, mut ui: ui::Ui, x: i32, y: i32, show: &fn{ mut ui: ui::Ui } } {
+    _ = ui_test::move_pointer{ &ui, x, y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+}
+
+#test
+fn shows_a_new_tab { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale = 1.0 }
+    let added = ui::add_dock_tab{ layout = &r.s.layout, tab = 7, to = ui::DockPlace::in_group{ group = 0, index = 3 } }
+    let shown = r.s.layout.nodes[0].shown == 7
+    ui_test::step_frames{ &r.d, &r.ui, show = show_dock_scene{ &r.s, _ }, count = 2 }
+    // a tab added at the end (which shows it): whole at the row's end
+    @expect(&t, added and shown and is_in_view{ ui = r.ui, path = "#7" })
+    @expect(&t, get_row{ ui = r.ui }.x == get_row{ ui = r.ui }.max_x and get_row{ ui = r.ui }.x > 51)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn shows_a_dropped_tab_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_drop_shown{ &t, &mem, scale = 1.0 } }
+#test
+fn shows_a_dropped_tab_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_drop_shown{ &t, &mem, scale = 1.5 } }
+
+// todo.txt dropped in the left group's middle joins it at its end, shown: whole at the row's end,
+// which has no room kept for a drag once it is over.
+fn check_drop_shown { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let at = find_point{ r = find_group_rect{ ui = r.ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &r.d, &r.ui, &r.s, path = "#5", x = at.x, y = at.y })
+    drop_tab{ &r.d, &r.ui, &r.s }
+    let view = find_rect{ ui = r.ui, path = "g0/.tabs" }
+    let todo = find_rect{ ui = r.ui, path = "#5" }
+    @expect(&t, r.s.layout.nodes[0].shown == 5 and is_in_view{ ui = r.ui, path = "#5" })
+    @expect(&t, todo.x + todo.w == view.x + view.w and get_row{ ui = r.ui }.x == get_row{ ui = r.ui }.max_x)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- drags
+
+#test
+fn scrolls_while_a_tab_is_dragged_near_an_end_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_autoscroll{ &t, &mem, scale = 1.0 } }
+#test
+fn scrolls_while_a_tab_is_dragged_near_an_end_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_autoscroll{ &t, &mem, scale = 1.5 } }
+
+// todo.txt dragged to two pixels inside the left row's end: the row scrolls on frame by frame to
+// its end, which has room kept for todo.txt; then two pixels inside its start: back to 0. Escape.
+fn check_autoscroll { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    let view = find_rect{ ui = r.ui, path = "g0/.tabs" }
+    let todo = find_rect{ ui = r.ui, path = "#5" }
+    let rest = get_row{ ui = r.ui }.max_x
+    let y = view.y + view.h / 2
+    @require(&t, drag_tab{ &r.d, &r.ui, &r.s, path = "#5", x = view.x + view.w - 2, y })
+    let a = get_row{ ui = r.ui }.x
+    ui_test::step_frame{ &r.d, &r.ui, show }
+    let b = get_row{ ui = r.ui }.x
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 12 }
+    let end = get_row{ ui = r.ui }
+    // on, frame by frame, to the end, room for todo.txt kept past Output
+    @expect(&t, b > a and end.x == end.max_x and end.max_x == rest + todo.w)
+    _ = ui_test::move_pointer{ &r.ui, x = view.x + 2, y }
+    ui_test::step_frame{ &r.d, &r.ui, show }
+    ui_test::step_frame{ &r.d, &r.ui, show }
+    let c = get_row{ ui = r.ui }.x
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 12 }
+    @expect(&t, c < end.x and get_row{ ui = r.ui }.x == 0)
+    _ = ui_test::tap_key{ &r.ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &r.d, &r.ui, show }
+    drop_tab{ &r.d, &r.ui, &r.s }
+    // nothing moved, and the room is gone with the drag
+    @expect(&t, r.s.changes == 0 and get_row{ ui = r.ui }.max_x == rest)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn previews_a_drop_in_a_scrolled_row_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_scrolled_preview{ &t, &mem, scale = 1.0 } }
+#test
+fn previews_a_drop_in_a_scrolled_row_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_scrolled_preview{ &t, &mem, scale = 1.5 } }
+
+// The left row scrolled to its end: todo.txt over Output's left quarter (as Output is drawn)
+// draws its ghost tab at Output's drawn left edge, cut to the row; over Search's right half, at
+// Search's drawn right edge; dropped there, it goes between Search and Output.
+fn check_scrolled_preview { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = 5.0, dy = 0.0 }
+    let view = find_rect{ ui = r.ui, path = "g0/.tabs" }
+    let output = find_rect{ ui = r.ui, path = "#6" }
+    let search = find_rect{ ui = r.ui, path = "#2" }
+    let scrolled = get_row{ ui = r.ui }.x > 0 and output.x + output.w == view.x + view.w
+    let over = find_point{ r = output, u = 0.25, v = 0.5 }
+    @require(&t, drag_tab{ &r.d, &r.ui, &r.s, path = "#5", x = over.x, y = over.y })
+    let on_output = find_ghost_tab{ ui = r.ui } ifnull ui::Rect{ .. }
+    let still = find_rect{ ui = r.ui, path = "#6" } == output
+    let half = find_point{ r = search, u = 0.75, v = 0.5 }
+    _ = ui_test::move_pointer{ &r.ui, x = half.x, y = half.y }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let on_search = find_ghost_tab{ ui = r.ui } ifnull ui::Rect{ .. }
+    let after_search = find_rect{ ui = r.ui, path = "#2" }
+    drop_tab{ &r.d, &r.ui, &r.s }
+    let tabs = list_tabs{ s = r.s, g = 0 }
+    // the ghost where the tabs are drawn, scrolled, the row not moved by the drag
+    @expect(&t, scrolled and still)
+    @expect(&t, on_output.x == output.x and on_output.y == view.y)
+    @expect(&t, on_search.x == after_search.x + after_search.w)
+    // dropped between Search and Output
+    @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 5 and tabs[3] == 6)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- in a page that scrolls
+
+// The scene's dock 300 units high in a page that scrolls down (a column twice the surface high).
+fn show_dock_in_page { mut ui: ui::Ui, mut s: DockScene } {
+    let page = ui::begin_scroll{ &ui, id = "page", opts = ui::Opts{ .. } }
+    s.box = ui::Box{ height = ui::fix{ size = 300.0 }, .. }
+    show_dock_scene{ &ui, &s }
+    let tall = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 800.0 }, .. } }
+    ui::end{ &ui, scope = tall }
+    ui::end{ &ui, scope = page }
+}
+
+// The vertical wheel down over the strip scrolls its row, not the page, until the row is at its
+// end; then the page; and over the dock's content, the page.
+#test
+fn takes_the_vertical_wheel_before_the_page { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_in_page{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let page = ui::find_node{ ui, path = "page" } ifnull ui::Node{ .. }
+    let at = ui_test::find_center{ ui, path = "g0/.tabs" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = -1.0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let row = get_row{ ui }.x
+    let still = (ui::get_scroll{ ui, id = page.id } ifnull ui::ScrollView{ .. }).y
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = -1.0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let end = get_row{ ui }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = -1.0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let moved = (ui::get_scroll{ ui, id = page.id } ifnull ui::ScrollView{ .. }).y
+    // the row a notch, the page not; at the row's end the page
+    @expect(&t, row == 40 and still == 0)
+    @expect(&t, end.x == end.max_x and end.max_x == 51 and moved == 40)
+    @expect(&t, d.unclean == 0)
+}
