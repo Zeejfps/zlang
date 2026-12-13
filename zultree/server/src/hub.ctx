@@ -14,7 +14,7 @@
 // and each connection says which version of each it was sent, which threads it follows, and how
 // far it was sent each.
 
-use std::{Fs, Mem, fs, heap, json, list, slice, utf8}
+use std::{Fs, Mem, fs, heap, json, list, slice, stop, utf8}
 
 namespace hub {
     // What a thread's agent is doing.
@@ -144,13 +144,14 @@ namespace hub {
     // A thread a connection follows, and the number of the last of its events it was sent.
     struct Sub { thread: u64, sent: u64 }
 
-    // A client's connection: the versions of the lists and of the models it was sent, and the
-    // threads it follows.
-    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap) }
+    // A client's connection: the versions of the lists and of the models it was sent, the threads
+    // it follows, the paired device it is (0: the local token's, this machine's), and whether
+    // that device was revoked since (its sending task then says so and closes it).
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), device: u32 = 0, revoked: bool = false }
 
-    // A paired device (pair.ctx): its name, its token, and when it paired (milliseconds since
-    // 1970).
-    struct Device { id: u32, name: []mut u8, token: [64]u8, added: u64 }
+    // A paired device (pair.ctx): its name, its token, when it paired and when it last said hello
+    // (milliseconds since 1970; 0: never since it paired).
+    struct Device { id: u32, name: []mut u8, token: [64]u8, added: u64, seen: u64 = 0 }
 
     // A code a device may pair with, until `expires` (milliseconds since 1970).
     struct PairCode { code: [10]u8, expires: u64 }
@@ -175,6 +176,7 @@ namespace hub {
         windows: bool,                          // the server runs on Windows: approval.ctx reads its paths so
         ending: bool,                           // the server stops: no agent's process starts (agent::stop_all)
         end_at: u64,                            // when what still runs as the server stops is killed (the monotonic clock's nanoseconds; 0: not stopping)
+        stop_asked: ?stop::Reason,              // the server was asked to stop (the system, or a client's stop_server): main's run stops it
     }
 
     error no_thread{ id: u64 }
@@ -209,6 +211,7 @@ namespace hub {
             windows = false,
             ending = false,
             end_at = 0,
+            stop_asked = null,
         }
     }
 

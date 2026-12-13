@@ -97,7 +97,7 @@ namespace ui_sdl {
         let mut raw: RawEvent
         raw.padding = [0; 56]
         raw.user = UserEvent{ kind = cell.*, timestamp = 0, window_id = 0, code = 0, data1 = null, data2 = null }
-        _ = SDL_PushEvent{ waking = &sdl, event = &raw }
+        _ = push_event{ waking = &sdl, raw, coalesce = false }
     }
 
     // Whether `raw` is the event the notification queued.

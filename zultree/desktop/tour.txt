@@ -1,5 +1,5 @@
 # A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script: the View menu,
-# the settings, and a thread's tab torn off into a window of its own by its menu. It drives the
+# the Devices dialog, the settings, and a thread's tab torn off into a window of its own by its menu. It drives the
 # main window at its default size (1440 by 900 units) at scale 1, headless (the right click on the
 # tab is at a pixel), with the thread given by --thread open; the torn-off window is in --shots'
 # pictures (zultree-dock-float1.png).
@@ -12,6 +12,15 @@ frames 10
 click View
 frames 3
 shot ui/out/zultree-view-menu.png
+key escape
+frames 2
+
+# The paired devices, from the File menu (a demo has no server to list them: it asks).
+click File
+frames 2
+click "Devices…"
+frames 3
+shot ui/out/zultree-devices.png
 key escape
 frames 2
 

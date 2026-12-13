@@ -5,19 +5,25 @@
 //   version with the local token or a paired device's, answered `welcome`, or a pair with a
 //   code the server gave (pair.ctx), answered `paired` with the device's new token. Anything
 //   else is answered `refused`, a wrong token or code after WRONG_TOKEN_NS, and the connection
-//   closes.
+//   closes. A paired device's hello is its last seen (devices.json).
 // - Then two tasks (§4.10): this one reads the client's messages and answers each request with
 //   a `reply`; the sending task sends the project and thread lists and Codex's models whenever
 //   they change, and the events of the threads the client follows, each after the last it was
 //   sent. It waits for
 //   either in the hub (sync::when), and sends outside the lock.
+// - A device revoked (pair::revoke_device) has its connections marked: each one's sending task
+//   sends `refused` with the reason `revoked`, closes it and shuts its socket, which ends the
+//   reading task's wait too; a message read after the mark isn't handled.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, fixed, heap, http, json, list, mem, net, slice, stop, sync, task, thread, utf8, websocket}
 
 namespace conn {
     const SECOND: u64 = 1000000000
     const HELLO_NS: u64 = 10 * SECOND
     const WRONG_TOKEN_NS: u64 = SECOND
+    // How long a client has to take a message the server sends, and a revoke's message and close.
+    const SEND_NS: u64 = 60 * SECOND
+    const CLOSE_NS: u64 = 2 * SECOND
     // The longest message a client may send, whose buffer each connection holds, and the most
     // events text one message sends (a single longer event is sent alone).
     const MESSAGE_MOST: usize = 4194304
@@ -52,16 +58,16 @@ namespace conn {
         let mut fields: [100]http::Header
         let mut headers = fields[..]
         let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, &hub, server, _ } }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, &hub, server, socket, _ } }
     }
 
-    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut net: Net, exchange: http::Exchange } -> ! {
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, mut net: Net, exchange: http::Exchange } -> ! {
         if not websocket::is_handshake{ request = exchange.request } {
             return http::respond{ &net, exchange, status = 404, headers = [], body = "zultree-server: connect with WebSocket\n" }
         }
-        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let mut ws = try websocket::accept{ &net, &threads, exchange, protocol = "" }
         // A connection that fails ends; what it failed with is its own.
-        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, receiver = &socket.receiver, sender = &socket.sender } iferr {}
+        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, tcp = socket, receiver = &ws.receiver, sender = &ws.sender } iferr {}
     }
 
     // A message the server sends, written as JSON into memory from std's heap.
@@ -74,7 +80,8 @@ namespace conn {
     }
 
     // A connection, from the client's first message.
-    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
+    // `tcp`: its socket, which a revoke shuts.
+    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, tcp: net::Socket, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
         let into = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
@@ -88,13 +95,19 @@ namespace conn {
         }
         let mut reader = json::Reader{ input = text.bytes, .. }
         let first_message = try proto::read_to_server{ &reader, heap = &scratch, realloc = arena::alloc }
+        // The connection, in the hub from the moment its token or code is taken, under the same
+        // lock (a revoke after it finds it), and the device it is: 0 for the local token's.
+        let mut joined: Joined
+        // A paired device's new token.
+        let mut token: [64]u8
         match first_message {
             hello{ token } => {
-                if not sync::with{ guarded = &hub, run = pair::knows_token{ token, local = server.token, _ } } {
+                let now = agent::read_time{ &clock }
+                let known = try sync::with{ guarded = &hub, run = welcome_token{ &threads, &fs, &mem, data = server.data, token, local = server.token, now, _ } }
+                joined = known ifnull {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
                 }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::welcome{ version = proto::VERSION } }
             }
             pair{ code, name } => {
                 let now = agent::read_time{ &clock }
@@ -102,26 +115,29 @@ namespace conn {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_code }
                 }
-                let token = pair::make_token{ &random }
-                let device = try sync::with{ guarded = &hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
+                token = pair::make_token{ &random }
+                joined = try sync::with{ guarded = &hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
             }
             else => { return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::not_hello } }
         }
-
-        let id = try sync::with{ guarded = &hub, run = add_conn{ _ } }
-        let mut sending: task::Task(!)
-        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, conn = id, _ } }
+        let id = joined.conn
+        let device = joined.device
         // However this ends, the sending task ends with it: its connection is gone from the hub.
         defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
+        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
+        try send{ &net, &threads, &mem, &sender, message = answer }
+        let mut sending: task::Task(!)
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, tcp, conn = id, _ } }
         while true {
             arena::reset{ heap = &scratch }
             let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
             match message {
                 text{ text } => {
+                    // A device revoked meanwhile: its connection is out of the hub, and closing.
+                    if not sync::with{ guarded = &hub, run = has_conn{ conn = id, _ } } { break }
                     let mut r = json::Reader{ input = text.bytes, .. }
                     let request = proto::read_to_server{ reader = &r, heap = &scratch, realloc = arena::alloc } iferr { continue }
-                    try handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, &sender, conn = id, request }
+                    try handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, &sender, conn = id, device, request }
                 }
                 binary => {}
                 close => { break }
@@ -137,15 +153,31 @@ namespace conn {
         try websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
     }
 
-    // Adds a device that paired, and saves the devices: its id.
-    fn add_device { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, name: []u8, token: [64]u8, added: u64 } -> !u32 {
+    // A connection let in: its number in the hub, and the device it is (0: the local token's).
+    struct Joined { conn: u64, device: u32 }
+
+    // Who `token` is (pair::find_token), and its connection added to the hub, in one hold of the
+    // lock: a paired device's last hello is then `now` and saved. Null for neither token.
+    fn welcome_token { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, token: []u8, local: []u8, now: u64 } -> !?Joined {
+        let device = pair::find_token{ value, token, local } ifnull { return null }
+        if device > 0 {
+            pair::see_device{ &value, id = device, now }
+            try store::save_devices{ &threads, &value, &fs, &mem, data }
+        }
+        return Joined{ conn = try add_conn{ &value, device }, device }
+    }
+
+    // Adds a device that paired, saves the devices and adds its connection, in one hold of the
+    // lock.
+    fn add_device { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, name: []u8, token: [64]u8, added: u64 } -> !Joined {
         let id = try pair::add_device{ &value, name, token, added }
         try store::save_devices{ &threads, &value, &fs, &mem, data }
-        return id
+        return Joined{ conn = try add_conn{ &value, device = id }, device = id }
     }
 
     // One of the client's messages, after its hello.
-    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, request: proto::ToServer } -> ! {
+    // `device`: the device the connection is (0: this machine's, the local token).
+    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, device: u32, request: proto::ToServer } -> ! {
         let mut why: [4096]u8
         match request {
             add_project{ request, path } => {
@@ -294,10 +326,74 @@ namespace conn {
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
+            devices{ request } => {
+                let listed = try sync::with{ guarded = &hub, run = copy_devices{ &mem, asking = device, _ } }
+                defer free_devices{ &mem, listed }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::devices{ request, devices = listed.devices } }
+            }
+            revoke{ request, device = gone, sure } => {
+                // A device revoking itself is asked first.
+                if gone == device and not sure {
+                    try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone } } }
+                    return
+                }
+                match sync::with{ guarded = &hub, run = revoke_device{ &threads, &fs, &mem, data = server.data, id = gone, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is pair::no_device { "there is no such device" } else { why[..0] } } }
+                }
+            }
+            stop_server{ request } => {
+                if device != 0 {
+                    try reply{ &net, &threads, &mem, &sender, request, error = "only the server's own machine may stop it", project = null, thread = null }
+                    return
+                }
+                try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null }
+                sync::with{ guarded = &hub, run = ask_stop{ _ } }
+            }
             hello => {}
             pair => {}
             unknown => {}
         }
+    }
+
+    // The paired devices as a client is sent them, and their names one after another, which the
+    // devices' names are in.
+    struct Listed { devices: []mut proto::Device, names: []mut u8 }
+
+    // The paired devices as a client is sent them, `asking` the device that asks, in memory from
+    // std's heap that free_devices gives back.
+    fn copy_devices { value: hub::Hub, mut mem: Mem, asking: u32 } -> !Listed {
+        let mut heap = heap::new{ &mem }
+        let devices = list::items{ list = value.devices }
+        let mut size: usize = 0
+        for d in devices { size = size + d.name.len }
+        let names = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = size }
+        let out = try alloc::make(proto::Device, heap::Heap){ realloc = heap::alloc, &heap, count = devices.len }
+        let mut at: usize = 0
+        for d at i in devices {
+            let name = names[at..at + d.name.len]
+            slice::copy(u8){ dst = name, src = d.name }
+            at = at + d.name.len
+            out[i] = proto::Device{ id = d.id, name, added = d.added, seen = d.seen, you = d.id == asking }
+        }
+        return Listed{ devices = out, names }
+    }
+
+    fn free_devices { mut mem: Mem, listed: Listed } {
+        let mut heap = heap::new{ &mem }
+        _ = alloc::resize(proto::Device, heap::Heap){ realloc = heap::alloc, &heap, mem = listed.devices, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = listed.names, count = 0 }
+    }
+
+    // Revokes device `id` (pair::revoke_device), the devices saved to `data` first; pair::no_device
+    // if there is none.
+    fn revoke_device { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, id: u32 } -> ! {
+        try pair::revoke_device{ &value, id, save = store::save_devices{ &threads, &fs, &mem, data, _ } }
+    }
+
+    // A client asked the server to stop: main's run stops it as for Ctrl-C.
+    fn ask_stop { mut value: hub::Hub } {
+        if value.stop_asked == null { value.stop_asked = stop::Reason::interrupt }
     }
 
     // A reply that a pool's or a checkpoint's request failed (pool.ctx, ckpt.ctx), with what git
@@ -387,11 +483,18 @@ namespace conn {
 
     // ---- the connections in the hub
 
-    fn add_conn { mut value: hub::Hub } -> !u64 {
+    fn add_conn { mut value: hub::Hub, device: u32 } -> !u64 {
         let id = value.next_conn
         value.next_conn = id + 1
-        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, seen_models = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap } } }
+        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, seen_models = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap }, device, .. } }
         return id
+    }
+
+    // Whether the connection is in the hub and its device not revoked: a request read after a
+    // revoke isn't handled, though its sending task may not have closed it yet.
+    fn has_conn { value: hub::Hub, conn: u64 } -> bool {
+        for c in list::items{ list = value.conns } { if c.id == conn { return not c.revoked } }
+        return false
     }
 
     // Takes the connection out of the hub, which ends its sending task; nothing, if it is out.
@@ -434,6 +537,7 @@ namespace conn {
     fn has_work { value: hub::Hub, conn: u64 } -> bool {
         for c in list::items{ list = value.conns } {
             if c.id != conn { continue }
+            if c.revoked { return true }
             if c.seen_projects < value.projects_version or c.seen_threads < value.threads_version { return true }
             if c.seen_models < value.models_version { return true }
             for s in list::items{ list = c.subs } {
@@ -446,13 +550,27 @@ namespace conn {
         return true
     }
 
-    // The next message to send the connection, in memory from std's heap that the caller frees;
-    // null once the connection is gone.
-    fn take_one { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !?[]mut u8 {
+    // A message for a connection, in memory from std's heap that the caller frees; `last`: it
+    // says the connection's device was revoked, and the connection then closes.
+    struct Took { bytes: []mut u8, last: bool }
+
+    // The next message to send the connection; null once the connection is gone. A connection
+    // whose device was revoked is taken out of the hub, and told why.
+    fn take_one { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !?Took {
         let c = find_conn{ value, conn } ifnull { return null }
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
+        if c.revoked {
+            remove_conn{ &value, conn }
+            try proto::write_to_client{ &writer, value = proto::ToClient::refused{ reason = proto::Refusal::revoked, version = proto::VERSION } }
+            return Took{ bytes = try copy{ &mem, bytes = json::view{ writer } }, last = true }
+        }
+        return Took{ bytes = try take_bytes{ value, &mem, &writer, c }, last = false }
+    }
+
+    // take_one's message of the lists, the models or the events, empty for none.
+    fn take_bytes { value: hub::Hub, mut mem: Mem, mut writer: json::Writer(heap::Heap), c: *mut hub::Conn } -> ![]mut u8 {
         if c.seen_projects < value.projects_version {
             c.seen_projects = value.projects_version
             try write_projects{ value, &writer, &mem }
@@ -550,14 +668,23 @@ namespace conn {
         return out
     }
 
-    // Sends the connection what the hub has for it, until it is gone.
-    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, conn: u64 } -> ! {
+    // Sends the connection what the hub has for it, until it is gone; a revoke's message is the
+    // last, after which it closes the connection. A message the client doesn't take within SEND_NS
+    // (a revoke's and the close within CLOSE_NS), or a send that fails, ends the connection: as
+    // this task ends for any reason it shuts `tcp`, which ends the reading task's wait too.
+    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, tcp: net::Socket, conn: u64 } -> ! {
         let mut h = heap::new{ &mem }
+        defer _ = net::shutdown{ &net, socket = tcp, how = net::Shutdown::both } iferr {}
         while true {
             let took = try sync::when{ &threads, guarded = &hub, ready = has_work{ conn, _ }, run = take_one{ &mem, conn, _ } }
-            let bytes = took ifnull { return }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
-            if bytes.len > 0 { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } } }
+            let t = took ifnull { return }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = t.bytes, count = 0 }
+            let within = if t.last { CLOSE_NS } else { SEND_NS }
+            if t.bytes.len > 0 { try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = t.bytes }, _ } } }
+            if t.last {
+                _ = task::run_within{ cancel = &threads, nanoseconds = CLOSE_NS, run = websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "revoked" }, _ } } iferr {}
+                return
+            }
         }
     }
 }

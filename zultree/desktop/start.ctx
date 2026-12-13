@@ -1,0 +1,80 @@
+// Starting a server on this machine (PLAN.md §5.1), when the app connects to this machine with
+// the local token (app.can_start; main.ctx runs the connection with client::run_local then):
+//
+//  - The first time nothing answers here (the connection `absent`), a dialog says so and offers
+//    to start one: "Start server", with "Start it when I log in" (the server's service, installed
+//    as `zultree-server service install` does), or "Not now". The server then runs on its own,
+//    not as the app's child (zultree/core/launch.ctx), and keeps running after the app closes.
+//  - While it starts the dialog says it waits for the server to answer; once connected the dialog
+//    closes. A start that failed says why (the end of the server's output), and Retry asks again.
+//  - Closed without a server, the status bar has "Start…", which opens it again.
+//
+// The dialog keeps its size: a status line of its own height holds where the server listens, the
+// wait, or why it failed; its buttons stay where they are.
+
+use std::sync
+
+namespace desk {
+    // The start dialog opened by itself the first time nothing answers on this machine, and
+    // closed once connected. Whether it changed.
+    fn follow_start { mut app: App } -> bool {
+        if not app.can_start { return false }
+        let state = app.client.state
+        if state == client::State::absent and not app.start_offered {
+            app.start_offered = true
+            app.start_open = true
+            return true
+        }
+        if state == client::State::connected and app.start_open {
+            app.start_open = false
+            return true
+        }
+        return false
+    }
+
+    // Whether a server may be started now: none answers here, or the last start failed.
+    fn can_start_now { app: App } -> bool {
+        return app.can_start and (app.client.state == client::State::absent or app.client.state == client::State::start_failed)
+    }
+
+    // The status bar's "Start…", while a server may be started.
+    fn add_start_button { mut ui: ui::Ui, mut app: App } {
+        if not can_start_now{ app } { return }
+        let lang = ui.lang
+        if ui::add_button{ &ui, label = tr::status_start{ lang }, opts = ui::Opts{ id = "start", icon = ui::lucide::play, tip = tr::status_start_tooltip{ lang }, box = ui::Box{ height = ui::fix{ size = ui.theme.control_height - 4.0 }, .. }, .. } } {
+            app.start_open = true
+        }
+    }
+
+    // The start dialog (above).
+    fn show_start_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+        if not app.start_open { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let state = app.client.state
+        let busy = state == client::State::starting
+        let failed = state == client::State::start_failed
+        let d = ui::begin_dialog{ &ui, title = tr::start_title{ lang }, open = &app.start_open, opts = ui::Opts{ id = "start dialog", box = get_dialog_box{ width = 460.0 }, .. } }
+        if d.open {
+            ui::add_text{ &ui, text = tr::start_text{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            _ = ui::add_checkbox{ &ui, label = tr::start_service{ lang }, value = &app.start_service, opts = ui::Opts{ id = "service", tip = tr::start_service_tooltip{ lang }, enabled = not busy, .. } }
+            let mut status: []u8 = ""
+            if busy {
+                status = tr::start_waiting{ lang }
+            } else if failed {
+                status = std::list::items{ list = app.client.why }
+            } else {
+                ui::write_fmt{ &ui, text = tr::start_where{ lang, address = app.server, data = app.start_data, _ } }
+                status = ui::take_text{ &ui }
+            }
+            add_status_line{ &ui, text = status, color = if failed { t.danger } else if busy { t.info } else { t.text_muted } }
+            let buttons = begin_buttons{ &ui }
+            let close = if busy or failed { tr::button_close{ lang } } else { tr::start_not_now{ lang } }
+            if add_fixed_button{ &ui, label = close, id = "close", enabled = true } { app.start_open = false }
+            let go = if busy { tr::start_starting{ lang } } else if failed { tr::start_retry{ lang } } else { tr::start_start{ lang } }
+            if add_fixed_button{ &ui, label = go, id = "go", enabled = can_start_now{ app } } { client::ask_start{ &mailbox, service = app.start_service } }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+    }
+}

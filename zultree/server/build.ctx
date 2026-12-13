@@ -2,7 +2,8 @@ use std::{Fs, Mem}
 use build::Build
 
 // zultree-server (zultree/PLAN.md §4): `kotor/tools/ctxc exe zultree/server -o OUT` from the
-// repository's root, and `kotor/tools/ctxc test zultree/server` for its tests and proto's. Its
+// repository's root (with core, zultree/core, for the data folder, the local token and starting a
+// server on its own), and `kotor/tools/ctxc test zultree/server` for its tests and proto's. Its
 // tests start fakeagent (zultree/fakeagent), which this builds too: `--exe fakeagent`. The
 // end-to-end test (zultree/tests) is a program of this build as well, which needs the server and
 // fakeagent: `ctxc test zultree/server --exe e2e`.
@@ -10,6 +11,7 @@ use build::Build
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree-server", root = "src" }
     build::add_sources{ &b, exe, dir = "../proto" }
+    build::add_sources{ &b, exe, dir = "../core" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     build::add_sources{ &b, exe, dir = "../../qr" }
     build::deny_unchecked{ &b, exe, except = [] }

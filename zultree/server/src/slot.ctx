@@ -145,6 +145,17 @@ namespace slot {
         let from = 3 + GIT_CONFIG.len
         if args.len > argv.len - from { @panic("slot::git: at most 12 arguments") }
         for a at i in args { argv[from + i] = a }
+        try spawn_said{ &proc, &fs, argv = argv[..from + args.len], env, input, whole, most, &said }
+    }
+
+    // Runs program argv[0] with the arguments argv[1..] and waits for it: what it says into
+    // `said`, as git's (its standard output, then its errors).
+    fn run_program { mut proc: Proc, mut fs: Fs, argv: [][]u8, mut said: Said } -> ! {
+        try spawn_said{ &proc, &fs, argv, env = [], input = null, whole = null, most = 0, &said }
+    }
+
+    // spawn_git's run of argv, whichever program it is.
+    fn spawn_said { mut proc: Proc, mut fs: Fs, argv: [][]u8, env: [][]u8, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
         let mut pb: [4200]u8
         let mut err: fs::File
         let err_path = try open_temp{ &proc, &fs, into = pb[..], file = &err }
@@ -157,7 +168,7 @@ namespace slot {
         defer _ = fs::close{ &fs, file } iferr {}
         let stdin = if let i = input { proc::Stdio::file{ file = i } } else { proc::Stdio::ignore }
         let options = proc::Options{ env, stdin, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, .. }
-        let mut child = try proc::spawn{ &proc, argv = argv[..from + args.len], options }
+        let mut child = try proc::spawn{ &proc, argv, options }
         said.len = 0
         said.lines = 0
         said.hash = 14695981039346656037
@@ -706,7 +717,7 @@ namespace slot {
         let windows = proc::os{ &proc } == std::Os::windows
         let mut db: [4096]u8
         let dir = try write_fmt{ into = db[..], text = @fmt("{}/scripts", run.data) }
-        try data::make_dirs{ &fs, dir }
+        try client::make_dirs{ &fs, dir }
         let mut nb: [128]u8
         let name = try write_fmt{ into = nb[..], text = @fmt("{}-{}.{}", run.name, script, if windows { "cmd" } else { "sh" }) }
         let mut fb: [4300]u8

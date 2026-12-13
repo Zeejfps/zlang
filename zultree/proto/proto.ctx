@@ -16,8 +16,9 @@ namespace proto {
     // thread has an agent, Claude or Codex. 3: the pool (PLAN.md §4.8): projects' settings and
     // slots, archive and unarchive, and a reply's question. 4: checkpoints, diffs and revert. 5:
     // modes and approvals (PLAN.md §4.9). 6: a thread's agent's process, a session that couldn't
-    // be resumed, and removing a waiting message (§4.1).
-    const VERSION: u32 = 6
+    // be resumed, and removing a waiting message (§4.1). 7: the paired devices listed and revoked,
+    // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2).
+    const VERSION: u32 = 7
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -86,12 +87,25 @@ namespace proto {
         // name (Ask, Auto-edit or Full), or denied: it keeps planning. Only the first answer counts:
         // the others are answered with an error, that it was already answered.
         answer{ request: u32, thread: u64, approval: u32, answer: Answer, message: ?[]u8, mode: ?Mode },
+        // Asks for the paired devices (PLAN.md §5.2): answered `devices`.
+        devices{ request: u32 },
+        // Revokes paired device `device`: its token stops working, and its connections are closed
+        // at once, each told `refused` with the reason `revoked`. `sure`: the answer yes to the
+        // reply's revoke_self question, which a device revoking itself is asked first.
+        revoke{ request: u32, device: u32, sure: bool },
+        // Stops the server, as Ctrl-C would (PLAN.md §4.1). Only a client with the local token,
+        // the server's own machine, may: a paired device is refused.
+        stop_server{ request: u32 },
         unknown,
     }
 
     // What every version's hello holds, read before the rest.
     #json_gen::codec
     union First { hello{ version: u32 }, pair{ version: u32 }, unknown }
+
+    // What a client reads of each message on a welcomed connection, to learn that it ends.
+    #json_gen::codec
+    union Ending { refused{ reason: Refusal }, unknown }
 
     // ---- server to client
 
@@ -105,8 +119,9 @@ namespace proto {
         // The answer to new_pair_code: the code, and when it stops working (milliseconds since
         // 1970-01-01 UTC).
         pair_code{ request: u32, code: []u8, expires: u64 },
-        // The answer to a first message the server doesn't accept, with the server's version.
-        // The server then closes the connection.
+        // The answer to a first message the server doesn't accept, with the server's version; or,
+        // on a connection already welcomed, the reason it ends (`revoked`). The server then
+        // closes the connection.
         refused{ reason: Refusal, version: u32 },
         // Events of a thread, in order.
         events{ thread: u64, records: []Record },
@@ -132,8 +147,16 @@ namespace proto {
         // it, cut where a line ends; `size`: how long it is whole; `binary`: git shows no lines
         // of it.
         file_diff{ request: u32, thread: u64, path: []u8, text: []u8, size: u64, binary: bool },
+        // The answer to `devices`: the paired devices, in the order they paired.
+        devices{ request: u32, devices: []Device },
         unknown,
     }
+
+    // A paired device (PLAN.md §5.2): its number, its name (sent when it paired), when it paired
+    // and when it last said hello (milliseconds since 1970-01-01 UTC; `seen` 0: never since it
+    // paired), and whether it is the device asking (`you`).
+    #json_gen::codec
+    struct Device { id: u32, name: []u8, added: u64, seen: u64 = 0, you: bool = false }
 
     // A file a turn or a thread changed: its path (after a rename, its new one), its path before
     // a rename (`old`), how, and how many lines were added and removed (none for a binary file).
@@ -179,9 +202,10 @@ namespace proto {
     // What a reply asks before its request is sent again: whether to make a slot past the
     // project's most (`slots` there are, `most` allowed), to throw away a slot's changes that
     // git won't remove it with (`why`: what they are; `changes`: their hash, which the request
-    // sends back), or to revert the thread's files to turn `turn`.
+    // sends back), to revert the thread's files to turn `turn`, or to revoke device `device`,
+    // the one asking.
     #json_gen::codec
-    union Question { pool_full{ slots: u32, most: u32 }, discard{ why: []u8, changes: u64 }, revert{ turn: u32 }, unknown }
+    union Question { pool_full{ slots: u32, most: u32 }, discard{ why: []u8, changes: u64 }, revert{ turn: u32 }, revoke_self{ device: u32 }, unknown }
 
     // A thread: its project, its agent, its title (the first line of its first message, empty
     // before one), whether its agent is working, its last event's number and time, whether it is
@@ -226,6 +250,7 @@ namespace proto {
         wrong_version,          // its version isn't the server's
         wrong_token,            // the hello's token is no device's
         wrong_code,             // the pair's code isn't one the server gave, or is used or old
+        revoked,                // the connection's device was revoked: sent while it is open, then it closes
         unknown,
     }
 
@@ -335,6 +360,16 @@ namespace proto {
             unknown => return Refusal::not_hello,
         }
         if version != VERSION { return Refusal::wrong_version }
+        return null
+    }
+
+    // The reason the server's message `text` ends the connection: a `refused`'s, the whole text
+    // of it; null for any other message, and for one that isn't JSON. Reads only its type and
+    // reason, so it allocates nothing from heap.
+    fn find_refusal(S) { text: []u8, mut heap: S, realloc: alloc::Fn(S) } -> ?Refusal {
+        let mut reader = json::Reader{ input = text, .. }
+        let ending = read_ending{ &reader, &heap, realloc } iferr { return null }
+        if ending is refused{ reason } { return reason }
         return null
     }
 }

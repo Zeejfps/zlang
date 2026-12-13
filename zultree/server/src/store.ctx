@@ -36,10 +36,12 @@ namespace store {
     struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full }
 
     #json_gen::codec
-    struct SavedDevices { devices: []SavedDevice }
+    // The devices, and the number the next one gets (4294967296: none is left; 0, in a file from
+    // before it was kept: one past the highest).
+    struct SavedDevices { devices: []SavedDevice, next: u64 = 0 }
 
     #json_gen::codec
-    struct SavedDevice { id: u32, name: []u8, token: []u8, added: u64 }
+    struct SavedDevice { id: u32, name: []u8, token: []u8, added: u64, seen: u64 = 0 }
 
     error bad_file{ path: []u8 }
 
@@ -117,20 +119,42 @@ namespace store {
         let devices = list::items{ list = value.devices }
         let saved = try alloc::make(SavedDevice, heap::Heap){ realloc = heap::alloc, heap = &h, count = devices.len }
         defer _ = alloc::resize(SavedDevice, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
-        for &d at i in devices { saved[i] = SavedDevice{ id = d.id, name = d.name, token = d.token[..], added = d.added } }
+        for &d at i in devices { saved[i] = SavedDevice{ id = d.id, name = d.name, token = d.token[..], added = d.added, seen = d.seen } }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try write_saved_devices{ &writer, value = SavedDevices{ devices = saved } }
+        let next: u64 = if value.next_device == 0 { 4294967296 } else { @as(u64, value.next_device) }
+        try write_saved_devices{ &writer, value = SavedDevices{ devices = saved, next } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
         try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
+    }
+
+    // Reads the paired devices from the data folder's devices.json into the hub, if there is one.
+    fn load_devices { mut value: hub::Hub, mut fs: Fs, mut scratch: arena::Arena, data: []u8 } -> ! {
+        let mut vb: [4096]u8
+        let devices = try data::join{ into = vb[..], dir = data, name = "devices.json" }
+        if fs::size{ &fs, path = devices } is fs::not_found { return }
+        let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path = devices }
+        let mut reader = json::Reader{ input = text, .. }
+        let saved = read_saved_devices{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "devices.json" } }
+        // 0 is the local token's, and a number is one device's.
+        let mut next: u64 = @max(@as(u64, value.next_device), saved.next)
+        for d in saved.devices {
+            if d.token.len != pair::TOKEN_LEN or d.id == 0 { return bad_file{ path = "devices.json" } }
+            for o in list::items{ list = value.devices } { if o.id == d.id { return bad_file{ path = "devices.json" } } }
+            let mut token: [64]u8
+            for c at i in d.token { token[i] = c }
+            try pair::push_device{ &value, id = d.id, name = d.name, token, added = d.added, seen = d.seen }
+            next = @max(next, @as(u64, d.id) + 1)
+        }
+        value.next_device = if next > 4294967295 { 0 } else { @as(u32, next) }
     }
 
     // Saves project `project`'s settings, `text` (JSON), to projects/<id>/settings.json.
     fn save_settings { mut threads: Threads, mut fs: Fs, data: []u8, project: u32, text: []u8 } -> ! {
         let mut db: [4096]u8
         let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/projects/{}", data, project) }
-        try data::make_dirs{ &fs, dir }
+        try client::make_dirs{ &fs, dir }
         let mut buf: [4200]u8
         try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "settings.json" }, bytes = text }
     }
@@ -191,24 +215,7 @@ namespace store {
             for p in list::items{ list = value.projects } { try load_settings{ &value, &fs, &scratch, data, project = p.id } }
         }
         arena::reset{ heap = &scratch }
-
-        let mut vb: [4096]u8
-        let devices = try data::join{ into = vb[..], dir = data, name = "devices.json" }
-        if not (fs::size{ &fs, path = devices } is fs::not_found) {
-            let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path = devices }
-            let mut reader = json::Reader{ input = text, .. }
-            let saved = read_saved_devices{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "devices.json" } }
-            for d in saved.devices {
-                if d.token.len != pair::TOKEN_LEN { return bad_file{ path = "devices.json" } }
-                let mut token: [64]u8
-                for c at i in d.token { token[i] = c }
-                // add_device numbers devices as they come; the saved ids are kept.
-                _ = try pair::add_device{ &value, name = d.name, token, added = d.added }
-                let made = list::at{ list = value.devices, i = value.devices.len - 1 }
-                made.id = d.id
-                value.next_device = @max(value.next_device, d.id + 1)
-            }
-        }
+        try load_devices{ &value, &fs, &scratch, data }
         arena::reset{ heap = &scratch }
 
         let mut tb: [4096]u8

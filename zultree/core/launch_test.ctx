@@ -1,0 +1,356 @@
+// Starting a server on this machine (launch.ctx) and the local link (link.ctx's run_local), with a
+// fake start and a fake server on this machine: the command a start runs; a program that ends
+// before anything answers, its output's last line kept; with no token the server is absent until
+// the window asks for a start, then the link connects; a start that fails says why and waits for
+// the window; a `refused` on a welcomed connection ends the link. The paired devices as the
+// server lists them, and a revoke of this client's own device asked first.
+
+use std::{Fs, Mem, Net, Proc, Test, Threads, fs, heap, http, list, net, proc, sync, task, test, utf8, websocket}
+
+namespace launch_tests {
+    #test
+    fn a_starts_command { mut t: Test } -> ! {
+        let mut argv: [client::START_ARGS_MOST][]u8
+        let n = try client::write_start_argv{ exe = "/opt/z/zultree-server", verb = [], data = "/home/u/.local/share/zultree", port = "7421", more = ["--idle", "60"], into = &argv }
+        @require(&t, n == 7)
+        @expect(&t, argv[0] == "/opt/z/zultree-server" and argv[1] == "--data" and argv[2] == "/home/u/.local/share/zultree")
+        @expect(&t, argv[3] == "--port" and argv[4] == "7421" and argv[5] == "--idle" and argv[6] == "60")
+        let k = try client::write_start_argv{ exe = "zultree-server", verb = ["service", "install"], data = "D", port = "1", more = [], into = &argv }
+        @require(&t, k == 7)
+        @expect(&t, argv[1] == "service" and argv[2] == "install" and argv[3] == "--data" and argv[6] == "1")
+    }
+
+    // A data folder in full: as it is, from the working folder, from the working drive's root,
+    // from a drive's working folder only where that is the working drive.
+    #test
+    fn a_data_folder_is_made_full { mut t: Test } {
+        let mut b: [256]u8
+        @expect(&t, client::qualify_path{ path = "/srv/z", working = "/home/a", windows = false, into = b[..] } == "/srv/z")
+        @expect(&t, client::qualify_path{ path = "z", working = "/home/a", windows = false, into = b[..] } == "/home/a/z")
+        @expect(&t, client::qualify_path{ path = "C:\\z", working = "G:/w", windows = true, into = b[..] } == "C:\\z")
+        @expect(&t, client::qualify_path{ path = "\\\\host\\z", working = "G:/w", windows = true, into = b[..] } == "\\\\host\\z")
+        @expect(&t, client::qualify_path{ path = "\\stores", working = "G:/w", windows = true, into = b[..] } == "G:/stores")
+        @expect(&t, client::qualify_path{ path = "g:stores\\z", working = "G:/w", windows = true, into = b[..] } == "G:/w/stores\\z")
+        @expect(&t, client::qualify_path{ path = "D:stores", working = "G:/w", windows = true, into = b[..] } == null)
+        @expect(&t, client::qualify_path{ path = "stores", working = "G:/w", windows = true, into = b[..] } == "G:/w/stores")
+    }
+
+    // A server started here listens on 127.0.0.1 only: no other address is one to start it for.
+    #test
+    fn a_server_is_started_for_127_0_0_1_only { mut t: Test } -> ! {
+        @expect(&t, client::can_start_at{ address = try net::parse_address{ text = "127.0.0.1:7421" } })
+        @expect(&t, not client::can_start_at{ address = try net::parse_address{ text = "127.0.0.2:7421" } })
+        @expect(&t, not client::can_start_at{ address = try net::parse_address{ text = "[::1]:7421" } })
+    }
+
+    // The program given; else one beside this program, which a test's isn't; else its name.
+    #test
+    fn finds_the_servers_program { mut t: Test, mut proc: Proc, mut fs: Fs } {
+        let mut buf: [4096]u8
+        @expect(&t, client::find_server_exe{ &proc, &fs, given = "C:/z/zs.exe", into = buf[..] } == "C:/z/zs.exe")
+        let found = client::find_server_exe{ &proc, &fs, given = null, into = buf[..] }
+        @expect(&t, found == "zultree-server" or found == "zultree-server.exe")
+    }
+
+    // A program that ends before anything answers didn't start: its output's last line says why.
+    #test
+    fn a_program_that_ends_at_once_did_not_start { mut t: Test, mut proc: Proc, mut fs: Fs, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: std::Random } -> ! {
+        if proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { 127 } != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/launch_ends_data", test::dir{ &t }) }
+        let data = utf8::view{ b = db }.bytes
+        let address = try find_free_address{ &net }
+        let mut why: client::Why
+        let r = client::start_server{ &proc, &fs, &net, &threads, &random, argv = ["git", "--version"], data, address, &why }
+        @expect(&t, r is client::stopped_at_start{ code == 0 })
+        let said: []u8 = why.text[..why.len]
+        @expect(&t, said.len > 12 and said[..12] == "git version ")
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &lb, text = @fmt("{}/{}", data, client::START_LOG) }
+        let log = utf8::view{ b = lb }.bytes
+
+        // Another server holds the folder: nothing starts, and its start.log is left as it is.
+        let mut kb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &kb, text = @fmt("{}/lock", data) }
+        let lock_path = utf8::view{ b = kb }.bytes
+        _ = try fs::write_all{ &fs, path = log, bytes = "the running server's output\n" }
+        let held = try fs::open_locked{ &fs, path = lock_path } ifnull {
+            @expect(&t, false)
+            return
+        }
+        let in_use = client::start_server{ &proc, &fs, &net, &threads, &random, argv = ["git", "--version"], data, address, &why }
+        @expect(&t, in_use is client::folder_in_use)
+        let kept: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log }
+        @expect(&t, kept == "the running server's output\n")
+        _ = fs::close{ &fs, file = held } iferr {}
+
+        // Something that isn't the folder's server on the port: nothing starts.
+        _ = try fs::write_all{ &fs, path = token_path_of{ &h, data }, bytes = TOKEN }
+        let listener = try net::listen{ &net, address, backlog = 0 }
+        let taken = client::start_server{ &proc, &fs, &net, &threads, &random, argv = ["git", "--version"], data, address, &why }
+        net::close_listener{ &net, listener }
+        @expect(&t, taken is client::port_taken)
+        @expect(&t, client::find_answering{ &net, &threads, &random, &fs, data, address } == client::Answering::none)
+        _ = fs::remove{ &fs, path = token_path_of{ &h, data } } iferr {}
+        _ = fs::remove{ &fs, path = log } iferr {}
+        _ = fs::remove{ &fs, path = lock_path } iferr {}
+        _ = fs::remove_dir{ &fs, path = data } iferr {}
+    }
+
+    fn token_path_of { mut h: heap::Heap, data: []u8 } -> []u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        utf8::push_fmt{ &b, text = @fmt("{}/token", data) } iferr {}
+        return utf8::view{ b }.bytes
+    }
+
+    // An address on this machine nothing listens on (one the system picked, let go).
+    fn find_free_address { mut net: Net } -> !net::Address {
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        let at = try net::listener_address{ &net, listener }
+        net::close_listener{ &net, listener }
+        return at
+    }
+
+    // ---- the local link, with a fake server
+
+    const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    // A server that welcomes every hello; where `revoke`, it then says the device was revoked
+    // and closes.
+    fn serve_fake { mut net: Net, mut threads: Threads, listener: net::Listener, revoke: bool } -> ! {
+        while true {
+            let socket = try net::accept{ &net, listener }
+            defer net::close{ &net, socket }
+            let mut buffer: [16384]u8
+            let mut fields: [100]http::Header
+            let mut headers = fields[..]
+            let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
+            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = welcome_fake{ &threads, revoke, _ } } iferr {}
+        }
+    }
+
+    fn welcome_fake { mut threads: Threads, revoke: bool, mut net: Net, exchange: http::Exchange } -> ! {
+        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let mut into: [4096]u8
+        _ = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let mut wb: [128]u8
+        let welcome = try write_text{ into = wb[..], kind = "welcome" }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = welcome } }
+        if revoke {
+            let mut rb: [128]u8
+            let refused = try write_text{ into = rb[..], kind = "refused" }
+            try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = refused } }
+            try websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
+        }
+        while true {
+            let m = websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } iferr { return }
+            if m is close { return }
+        }
+    }
+
+    error too_long
+
+    // A welcome, or a refused saying the device was revoked, of this protocol's version.
+    fn write_text { into: []mut u8, kind: []u8 } -> ![]u8 {
+        let mut f = std::fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+        if kind == "welcome" {
+            utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"welcome\",\"version\":{}}}", proto::VERSION) } iferr { return too_long }
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"revoked\",\"version\":{}}}", proto::VERSION) } iferr { return too_long }
+        }
+        return utf8::view{ b }.bytes
+    }
+
+    fn ignore_wake {} {}
+
+    // The fake start: the server's token written into the data folder, as a server makes it; or,
+    // where `fail`, a server that stopped as it started. Says whether it was asked to install the
+    // service.
+    fn start_fake { mut fs: Fs, data: []u8, fail: bool, mut asked: sync::Atomic(u32), service: bool, mut why: client::Why } -> ! {
+        _ = sync::add(u32){ atomic = &asked, value = if service { 100 } else { 1 } }
+        if fail {
+            let said: []u8 = "error: 127.0.0.1:7421 is in use"
+            for c at i in said { why.text[i] = c }
+            why.len = said.len
+            return client::stopped_at_start{ code = 1 }
+        }
+        try client::make_dirs{ &fs, dir = data }
+        let mut pb: [4200]u8
+        let mut f = std::fixed::new{ buf = pb[..] }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("{}/token", data) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b }.bytes, bytes = TOKEN }
+    }
+
+    fn is_state { value: client::Mailbox, state: client::State } -> bool { return value.state == state }
+    fn take_nothing { mut value: client::Mailbox } -> ! {}
+
+    // Waits, at most 20 seconds, for the link's state to be `state`.
+    fn wait_state { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), state: client::State } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_state{ state, _ }, run = take_nothing{ _ }, _ } }
+    }
+
+    fn get_why { value: client::Mailbox } -> [240]u8 { return value.why }
+
+    #test
+    fn the_local_link_starts_a_server_when_asked { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/launch_local_data", test::dir{ &t }) }
+        let data = utf8::view{ b = db }.bytes
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("{}/token", data) }
+        let token_path = utf8::view{ b = tb }.bytes
+        _ = fs::remove{ &fs, path = token_path } iferr {}
+        defer {
+            _ = fs::remove{ &fs, path = token_path } iferr {}
+            _ = fs::remove_dir{ &fs, path = data } iferr {}
+        }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_fake{ &net, &threads, listener, revoke = false, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+
+        // A start that fails, then one that works.
+        let mut asked = sync::atomic(u32){ value = 0 }
+        let mut failing = sync::atomic(u32){ value = 1 }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        // No token: no server has run here.
+        try wait_state{ &threads, &mailbox, state = client::State::absent }
+        @expect(&t, sync::load(u32){ atomic = &asked } == 0)
+        client::ask_start{ &mailbox, service = false }
+        try wait_state{ &threads, &mailbox, state = client::State::start_failed }
+        let why = sync::with{ guarded = &mailbox, run = get_why{ _ } }
+        let said: []u8 = why[..]
+        @expect(&t, contains{ text = said, part = "the server stopped as it started (exit code 1): error: 127.0.0.1:7421 is in use" })
+        // It waits for the window: no start until it asks again.
+        @expect(&t, sync::load(u32){ atomic = &asked } == 1)
+        sync::store(u32){ atomic = &failing, value = 0 }
+        client::ask_start{ &mailbox, service = true }
+        try wait_state{ &threads, &mailbox, state = client::State::connected }
+        @expect(&t, sync::load(u32){ atomic = &asked } == 101)
+    }
+
+    // The fake start that fails while `failing` is 1.
+    fn start_switching { mut fs: Fs, data: []u8, mut failing: sync::Atomic(u32), mut asked: sync::Atomic(u32), service: bool, mut why: client::Why } -> ! {
+        try start_fake{ &fs, data, fail = sync::load(u32){ atomic = &failing } == 1, &asked, service, &why }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    // A `refused` on a welcomed connection ends the link: refused, not tried again.
+    #test
+    fn a_device_revoked_ends_the_link { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_fake{ &net, &threads, listener, revoke = true, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = TOKEN }, wake = ignore_wake, _ } }
+        try task::wait{ &threads, task = &link }
+        let state = sync::with{ guarded = &mailbox, run = get_state{ _ } }
+        @expect(&t, state == client::State::refused)
+        let why = sync::with{ guarded = &mailbox, run = get_why{ _ } }
+        @expect(&t, contains{ text = why[..], part = "revoked" })
+    }
+
+    fn get_state { value: client::Mailbox } -> client::State { return value.state }
+
+    // ---- the devices
+
+    #test
+    fn devices_are_listed_and_revoked { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_devices{ client = &c, &mailbox, &mem }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"devices\",\"request\":1}\n")
+        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":20,\"seen\":30,\"you\":true}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.devices.have and not c.devices.stale)
+        @require(&t, c.devices.list.len == 2)
+        let laptop = list::items{ list = c.devices.list }[1]
+        let name: []u8 = list::items{ list = laptop.name }
+        @expect(&t, laptop.id == 3 and name == "laptop" and laptop.seen == 30 and laptop.you)
+
+        // Its own device: the server asks first, and a yes sends it again, sure.
+        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 3 }
+        let first: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        @expect(&t, first == "{\"type\":\"revoke\",\"request\":2,\"device\":3,\"sure\":false}\n")
+        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let q = client::get_question{ client = c }
+        @expect(&t, q.ask == client::Ask::revoke_self and q.pending.device == 3)
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        let again: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        @expect(&t, again == "{\"type\":\"revoke\",\"request\":3,\"device\":3,\"sure\":true}\n")
+        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.devices.stale)
+    }
+
+    // A local link waiting for its next try, or for a start, ends when its task is cancelled.
+    #test
+    fn a_waiting_local_link_is_cancelled { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/launch_cancel_data", test::dir{ &t }) }
+        let data = utf8::view{ b = db }.bytes
+        let address = try find_free_address{ &net }
+        let mut asked = sync::atomic(u32){ value = 0 }
+        let mut failing = sync::atomic(u32){ value = 1 }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        for _ in 0..20 {
+            let mut link: task::Task(!)
+            try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+            _ = task::cancel{ &threads, task = &link }
+        }
+        try wait_cancelled{ &t, &net, &threads, &mem, &fs, &random, &mailbox, data, address, &failing, &asked }
+    }
+
+    fn wait_cancelled { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random, mut mailbox: sync::Guarded(client::Mailbox), data: []u8, address: net::Address, mut failing: sync::Atomic(u32), mut asked: sync::Atomic(u32) } -> ! {
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        try wait_state{ &threads, &mailbox, state = client::State::absent }
+        _ = task::cancel{ &threads, task = &link }
+        @expect(&t, sync::load(u32){ atomic = &asked } == 0)
+    }
+
+    // A remote link to a server that isn't there yet keeps trying, and connects once it is.
+    #test
+    fn a_link_tries_again_until_the_server_is_there { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let address = try find_free_address{ &net }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = TOKEN }, wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        try wait_state{ &threads, &mailbox, state = client::State::down }
+        let listener = try net::listen{ &net, address, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_fake{ &net, &threads, listener, revoke = false, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        try wait_state{ &threads, &mailbox, state = client::State::connected }
+        @expect(&t, sync::with{ guarded = &mailbox, run = get_state{ _ } } == client::State::connected)
+    }
+}

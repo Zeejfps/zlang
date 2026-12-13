@@ -1,0 +1,317 @@
+// The service (service.ctx), with no service manager touched: each system's plan for install and
+// uninstall, its definition's text whole (golden), the task named for its user, a % refused;
+// the quoting of a Windows argument (a character of several bytes whole) and a systemd word ($
+// literal in Environment=); UTF-16 for Task Scheduler; status read back as each service manager
+// reads its definition; a plan carried out with a stand-in for the commands, in a folder of the
+// test's: files undone after a failure, the temporary one removed however it ends, the live
+// steps left out while the server answers, a definition kept where the service manager won't
+// let it go.
+
+use std::{Fs, Mem, Test, Threads, fs, heap, list, slice, test, utf8}
+
+namespace service_tests {
+    const WINDOWS: service::Where = service::Where{ exe = "C:\\Program Files\\zultree\\zultree-server.exe", data = "C:\\Users\\Ann Lee\\AppData\\Local\\zultree", port = "7421", path = "C:\\Windows", user = "DESK\\ann", task = "zultree-server-DESK-ann", .. }
+    const LINUX: service::Where = service::Where{ exe = "/opt/zultree/zultree-server", data = "/home/ann/.local/share/zultree", port = "7421", path = "/home/ann/.local/bin:/usr/bin:/bin", home = "/home/ann", config = "/home/ann/.config", .. }
+    const MACOS: service::Where = service::Where{ exe = "/Applications/zultree/zultree-server", data = "/Users/ann/R&D/zultree", port = "7500", path = "/opt/homebrew/bin:/usr/bin:/bin", home = "/Users/ann", .. }
+
+    const TASK_XML: []u8 = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo>\n    <Description>zultree-server: runs Claude Code and Codex for zultree's clients. Made by zultree-server service install.</Description>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>DESK\\ann</UserId>\n    </LogonTrigger>\n  </Triggers>\n  <Principals>\n    <Principal id=\"Author\">\n      <UserId>DESK\\ann</UserId>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>false</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>true</Enabled>\n    <Hidden>false</Hidden>\n    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <Priority>7</Priority>\n  </Settings>\n  <Actions Context=\"Author\">\n    <Exec>\n      <Command>C:\\Program Files\\zultree\\zultree-server.exe</Command>\n      <Arguments>--data &quot;C:\\Users\\Ann Lee\\AppData\\Local\\zultree&quot; --port 7421</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n"
+
+    const UNIT_TEXT: []u8 = "# Made by zultree-server service install.\n[Unit]\nDescription=zultree-server: runs Claude Code and Codex for zultree's clients\n\n[Service]\nExecStart=\"/opt/zultree/zultree-server\" --data \"/home/ann/.local/share/zultree\" --port 7421\nEnvironment=\"PATH=/home/ann/.local/bin:/usr/bin:/bin\"\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus=3\n\n[Install]\nWantedBy=default.target\n"
+
+    const PLIST_TEXT: []u8 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- Made by zultree-server service install. -->\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>zlang.zultree.server</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/Applications/zultree/zultree-server</string>\n    <string>--data</string>\n    <string>/Users/ann/R&amp;D/zultree</string>\n    <string>--port</string>\n    <string>7500</string>\n  </array>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>/opt/homebrew/bin:/usr/bin:/bin</string>\n  </dict>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>StandardOutPath</key>\n  <string>/Users/ann/R&amp;D/zultree/start.log</string>\n  <key>StandardErrorPath</key>\n  <string>/Users/ann/R&amp;D/zultree/start.log</string>\n</dict>\n</plist>\n"
+
+    // A plan's steps, a line each: `dir PATH`, `write PATH`, `utf16 PATH`, `remove PATH`, `run
+    // ARGS` (with `?` after one that may fail and `*` after a live one), `(temporary)` after a
+    // file removed as the plan ends.
+    fn write_steps { plan: service::Plan, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        for step in plan.steps[..plan.count] {
+            match step {
+                make_dir{ path } => { try utf8::push_fmt{ &b, text = @fmt("dir {}\n", path) } }
+                write{ path, utf16, temporary } => { try utf8::push_fmt{ &b, text = @fmt("{} {}{}\n", if utf16 { "utf16" } else { "write" }, path, if temporary { " (temporary)" } else { "" }) } }
+                remove{ path } => { try utf8::push_fmt{ &b, text = @fmt("remove {}\n", path) } }
+                run{ argv, len, may_fail, live } => {
+                    try utf8::push_fmt{ &b, text = @fmt("run") }
+                    for a in argv[..len] { try utf8::push_fmt{ &b, text = @fmt(" {}", a) } }
+                    try utf8::push_fmt{ &b, text = @fmt("{}{}\n", if may_fail { " ?" } else { "" }, if live { " *" } else { "" }) }
+                }
+            }
+        }
+        return utf8::view{ b }.bytes
+    }
+
+    // The text the plan's first file step writes.
+    fn find_text { plan: service::Plan } -> []u8 {
+        for step in plan.steps[..plan.count] { if step is write{ text } { return text } }
+        return ""
+    }
+
+    // A test's body that may fail with what holds the heap it is given: a failure is the test's.
+    fn check { mut t: Test, r: error! } {
+        @expect(&t, r is ok)
+    }
+
+    #test
+    fn windows_plans_a_task_of_the_users { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        check{ &t, r = plan_windows{ &t, &h } }
+    }
+
+    fn plan_windows { mut t: Test, mut h: heap::Heap } -> ! {
+        // The task is named for the user: each user's own.
+        @expect(&t, try service::find_task_name{ user = "DESK\\ann", heap = &h } == "zultree-server-DESK-ann")
+        @expect(&t, try service::find_task_name{ user = "DESK\\a:b*c", heap = &h } == "zultree-server-DESK-a-b-c")
+        let install = try service::plan_install{ os = std::Os::windows, at = WINDOWS, heap = &h }
+        @expect(&t, find_text{ plan = install } == TASK_XML)
+        @expect(&t, try write_steps{ plan = install, heap = &h } == "dir C:\\Users\\Ann Lee\\AppData\\Local\\zultree\nutf16 C:\\Users\\Ann Lee\\AppData\\Local\\zultree/zultree-task.xml (temporary)\nrun schtasks /create /tn zultree-server-DESK-ann /xml C:\\Users\\Ann Lee\\AppData\\Local\\zultree/zultree-task.xml /f\nrun schtasks /run /tn zultree-server-DESK-ann *\n")
+        let uninstall = try service::plan_uninstall{ os = std::Os::windows, at = WINDOWS, found = service::make_none{}, heap = &h }
+        @expect(&t, try write_steps{ plan = uninstall, heap = &h } == "run schtasks /end /tn zultree-server-DESK-ann ?\nrun schtasks /delete /tn zultree-server-DESK-ann /f\n")
+        // A % that Task Scheduler would expand is refused, in the program's path or the folder's.
+        var_at{ &t, &h, exe = "C:\\z\\zultree-server.exe", data = "C:\\stores\\%USERNAME%" }
+        var_at{ &t, &h, exe = "C:\\%APPS%\\zultree-server.exe", data = "C:\\stores" }
+    }
+
+    fn var_at { mut t: Test, mut h: heap::Heap, exe: []u8, data: []u8 } {
+        let at = service::Where{ exe, data, port = "7421", path = "", user = "DESK\\ann", task = "zultree-server-DESK-ann", .. }
+        @expect(&t, service::plan_install{ os = std::Os::windows, at, heap = &h } is service::bad_path)
+    }
+
+    #test
+    fn linux_plans_a_user_unit { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        check{ &t, r = plan_linux{ &t, &h } }
+    }
+
+    fn plan_linux { mut t: Test, mut h: heap::Heap } -> ! {
+        let install = try service::plan_install{ os = std::Os::linux, at = LINUX, heap = &h }
+        @expect(&t, find_text{ plan = install } == UNIT_TEXT)
+        @expect(&t, try write_steps{ plan = install, heap = &h } == "dir /home/ann/.local/share/zultree\nwrite /home/ann/.config/systemd/user/zultree.service\nrun systemctl --user daemon-reload\nrun systemctl --user enable zultree.service\nrun systemctl --user restart zultree.service *\n")
+        // Stopping the service must work before its unit goes.
+        let uninstall = try service::plan_uninstall{ os = std::Os::linux, at = LINUX, found = service::make_none{}, heap = &h }
+        @expect(&t, try write_steps{ plan = uninstall, heap = &h } == "run systemctl --user disable --now zultree.service\nremove /home/ann/.config/systemd/user/zultree.service\nrun systemctl --user daemon-reload\n")
+        // The unit goes where the user manager looks: $XDG_CONFIG_HOME's systemd/user.
+        let mut xdg = LINUX
+        xdg.config = "/home/ann/config"
+        @expect(&t, try service::find_definition{ os = std::Os::linux, at = xdg, heap = &h } == "/home/ann/config/systemd/user/zultree.service")
+        // $ is literal in Environment=, so a PATH with one stays as it is; ExecStart's is doubled.
+        let mut dollars = LINUX
+        dollars.path = "/opt/$tools/bin"
+        dollars.data = "/srv/$z"
+        let text = try service::write_unit{ at = dollars, heap = &h }
+        @expect(&t, contains{ text, part = "Environment=\"PATH=/opt/$tools/bin\"\n" })
+        @expect(&t, contains{ text, part = "--data \"/srv/$$z\" --port" })
+    }
+
+    #test
+    fn macos_plans_a_launch_agent { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        check{ &t, r = plan_macos{ &t, &h } }
+    }
+
+    fn plan_macos { mut t: Test, mut h: heap::Heap } -> ! {
+        let install = try service::plan_install{ os = std::Os::macos, at = MACOS, heap = &h }
+        @expect(&t, find_text{ plan = install } == PLIST_TEXT)
+        // The data folder is made first: launchd opens start.log in it before the server runs.
+        @expect(&t, try write_steps{ plan = install, heap = &h } == "dir /Users/ann/R&D/zultree\nrun launchctl unload /Users/ann/Library/LaunchAgents/zlang.zultree.server.plist ? *\nwrite /Users/ann/Library/LaunchAgents/zlang.zultree.server.plist\nrun launchctl load -w /Users/ann/Library/LaunchAgents/zlang.zultree.server.plist *\n")
+        // Unloaded only where it is loaded, and that must work before the file goes.
+        let loaded = service::Found{ installed = true, args = slice::empty([]u8){}, runs = "", state = "loaded" }
+        let uninstall = try service::plan_uninstall{ os = std::Os::macos, at = MACOS, found = loaded, heap = &h }
+        @expect(&t, try write_steps{ plan = uninstall, heap = &h } == "run launchctl unload -w /Users/ann/Library/LaunchAgents/zlang.zultree.server.plist\nremove /Users/ann/Library/LaunchAgents/zlang.zultree.server.plist\n")
+        let not_loaded = service::Found{ installed = true, args = slice::empty([]u8){}, runs = "", state = "not loaded" }
+        let unloaded = try service::plan_uninstall{ os = std::Os::macos, at = MACOS, found = not_loaded, heap = &h }
+        @expect(&t, try write_steps{ plan = unloaded, heap = &h } == "remove /Users/ann/Library/LaunchAgents/zlang.zultree.server.plist\n")
+    }
+
+    fn write_arg { arg: []u8, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}", service::push_windows_arg{ arg, _ }) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn write_word { word: []u8, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}", service::push_unit_word{ word, prefix = "", dollars = true, _ }) }
+        return utf8::view{ b }.bytes
+    }
+
+    #test
+    fn arguments_are_quoted_as_each_system_reads_them { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        @expect(&t, try write_arg{ arg = "C:\\zultree", heap = &h } == "C:\\zultree")
+        @expect(&t, try write_arg{ arg = "", heap = &h } == "\"\"")
+        @expect(&t, try write_arg{ arg = "C:\\Ann Lee\\", heap = &h } == "\"C:\\Ann Lee\\\\\"")
+        @expect(&t, try write_arg{ arg = "say \"hi\\\"", heap = &h } == "\"say \\\"hi\\\\\\\"\"")
+        // A character of several bytes stays whole in a quoted argument.
+        @expect(&t, try write_arg{ arg = "C:/Users/Jos\u{E9} Silva/zultree", heap = &h } == "\"C:/Users/Jos\u{E9} Silva/zultree\"")
+        @expect(&t, try write_word{ word = "/a b/100%/$HOME/\"q\"\\", heap = &h } == "\"/a b/100%%/$$HOME/\\\"q\\\"\\\\\"")
+        // UTF-16 little-endian with its mark: a letter, an accented one and one past U+FFFF.
+        let wide = try service::encode_utf16{ text = "a\u{E9}\u{1F600}", heap = &h }
+        let expected: [10]u8 = [0xFF, 0xFE, 0x61, 0x00, 0xE9, 0x00, 0x3D, 0xD8, 0x00, 0xDE]
+        @expect(&t, wide == expected[..])
+    }
+
+    // What schtasks /query /xml says of a task, as it says it.
+    const QUERIED: []u8 = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\r\n  <Actions Context=\"Author\">\r\r\n    <Exec>\r\r\n      <Command>C:\\z\\zultree-server.exe</Command>\r\r\n      <Arguments>--data &quot;C:\\Users\\Jos\u{E9} Silva\\test--port9000&quot; --port 7500</Arguments>\r\r\n    </Exec>\r\r\n  </Actions>\r\r\n</Task>\r\r\n"
+
+    #test
+    fn status_reads_what_a_service_runs { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        check{ &t, r = read_runs{ &t, &h } }
+    }
+
+    fn read_runs { mut t: Test, mut h: heap::Heap } -> ! {
+        // Read back as the service manager reads it: the port is the --port argument's, not a
+        // part of a folder's name; a character of several bytes stays whole.
+        let task = try service::read_task_args{ xml = QUERIED, heap = &h }
+        @require(&t, task.len == 5)
+        @expect(&t, task[0] == "C:\\z\\zultree-server.exe" and task[2] == "C:\\Users\\Jos\u{E9} Silva\\test--port9000")
+        @expect(&t, service::find_port{ args = task, fallback = 7421 } == 7500)
+        @expect(&t, service::find_value{ args = task, name = "--data" } == "C:\\Users\\Jos\u{E9} Silva\\test--port9000")
+        let unit = try service::read_unit_args{ text = UNIT_TEXT, heap = &h }
+        @require(&t, unit.len == 5)
+        @expect(&t, unit[0] == "/opt/zultree/zultree-server" and unit[2] == "/home/ann/.local/share/zultree" and unit[4] == "7421")
+        let escaped = try service::read_unit_args{ text = "ExecStart=\"/a b/z\" --data \"/srv/$$x/100%%\\\"\" --port 7\n", heap = &h }
+        @require(&t, escaped.len == 5)
+        @expect(&t, escaped[0] == "/a b/z" and escaped[2] == "/srv/$x/100%\"")
+        let agent = try service::read_plist_args{ text = PLIST_TEXT, heap = &h }
+        @require(&t, agent.len == 5)
+        @expect(&t, agent[2] == "/Users/ann/R&D/zultree" and service::find_port{ args = agent, fallback = 7421 } == 7500)
+        let accented = try service::read_plist_args{ text = "<key>ProgramArguments</key><array><string>/Users/Jos\u{E9}/z</string></array>", heap = &h }
+        @expect(&t, accented.len == 1 and accented[0] == "/Users/Jos\u{E9}/z")
+        @expect(&t, service::find_port{ args = task[..1], fallback = 7421 } == 7421)
+        // Uninstall stops the service's own server: the folder and port its definition gives,
+        // not the command's.
+        let found = service::Found{ installed = true, args = unit, runs = "", state = "enabled" }
+        let target = find_target{ found, data = "/elsewhere", port = 7500 }
+        @expect(&t, target.data == "/home/ann/.local/share/zultree" and target.address.port == 7421)
+        let bare = find_target{ found = service::make_none{}, data = "/elsewhere", port = 7500 }
+        @expect(&t, bare.data == "/elsewhere" and bare.address.port == 7500)
+        // Task Scheduler's list: the task in the root folder, by its whole name.
+        let csv: []u8 = "\"\\Other\",\"N/A\",\"Ready\"\r\n\"\\zultree-server-DESK-ann\",\"N/A\",\"Ready\"\r\n\"\\zultree-server-DESK-ann2\",\"N/A\",\"Ready\"\r\n"
+        @expect(&t, service::lists_task{ csv, task = "zultree-server-DESK-ann" })
+        @expect(&t, not service::lists_task{ csv, task = "zultree-server-DESK-an" })
+    }
+
+    // ---- carried out, with a stand-in for the commands
+
+    // A command run: its line added to `log`; it fails (exit code 1, saying "no such task")
+    // where one of its arguments is `failing`, and prints `out` otherwise.
+    fn run_fake { mut log: utf8::Builder(heap::Heap), failing: []u8, out: []u8, argv: [][]u8, mut heap: heap::Heap } -> !service::Ran {
+        for a at i in argv { try utf8::push_fmt{ b = &log, text = @fmt("{}{}", if i > 0 { " " } else { "" }, a) } }
+        try utf8::push_fmt{ b = &log, text = @fmt("\n") }
+        let mut fails = false
+        for a in argv { if a == failing { fails = true } }
+        if fails { return service::Ran{ code = 1, out = "", err = "no such task\n" } }
+        return service::Ran{ code = 0, out, err = "" }
+    }
+
+    fn make_folder { mut t: Test, mut heap: heap::Heap, name: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    #test
+    fn a_plan_is_carried_out_with_its_commands { mut t: Test, mut io: std::Io, mut fs: Fs, mut mem: Mem, mut threads: Threads } {
+        let mut h = heap::new{ &mem }
+        let mut hb = heap::new{ &mem }
+        let home = make_folder{ &t, heap = &hb, name = "service_home" } iferr { "" }
+        slot_tests::remove_tree{ &fs, &mem, dir = home }
+        check{ &t, r = carry_out{ &t, &io, &fs, &mem, &threads, &h, home } }
+        slot_tests::remove_tree{ &fs, &mem, dir = home }
+    }
+
+    fn carry_out { mut t: Test, mut io: std::Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut h: heap::Heap, home: []u8 } -> ! {
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &cb, text = @fmt("{}/config", home) }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/data", home) }
+        let at = service::Where{ exe = "/opt/zultree/zultree-server", data = utf8::view{ b = db }.bytes, port = "7421", path = "/usr/bin", user = "DESK\\ann", task = "zultree-server-DESK-ann", home, config = utf8::view{ b = cb }.bytes }
+
+        // Linux, the data folder's server not answering: the unit written, systemd told; it
+        // answering: not restarted.
+        let mut log = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let install = try service::plan_install{ os = std::Os::linux, at, heap = &h }
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = install, answering = false, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, not (fs::size{ &fs, path = at.data } is fs::not_found))
+        let unit = try service::find_definition{ os = std::Os::linux, at, heap = &h }
+        let written: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = unit }
+        @expect(&t, contains{ text = written, part = "ExecStart=\"/opt/zultree/zultree-server\" --data " })
+        @expect(&t, utf8::view{ b = log }.bytes == "systemctl --user daemon-reload\nsystemctl --user enable zultree.service\nsystemctl --user restart zultree.service\n")
+        list::clear{ list = &log.bytes }
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = install, answering = true, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, utf8::view{ b = log }.bytes == "systemctl --user daemon-reload\nsystemctl --user enable zultree.service\n")
+
+        // A step that fails undoes the files written before it: a unit there before is put back.
+        _ = try fs::write_all{ &fs, path = unit, bytes = "the unit before\n" }
+        let failed = service::run_plan{ &io, &fs, &mem, &threads, plan = install, answering = false, run = run_fake{ &log, failing = "enable", out = "", _ } }
+        @expect(&t, failed is service::step_failed{ code == 1 })
+        let kept: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = unit }
+        @expect(&t, kept == "the unit before\n")
+        // A unit that wasn't there goes.
+        try fs::remove{ &fs, path = unit }
+        _ = service::run_plan{ &io, &fs, &mem, &threads, plan = install, answering = false, run = run_fake{ &log, failing = "enable", out = "", _ } }
+        @expect(&t, fs::size{ &fs, path = unit } is fs::not_found)
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = install, answering = false, run = run_fake{ &log, failing = "", out = "", _ } }
+
+        // Its status: installed, enabled, what it runs.
+        let found = try service::read_status{ os = std::Os::linux, at, &fs, heap = &h, run = run_fake{ &log, failing = "", out = "enabled\n", _ } }
+        @expect(&t, found.installed and found.state == "enabled")
+        @expect(&t, service::find_port{ args = found.args, fallback = 1 } == 7421)
+        @expect(&t, service::find_value{ args = found.args, name = "--data" } == at.data)
+
+        // Uninstall: where systemd can't stop and disable it, its unit stays.
+        let uninstall = try service::plan_uninstall{ os = std::Os::linux, at, found, heap = &h }
+        let refused = service::run_plan{ &io, &fs, &mem, &threads, plan = uninstall, answering = false, run = run_fake{ &log, failing = "disable", out = "", _ } }
+        @expect(&t, refused is service::step_failed)
+        @expect(&t, fs::size{ &fs, path = unit } is ok)
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = uninstall, answering = false, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, fs::size{ &fs, path = unit } is fs::not_found)
+        let gone = try service::read_status{ os = std::Os::linux, at, &fs, heap = &h, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, not gone.installed)
+
+        // Windows: the definition written as UTF-16 for schtasks, and removed after it, a failure
+        // of schtasks too.
+        list::clear{ list = &log.bytes }
+        let task = try service::plan_install{ os = std::Os::windows, at, heap = &h }
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = task, answering = false, run = run_fake{ &log, failing = "", out = "", _ } }
+        let xml = try service::find_definition{ os = std::Os::windows, at, heap = &h }
+        @expect(&t, fs::size{ &fs, path = xml } is fs::not_found)
+        @expect(&t, contains{ text = utf8::view{ b = log }.bytes, part = "schtasks /create /tn zultree-server-DESK-ann /xml " })
+        @expect(&t, contains{ text = utf8::view{ b = log }.bytes, part = "schtasks /run /tn zultree-server-DESK-ann\n" })
+        let create_failed = service::run_plan{ &io, &fs, &mem, &threads, plan = task, answering = false, run = run_fake{ &log, failing = "/create", out = "", _ } }
+        @expect(&t, create_failed is service::step_failed{ code == 1 })
+        @expect(&t, fs::size{ &fs, path = xml } is fs::not_found)
+        // Status: listed, then asked; not listed, not installed; a list that fails, an error.
+        let listed: []u8 = "\"\\zultree-server-DESK-ann\",\"N/A\",\"Ready\"\r\n"
+        let none = try service::read_status{ os = std::Os::windows, at, &fs, heap = &h, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, not none.installed)
+        let unlisted = service::read_status{ os = std::Os::windows, at, &fs, heap = &h, run = run_fake{ &log, failing = "/query", out = listed, _ } }
+        @expect(&t, unlisted is service::query_failed)
+        let queried = try service::read_status{ os = std::Os::windows, at, &fs, heap = &h, run = run_both{ &log, list = listed, xml = QUERIED, _ } }
+        @expect(&t, queried.installed and service::find_port{ args = queried.args, fallback = 1 } == 7500)
+
+        // macOS: loaded or not, as launchctl says.
+        let agent = try service::plan_install{ os = std::Os::macos, at, heap = &h }
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = agent, answering = false, run = run_fake{ &log, failing = "unload", out = "", _ } }
+        let loaded = try service::read_status{ os = std::Os::macos, at, &fs, heap = &h, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, loaded.installed and loaded.state == "loaded")
+        let unloaded = try service::read_status{ os = std::Os::macos, at, &fs, heap = &h, run = run_fake{ &log, failing = "list", out = "", _ } }
+        @expect(&t, unloaded.state == "not loaded")
+        // Reinstalled while its server answers: neither unloaded nor loaded now.
+        list::clear{ list = &log.bytes }
+        try service::run_plan{ &io, &fs, &mem, &threads, plan = agent, answering = true, run = run_fake{ &log, failing = "", out = "", _ } }
+        @expect(&t, utf8::view{ b = log }.bytes == "")
+    }
+
+    // schtasks: the list for /fo csv, the definition for /xml.
+    fn run_both { mut log: utf8::Builder(heap::Heap), list: []u8, xml: []u8, argv: [][]u8, mut heap: heap::Heap } -> !service::Ran {
+        let mut wants_xml = false
+        for a in argv { if a == "/xml" { wants_xml = true } }
+        return try run_fake{ &log, failing = "", out = if wants_xml { xml } else { list }, argv, &heap }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        return service::find_text{ text, part } != null
+    }
+}

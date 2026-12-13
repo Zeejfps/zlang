@@ -665,7 +665,7 @@ namespace idle_tests {
         let mut ab = utf8::builder{ realloc = heap::alloc, heap = &h }
         let data = try slot_tests::path_in{ &t, b = &ab, name = "stopping_data" }
         slot_tests::remove_tree{ &fs, &mem, dir = data }
-        try data::make_dirs{ &fs, dir = data }
+        try client::make_dirs{ &fs, dir = data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }

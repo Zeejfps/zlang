@@ -259,11 +259,12 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists and
   roles.
 - The project list and the slots of each project's pool live in `state.json`.
-- Scripts' output goes to `server.log`.
+- Scripts' output goes to `server.log`; a server started on its own (§5.1) writes its output to
+  `start.log`.
 - Files that are replaced whole are written to a new file, then renamed.
 - Each event is written to disk before it is sent to anyone.
 - On start, a half-written last line is cut off.
-- Only one server may use a data folder (a lock file).
+- Only one server may use a data folder (a lock file). A second one ends at once, with exit code 3.
 
 ### 4.8 Worktree pool
 
@@ -424,9 +425,55 @@ Every agent has a mode, and the mode can change between turns:
 
 - `zultree-server` runs without a window. Closing the desktop app never stops it.
 - `zultree-server service install | uninstall | status` makes it start when you log in (Task
-  Scheduler on Windows, a systemd user service on Linux, a LaunchAgent on macOS).
+  Scheduler on Windows, a systemd user service on Linux, a LaunchAgent on macOS), as you, without
+  admin rights. M4 step 6 built it (`server/src/service.ctx`):
+  - Windows: the task `zultree-server-DOMAIN-USER`, your own, with a logon trigger for you, made
+    by `schtasks /create /xml` from a definition written as UTF-16 into the data folder and removed
+    after; `schtasks /run` starts it. Task Scheduler expands `%NAME%`, so a program or data folder
+    with a `%` in its path is refused. Linux: `zultree.service` in `$XDG_CONFIG_HOME/systemd/user`
+    (`~/.config/systemd/user` without it), `systemctl --user daemon-reload`, `enable`, `restart`;
+    it is started again 5 seconds after it fails, but not after exit code 3 (another server has
+    the data folder). macOS:
+    `~/Library/LaunchAgents/zlang.zultree.server.plist`, `launchctl load -w` (it starts at once and
+    at each login; its output goes to `start.log`).
+  - It runs the program that installed it, where it is: nothing is copied. A new build in the same
+    place is the one that runs; a program moved is installed again. It is given the data folder and
+    the port (`--data`, `--port`), and on Linux and macOS the `PATH` of the shell that installed it,
+    where `claude` and `codex` are found.
+  - Install again replaces it, each file written to a new file and renamed; a step that fails puts
+    back the files written before it. Install makes the data folder, and starts the server unless
+    that folder's server answers on the port (then it neither stops nor starts it). Uninstall first
+    asks the service's own server (the data folder and port its definition gives) to stop and waits
+    until it has ended, and removes the definition only once the service manager has let the
+    service go. Status says whether it is installed, what it runs and what answers on its port: the
+    data folder's server (it welcomes the folder's token), something else, or nothing. `--dry-run`
+    says what install or uninstall would do, and does nothing.
+- `zultree-server start` starts a server that runs on its own, and ends once it welcomes the data
+  folder's token; it starts nothing where that server runs already, another server holds the
+  folder, or something else answers on the port. `zultree-server stop` asks the one on the data
+  folder and port to stop (with the local token: a paired device may not), and waits until it has
+  ended and let go of the folder.
+- A data folder is made a full path first: on Windows `\x` gets the working drive, and `C:x` the
+  working folder where `C:` is its drive, else it is refused (std's make_absolute takes both for
+  full paths).
 - If the desktop app finds no local server, it offers to start one. The server then runs on its
-  own, not as a child of the app.
+  own, not as a child of the app. M4 step 6 built it (`desktop/start.ctx`, `core/launch.ctx`): a
+  server on this machine (any loopback address, without `--token`) is reached with the local
+  token, read before each connection. On 127.0.0.1, where a server listens, the first time nothing
+  answers, a dialog
+  offers "Start server", with "Start it when I log in" (the service), or "Not now"; the status bar
+  then has "Start…". The program is `--server-exe`, else `zultree-server` beside the app, else
+  `zultree-server` on `PATH`. The app runs its `start` (or `service install`) and waits for it to
+  end: `start` starts the server with its output in `start.log`, in a process group of its own
+  (std's `group`: a Job Object that doesn't end it with its starter on Windows, a process group
+  that the terminal's Ctrl-C doesn't reach elsewhere), and ends once it answers (15 seconds); the
+  app never holds the server. A start that failed says the last line of what `start` wrote.
+- What std can't do yet (ctxlang's to add): on Windows the server is a console program (a build
+  can't make a GUI-subsystem program): it shares the console of whoever started it and ends when
+  that console's window closes, and a task started at login shows a console window; nothing starts
+  it outside a Job Object of its starter's that kills what it holds (`CREATE_BREAKAWAY_FROM_JOB`)
+  or without a console (`CREATE_NO_WINDOW`, `DETACHED_PROCESS`); on Linux and macOS it stays in
+  its starter's session (no `setsid`).
 - By default the server only listens on this machine (loopback) or on a Tailscale address.
   Listening anywhere else needs `--insecure-bind`.
 - For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption
@@ -437,6 +484,16 @@ Every agent has a mode, and the mode can change between turns:
 - `zultree-server pair` shows a one-time code, as a URL and a QR code, valid for 10 minutes.
 - A device that sends the code gets its own token. The server keeps a list of devices.
 - `zultree-server devices` lists them; `zultree-server revoke <device>` removes one.
+  M4 step 6 built it: a device is named by what it sends with the code (`device N` where it sends
+  nothing), and its last hello is kept (`devices.json`). Both commands go through the running
+  server, with the local token, or work on the data folder itself where none runs; `<device>` is
+  its number or its name. A revoked device's token stops working at once, and its open connections
+  are told so (`refused`, the reason `revoked`) and closed; the client doesn't try again. A revoke
+  takes effect only once `devices.json` is saved without the device. A device's number is never
+  given again (the next one is saved too). Any
+  client may list and revoke devices (one owner, several devices); revoking its own device, the
+  server asks first. The desktop app's File menu has Devices…: each device with when it paired and
+  was last seen, and Revoke.
 - The desktop app on the same machine reads its token from the data folder; no pairing needed.
 - The token is sent in the first message after connecting, never in the URL.
 - A wrong token closes the connection after a fixed delay.
@@ -677,7 +734,7 @@ steps are.
 - [x] M1: JSON
 - [x] M2: WebSocket
 - [ ] M3: First working version, end to end
-- [ ] M4: Full server
+- [x] M4: Full server
 - [ ] M5: Building blocks
 - [x] M6: `ui/` pieces
 - [ ] M7: Full desktop app
@@ -734,7 +791,7 @@ test passes.
 - [x] 3. Checkpoints and revert.
 - [x] 4. Approvals and modes.
 - [x] 5. Closing idle agents, resume, stopping turns.
-- [ ] 6. `service install`, starting a detached server, devices and revoking.
+- [x] 6. `service install`, starting a detached server, devices and revoking.
 
 **Done when:** each item has fakeagent tests that pass, and both real agents work through it.
 

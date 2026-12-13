@@ -26,13 +26,27 @@ namespace ui_sdl {
         return Waker{ kind = if kind == 0xFFFFFFFF { USEREVENT } else { kind } }
     }
 
-    // Wakes the host's wait, from any thread: pushes the waker's event unless one is waiting.
-    // Before SDL starts or after it quits, SDL takes no event and this does nothing.
+    // Wakes the host's wait, from any thread: pushes the waker's event unless one is waiting
+    // (push_event's guard).
     fn wake { mut waking: Waking, waker: Waker } {
-        if SDL_HasEvent{ &waking, kind = waker.kind } != 0 { return }
         let mut raw: RawEvent
         raw.padding = [0; 56]
         raw.user = UserEvent{ kind = waker.kind, timestamp = 0, window_id = 0, code = 0, data1 = null, data2 = null }
-        _ = SDL_PushEvent{ &waking, event = &raw }
+        _ = push_event{ &waking, raw, coalesce = true }
+    }
+
+    // Pushes `raw` into SDL's queue from any thread: whether SDL took it (where `coalesce`, none
+    // is pushed while one of its type waits, and that is no take). Before `init` has started SDL,
+    // or once `quit` begins, it does nothing: SDL's queue isn't there to take one, and a push while
+    // SDL_Init ran crashed the task that woke (a connection's first state, told as the window was
+    // being made). `quit` waits for the pushes in SDL's calls. Every push of another thread's
+    // (a wake, a notification's click, the system's theme) goes through it.
+    fn push_event { mut waking: Waking, raw: RawEvent, coalesce: bool } -> bool {
+        _ = @atomic_add(&waking.in_flight, 1)
+        defer _ = @atomic_subtract(&waking.in_flight, 1)
+        if @atomic_load(&waking.started) == 0 { return false }
+        if coalesce and SDL_HasEvent{ &waking, kind = raw.user.kind } != 0 { return false }
+        let mut event = raw
+        return SDL_PushEvent{ &waking, &event } > 0
     }
 }

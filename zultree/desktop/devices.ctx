@@ -1,0 +1,82 @@
+// The Devices dialog (PLAN.md §5.2; File, Devices…): the devices paired with the server, as it
+// lists them, each with its name, how long ago it paired and last said hello, "this device" for
+// the app's own, and Revoke. A revoked device's token stops working and its connections close
+// at once (the server's); the list is asked again after. Revoking the device the app is, the
+// server asks first (a question, pool.ctx). Any device may revoke any: there is one owner, with
+// several devices (§1).
+//
+// The dialog keeps its size: the list scrolls inside it, and a status line of its own height
+// says why a revoke failed.
+
+use std::{Mem, list, sync}
+
+namespace desk {
+    // Opens the Devices dialog, the devices asked of the server.
+    fn open_devices { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        app.devices_open = true
+        client::ask_devices{ client = &app.client, &mailbox, &mem } iferr {}
+    }
+
+    // The Devices dialog (above).
+    fn show_devices_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        if not app.devices_open { return }
+        let t = ui.theme
+        let lang = ui.lang
+        // A revoke changed them: asked again.
+        if app.client.devices.stale { client::ask_devices{ client = &app.client, &mailbox, &mem } iferr {} }
+        let d = ui::begin_dialog{ &ui, title = tr::devices_title{ lang }, open = &app.devices_open, opts = ui::Opts{ id = "devices", box = get_dialog_box{ width = 520.0 }, .. } }
+        if d.open {
+            ui::add_text{ &ui, text = tr::devices_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let listed = client::get_answer{ client = app.client, asked = client::Asked::devices }
+            let revoking = client::get_answer{ client = app.client, asked = client::Asked::revoke }
+            // Waiting for a revoke's reply: only on the connection it was sent on, as a reply the
+            // connection lost never comes.
+            let busy = revoking.request != 0 and not revoking.done and app.revoke_on == app.client.connections
+            let area = ui::begin_scroll{ &ui, id = "device list", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 14.0 }, gap = t.gap, .. }, .. } }
+            let devices = list::items{ list = app.client.devices.list }
+            if not listed.done {
+                ui::add_text{ &ui, text = tr::devices_asking{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            } else if devices.len == 0 {
+                ui::add_text{ &ui, text = tr::devices_none{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            }
+            for dev in devices {
+                let key_scope = ui::push_key{ &ui, key = @as(u64, dev.id) }
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 1.5, align_y = ui::Align::center, .. }, .. } }
+                ui::add_icon{ &ui, icon = ui::lucide::monitor_smartphone, size = t.font_size, color = t.text_muted }
+                let words = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+                let name: []u8 = list::items{ list = dev.name }
+                if dev.you {
+                    ui::write_fmt{ &ui, text = tr::devices_name_you{ lang, name, _ } }
+                    let named = ui::take_text{ &ui }
+                    ui::add_text{ &ui, text = named, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                } else {
+                    ui::add_text{ &ui, text = name, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                }
+                let paired = get_age{ &ui, ms = count_since{ now = app.now, then = dev.added } }
+                let seen: []u8 = if dev.seen == 0 { tr::devices_never{ lang } } else { get_age{ &ui, ms = count_since{ now = app.now, then = dev.seen } } }
+                ui::write_fmt{ &ui, text = tr::devices_ages{ lang, paired, seen, _ } }
+                let ages = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = ages, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = words }
+                if ui::add_button{ &ui, label = tr::devices_revoke{ lang }, opts = ui::Opts{ id = "revoke", tip = tr::devices_revoke_tooltip{ lang }, enabled = not busy, .. } } {
+                    client::ask_revoke{ client = &app.client, &mailbox, &mem, device = dev.id } iferr {}
+                    app.revoke_on = app.client.connections
+                }
+                ui::end{ &ui, scope = row }
+                ui::end{ &ui, scope = key_scope }
+            }
+            ui::end{ &ui, scope = area }
+            let failed: []u8 = if revoking.done { list::items{ list = revoking.error } } else { "" }
+            add_status_line{ &ui, text = failed, color = t.danger }
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_close{ lang }, id = "close", enabled = true } { app.devices_open = false }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Milliseconds from `then` to `now`; 0 for a `then` after it (a clock set back).
+    fn count_since { now: u64, then: u64 } -> u64 {
+        return if now > then { now - then } else { 0 }
+    }
+}

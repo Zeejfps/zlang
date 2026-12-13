@@ -1,0 +1,98 @@
+// The server's data folder (PLAN.md §4.7), which the server and a client on its machine find the
+// same way, and the token a client on that machine says hello with (§5.2): the file `token` in
+// it, which the server makes the first time it runs.
+
+use std::{Fs, Proc, fs, proc, slice}
+
+namespace client {
+    error bad_token
+
+    // The data folder: `given` if there is one, else %LOCALAPPDATA%\zultree on Windows and
+    // $HOME/.local/share/zultree elsewhere, written into `into`. Null if the variable it needs
+    // isn't set, or the path doesn't fit.
+    fn find_data_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+        if let g = given { return g }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }
+        let rest: []u8 = if windows { "\\zultree" } else { "/.local/share/zultree" }
+        if base.len == 0 or base.len + rest.len > into.len { return null }
+        slice::copy(u8){ dst = into[..base.len], src = base }
+        slice::copy(u8){ dst = into[base.len..base.len + rest.len], src = rest }
+        return into[..base.len + rest.len]
+    }
+
+    // The local token in the data folder `data`, into `into`. fs::not_found where no server has
+    // made one there; bad_token where the file holds anything but 64 characters (and line ends).
+    fn read_local_token { mut fs: Fs, data: []u8, mut into: [64]u8 } -> ! {
+        let mut pb: [4096]u8
+        let n = data.len + "/token".len
+        if n > pb.len { return fs::not_found }
+        slice::copy(u8){ dst = pb[..data.len], src = data }
+        slice::copy(u8){ dst = pb[data.len..n], src = "/token" }
+        let file = try fs::open{ &fs, path = pb[..n], mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let mut text: [130]u8
+        let mut got: usize = 0
+        while got < text.len {
+            let k = try fs::read{ &fs, file, into = text[got..] }
+            if k == 0 { break }
+            got = got + k
+        }
+        while got > 0 and (text[got - 1] == '\n' or text[got - 1] == '\r' or text[got - 1] == ' ') { got = got - 1 }
+        if got != 64 { return bad_token }
+        for c at i in text[..64] { into[i] = c }
+    }
+
+    // Makes `dir` and each folder on the way to it that isn't there.
+    fn make_dirs { mut fs: Fs, dir: []u8 } -> ! {
+        for c at i in dir {
+            if (c == '/' or c == '\\') and i > 0 and dir[i - 1] != ':' and dir[i - 1] != '/' and dir[i - 1] != '\\' {
+                try make_one_dir{ &fs, dir = dir[..i] }
+            }
+        }
+        try make_one_dir{ &fs, dir }
+    }
+
+    fn make_one_dir { mut fs: Fs, dir: []u8 } -> ! {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+    }
+
+    // `path` in full, from the working folder `working` (in full): as it is where it is; on
+    // Windows (`windows`), one from a drive's root (`C:\x`, `C:/x`) or a share (`\\host\x`) is
+    // in full, one from the working drive's root (`\x`) gets that drive, and one from a drive's
+    // working folder (`C:x`) gets the working folder where it is that drive's, else null (no
+    // program knows another drive's working folder); anything else is joined to `working`. Into
+    // `into`; null where it doesn't fit.
+    fn qualify_path { path: []u8, working: []u8, windows: bool, into: []mut u8 } -> ?[]u8 from into and path {
+        let sep = path.len > 0 and (path[0] == '/' or (windows and path[0] == '\\'))
+        if not windows {
+            if sep { return path }
+            return join_into{ into, a = working, b = path }
+        }
+        let has_drive = path.len >= 2 and path[1] == ':'
+        if has_drive and path.len >= 3 and (path[2] == '/' or path[2] == '\\') { return path }
+        if path.len >= 2 and sep and (path[1] == '/' or path[1] == '\\') { return path }
+        if sep {
+            if working.len < 2 or working[1] != ':' { return null }
+            return join_into{ into, a = working[..2], b = path[1..] }
+        }
+        if has_drive {
+            let same = working.len >= 2 and working[1] == ':' and (path[0] | 0x20) == (working[0] | 0x20)
+            if not same { return null }
+            return join_into{ into, a = working, b = path[2..] }
+        }
+        return join_into{ into, a = working, b = path }
+    }
+
+    // a, `/`, b, in `into`; null where it doesn't fit.
+    fn join_into { into: []mut u8, a: []u8, b: []u8 } -> ?[]u8 from into {
+        let n = a.len + 1 + b.len
+        if n > into.len { return null }
+        slice::copy(u8){ dst = into[..a.len], src = a }
+        into[a.len] = '/'
+        slice::copy(u8){ dst = into[a.len + 1..n], src = b }
+        return into[..n]
+    }
+}

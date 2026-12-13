@@ -1,0 +1,213 @@
+// The server started on its own, and its commands (PLAN.md §5.1, §5.2, M4 step 6), with the real
+// zultree-server in a data folder beside this file, on a port nothing else uses: `start` ends
+// once the server it started answers, and that server keeps running after it; a client says
+// hello with the local token; `devices` lists the devices through it; `stop` stops it, and then
+// nothing answers; `revoke` and `devices` then work on the data folder itself. The desktop app's
+// local link (client::run_local) starts the real server, as its Start server does, and connects.
+// `service install --dry-run` says what it would do and does nothing: no service is ever
+// installed here.
+
+use std::{Fs, Mem, Net, Proc, Random, Test, Threads, fs, heap, list, net, proc, sync, task, test, utf8}
+
+namespace detached_tests {
+    const SECOND: u64 = 1000000000
+    const TOKEN: []u8 = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+    // Runs the server's program with `args`: its exit code, and what it wrote, into `out`.
+    fn run_server { mut proc: Proc, mut heap: heap::Heap, server: []u8, args: [][]u8, mut out: []u8 } -> !i32 {
+        let mut argv: [12][]u8
+        argv[0] = server
+        for a at i in args { argv[1 + i] = a }
+        let mut child = try proc::spawn{ &proc, argv = argv[..1 + args.len], options = proc::Options{ stdout = proc::Stdio::pipe, .. } }
+        let pipe = child.stdout ifnull { return try proc::wait{ &proc, &child } }
+        let mut b = list::new(u8){ realloc = heap::alloc, &heap }
+        let mut chunk: [4096]u8
+        while true {
+            let n = proc::read{ &proc, pipe, into = chunk[..] } iferr { 0 }
+            if n == 0 { break }
+            for c in chunk[..n] { try list::push{ list = &b, item = c } }
+        }
+        out = list::items{ list = b }
+        return try proc::wait{ &proc, &child }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn answers { mut net: Net, address: net::Address } -> bool {
+        let socket = net::connect{ &net, address } iferr { return false }
+        net::close{ &net, socket }
+        return true
+    }
+
+    fn ignore_wake {} {}
+    fn is_connected { value: client::Mailbox } -> bool { return value.state == client::State::connected }
+    fn take_nothing { mut value: client::Mailbox } -> ! {}
+
+    #test
+    fn a_started_server_runs_on_its_own_until_stopped { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threads, mut random: Random } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "needs zultree-server: ctxc test zultree/server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "detached_data" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        try client::make_dirs{ &fs, dir = data }
+        // A device paired before, as the server saves it.
+        let mut vb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &vb, text = @fmt("{}/devices.json", data) }
+        let mut jb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &jb, text = @fmt("{{\"devices\":[{{\"id\":1,\"name\":\"phone\",\"token\":\"{}\",\"added\":1764590400000}}]}}\n", TOKEN) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = vb }.bytes, bytes = utf8::view{ b = jb }.bytes }
+
+        // A port nothing uses: one the system picked, let go.
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        let address = try net::listener_address{ &net, listener }
+        net::close_listener{ &net, listener }
+        let mut pd: [8]u8
+        let port = utf8::fmt_u64{ n = @as(u64, address.port), into = pd[..] }.bytes
+
+        // `start` ends once its server answers; the server runs on.
+        let mut out: []u8 = ""
+        let started = try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", port], &out }
+        // Whatever fails below, the server is stopped.
+        defer {
+            let mut ignored: []u8 = ""
+            _ = run_server{ &proc, heap = &h, server, args = ["stop", "--data", data, "--port", port], out = &ignored } iferr { 0 }
+        }
+        @require(&t, started == 0)
+        @expect(&t, contains{ text = out, part = "started, listening on ws://127.0.0.1:" })
+        @require(&t, answers{ &net, address })
+
+        // A client on this machine connects with the local token the server made.
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = ignore_wake, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
+        _ = task::cancel{ &threads, task = &link }
+
+        // A second start finds it answering, and starts nothing.
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, contains{ text = out, part = "runs already" })
+        // On another port the folder is the running server's: refused, its start.log kept.
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &lb, text = @fmt("{}/start.log", data) }
+        let log_path = utf8::view{ b = lb }.bytes
+        let before: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log_path }
+        let other = try find_free_port{ &net, &h }
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", other], &out } == 1)
+        let after: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log_path }
+        @expect(&t, before.len > 0 and after == before)
+        // The devices, through the running server.
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["devices", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, contains{ text = out, part = "phone" } and contains{ text = out, part = "2025-12-01 12:00 UTC" } and contains{ text = out, part = "never" })
+
+        // Stopped: nothing answers, and the folder's lock is free already (the server has ended).
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["stop", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, not answers{ &net, address })
+        @expect(&t, not client::is_folder_held{ &fs, data })
+
+        // With no server, revoke and devices work on the data folder itself.
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["revoke", "phone", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["devices", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, contains{ text = out, part = "No devices are paired" })
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["revoke", "phone", "--data", data, "--port", port], &out } == 1)
+    }
+
+    // --dry-run says what install would do, and does nothing: its definition isn't written.
+    #test
+    fn installs_dry_run_does_nothing { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "needs zultree-server: ctxc test zultree/server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "dry run Jos\u{E9}" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut out: []u8 = ""
+        @require(&t, try run_server{ &proc, heap = &h, server, args = ["service", "install", "--dry-run", "--data", data, "--port", "7499"], &out } == 0)
+        @expect(&t, contains{ text = out, part = "would run: " } and contains{ text = out, part = "would make the folder " })
+        // Nothing was made, the data folder neither.
+        @expect(&t, fs::size{ &fs, path = data } is fs::not_found)
+        match proc::os{ &proc } {
+            windows => {
+                @expect(&t, contains{ text = out, part = "zultree-task.xml (as UTF-16) (removed after):\n<?xml" })
+                // The task is the user's own; the folder's name whole, its accent too.
+                @expect(&t, contains{ text = out, part = "would run: schtasks /create /tn zultree-server-" })
+                @expect(&t, contains{ text = out, part = "dry run Jos\u{E9}&quot; --port 7499</Arguments>" })
+                // A % Task Scheduler would expand: refused.
+                let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+                let percent = try e2e_tests::path_in{ &t, b = &pb, name = "dry%USERNAME%" }
+                @expect(&t, try run_server{ &proc, heap = &h, server, args = ["service", "install", "--dry-run", "--data", percent, "--port", "7499"], &out } == 1)
+            }
+            linux => {
+                @expect(&t, contains{ text = out, part = "dry run Jos\u{E9}\" --port 7499" })
+                @expect(&t, contains{ text = out, part = "would run: systemctl --user enable zultree.service" })
+            }
+            macos => {
+                @expect(&t, contains{ text = out, part = "<string>7499</string>" })
+                @expect(&t, contains{ text = out, part = "would run: launchctl load -w " })
+            }
+        }
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["service", "remove"], &out } == 2)
+    }
+
+    // The local link as the desktop app runs it: nothing here, then started when asked
+    // (client::launch_server, the real program), connected; the server keeps running until
+    // stopped.
+    #test
+    fn the_local_link_starts_the_real_server { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threads, mut random: Random } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "needs zultree-server: ctxc test zultree/server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "local_link_data" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        let address = try net::listener_address{ &net, listener }
+        net::close_listener{ &net, listener }
+        let mut pd: [8]u8
+        let port = utf8::fmt_u64{ n = @as(u64, address.port), into = pd[..] }.bytes
+        defer {
+            let mut ignored: []u8 = ""
+            _ = run_server{ &proc, heap = &h, server, args = ["stop", "--data", data, "--port", port], out = &ignored } iferr { 0 }
+        }
+
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, _ }, wake = ignore_wake, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_absent{ _ }, run = take_nothing{ _ }, _ } }
+        client::ask_start{ &mailbox, service = false }
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
+        _ = task::cancel{ &threads, task = &link }
+        @expect(&t, answers{ &net, address })
+        let mut out: []u8 = ""
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["stop", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, not answers{ &net, address })
+    }
+
+    fn is_absent { value: client::Mailbox } -> bool { return value.state == client::State::absent }
+
+    // A port nothing uses, as its digits, from `heap`.
+    fn find_free_port { mut net: Net, mut h: heap::Heap } -> ![]u8 {
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        let address = try net::listener_address{ &net, listener }
+        net::close_listener{ &net, listener }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}", address.port) }
+        return utf8::view{ b }.bytes
+    }
+}

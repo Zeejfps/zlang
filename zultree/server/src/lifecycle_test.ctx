@@ -279,12 +279,12 @@ namespace lifecycle_tests {
         let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let dir = try slot_tests::path_in{ &t, b = &sb, name = "stopped_script" }
         slot_tests::remove_tree{ &fs, &mem, dir }
-        try data::make_dirs{ &fs, dir }
+        try client::make_dirs{ &fs, dir }
         defer slot_tests::remove_tree{ &fs, &mem, dir }
         let mut ab = utf8::builder{ realloc = heap::alloc, heap = &h }
         let data = try slot_tests::path_in{ &t, b = &ab, name = "stopped_script_data" }
         slot_tests::remove_tree{ &fs, &mem, dir = data }
-        try data::make_dirs{ &fs, dir = data }
+        try client::make_dirs{ &fs, dir = data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &cb, text = @fmt("\"{}\" --beat beat.txt\n", program) }
@@ -340,7 +340,7 @@ namespace lifecycle_tests {
         let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = utf8::view{ b = tb }.bytes
-        try data::make_dirs{ &fs, dir }
+        try client::make_dirs{ &fs, dir }
         try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::full }
         let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &eb, text = @fmt("{}/events.jsonl", dir) }

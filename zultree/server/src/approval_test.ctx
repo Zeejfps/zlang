@@ -511,7 +511,7 @@ namespace approval_tests {
         let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = utf8::view{ b = tb }.bytes
-        try data::make_dirs{ &fs, dir }
+        try client::make_dirs{ &fs, dir }
         try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::full }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &fb, text = @fmt("{}/paused_ask.jsonl", data) }
@@ -862,7 +862,7 @@ namespace approval_tests {
             let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
             try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/{}", data, n) }
             let dir = utf8::view{ b = tb }.bytes
-            try data::make_dirs{ &fs, dir }
+            try client::make_dirs{ &fs, dir }
             try store::write_meta{ &threads, &fs, &mem, dir, id = @as(u64, n), project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::plan }
         }
         let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }

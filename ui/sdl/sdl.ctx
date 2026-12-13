@@ -10,7 +10,12 @@ namespace ui_sdl {
 
     // Permission to wake the host's wait from any thread (wake.ctx): the two calls of SDL's that
     // any thread may make, SDL_HasEvent and SDL_PushEvent. Not thread-bound, so a task may hold it.
-    capability Waking
+    // Its statics, atomics only: whether SDL is started (by `init`, until `quit`), and how many
+    // wakes are in SDL's calls now, which `quit` waits out.
+    capability Waking {
+        static started: u32,
+        static in_flight: u32,
+    }
 
     const INIT_VIDEO: u32 = 0x20                 // implies the events subsystem
 

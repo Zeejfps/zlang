@@ -45,9 +45,16 @@ namespace ui_sdl {
         _ = SDL_EventState{ &sdl, kind = DROPBEGIN, state = ENABLE }
         _ = SDL_EventState{ &sdl, kind = DROPFILE, state = ENABLE }
         _ = SDL_EventState{ &sdl, kind = DROPCOMPLETE, state = ENABLE }
+        // From here another thread may wake the host (wake.ctx).
+        @atomic_store(&sdl.started, 1)
     }
 
-    fn quit { mut sdl: Sdl } { SDL_Quit{ &sdl } }
+    // Quits SDL, once no other thread is in a wake's calls: one that comes after does nothing.
+    fn quit { mut sdl: Sdl } {
+        @atomic_store(&sdl.started, 0)
+        while @atomic_load(&sdl.in_flight) != 0 {}
+        SDL_Quit{ &sdl }
+    }
 
     // The message of the SDL call that failed last; SDL's, valid until the next SDL call.
     fn get_last_error { mut sdl: Sdl } -> cstr { return SDL_GetError{ &sdl } }

@@ -1,0 +1,268 @@
+// Starting a server on this machine that runs on its own (PLAN.md §5.1).
+//
+// `zultree-server start` (start_server) starts the server's program with its input from nothing
+// and its output and errors into the data folder's start.log, in a process group of its own
+// (std's `group`: a Job Object on Windows that doesn't end it when its starter ends, its own
+// process group on Linux and macOS, which a terminal's Ctrl-C doesn't reach), and ends once the
+// server welcomes a hello with the data folder's token: the server outlives it, and is the
+// system's to reap. Nothing is started where that folder's server answers already, or another
+// server holds the folder (its start.log is left as it is); a program that ends first failed,
+// and the end of start.log says why.
+//
+// The desktop app's "Start server" (launch_server) runs `zultree-server start`, or
+// `zultree-server service install`, as a child of its own that it waits for: the app never holds
+// the server itself.
+//
+// What std can't do yet (ctxlang's to add): on Windows the server shares the console of the
+// program that started it, if it has one, and is ended with it when that console's window
+// closes (proc::Options has no CREATE_NO_WINDOW or DETACHED_PROCESS); nothing starts it outside a
+// Job Object of its starter's that ends what it holds (no CREATE_BREAKAWAY_FROM_JOB); on Linux
+// and macOS it stays in its starter's session (no setsid).
+
+use std::{Fs, Net, Proc, Random, Threads, fixed, fs, http, json, net, proc, slice, task, utf8, websocket}
+
+namespace client {
+    // The file in the data folder a started server's output goes to.
+    const START_LOG: []u8 = "start.log"
+    // How long a start waits for the server to answer, in steps of POLL_NS: 15 seconds.
+    const START_NS: u64 = 15000000000
+    const POLL_NS: u64 = 100000000
+    // The most arguments a start's command has: the program, `service install`, --data DIR,
+    // --port N, and a server's own options.
+    const START_ARGS_MOST: usize = 48
+
+    // Why a start failed, in words: the end of the server's output, or what went wrong.
+    struct Why { text: [240]u8, len: usize }
+
+    error stopped_at_start{ code: i32 }     // the program ended before anything answered (Why: the end of its output)
+    error no_answer                         // nothing answered in START_NS
+    error too_many_args
+
+    // The server's program: `given`, else zultree-server (zultree-server.exe on Windows) in this
+    // program's folder if it is there, else that name alone, which the system looks for on PATH.
+    // In `into`.
+    fn find_server_exe { mut proc: Proc, mut fs: Fs, given: ?[]u8, into: []mut u8 } -> []u8 from given and into {
+        if let g = given { return g }
+        let name: []u8 = if proc::os{ &proc } == std::Os::windows { "zultree-server.exe" } else { "zultree-server" }
+        let me = proc::exe_path{ &proc }
+        let mut dir = me.len
+        while dir > 0 and me[dir - 1] != '/' and me[dir - 1] != '\\' { dir = dir - 1 }
+        let n = dir + name.len
+        if dir > 0 and n <= into.len {
+            slice::copy(u8){ dst = into[..dir], src = me[..dir] }
+            slice::copy(u8){ dst = into[dir..n], src = name }
+            if fs::size{ &fs, path = into[..n] } is ok { return into[..n] }
+        }
+        let k = @min(name.len, into.len)
+        slice::copy(u8){ dst = into[..k], src = name[..k] }
+        return into[..k]
+    }
+
+    // The command that runs `verb` of the server's program `exe` (`start`, or `service install`,
+    // or none: the server itself) on the data folder `data` and the port `port` (its digits), then
+    // `more` (the server's own options), into `into`: how many arguments.
+    fn write_start_argv { exe: []u8 into into, verb: [][]u8 into into, data: []u8 into into, port: []u8 into into, more: [][]u8 into into, mut into: [48][]u8 } -> !usize {
+        if 1 + verb.len + 4 + more.len > into.len { return too_many_args }
+        let mut n: usize = 0
+        into[n] = exe
+        n = n + 1
+        for v in verb {
+            into[n] = v
+            n = n + 1
+        }
+        into[n] = "--data"
+        into[n + 1] = data
+        into[n + 2] = "--port"
+        into[n + 3] = port
+        n = n + 4
+        for m in more {
+            into[n] = m
+            n = n + 1
+        }
+        return n
+    }
+
+    // What answers on a server's address.
+    enum Answering: u8 {
+        none,       // nothing
+        ours,       // the server of the data folder: it welcomes a hello with its token
+        other,      // another program, or another data folder's server
+    }
+
+    error folder_in_use                     // another server holds the data folder (its lock)
+    error port_taken                        // something that isn't the folder's server answers on the port
+
+    // What answers on `address`, for the data folder `data`.
+    fn find_answering { mut net: Net, mut threads: Threads, mut random: Random, mut fs: Fs, data: []u8, address: net::Address } -> Answering {
+        let socket = net::connect{ &net, address } iferr { return Answering::none }
+        net::close{ &net, socket }
+        let mut token: [64]u8
+        read_local_token{ &fs, data, into = &token } iferr { return Answering::other }
+        return if greet{ &net, &threads, &random, address, token = token[..] } { Answering::ours } else { Answering::other }
+    }
+
+    // Whether the server on `address` welcomes a hello with `token`, within 5 seconds.
+    fn greet { mut net: Net, mut threads: Threads, mut random: Random, address: net::Address, token: []u8 } -> bool {
+        return task::run_within{ cancel = &threads, nanoseconds = 5000000000, run = greet_once{ &net, &threads, &random, address, token, _ } } iferr { false }
+    }
+
+    fn greet_once { mut net: Net, mut threads: Threads, mut random: Random, address: net::Address, token: []u8 } -> !bool {
+        let tcp = try net::connect{ &net, address }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let mut wb: [4096]u8
+        let mut wf = fixed::new{ buf = wb[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &wf }
+        try proto::write_to_server{ &writer, value = proto::ToServer::hello{ version = proto::VERSION, token } }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+        let mut into: [4096]u8
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let text{ text } = first else { return false }
+        let mut rb: [4096]u8
+        let mut rf = fixed::new{ buf = rb[..] }
+        let mut reader = json::Reader{ input = text.bytes, .. }
+        let answer = try proto::read_to_client{ &reader, heap = &rf, realloc = fixed::alloc }
+        _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
+        return answer is welcome
+    }
+
+    // Whether another server holds the data folder `data`'s lock (data.ctx's open, the server's).
+    fn is_folder_held { mut fs: Fs, data: []u8 } -> bool {
+        let mut pb: [4200]u8
+        let n = data.len + "/lock".len
+        if n > pb.len { return false }
+        slice::copy(u8){ dst = pb[..data.len], src = data }
+        slice::copy(u8){ dst = pb[data.len..n], src = "/lock" }
+        if fs::size{ &fs, path = pb[..n] } is fs::not_found { return false }
+        let lock = fs::open_locked{ &fs, path = pb[..n] } iferr { return true } ifnull { return true }
+        _ = fs::close{ &fs, file = lock } iferr {}
+        return false
+    }
+
+    // `zultree-server start`'s start, as the header says: the server's program `argv`
+    // (write_start_argv's, no verb) on the data folder `data`, listening on `address`. Fails with
+    // port_taken, folder_in_use, stopped_at_start where the program ended first, and no_answer
+    // after START_NS; `why` then says what the end of start.log says.
+    fn start_server { mut proc: Proc, mut fs: Fs, mut net: Net, mut threads: Threads, mut random: Random, argv: [][]u8, data: []u8, address: net::Address, mut why: Why } -> ! {
+        why.len = 0
+        match find_answering{ &net, &threads, &random, &fs, data, address } {
+            ours => { return }
+            other => { return port_taken }
+            none => {}
+        }
+        if is_folder_held{ &fs, data } { return folder_in_use }
+        try make_dirs{ &fs, dir = data }
+        let mut pb: [4200]u8
+        let n = data.len + 1 + START_LOG.len
+        if n > pb.len { return fs::not_found }
+        slice::copy(u8){ dst = pb[..data.len], src = data }
+        pb[data.len] = '/'
+        slice::copy(u8){ dst = pb[data.len + 1..n], src = START_LOG }
+        let log_path = pb[..n]
+        let log = try fs::open{ &fs, path = log_path, mode = fs::Mode::write }
+        let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::file{ file = log }, stderr = proc::Stdio::file{ file = log }, group = true, leftovers = proc::Leftovers::keep, .. }
+        let spawned = proc::spawn{ &proc, argv, options }
+        _ = fs::close{ &fs, file = log } iferr {}
+        let mut child = try spawned
+        let mut waited: u64 = 0
+        while waited < START_NS {
+            // Waiting for it to end is the step's pause.
+            let ended = proc::wait_for{ &proc, &child, nanoseconds = POLL_NS } iferr err{ error } {
+                read_log_end{ &fs, path = log_path, &why }
+                return error
+            }
+            if let code = ended {
+                read_log_end{ &fs, path = log_path, &why }
+                return stopped_at_start{ code }
+            }
+            // Something answers: the server, once it welcomes the token it made.
+            if find_answering{ &net, &threads, &random, &fs, data, address } is ours { return }
+            waited = waited + POLL_NS
+        }
+        read_log_end{ &fs, path = log_path, &why }
+        return no_answer
+    }
+
+    // Starts a server on its own, as the desktop app's "Start server" does (run_local's `start`,
+    // bound): `zultree-server start` of the program `exe`, or `service install` where `service`,
+    // on the data folder `data` and `address`'s port, run as a child this program waits for.
+    // stopped_at_start where it fails, `why` the last line it wrote.
+    fn launch_server { mut proc: Proc, mut fs: Fs, exe: []u8, data: []u8, address: net::Address, service: bool, mut why: Why } -> ! {
+        why.len = 0
+        let mut digits: [8]u8
+        let port = utf8::fmt_u64{ n = @as(u64, address.port), into = digits[..] }.bytes
+        let mut argv: [48][]u8
+        let verb: [][]u8 = if service { ["service", "install"] } else { ["start"] }
+        let n = try write_start_argv{ exe, verb, data, port, more = [], into = &argv }
+        let mut child = try proc::spawn{ &proc, argv = argv[..n], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::pipe, .. } }
+        // What it says, its errors after its output; read before it is waited for.
+        let mut said: [4096]u8
+        let mut got: usize = 0
+        if let out = child.stdout { got = read_pipe{ &proc, pipe = out, into = said[..], at = got } }
+        if let err = child.stderr { got = read_pipe{ &proc, pipe = err, into = said[..], at = got } }
+        let code = proc::wait{ &proc, &child } iferr err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr { 0 }
+            return error
+        }
+        if code == 0 { return }
+        put_last_line{ text = said[..got], &why }
+        return stopped_at_start{ code }
+    }
+
+    // What a child writes to `pipe` until it ends, into `into` from `at` while it fits (the
+    // rest read and dropped, so the child never waits): where it ends.
+    fn read_pipe { mut proc: Proc, pipe: proc::Pipe, into: []mut u8, at: usize } -> usize {
+        let mut n = at
+        let mut chunk: [4096]u8
+        while true {
+            let k = proc::read{ &proc, pipe, into = chunk[..] } iferr { 0 }
+            if k == 0 { break }
+            let fits = @min(k, into.len - n)
+            slice::copy(u8){ dst = into[n..n + fits], src = chunk[..fits] }
+            n = n + fits
+        }
+        return n
+    }
+    // Whether a server started on this machine listens on `address`: the server listens on
+    // 127.0.0.1 only, so another loopback address (127.0.0.2, ::1) is no place to start one for.
+    fn can_start_at { address: net::Address } -> bool {
+        return net::eq_ip{ a = address.ip, b = net::LOOPBACK_V4 }
+    }
+
+    // Whether something takes a connection on `address`.
+    fn answers { mut net: Net, address: net::Address } -> bool {
+        let socket = net::connect{ &net, address } iferr { return false }
+        net::close{ &net, socket }
+        return true
+    }
+
+    // The last line of the file at `path` that has anything in it, as much of its end as fits,
+    // into `why`; nothing where it can't be read.
+    fn read_log_end { mut fs: Fs, path: []u8, mut why: Why } {
+        why.len = 0
+        let size = fs::size{ &fs, path } iferr { return }
+        let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr { return }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let mut buf: [1024]u8
+        let from = if size > @as(u64, buf.len) { size - @as(u64, buf.len) } else { 0 }
+        let got = fs::read_at{ &fs, file, offset = from, into = buf[..] } iferr { return }
+        put_last_line{ text = buf[..got], &why }
+    }
+
+    // The last line of `text` that has anything in it, as much of its end as fits, into `why`.
+    fn put_last_line { text: []u8, mut why: Why } {
+        let mut end = text.len
+        while end > 0 and (text[end - 1] == '\n' or text[end - 1] == '\r' or text[end - 1] == ' ') { end = end - 1 }
+        let mut start = end
+        while start > 0 and text[start - 1] != '\n' { start = start - 1 }
+        let line = text[start..end]
+        // The end of a long line, cut where a character starts.
+        let mut cut = if line.len > why.text.len { line.len - why.text.len } else { 0 }
+        while cut < line.len and (line[cut] & 0xC0) == 0x80 { cut = cut + 1 }
+        let k = line.len - cut
+        slice::copy(u8){ dst = why.text[..k], src = line[cut..] }
+        why.len = k
+    }
+}

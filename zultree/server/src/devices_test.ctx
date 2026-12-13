@@ -1,0 +1,159 @@
+// The paired devices in the hub and on disk (pair.ctx, conn.ctx, store.ctx): a hello's connection
+// is in the hub as its token is taken, so a revoke after finds it; a revoked connection's requests
+// aren't handled; a revoke whose save fails changes nothing; a device's number is never given
+// again, after a restart too; numbers at the ends of the range load, and 0 is refused. A
+// command's request is answered though a thread list of megabytes comes before its reply.
+
+use std::{Fs, Mem, Net, Random, Test, Threads, arena, fs, heap, http, list, mem, net, task, utf8, websocket}
+
+namespace devices_tests {
+    const LOCAL: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    const PHONE: [64]u8 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    const LAPTOP: [64]u8 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+    fn make_data { mut t: Test, mut fs: Fs, mut mem: Mem, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        let data = try slot_tests::path_in{ &t, &b, name }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try fs::make_dir{ &fs, path = data }
+        return data
+    }
+
+    #test
+    fn a_revoke_finds_the_connection_its_hello_made { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "devices_hello_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut value = hub::new{ heap = &h }
+        let phone = try pair::add_device{ &value, name = "phone", token = PHONE, added = 1 }
+        // The hello's connection is in the hub when welcome_token returns: no window for a revoke.
+        let joined = try conn::welcome_token{ &threads, &value, &fs, &mem, data, token = PHONE[..], local = LOCAL, now = 2 } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, joined.device == phone and conn::has_conn{ value, conn = joined.conn })
+        let local = try conn::welcome_token{ &threads, &value, &fs, &mem, data, token = LOCAL, local = LOCAL, now = 2 } ifnull {
+            @expect(&t, false)
+            return
+        }
+        try conn::revoke_device{ &threads, &value, &fs, &mem, data, id = phone }
+        // Its requests are refused at once, before its sending task has closed it; the local
+        // connection goes on.
+        @expect(&t, not conn::has_conn{ value, conn = joined.conn })
+        @expect(&t, conn::has_conn{ value, conn = local.conn })
+        @expect(&t, pair::find_token{ value, token = PHONE[..], local = LOCAL } == null)
+    }
+
+    #test
+    fn a_revoke_that_cant_be_saved_changes_nothing { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut value = hub::new{ heap = &h }
+        let phone = try pair::add_device{ &value, name = "phone", token = PHONE, added = 1 }
+        let laptop = try pair::add_device{ &value, name = "laptop", token = LAPTOP, added = 1 }
+        let c = try conn::add_conn{ &value, device = phone }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let missing = try slot_tests::path_in{ &t, b = &db, name = "devices_no_such_folder/inner" }
+        let r = conn::revoke_device{ &threads, &value, &fs, &mem, data = missing, id = phone }
+        @expect(&t, r is err)
+        // Still there, in its place, its token working and its connection not marked.
+        let devices = list::items{ list = value.devices }
+        @require(&t, devices.len == 2)
+        @expect(&t, devices[0].id == phone and devices[1].id == laptop)
+        let name: []u8 = devices[0].name
+        @expect(&t, name == "phone")
+        @expect(&t, pair::find_token{ value, token = PHONE[..], local = LOCAL } == phone)
+        @expect(&t, conn::has_conn{ value, conn = c })
+    }
+
+    #test
+    fn a_number_is_never_given_twice { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "devices_numbers_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut value = hub::new{ heap = &h }
+        _ = try pair::add_device{ &value, name = "phone", token = PHONE, added = 1 }
+        let laptop = try pair::add_device{ &value, name = "laptop", token = LAPTOP, added = 1 }
+        // The highest revoked, then the server started again: the next device isn't number 2.
+        try conn::revoke_device{ &threads, &value, &fs, &mem, data, id = laptop }
+        let pages = mem::reserve{ &mem, size = 1 << 24 } ifnull { return std::alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut again = hub::new{ heap = &h }
+        try store::load_devices{ value = &again, &fs, &scratch, data }
+        let next = try pair::add_device{ value = &again, name = "tablet", token = LAPTOP, added = 2 }
+        @expect(&t, next == 3)
+    }
+
+    fn write_devices { mut fs: Fs, mut h: heap::Heap, data: []u8, text: []u8 } -> ! {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}/devices.json", data) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b }.bytes, bytes = text }
+    }
+
+    #test
+    fn numbers_at_the_ends_load { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "devices_ends_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let pages = mem::reserve{ &mem, size = 1 << 24 } ifnull { return std::alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        // The last number loads; none is left for another device.
+        try write_devices{ &fs, &h, data, text = "{\"devices\":[{\"id\":4294967295,\"name\":\"last\",\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"added\":1}]}" }
+        let mut value = hub::new{ heap = &h }
+        try store::load_devices{ &value, &fs, &scratch, data }
+        @expect(&t, value.devices.len == 1)
+        @expect(&t, pair::add_device{ &value, name = "more", token = LAPTOP, added = 2 } is pair::no_numbers)
+        // 0 is the local token's: the file is refused.
+        try write_devices{ &fs, &h, data, text = "{\"devices\":[{\"id\":0,\"name\":\"zero\",\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"added\":1}]}" }
+        arena::reset{ heap = &scratch }
+        let mut other = hub::new{ heap = &h }
+        @expect(&t, store::load_devices{ value = &other, &fs, &scratch, data } is store::bad_file)
+    }
+
+    // A server that welcomes the hello, takes one request, sends a thread list of `size` bytes
+    // and then a reply.
+    fn serve_big { mut net: Net, mut threads: Threads, mut mem: Mem, listener: net::Listener, size: usize } -> ! {
+        let socket = try net::accept{ &net, listener }
+        defer net::close{ &net, socket }
+        let mut buffer: [16384]u8
+        let mut fields: [100]http::Header
+        let mut headers = fields[..]
+        let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
+        _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_big{ &threads, &mem, size, _ } } iferr {}
+    }
+
+    fn answer_big { mut threads: Threads, mut mem: Mem, size: usize, mut net: Net, exchange: http::Exchange } -> ! {
+        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let mut into: [65536]u8
+        _ = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        _ = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"threads\",\"threads\":[{{\"id\":1,\"project\":1,\"title\":\"") }
+        for _ in 0..size { try utf8::push_fmt{ &b, text = @fmt("x") } }
+        try utf8::push_fmt{ &b, text = @fmt("\",\"status\":\"idle\",\"last_event\":0,\"last_time\":0}}]}}") }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::view{ b } }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::from_literal{ "{\"type\":\"reply\",\"request\":1}" } }
+        while true {
+            let m = websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } iferr { return }
+            if m is close { return }
+        }
+    }
+
+    #test
+    fn a_reply_after_a_big_list_is_taken { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_big{ &net, &threads, &mem, listener, size = 3 << 20, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let room = cli::take_room{ &mem } ifnull { return std::alloc::out_of_memory }
+        defer cli::give_room{ &mem, room }
+        let m = try cli::ask_server{ &net, &threads, &random, token = LOCAL, port = at.port, request = proto::ToServer::stop_server{ request = 1 }, room }
+        @expect(&t, m is reply{ request == 1 })
+    }
+}

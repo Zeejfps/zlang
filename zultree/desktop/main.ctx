@@ -4,13 +4,20 @@
 // (settings.ctx), the windows' palettes, languages and titles, and the app's turns of a loop that
 // draws only when an event came, the connection woke it with a change to the client's data, or
 // the interface asked for a frame.
-// Beside it a task runs the connection to the server (zultree/core/link.ctx).
+// Beside it a task runs the connection to the server (zultree/core/link.ctx). A server on this
+// machine (any loopback --server, an IP address: 127.0.0.1, ::1; without --token) is connected
+// to with the local token, read before each connection. Where it is 127.0.0.1, where a server
+// listens, and none answers, the app offers to start one (start.ctx): `start` of the program
+// --server-exe, else zultree-server beside this one, else zultree-server on PATH
+// (client::find_server_exe), on the data folder and the --server's port.
 //
 //   kotor/tools/ctxc run zultree/desktop                       a window; close it to quit
 //   kotor/tools/ctxc run zultree/desktop -- --headless --wait 2 --shot ui/out/zultree.png
 //
 //   --server HOST:PORT   the server (default 127.0.0.1:7421)
 //   --data DIR           the server's data folder, for the local token (default the server's own)
+//   --server-exe PATH    the server's program, to start one on this machine (default: beside this
+//                        program, else zultree-server on PATH)
 //   --token TOKEN        the token to say hello with, instead of the local one
 //   --thread ID          a thread whose tab opens at the start
 //   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 3),
@@ -70,7 +77,7 @@ const DOCK_UIS: usize = 10
 
 struct Options {
     host: ui_desk::Options,
-    server: []u8, data: ?[]u8, token: ?[]u8, thread: u64,
+    server: []u8, data: ?[]u8, token: ?[]u8, thread: u64, server_exe: ?[]u8,
     demo: u32,                      // --demo's servers; 0: the real server
     demo_notice: f32,               // --demo-notice's seconds; 0: none
     app_data: ?[]u8, shots: ?[]u8,
@@ -83,28 +90,30 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
         io::eprint_fmt{ &io, text = @fmt("zultree: {} is not HOST:PORT with HOST an IP address\n", opts.server) }
         return 2
     }
-    let mut local: [64]u8
-    let mut token: []u8 = ""
-    if let given = opts.token {
-        token = given
-    } else if opts.demo == 0 {
-        client::read_local_token{ &fs, &proc, data = opts.data, into = &local } iferr err{ error } {
-            if error is std::fs::not_found {
-                io::eprint_fmt{ &io, text = @fmt("zultree: no local token: start zultree-server on this machine first, or give --token\n") }
-            } else {
-                io::eprint_fmt{ &io, text = @fmt("zultree: can't read the local token: {}\n", error) }
-            }
+    // A server on this machine, with the local token: the app may start one. Another machine's
+    // needs its device's token.
+    let local = opts.token == null and net::is_loopback{ ip = address.ip }
+    if opts.token == null and not local and opts.demo == 0 {
+        io::eprint_fmt{ &io, text = @fmt("zultree: {} isn't this machine: give the token its server paired this device with (--token)\n", opts.server) }
+        return 2
+    }
+    let mut data_buf: [4096]u8
+    let data = client::find_data_folder{ &proc, given = opts.data, into = data_buf[..] } ifnull {
+        if local and opts.demo == 0 {
+            io::eprint_fmt{ &io, text = @fmt("zultree: no data folder for the local token: give --data DIR\n") }
             return 1
         }
-        token = local[..]
+        ""
     }
+    let mut exe_buf: [4096]u8
+    let exe = client::find_server_exe{ &proc, &fs, given = opts.server_exe, into = exe_buf[..] }
     let mut folder_buf: [4096]u8
     let folder = desk::find_app_folder{ &proc, given = opts.app_data, into = folder_buf[..] } ifnull {
         io::eprint_fmt{ &io, text = @fmt("zultree: no folder for the app's settings: give --app-data DIR\n") }
@@ -169,12 +178,21 @@ fn main {
     let mut link: task::Task(!)
     let linked = opts.demo == 0
     if linked {
-        task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
+        let started = if local {
+            task::start_concurrent{ &threads, task = &link, run = client::run_local{
+                &net, &threads, &random, &mem, &fs, &mailbox, address, host = opts.server, data,
+                start = client::launch_server{ &proc, &fs, exe, data, address, _ }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } }
+        } else {
+            task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token = opts.token ifnull "" }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } }
+        }
+        started iferr {
             io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
             return 1
         }
     }
     let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
+    app.can_start = local and linked and client::can_start_at{ address }
+    app.start_data = data
     if opts.demo > 0 {
         let wall = clock::read_wall{ &clock }
         app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
@@ -216,7 +234,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = SERVER_DEFAULT, data = null, token = null, thread = 0, demo = 0, demo_notice = 0.0, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = SERVER_DEFAULT, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -238,6 +256,8 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.data = v
         } else if slice::eq_bytes{ a, b = "--token" } {
             o.token = v
+        } else if slice::eq_bytes{ a, b = "--server-exe" } {
+            o.server_exe = v
         } else if slice::eq_bytes{ a, b = "--app-data" } {
             o.app_data = v
         } else if slice::eq_bytes{ a, b = "--shots" } {
@@ -355,6 +375,7 @@ fn take_turn {
             let mut changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
             if desk::take_made_thread{ app = &shell.app, &mailbox, &mem } { changed = true }
             if desk::match_thread_tabs{ app = &shell.app } { changed = true }
+            if desk::follow_start{ app = &shell.app } { changed = true }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, main = ui } {
                 shell.app.dirty = true
                 changed = true

@@ -309,3 +309,13 @@ fn turns_a_click_event_into_its_tag { mut t: Test } {
     // codes that are no slot's
     @expect(&t, ui_sdl::find_notice_click{ notices = &n, code = -1 } == null and ui_sdl::find_notice_click{ notices = &n, code = 0xFF } == null)
 }
+
+// A click, a wake or another thread's push that comes before the host started SDL (or after it
+// quit) goes through the wake's guard: SDL is never called then, and nothing is taken.
+#test
+fn a_push_before_sdl_starts_is_no_take { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    let raw = ui_sdl::make_click_event{ kind = 0x8000, code = 1, data = null }
+    @expect(&t, not ui_sdl::push_notice_click{ waking = &sdl, raw })
+    @expect(&t, not ui_sdl::push_event{ waking = &sdl, raw, coalesce = true })
+    ui_sdl::wake{ waking = &sdl, waker = ui_sdl::Waker{ kind = 0x8000 } }
+}

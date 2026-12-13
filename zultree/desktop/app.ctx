@@ -86,6 +86,13 @@ namespace desk {
         changes_request: u32, change_docs: list::List(ChangeDoc, heap::Heap),
         entry_act: ?EntryAct,               // what an entry of a transcript was asked to do this frame (panels.ctx)
         deny: DenyDraft,                    // the message of the approval being denied (panels.ctx)
+        // A server on this machine (start.ctx): whether the app may start one (it connects to this
+        // machine, with the local token), where its data goes and where it listens, as the start
+        // dialog says; whether that dialog is open, opened by itself already, and its "Start it
+        // when I log in".
+        can_start: bool, start_data: []u8, start_open: bool, start_offered: bool, start_service: bool,
+        devices_open: bool,                 // the Devices dialog (devices.ctx)
+        revoke_on: u64,                     // the connection (the client's count) its last Revoke was sent on
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -113,6 +120,7 @@ namespace desk {
             archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
             configuring_project = false, setting = 0, fields = make_project_fields{ heap },
             changes_request = 0, change_docs = list::new(ChangeDoc){ realloc = heap::alloc, heap }, entry_act = null, deny = DenyDraft{ .. },
+            can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
         }
     }
 
@@ -131,6 +139,7 @@ namespace desk {
         return @hash(app.focus) +% @as(u64, app.client.next_request) +% app.tree_reveal +% app.want +% @as(u64, app.layouts.current)
             +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
             +% @as(u64, app.archiving) +% app.archive_thread +% @as(u64, app.configuring_project) +% @as(u64, @as(u8, client::get_question{ client = app.client }.ask)) +% @as(u64, app.client.questions.len)
+            +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
     }
 
     // ---- opening threads
@@ -263,7 +272,7 @@ namespace desk {
     // ---- commands
 
     // What a menu item or its key does.
-    enum Command: u8 { new_thread, add_project, quit, settings, threads, changes, todos, about }
+    enum Command: u8 { new_thread, add_project, devices, quit, settings, threads, changes, todos, about }
 
     struct CommandKey { command: Command, shortcut: ui::Shortcut }
 
@@ -288,6 +297,7 @@ namespace desk {
         match command {
             new_thread => { ask_thread{ &app, &mailbox, &mem } }
             add_project => { open_add_project{ &app } }
+            devices => { open_devices{ &app, &mailbox, &mem } }
             quit => { app.quit = true }
             settings => { app.configuring = true }
             threads => { focus_panel{ &app, tab = TAB_THREADS } }
@@ -350,8 +360,9 @@ namespace desk {
     // `active`: the window has the keyboard.
     fn show_window { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
-        // While the connection is being made the app still works: the arrow says it is busy.
-        if app.client.state == client::State::connecting { ui::show_busy{ &ui } }
+        // While the connection is being made, or a server started, the app still works: the arrow
+        // says it is busy.
+        if app.client.state == client::State::connecting or app.client.state == client::State::starting { ui::show_busy{ &ui } }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
             show_menu_bar{ &ui, &app, &mailbox, &mem }
@@ -368,6 +379,8 @@ namespace desk {
             show_about{ &ui, &app }
             show_archive_dialog{ &ui, &app, &mailbox, &mem }
             show_project_settings{ &ui, &app, &mailbox, &mem }
+            show_start_dialog{ &ui, &app, &mailbox }
+            show_devices_dialog{ &ui, &app, &mailbox, &mem }
             show_question{ &ui, &app, &mailbox, &mem }
         }
     }
@@ -450,6 +463,7 @@ namespace desk {
         return match command {
             new_thread => ui::lucide::message_square_plus,
             add_project => ui::lucide::folder_plus,
+            devices => ui::lucide::monitor_smartphone,
             quit => ui::lucide::log_out,
             settings => ui::lucide::settings,
             about => ui::lucide::info,
@@ -466,6 +480,7 @@ namespace desk {
             if file.open {
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_new_thread{ lang }, command = Command::new_thread }
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_add_project{ lang }, command = Command::add_project }
+                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_devices{ lang }, command = Command::devices }
                 ui::add_menu_separator{ &ui }
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_quit{ lang }, command = Command::quit }
             }
@@ -588,6 +603,7 @@ namespace desk {
             add_state_icon{ &ui, state = app.client.state }
             ui::add_text{ &ui, text = get_server_name{ server = app.server, lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::add_text{ &ui, text = get_state_word{ state = app.client.state, lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+            add_start_button{ &ui, &app }
             ui::end{ &ui, scope = row }
         }
         let mut running: i64 = 0
@@ -618,7 +634,7 @@ namespace desk {
     // How the connection stands, as an icon in its colour: a plug while connected, a plug with a
     // spark while connecting, a plug pulled apart while down or refused.
     fn add_state_icon { mut ui: ui::Ui, state: client::State } {
-        let icon = match state { connected => ui::lucide::plug, connecting => ui::lucide::plug_zap, down | refused => ui::lucide::unplug }
+        let icon = match state { connected => ui::lucide::plug, connecting | starting => ui::lucide::plug_zap, down | refused | absent | start_failed => ui::lucide::unplug }
         ui::add_icon{ &ui, icon, size = ui.theme.font_size, color = get_state_color{ ui, state } }
     }
 
@@ -632,7 +648,7 @@ namespace desk {
 
     fn get_state_color { ui: ui::Ui, state: client::State } -> ui::Color {
         let t = ui.theme
-        return match state { connected => t.success, connecting => t.info, down => t.text_muted, refused => t.danger }
+        return match state { connected => t.success, connecting | starting => t.info, down | absent => t.text_muted, refused | start_failed => t.danger }
     }
 
     fn get_state_word { state: client::State, lang: l10n::Lang } -> []u8 {
@@ -641,6 +657,9 @@ namespace desk {
             connecting => tr::server_connecting{ lang },
             down => tr::server_down{ lang },
             refused => tr::server_refused{ lang },
+            absent => tr::server_absent{ lang },
+            starting => tr::server_starting{ lang },
+            start_failed => tr::server_start_failed{ lang },
         }
     }
 

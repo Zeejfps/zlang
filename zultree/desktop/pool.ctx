@@ -8,8 +8,8 @@
 //  - An archived thread's tab has a box where the composer was: archived, its branch and where its
 //    work is kept, and Unarchive; Unarchiving… while the server works, and a failure, in the box.
 //  - A reply's question (client::get_question, the first of those waiting) is a dialog: make a slot past the project's most,
-//    throw away a slot's changes git won't remove it with, or revert a thread's files to a turn. Its answer sends the request
-//    again.
+//    throw away a slot's changes git won't remove it with, revert a thread's files to a turn, or revoke the device the app
+//    is (devices.ctx). Its answer sends the request again.
 //  - Project settings… (a project's menu) reads the project's settings from the server, shows them
 //    as fields, its pool's slots each with Remove, and Save sends them back.
 //
@@ -198,20 +198,21 @@ namespace desk {
         if q.ask == client::Ask::none { return }
         let lang = ui.lang
         let mut open = true
-        let title = match q.ask { pool_full => tr::question_pool_title{ lang }, revert => tr::question_revert_title{ lang }, else => tr::question_discard_title{ lang } }
+        let title = match q.ask { pool_full => tr::question_pool_title{ lang }, revert => tr::question_revert_title{ lang }, revoke_self => tr::question_revoke_title{ lang }, else => tr::question_discard_title{ lang } }
         let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id = "question", box = get_dialog_box{ width = 460.0 }, .. } }
         let mut answered: ?bool = null
         if d.open {
             match q.ask {
                 pool_full => { ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = find_question_project{ c = app.client }, most = @as(i64, q.most), _ } } }
                 revert => { ui::write_fmt{ &ui, text = tr::question_revert{ lang, turn = @as(i64, q.turn), _ } } }
+                revoke_self => { ui::write_fmt{ &ui, text = @fmt("{}", tr::question_revoke{ lang }) } }
                 else => { ui::write_fmt{ &ui, text = tr::question_discard{ lang, why = q.why[..q.why_len], _ } } }
             }
             let text = ui::take_text{ &ui }
             ui::add_text{ &ui, text, style = ui::TextStyle{ wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.font_size * 6.0 }, .. } }
             let buttons = begin_buttons{ &ui }
-            let no = match q.ask { pool_full => tr::question_not_now{ lang }, revert => tr::button_cancel{ lang }, else => tr::question_keep{ lang } }
-            let yes = match q.ask { pool_full => tr::question_make_slot{ lang }, revert => tr::question_revert_yes{ lang }, else => tr::question_throw{ lang } }
+            let no = match q.ask { pool_full => tr::question_not_now{ lang }, revert | revoke_self => tr::button_cancel{ lang }, else => tr::question_keep{ lang } }
+            let yes = match q.ask { pool_full => tr::question_make_slot{ lang }, revert => tr::question_revert_yes{ lang }, revoke_self => tr::question_revoke_yes{ lang }, else => tr::question_throw{ lang } }
             if add_fixed_button{ &ui, label = no, id = "no", enabled = true } { answered = false }
             if add_fixed_button{ &ui, label = yes, id = "yes", enabled = true } { answered = true }
             ui::end{ &ui, scope = buttons }

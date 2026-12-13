@@ -42,11 +42,18 @@ server-connecting = connecting
 server-connected = connected
 server-down = offline
 server-refused = refused
+# Nothing answers on this machine; a server being started there; one that didn't start.
+server-absent = no server
+server-starting = starting
+server-start-failed = didn't start
 # A server's state, in the tooltip of its icon in Threads.
 server-tip-connected = Connected
 server-tip-connecting = Connecting…
 server-tip-down = Offline · trying again
 server-tip-refused = Refused
+server-tip-absent = No server answers on this machine
+server-tip-starting = Starting a server on this machine…
+server-tip-start-failed = The server didn't start
 # The same, with why ($why: the connection's words).
 server-tip-why = { $state }: { $why }
 threads-no-projects = No projects yet. Add a git repo with Add project… below.
@@ -244,6 +251,9 @@ status-approvals = { $count ->
 }
 # The layout shown; a button that opens the layouts' menu.
 status-layout = Layout: { $name }
+# While no server answers on this machine: opens the dialog that starts one.
+status-start = Start…
+    .tooltip = Start a server on this machine
 
 ## Layouts.
 layout-default = Default
@@ -276,6 +286,34 @@ settings-notifications = Notifications
 # Desktop notifications of these, on or off; the tooltip says when they are shown.
 settings-notify = Turns done and approvals
 settings-notify-tip = Shown while no window of the app has the focus
+menu-devices = Devices…
+
+## Starting a server on this machine (PLAN.md §5.1), when none answers there.
+start-title = No server on this machine
+start-text = Start one? It runs on its own, and keeps running after you close zultree.
+start-service = Start it when I log in
+    .tooltip = Installs its service, as zultree-server service install does
+# Where it listens ($address: HOST:PORT) and its data folder ($data).
+start-where = Listens on this machine only, { $address }. Its data goes in { $data }.
+start-waiting = Waiting for the server to answer…
+start-not-now = Not now
+start-start = Start server
+start-starting = Starting…
+start-retry = Retry
+
+## The paired devices (PLAN.md §5.2): File, Devices….
+devices-title = Devices
+devices-text = The devices paired with this server. Revoking one closes its connections at once, and its token works no more; it can pair again with a code from zultree-server pair.
+devices-asking = Asking the server…
+devices-none = No devices are paired.
+# The device this app is.
+devices-name-you = { $name } (this device)
+# How long ago it paired, and last said hello ($paired, $seen: 5m, 2h, 3d, now, or never).
+devices-ages = Paired { $paired } · last seen { $seen }
+devices-never = never
+devices-revoke = Revoke
+    .tooltip = Its token stops working, and its connections close at once
+
 about-title = About zultree
 about-what = zultree runs Claude Code and Codex agents for you, on a server that starts them and keeps their history.
 about-how = This app connects to the server and shows what the agents do.
@@ -341,6 +379,10 @@ question-revert = { $turn ->
    *[other] Put the files back as they were after turn { $turn }?
 } What they are now is saved first, at a hidden ref, and the agent is told with your next message.
 question-revert-yes = Revert
+# Revoking the device this app is.
+question-revoke-title = Revoke this device?
+question-revoke = This is the device you are using. Once revoked it is disconnected, and connects again only after it pairs anew.
+question-revoke-yes = Revoke
 
 ## A project's settings.
 menu-project-settings = Project settings…

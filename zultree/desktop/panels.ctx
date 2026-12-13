@@ -667,6 +667,9 @@ namespace desk {
             connecting => tr::server_tip_connecting{ lang },
             down => tr::server_tip_down{ lang },
             refused => tr::server_tip_refused{ lang },
+            absent => tr::server_tip_absent{ lang },
+            starting => tr::server_tip_starting{ lang },
+            start_failed => tr::server_tip_start_failed{ lang },
         }
         let why: []u8 = list::items{ list = client.why }
         if why.len == 0 { return state }

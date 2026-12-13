@@ -3,9 +3,12 @@
 // with the right one, the client is welcomed and sent the lists, adds a project (a repo made
 // beside this file), starts a thread in it, follows it, and gets back the message it sends
 // (needs git on PATH, and skips without it). A device pairs with a code the server gave, once,
-// and its token then works, after the server starts again too.
+// and its token then works, after the server starts again too. Devices are named as they pair,
+// listed, last seen at their hello, and revoked: a revoked device's open connection is told so
+// and closed at once, and its token works no more; a device revoking itself is asked first, and
+// only the local token stops the server. A wrong token is refused after the fixed delay.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, fs, heap, http, json, list, mem, net, sync, task, test, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, clock, fs, heap, http, json, list, mem, net, sync, task, test, utf8, websocket}
 
 namespace conn_tests {
     const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -39,6 +42,7 @@ namespace conn_tests {
             settings => kind == "settings",
             changes => kind == "changes",
             file_diff => kind == "file_diff",
+            devices => kind == "devices",
             unknown => false,
         }
     }
@@ -298,8 +302,8 @@ namespace conn_tests {
         let mut again = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
         defer sync::with{ guarded = &again, run = hub::close_files{ &fs, _ } }
         try sync::with{ guarded = &again, run = store::load{ &threads, &fs, &mem, data, _ } }
-        @expect(&t, sync::with{ guarded = &again, run = pair::knows_token{ token = device, local = TOKEN, _ } })
-        @expect(&t, not sync::with{ guarded = &again, run = pair::knows_token{ token = "nope", local = TOKEN, _ } })
+        @expect(&t, sync::with{ guarded = &again, run = pair::find_token{ token = device, local = TOKEN, _ } } == 1)
+        @expect(&t, sync::with{ guarded = &again, run = pair::find_token{ token = "nope", local = TOKEN, _ } } == null)
         @expect(&t, sync::with{ guarded = &again, run = first_device_is{ id = 1, name = "phone", _ } })
     }
 
@@ -308,5 +312,155 @@ namespace conn_tests {
         if devices.len != 1 { return false }
         let got: []u8 = devices[0].name
         return devices[0].id == id and got == name and value.next_device == id + 1
+    }
+
+    // ---- devices
+
+    // A pair with `code` and `name`: the device's token into `out`, and its number.
+    fn pair_named { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []u8, name: []u8, out: []mut u8, mut device: u32, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, code, name } }
+        let paired{ device = id, token = got } = try next_of{ &net, &threads, &socket, &heap, into, kind = "paired" } else { return proto_closed }
+        @require(&t, got.len == out.len)
+        for c at i in got { out[i] = c }
+        device = id
+    }
+
+    // With `token`: the devices as the server lists them, checked by `check`.
+    fn list_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, token: []u8, check: &fn{ devices: []proto::Device }, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::devices{ request = 3 } }
+        let devices{ request, devices } = try next_of{ &net, &threads, &socket, &heap, into, kind = "devices" } else { return proto_closed }
+        @expect(&t, request == 3)
+        check{ devices }
+    }
+
+    fn check_both { mut t: Test, devices: []proto::Device } {
+        @require(&t, devices.len == 2)
+        @expect(&t, devices[0].id == 1 and devices[0].name == "laptop" and not devices[0].you)
+        // Named for its number, as it sent no name; its hello came after the pair.
+        @expect(&t, devices[1].id == 2 and devices[1].name == "device 2" and not devices[1].you)
+        @expect(&t, devices[0].added > 0 and devices[0].seen >= devices[0].added)
+    }
+
+    fn check_mine { mut t: Test, devices: []proto::Device } {
+        @require(&t, devices.len == 2)
+        @expect(&t, devices[0].you and not devices[1].you)
+    }
+
+    // With the local token: device `device` revoked, and one that isn't there refused.
+    fn revoke_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, device: u32, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::revoke{ request = 5, device = 99, sure = false } }
+        let none = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, none is reply{ request == 5 } and not (none is reply{ error == null }))
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::revoke{ request = 6, device, sure = false } }
+        let done = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, done is reply{ request == 6 } and done is reply{ error == null, question == null })
+    }
+
+    // A device's own connection: it may not stop the server, and its revoke of itself is asked
+    // about first.
+    fn ask_as_device { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, token: []u8, device: u32, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::stop_server{ request = 7 } }
+        let stopped = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, stopped is reply{ request == 7 } and not (stopped is reply{ error == null }))
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::revoke{ request = 8, device, sure = false } }
+        let asked = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        let reply{ question } = asked else { return proto_closed }
+        @expect(&t, question is revoke_self{ device == device })
+    }
+
+    // A hello with `token` refused as wrong, after the fixed delay.
+    fn refused_late { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut clock: Clock, mut heap: arena::Arena, into: []mut u8, token: []u8, mut socket: websocket::Socket } -> ! {
+        let from = clock::read_monotonic{ &clock }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "refused" }
+        @expect(&t, m is refused{ reason == proto::Refusal::wrong_token })
+        // The server's sleep may end a little before the clock's second has passed.
+        @expect(&t, clock::read_monotonic{ &clock } - from >= conn::WRONG_TOKEN_NS - conn::WRONG_TOKEN_NS / 20)
+    }
+
+    fn sees_stop { value: hub::Hub } -> bool { return value.stop_asked != null }
+
+    #test
+    fn devices_are_listed_revoked_and_closed_at_once { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "devices_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try fs::make_dir{ &fs, path = data }
+
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        let mut hb = heap::new{ &mem }
+        let code = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 11 }
+        let laptop = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 64 }
+        let other = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 64 }
+        let mut laptop_id: u32 = 0
+        let mut other_id: u32 = 0
+        try connect_and{ &net, &threads, &random, at, run = ask_code{ &t, &net, &threads, &mem, heap = &scratch, into, code, _ } }
+        try connect_and{ &net, &threads, &random, at, run = pair_named{ &t, &net, &threads, &mem, heap = &scratch, into, code, name = "laptop\nsecond line", out = laptop, device = &laptop_id, _ } }
+        try connect_and{ &net, &threads, &random, at, run = ask_code{ &t, &net, &threads, &mem, heap = &scratch, into, code, _ } }
+        try connect_and{ &net, &threads, &random, at, run = pair_named{ &t, &net, &threads, &mem, heap = &scratch, into, code, name = "", out = other, device = &other_id, _ } }
+        @expect(&t, laptop_id == 1 and other_id == 2)
+
+        try connect_and{ &net, &threads, &random, at, run = list_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = TOKEN, check = check_both{ &t, _ }, _ } }
+        try connect_and{ &net, &threads, &random, at, run = list_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = laptop, check = check_mine{ &t, _ }, _ } }
+        try connect_and{ &net, &threads, &random, at, run = ask_as_device{ &t, &net, &threads, &mem, heap = &scratch, into, token = laptop, device = laptop_id, _ } }
+        @expect(&t, not sync::with{ guarded = &hub, run = sees_stop{ _ } })
+
+        // The laptop's connection stays open while the local client revokes it: it is told why
+        // and closed at once.
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = laptop } }
+        @expect(&t, try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "" } is welcome)
+        try connect_and{ &net, &threads, &random, at, run = revoke_with{ &t, &net, &threads, &mem, heap = &scratch, into, device = laptop_id, _ } }
+        let told = try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "refused" }
+        @expect(&t, told is refused{ reason == proto::Refusal::revoked })
+        let after = websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
+        let closed = match after { ok{ value } => value is close, err => true }
+        @expect(&t, closed)
+
+        // Its token works no more, refused after the fixed delay, as any wrong token; the other's
+        // still does, and the revoke was saved.
+        try connect_and{ &net, &threads, &random, at, run = refused_late{ &t, &net, &threads, &mem, &clock, heap = &scratch, into, token = laptop, _ } }
+        try connect_and{ &net, &threads, &random, at, run = hello_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = other, _ } }
+        let mut h2 = heap::new{ &mem }
+        let mut again = hub::new{ heap = &h2 }
+        let mut scratch2 = arena::new{ buf = pages[..4 << 20] }
+        try store::load_devices{ value = &again, &fs, scratch = &scratch2, data }
+        @expect(&t, pair::find_token{ value = again, token = laptop, local = TOKEN } == null)
+        @expect(&t, pair::find_token{ value = again, token = other, local = TOKEN } == 2)
+
+        // The local token stops the server.
+        try connect_and{ &net, &threads, &random, at, run = stop_with{ &t, &net, &threads, &mem, heap = &scratch, into, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = sees_stop{ _ } })
+    }
+
+    fn stop_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::stop_server{ request = 9 } }
+        let r = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, r is reply{ request == 9 } and r is reply{ error == null })
     }
 }

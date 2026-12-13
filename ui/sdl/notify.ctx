@@ -231,11 +231,11 @@ namespace ui_sdl {
         return raw
     }
 
-    // Pushes a click event, from any thread: whether SDL took it (when it did not, what data1
-    // holds is the pusher's to let go).
+    // Pushes a click event, from any thread, through push_event's guard (a click after the host
+    // quit is no take): whether SDL took it (when it did not, what data1 holds is the pusher's to
+    // let go).
     fn push_notice_click { mut waking: Waking, raw: RawEvent } -> bool {
-        let mut event = raw
-        return SDL_PushEvent{ &waking, &event } > 0
+        return push_event{ &waking, raw, coalesce = false }
     }
 
     // A click event as `notice_clicked` with its tag: Linux's by its slot, `other` when the slot

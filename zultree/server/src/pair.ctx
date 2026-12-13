@@ -2,7 +2,10 @@
 // data folder's `token` file. Another device pairs first: `zultree-server pair` asks the running
 // server for a code (new_pair_code), and shows it, as a link and a QR code. The device's first
 // message is a pair with that code and its name; the server answers with a token of the
-// device's own, which its hellos give from then on.
+// device's own, which its hellos give from then on. A device is named by what it sent ("device N"
+// where it sent nothing), and its last hello is kept. `zultree-server devices` lists the devices
+// and `zultree-server revoke DEVICE` removes one (main.ctx): through the running server, which
+// closes the device's connections at once (conn.ctx), or in the data folder when none runs.
 //
 // A code is CODE_LEN letters and digits (50 bits), shown as two groups of five, good for
 // CODE_MS and for one pair. Wrong ones are refused after a delay (conn.ctx). The server keeps
@@ -10,7 +13,7 @@
 // folder's devices.json, tokens and all: whoever reads the data folder has the local token
 // anyway.
 
-use std::{Io, Net, Random, Threads, arena, fixed, http, io, json, list, net, random, utf8, websocket}
+use std::{Io, Mem, Net, Random, Threads, alloc, fixed, heap, io, list, random, utf8}
 
 namespace pair {
     // How long a code works: 10 minutes.
@@ -111,21 +114,71 @@ namespace pair {
         _ = list::pop{ list = &value.codes }
     }
 
-    // Adds a paired device: its id.
+    // Adds a paired device, named `name`'s first line ("device N" where that is empty), last seen
+    // as it paired: its id.
+    // A device's number is never given twice, even after it is revoked (next_device is saved):
+    // past the last one, 4294967295, no device pairs (no_numbers).
     fn add_device { mut value: hub::Hub, name: []u8, token: [64]u8, added: u64 } -> !u32 {
         let id = value.next_device
-        try list::push{ list = &value.devices, item = hub::Device{ id, name = try hub::copy{ value, bytes = hub::first_line{ text = name } }, token, added } }
-        value.next_device = id + 1
+        if id == 0 { return no_numbers }
+        try push_device{ &value, id, name, token, added, seen = added }
+        value.next_device = id +% 1
         return id
     }
 
-    // Whether `token` is the local one or a paired device's.
-    fn knows_token { value: hub::Hub, token: []u8, local: []u8 } -> bool {
-        let mut known = same_secret{ a = token, b = local }
+    error no_numbers
+
+    // A device as it is kept, named `name`'s first line ("device N" where that is empty).
+    fn push_device { mut value: hub::Hub, id: u32, name: []u8, token: [64]u8, added: u64, seen: u64 } -> ! {
+        let line = hub::first_line{ text = name }
+        let mut nb: [32]u8
+        let named: []u8 = if line.len > 0 { line } else { try slot::write_fmt{ into = nb[..], text = @fmt("device {}", id) } }
+        try list::push{ list = &value.devices, item = hub::Device{ id, name = try hub::copy{ value, bytes = named }, token, added, seen } }
+    }
+
+    // Who `token` is: 0 for the local one, a paired device's id, or null for neither. Every
+    // device's token is looked at, whichever matches.
+    fn find_token { value: hub::Hub, token: []u8, local: []u8 } -> ?u32 {
+        let mut found: ?u32 = if same_secret{ a = token, b = local } { 0 } else { null }
         for d in list::items{ list = value.devices } {
-            if same_secret{ a = token, b = d.token[..] } { known = true }
+            if same_secret{ a = token, b = d.token[..] } { found = d.id }
         }
-        return known
+        return found
+    }
+
+    // Device `id` said hello at `now`.
+    fn see_device { mut value: hub::Hub, id: u32, now: u64 } {
+        for &d in list::items{ list = value.devices } { if d.id == id { d.seen = now } }
+    }
+
+    error no_device
+
+    // Revokes device `id`: it goes from the hub, its token works no more, and its connections are
+    // marked revoked (their sending tasks close them), but only once `save` has saved the devices
+    // without it; when saving fails it stays, as it was, and nothing is marked. pair::no_device
+    // where there is none.
+    fn revoke_device { mut value: hub::Hub, id: u32, save: &fn{ mut value: hub::Hub } -> ! } -> ! {
+        let devices = list::items{ list = value.devices }
+        let mut at: ?usize = null
+        for d at i in devices { if d.id == id { at = i } }
+        let i = at ifnull { return no_device }
+        let gone = devices[i]
+        for k in i + 1..devices.len { devices[k - 1] = devices[k] }
+        _ = list::pop{ list = &value.devices }
+        save{ &value } iferr err{ error } {
+            // Back where it was.
+            try list::push{ list = &value.devices, item = gone }
+            let back = list::items{ list = value.devices }
+            let mut k = back.len - 1
+            while k > i {
+                back[k] = back[k - 1]
+                k = k - 1
+            }
+            back[i] = gone
+            return error
+        }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = gone.name, count = 0 }
+        for &c in list::items{ list = value.conns } { if c.device == id { c.revoked = true } }
     }
 
     // ---- `zultree-server pair`
@@ -135,39 +188,18 @@ namespace pair {
 
     // Asks the server on this machine's `port` for a code, with the local `token`, and shows it,
     // its link for a device that reaches the server at `host`, and the link's QR code.
-    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, token: []u8, host: []u8, port: u16 } -> ! {
-        let tcp = try net::connect{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port } }
-        defer net::close{ &net, socket = tcp }
-        let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
-        try say{ &net, &threads, &socket, message = proto::ToServer::hello{ version = proto::VERSION, token } }
-        try say{ &net, &threads, &socket, message = proto::ToServer::new_pair_code{ request = 1 } }
-
-        let mut into: [65536]u8
-        let mut scratch_buf: [65536]u8
-        let mut scratch = arena::new{ buf = scratch_buf[..] }
-        let mut code: [11]u8
-        while true {
-            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
-            let text{ text } = message else { return closed }
-            arena::reset{ heap = &scratch }
-            let mut reader = json::Reader{ input = text.bytes, .. }
-            // Lists the server sends any client don't fit the scratch memory, and are no matter.
-            let m = proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
-            if m is refused{ reason } { return refused{ reason } }
-            if m is reply{ error } {
-                if let why = error {
-                    io::eprint_fmt{ &io, text = @fmt("zultree-server: the server can't make a code: {}\n", why) }
-                    return closed
-                }
-            }
-            if m is pair_code{ code = got } {
-                if got.len != code.len { return closed }
-                for c at i in got { code[i] = c }
-                break
-            }
+    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, token: []u8, host: []u8, port: u16 } -> ! {
+        let room = cli::take_room{ &mem } ifnull { return alloc::out_of_memory }
+        defer cli::give_room{ &mem, room }
+        let m = try cli::ask_server{ &net, &threads, &random, token, port, request = proto::ToServer::new_pair_code{ request = 1 }, room }
+        if m is reply{ error } {
+            if let why = error { io::eprint_fmt{ &io, text = @fmt("zultree-server: the server can't make a code: {}\n", why) } }
+            return closed
         }
-        _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
+        let pair_code{ code = got } = m else { return closed }
+        let mut code: [11]u8
+        if got.len != code.len { return closed }
+        for c at i in got { code[i] = c }
 
         let mut lb: [1024]u8
         let mut lf = fixed::new{ buf = lb[..] }
@@ -183,13 +215,5 @@ namespace pair {
     fn has_colon { host: []u8 } -> bool {
         for c in host { if c == ':' { return true } }
         return false
-    }
-
-    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, message: proto::ToServer } -> ! {
-        let mut wb: [4096]u8
-        let mut wf = fixed::new{ buf = wb[..] }
-        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &wf }
-        try proto::write_to_server{ &writer, value = message }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
     }
 }

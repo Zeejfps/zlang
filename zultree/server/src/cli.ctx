@@ -1,0 +1,123 @@
+// What zultree-server's commands share (main.ctx): one request to the server running on this
+// machine, made with the local token, and the paired devices written out.
+
+use std::{Io, Mem, Net, Random, Threads, arena, fixed, http, io, json, mem, net, utf8, websocket}
+
+namespace cli {
+    error closed
+
+    // The room a request's answer is read into: as large a message as a client takes (the lists a
+    // server sends any client come first, whatever their size), and the memory it decodes into.
+    const INTO_MOST: usize = 16777216
+    const SCRATCH_MOST: usize = 268435456
+    struct Room { into: []mut u8, scratch: []mut u8 }
+
+    // A Room from `mem`, which give_room gives back; null where the system has none.
+    fn take_room { mut mem: Mem } -> ?Room {
+        let into = mem::pages{ &mem, size = INTO_MOST } ifnull { return null }
+        let scratch = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull {
+            mem::release{ &mem, pages = into }
+            return null
+        }
+        return Room{ into, scratch }
+    }
+
+    fn give_room { mut mem: Mem, room: Room } {
+        mem::release{ &mem, pages = room.into }
+        mem::release{ &mem, pages = room.scratch }
+    }
+
+    // Says hello to the server on this machine's `port` with the local `token`, sends `request`,
+    // and gives its answer: the first reply, devices or pair_code that comes, or a refusal of the
+    // hello (pair::refused), read into `room`, which it lives in. A message that can't be read
+    // fails it.
+    fn ask_server { mut net: Net, mut threads: Threads, mut random: Random, token: []u8, port: u16, request: proto::ToServer, room: Room } -> !proto::ToClient from room {
+        let tcp = try net::connect{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port } }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try say{ &net, &threads, &socket, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        try say{ &net, &threads, &socket, message = request }
+        let mut scratch = arena::new{ buf = room.scratch }
+        while true {
+            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = room.into }
+            let text{ text } = message else { return closed }
+            arena::reset{ heap = &scratch }
+            let mut reader = json::Reader{ input = text.bytes, .. }
+            let m = try proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc }
+            if m is refused{ reason } { return pair::refused{ reason } }
+            if m is reply or m is devices or m is pair_code {
+                _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
+                return m
+            }
+        }
+        return closed
+    }
+
+    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, message: proto::ToServer } -> ! {
+        let mut wb: [4096]u8
+        let mut wf = fixed::new{ buf = wb[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &wf }
+        try proto::write_to_server{ &writer, value = message }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+
+    // The paired devices as a table: number, name, when it paired and when it last said hello.
+    fn write_devices { mut io: Io, devices: []proto::Device } {
+        if devices.len == 0 {
+            io::println_fmt{ &io, text = @fmt("No devices are paired. Pair one with `zultree-server pair`.") }
+            return
+        }
+        io::println_fmt{ &io, text = @fmt("{:>4}  {:<24}  {:<20}  {}", "ID", "NAME", "PAIRED", "LAST SEEN") }
+        for d in devices {
+            let mut ab: [32]u8
+            let mut sb: [32]u8
+            io::println_fmt{ &io, text = @fmt("{:>4}  {:<24}  {:<20}  {}", d.id, d.name, write_time{ ms = d.added, into = ab[..] }, write_time{ ms = d.seen, into = sb[..] }) }
+        }
+    }
+
+    // A time, milliseconds since 1970-01-01 UTC, as `2026-12-13 10:42 UTC`; 0 as `never`. In
+    // `into`, 32 bytes.
+    fn write_time { ms: u64, into: []mut u8 } -> []u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        push_time{ &b, ms } iferr {}
+        return utf8::view{ b }.bytes
+    }
+
+    fn push_time { mut b: utf8::Builder(fixed::Fixed), ms: u64 } -> ! {
+        if ms == 0 { return try utf8::push_fmt{ &b, text = @fmt("never") } }
+        let minutes = ms / 60000
+        let days = minutes / 1440
+        let day_minute = minutes % 1440
+        // Howard Hinnant's civil_from_days, for days since 1970-01-01.
+        let z = @as(i64, days) + 719468
+        let era = z / 146097
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = if mp < 10 { mp + 3 } else { mp - 9 }
+        let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+        try utf8::push_fmt{ &b, text = @fmt("{}-{:02}-{:02} {:02}:{:02} UTC", year, month, day, day_minute / 60, day_minute % 60) }
+    }
+
+    error several_named
+
+    // The device `text` names among `devices`: its number, as digits, else its name, which only
+    // it has.
+    fn find_listed { devices: []proto::Device, text: []u8 } -> !u32 {
+        if let n = utf8::parse_u64{ s = utf8::of{ chars = text } } {
+            for d in devices { if @as(u64, d.id) == n { return d.id } }
+            return pair::no_device
+        }
+        let mut found: ?u32 = null
+        for d in devices {
+            if d.name != text { continue }
+            if found != null { return several_named }
+            found = d.id
+        }
+        return found ifnull pair::no_device
+    }
+}

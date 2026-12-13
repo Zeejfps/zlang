@@ -872,7 +872,7 @@ namespace slot_tests {
 
         // Settings that can't be saved aren't used.
         let old = sync::with{ guarded = &hub, run = settings_ready{ project = b, _ } }
-        try data::make_dirs{ &fs, dir = try join{ heap = &h, a = data, b = "projects/1/settings.json.new" } }
+        try client::make_dirs{ &fs, dir = try join{ heap = &h, a = data, b = "projects/1/settings.json.new" } }
         @expect(&t, sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project = a, settings = proto::Settings{ ready = 2, most = 4, .. }, _ } } is err)
         @expect(&t, sync::with{ guarded = &hub, run = settings_ready{ project = a, _ } } == 1)
         @expect(&t, old == 1)
@@ -947,7 +947,7 @@ namespace slot_tests {
         let data = try path_in{ &t, b = &db, name = "agent_env_data" }
         remove_tree{ &fs, &mem, dir = data }
         defer remove_tree{ &fs, &mem, dir = data }
-        try data::make_dirs{ &fs, dir = data }
+        try client::make_dirs{ &fs, dir = data }
         let mut hb = heap::new{ &mem }
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }

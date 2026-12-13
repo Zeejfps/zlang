@@ -1,0 +1,719 @@
+// `zultree-server service install | uninstall | status` (PLAN.md §5.1): the server started at
+// each login by the system's service manager, as the user, without admin rights.
+//
+// - Windows: a Task Scheduler task named for the user (find_task_name:
+//   `zultree-server-DOMAIN-USER`), with a logon trigger for the user, made with `schtasks
+//   /create /xml` from a definition written into the data folder (as UTF-16, as Task Scheduler
+//   reads it) and removed after; `schtasks /run` starts it now. Task Scheduler expands `%NAME%`
+//   in a task's program and arguments, so a program or data folder with a `%` in its path is
+//   refused.
+// - Linux: a systemd user unit, UNIT, in $XDG_CONFIG_HOME/systemd/user (~/.config/systemd/user
+//   where that isn't set), enabled and started with `systemctl --user`. It isn't restarted when
+//   it ends with LOCKED_EXIT (another server uses the data folder), and is otherwise after 5
+//   seconds.
+// - macOS: a LaunchAgent, ~/Library/LaunchAgents/LABEL.plist, loaded with `launchctl load -w`,
+//   which starts it now and at each login; its output goes to the data folder's start.log.
+//
+// The service runs the program that installed it, where it is (nothing is copied: build or
+// install a new one in its place and it runs that; move it and install again), with the data
+// folder (made first) and port given (`--data`, `--port`). On Linux and macOS it gets the PATH of
+// the shell that installed it, where Claude and Codex are found. Install again to change any of
+// it: it replaces what was there, each file written whole to a new file, then renamed. While the
+// data folder's server answers on the port, install neither stops nor starts it (on macOS the
+// new definition is loaded at the next login); a step that fails undoes the files written before
+// it. Uninstall first asks the installed service's server (its data folder and port, as the
+// definition has them) to stop and waits until it has, then removes the service, its definition
+// only once the service manager has let it go. Status says whether it is installed, what it runs,
+// and what answers on its port.
+//
+// What to do is a Plan, made by pure functions (plan_install, plan_uninstall) and carried out
+// by run_plan with the commands run by the function it is given, so tests run none; with
+// --dry-run it is only written out (write_plan).
+
+use std::{Fs, Io, Mem, Proc, Threads, alloc, fs, heap, io, list, slice, utf8}
+
+namespace service {
+    const UNIT: []u8 = "zultree.service"
+    const LABEL: []u8 = "zlang.zultree.server"
+    // The server's exit code when another server uses its data folder: not worth starting again.
+    const LOCKED_EXIT: i32 = 3
+    const STEPS_MOST: usize = 8
+    // The most a command's output is read: Task Scheduler's list of every task.
+    const OUTPUT_MOST: usize = 16777216
+
+    enum Action: u8 { install, uninstall, status }
+
+    // What a service runs and where it goes: the server's program, its data folder and port (its
+    // digits), the PATH it gets (Linux, macOS), the user whose logon starts it and its task's name
+    // (Windows: DOMAIN\USER, find_task_name), the user's home folder (macOS) and configuration
+    // folder (Linux: $XDG_CONFIG_HOME, else ~/.config).
+    struct Where { exe: []u8, data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "" }
+
+    // A step of a Plan: a command to run (its arguments; `may_fail`: its failure isn't the plan's,
+    // as a stop of what doesn't run; `live`: it starts or stops the server now, and is left out
+    // while the data folder's server answers on the port), a file to write whole (`utf16`: as
+    // UTF-16 with a byte-order mark; `temporary`: removed once the plan ends, however it ends),
+    // one to remove, or a folder to make.
+    union Step {
+        run{ argv: [8][]u8, len: usize, may_fail: bool, live: bool },
+        write{ path: []u8, text: []u8, utf16: bool, temporary: bool },
+        remove{ path: []u8 },
+        make_dir{ path: []u8 },
+    }
+
+    // What install or uninstall does, in order; its texts are from the heap it was made with.
+    struct Plan { steps: [8]Step, count: usize }
+
+    error too_many_steps
+    error bad_path{ why: []u8 }
+
+    fn add_step { mut plan: Plan, step: Step } -> ! {
+        if plan.count == STEPS_MOST { return too_many_steps }
+        plan.steps[plan.count] = step
+        plan.count = plan.count + 1
+    }
+
+    fn add_run { mut plan: Plan, args: [][]u8, may_fail: bool, live: bool } -> ! {
+        let mut argv: [8][]u8
+        for a at i in args { argv[i] = a }
+        try add_step{ &plan, step = Step::run{ argv, len = args.len, may_fail, live } }
+    }
+
+    fn make_plan {} -> Plan { return Plan{ steps = [Step::remove{ path = "" }; 8], count = 0 } }
+
+    // The task's name for `user` (DOMAIN\USER): `zultree-server-DOMAIN-USER`, each character Task
+    // Scheduler takes for a folder or refuses in a name (\ / : * ? " < > |) a `-`. From `heap`.
+    fn find_task_name { user: []u8, mut heap: heap::Heap } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, &heap }
+        for c in "zultree-server-" { try list::push{ list = &out, item = c } }
+        for c in user {
+            let bad = c == '\\' or c == '/' or c == ':' or c == '*' or c == '?' or c == '"' or c == '<' or c == '>' or c == '|'
+            try list::push{ list = &out, item = if bad { '-' } else { c } }
+        }
+        return try list::take{ list = &out }
+    }
+
+    // Where the service's definition is: Windows' (written for schtasks, then removed) in the data
+    // folder; the unit in the configuration folder; the LaunchAgent in the home folder. From `heap`.
+    fn find_definition { os: std::Os, at: Where, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        match os {
+            windows => { try utf8::push_fmt{ &b, text = @fmt("{}/zultree-task.xml", at.data) } }
+            linux => { try utf8::push_fmt{ &b, text = @fmt("{}/systemd/user/{}", at.config, UNIT) } }
+            macos => { try utf8::push_fmt{ &b, text = @fmt("{}/Library/LaunchAgents/{}.plist", at.home, LABEL) } }
+        }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // What `install` does on `os`.
+    fn plan_install { os: std::Os, at: Where, mut heap: heap::Heap } -> !Plan {
+        if os == std::Os::windows {
+            if has_percent{ text = at.exe } { return bad_path{ why = "the program's path has a %, which Task Scheduler would read as a variable: put the program in a folder without one" } }
+            if has_percent{ text = at.data } { return bad_path{ why = "the data folder's path has a %, which Task Scheduler would read as a variable: give one without (--data)" } }
+        }
+        let mut plan = make_plan{}
+        let path = try find_definition{ os, at, &heap }
+        try add_step{ &plan, step = Step::make_dir{ path = at.data } }
+        match os {
+            windows => {
+                try add_step{ &plan, step = Step::write{ path, text = try write_task{ at, &heap }, utf16 = true, temporary = true } }
+                try add_run{ &plan, args = ["schtasks", "/create", "/tn", at.task, "/xml", path, "/f"], may_fail = false, live = false }
+                try add_run{ &plan, args = ["schtasks", "/run", "/tn", at.task], may_fail = false, live = true }
+            }
+            linux => {
+                try add_step{ &plan, step = Step::write{ path, text = try write_unit{ at, &heap }, utf16 = false, temporary = false } }
+                try add_run{ &plan, args = ["systemctl", "--user", "daemon-reload"], may_fail = false, live = false }
+                try add_run{ &plan, args = ["systemctl", "--user", "enable", UNIT], may_fail = false, live = false }
+                try add_run{ &plan, args = ["systemctl", "--user", "restart", UNIT], may_fail = false, live = true }
+            }
+            macos => {
+                // One loaded before is unloaded first, so the new definition is the one loaded.
+                try add_run{ &plan, args = ["launchctl", "unload", path], may_fail = true, live = true }
+                try add_step{ &plan, step = Step::write{ path, text = try write_plist{ at, &heap }, utf16 = false, temporary = false } }
+                try add_run{ &plan, args = ["launchctl", "load", "-w", path], may_fail = false, live = true }
+            }
+        }
+        return plan
+    }
+
+    fn has_percent { text: []u8 } -> bool {
+        for c in text { if c == '%' { return true } }
+        return false
+    }
+
+    // What `uninstall` does on `os`, for the service as `found` (the server answering on its port
+    // is asked to stop first, by the caller). The definition is removed only once the service
+    // manager has let the service go.
+    fn plan_uninstall { os: std::Os, at: Where, found: Found, mut heap: heap::Heap } -> !Plan {
+        let mut plan = make_plan{}
+        let path = try find_definition{ os, at, &heap }
+        match os {
+            windows => {
+                // The server has stopped: the task may not be running.
+                try add_run{ &plan, args = ["schtasks", "/end", "/tn", at.task], may_fail = true, live = false }
+                try add_run{ &plan, args = ["schtasks", "/delete", "/tn", at.task, "/f"], may_fail = false, live = false }
+            }
+            linux => {
+                try add_run{ &plan, args = ["systemctl", "--user", "disable", "--now", UNIT], may_fail = false, live = false }
+                try add_step{ &plan, step = Step::remove{ path } }
+                try add_run{ &plan, args = ["systemctl", "--user", "daemon-reload"], may_fail = false, live = false }
+            }
+            macos => {
+                if found.state == "loaded" { try add_run{ &plan, args = ["launchctl", "unload", "-w", path], may_fail = false, live = false } }
+                try add_step{ &plan, step = Step::remove{ path } }
+            }
+        }
+        return plan
+    }
+
+    // Task Scheduler's definition of the task: at the user's logon, as the user, with no time
+    // limit, on battery too, one at a time.
+    fn write_task { at: Where, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        let mut args = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &args }
+        try utf8::push_fmt{ b = &args, text = @fmt("--data {} --port {}", push_windows_arg{ arg = at.data, _ }, at.port) }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo>\n    <Description>zultree-server: runs Claude Code and Codex for zultree's clients. Made by zultree-server service install.</Description>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{}</UserId>\n    </LogonTrigger>\n  </Triggers>\n",
+            push_xml{ text = at.user, _ }) }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "  <Principals>\n    <Principal id=\"Author\">\n      <UserId>{}</UserId>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n",
+            push_xml{ text = at.user, _ }) }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>false</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>true</Enabled>\n    <Hidden>false</Hidden>\n    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <Priority>7</Priority>\n  </Settings>\n") }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "  <Actions Context=\"Author\">\n    <Exec>\n      <Command>{}</Command>\n      <Arguments>{}</Arguments>\n    </Exec>\n  </Actions>\n</Task>\n",
+            push_xml{ text = at.exe, _ }, push_xml{ text = utf8::view{ b = args }.bytes, _ }) }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // The systemd user unit.
+    fn write_unit { at: Where, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "# Made by zultree-server service install.\n[Unit]\nDescription=zultree-server: runs Claude Code and Codex for zultree's clients\n\n[Service]\nExecStart={} --data {} --port {}\nEnvironment={}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={}\n\n[Install]\nWantedBy=default.target\n",
+            push_unit_word{ word = at.exe, prefix = "", dollars = true, _ }, push_unit_word{ word = at.data, prefix = "", dollars = true, _ }, at.port, push_unit_word{ word = at.path, prefix = "PATH=", dollars = false, _ }, LOCKED_EXIT) }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // The LaunchAgent.
+    fn write_plist { at: Where, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- Made by zultree-server service install. -->\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>{}</string>\n    <string>--data</string>\n    <string>{}</string>\n    <string>--port</string>\n    <string>{}</string>\n  </array>\n",
+            LABEL, push_xml{ text = at.exe, _ }, push_xml{ text = at.data, _ }, at.port) }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{}</string>\n  </dict>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>StandardOutPath</key>\n  <string>{}/{}</string>\n  <key>StandardErrorPath</key>\n  <string>{}/{}</string>\n</dict>\n</plist>\n",
+            push_xml{ text = at.path, _ }, push_xml{ text = at.data, _ }, client::START_LOG, push_xml{ text = at.data, _ }, client::START_LOG) }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // `text` as XML's character data or attribute value: & < > " ' as entities.
+    fn push_xml(E: error) { put: std::fmt::Put(E), text: []u8 } -> E! {
+        let mut from: usize = 0
+        for c at i in text {
+            let entity: []u8 = match c { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", '\'' => "&apos;", else => "" }
+            if entity.len == 0 { continue }
+            try @fmt(put, "{}{}", text[from..i], entity)
+            from = i + 1
+        }
+        try @fmt(put, "{}", text[from..])
+    }
+
+    // `arg` as one argument of a Windows command line (CommandLineToArgvW's rules): as it is
+    // where it has no space, tab or quote, else quoted, its quotes and the backslashes before
+    // them and before the closing quote doubled. Written in runs, so a character of several
+    // bytes stays whole.
+    fn push_windows_arg(E: error) { put: std::fmt::Put(E), arg: []u8 } -> E! {
+        let mut plain = arg.len > 0
+        for c in arg { if c == ' ' or c == '\t' or c == '"' { plain = false } }
+        if plain { return @fmt(put, "{}", arg) }
+        try @fmt(put, "\"")
+        let mut i: usize = 0
+        while i < arg.len {
+            let mut k = i
+            while k < arg.len and arg[k] == '\\' { k = k + 1 }
+            if k == arg.len {
+                // Before the closing quote: doubled.
+                try @fmt(put, "{}{}", arg[i..k], arg[i..k])
+                break
+            }
+            if arg[k] == '"' {
+                try @fmt(put, "{}{}\\\"", arg[i..k], arg[i..k])
+                i = k + 1
+                continue
+            }
+            let mut e = k
+            while e < arg.len and arg[e] != '\\' and arg[e] != '"' { e = e + 1 }
+            try @fmt(put, "{}", arg[i..e])
+            i = e
+        }
+        try @fmt(put, "\"")
+    }
+
+    // `prefix` then `word` as one word of a systemd unit's line, quoted: \ and " escaped, and %
+    // doubled, which a unit's lines expand, and where `dollars` $, which ExecStart expands
+    // (Environment doesn't).
+    fn push_unit_word(E: error) { put: std::fmt::Put(E), word: []u8, prefix: []u8, dollars: bool } -> E! {
+        try @fmt(put, "\"{}", prefix)
+        let mut from: usize = 0
+        for c at i in word {
+            let escaped: []u8 = match c { '\\' => "\\\\", '"' => "\\\"", '%' => "%%", '$' => if dollars { "$$" } else { "" }, else => "" }
+            if escaped.len == 0 { continue }
+            try @fmt(put, "{}{}", word[from..i], escaped)
+            from = i + 1
+        }
+        try @fmt(put, "{}\"", word[from..])
+    }
+
+    // ---- carrying a plan out
+
+    // What a command said: its exit code, its output and its errors.
+    struct Ran { code: i32, out: []u8, err: []u8 }
+
+    // Runs a command, what it said in memory from `heap` (run_command, or a test's).
+    type Run = &fn{ argv: [][]u8, mut heap: heap::Heap } -> !Ran from &heap
+
+    // Runs program argv[0] with argv[1..] and waits for it: its output (at most OUTPUT_MOST bytes
+    // of it) and errors, from `heap`.
+    fn run_command { mut proc: Proc, mut fs: Fs, argv: [][]u8, mut heap: heap::Heap } -> !Ran {
+        let mut said: slot::Said
+        let mut whole = list::new(u8){ realloc = heap::alloc, &heap }
+        try slot::spawn_said{ &proc, &fs, argv, env = [], input = null, whole = &whole, most = OUTPUT_MOST, &said }
+        let out = try list::take{ list = &whole }
+        let err = try copy{ &heap, bytes = said.out[@min(said.stdout_len, said.len)..said.len] }
+        return Ran{ code = said.code, out, err }
+    }
+
+    error step_failed{ code: i32 }
+
+    // A file the plan wrote: what it held before (null: it wasn't there), to undo the write.
+    struct Written { path: []u8, before: ?[]u8, temporary: bool }
+
+    // Carries `plan` out, saying each step: its files written whole (to a new file, renamed) and
+    // removed, its folders made, its commands run with `run`, but the live ones while the data
+    // folder's server answers on the port (`answering`). A command that fails, but may, is said
+    // and gone past; else the plan stops with step_failed, having said what the command said, and
+    // undoes the files it wrote: each put back as it was, or removed. Temporary files are removed
+    // as it ends, however it ends.
+    fn run_plan { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, plan: Plan, answering: bool, run: Run } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut written = list::new(Written){ realloc = heap::alloc, heap = &h }
+        defer remove_temporary{ &io, &fs, written }
+        for step in plan.steps[..plan.count] {
+            match step {
+                make_dir{ path } => { try client::make_dirs{ &fs, dir = path } }
+                write{ path, text, utf16, temporary } => {
+                    try make_parent{ &fs, path }
+                    let before: ?[]u8 = try read_file{ &fs, heap = &h, path }
+                    let bytes: []u8 = if utf16 { try encode_utf16{ text, heap = &h } } else { text }
+                    try store::replace{ &threads, &fs, path, bytes }
+                    try list::push{ list = &written, item = Written{ path, before, temporary } }
+                    io::println_fmt{ &io, text = @fmt("wrote {}", path) }
+                }
+                remove{ path } => {
+                    fs::remove{ &fs, path } iferr err{ error } { if not (error is fs::not_found) { return error } }
+                    io::println_fmt{ &io, text = @fmt("removed {}", path) }
+                }
+                run{ argv, len, may_fail, live } => {
+                    if live and answering {
+                        io::println_fmt{ &io, text = @fmt("left out, as the server answers on its port: {}", push_command{ argv = argv[..len], _ }) }
+                        continue
+                    }
+                    let ran = run{ argv = argv[..len], heap = &h }
+                    let code = if ran is ok{ value } { value.code } else { -1 }
+                    if code == 0 {
+                        io::println_fmt{ &io, text = @fmt("ran: {}", push_command{ argv = argv[..len], _ }) }
+                        continue
+                    }
+                    match ran {
+                        err{ error } => { io::println_fmt{ &io, text = @fmt("{}: {}: {}", if may_fail { "went past" } else { "failed" }, push_command{ argv = argv[..len], _ }, error) } }
+                        ok{ value } => {
+                            let said = trim_end{ text = if value.err.len > 0 { value.err } else { value.out } }
+                            io::println_fmt{ &io, text = @fmt("{}: {} (exit code {}){}{}", if may_fail { "went past" } else { "failed" }, push_command{ argv = argv[..len], _ }, code, if said.len > 0 { ": " } else { "" }, said) }
+                        }
+                    }
+                    if not may_fail {
+                        undo_writes{ &io, &fs, &threads, written }
+                        return step_failed{ code }
+                    }
+                }
+            }
+        }
+    }
+
+    // The files a failed plan wrote, put back as they were or removed, the last first.
+    fn undo_writes { mut io: Io, mut fs: Fs, mut threads: Threads, written: list::List(Written, heap::Heap) } {
+        let items = list::items{ list = written }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let w = items[i]
+            if w.temporary { continue }
+            if let before = w.before {
+                store::replace{ &threads, &fs, path = w.path, bytes = before } iferr {
+                    io::println_fmt{ &io, text = @fmt("can't put back {}", w.path) }
+                    continue
+                }
+                io::println_fmt{ &io, text = @fmt("put back {}", w.path) }
+            } else {
+                _ = fs::remove{ &fs, path = w.path } iferr {}
+                io::println_fmt{ &io, text = @fmt("removed {}", w.path) }
+            }
+        }
+    }
+
+    fn remove_temporary { mut io: Io, mut fs: Fs, written: list::List(Written, heap::Heap) } {
+        for w in list::items{ list = written } {
+            if not w.temporary { continue }
+            _ = fs::remove{ &fs, path = w.path } iferr {}
+            io::println_fmt{ &io, text = @fmt("removed {}", w.path) }
+        }
+    }
+
+    fn trim_end { text: []u8 } -> []u8 from text {
+        let mut n = text.len
+        while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ') { n = n - 1 }
+        return text[..n]
+    }
+
+    // What `plan` would do, written out and nothing done (--dry-run).
+    fn write_plan { mut io: Io, plan: Plan, answering: bool } {
+        for step in plan.steps[..plan.count] {
+            match step {
+                make_dir{ path } => { io::println_fmt{ &io, text = @fmt("would make the folder {}", path) } }
+                write{ path, text, utf16, temporary } => { io::print_fmt{ &io, text = @fmt("would write {}{}{}:\n{}", path, if utf16 { " (as UTF-16)" } else { "" }, if temporary { " (removed after)" } else { "" }, text) } }
+                remove{ path } => { io::println_fmt{ &io, text = @fmt("would remove {}", path) } }
+                run{ argv, len, live } => {
+                    if live and answering {
+                        io::println_fmt{ &io, text = @fmt("would leave out, as the server answers on its port: {}", push_command{ argv = argv[..len], _ }) }
+                    } else {
+                        io::println_fmt{ &io, text = @fmt("would run: {}", push_command{ argv = argv[..len], _ }) }
+                    }
+                }
+            }
+        }
+    }
+
+    // A command's arguments as a line, each with a space or a quote quoted.
+    fn push_command(E: error) { put: std::fmt::Put(E), argv: [][]u8 } -> E! {
+        for a at i in argv {
+            if i > 0 { try @fmt(put, " ") }
+            let mut plain = a.len > 0
+            for c in a { if c == ' ' or c == '"' { plain = false } }
+            if plain { try @fmt(put, "{}", a) } else { try @fmt(put, "\"{}\"", a) }
+        }
+    }
+
+    // Makes the folder `path` is in, and those it is in.
+    fn make_parent { mut fs: Fs, path: []u8 } -> ! {
+        let mut end = path.len
+        while end > 0 and path[end - 1] != '/' and path[end - 1] != '\\' { end = end - 1 }
+        if end > 1 { try client::make_dirs{ &fs, dir = path[..end - 1] } }
+    }
+
+    // `text`, UTF-8, as UTF-16 little-endian with a byte-order mark, from `heap`.
+    fn encode_utf16 { text: []u8, mut heap: heap::Heap } -> ![]mut u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, &heap }
+        try list::push{ list = &out, item = 0xFF }
+        try list::push{ list = &out, item = 0xFE }
+        let mut cur = utf8::cursor{ s = try utf8::from{ bytes = text } }
+        while true {
+            let c = utf8::bump{ &cur } ifnull { break }
+            if c < 0x10000 {
+                try push_unit{ &out, unit = c }
+            } else {
+                let v = c - 0x10000
+                try push_unit{ &out, unit = 0xD800 + (v >> 10) }
+                try push_unit{ &out, unit = 0xDC00 + (v & 0x3FF) }
+            }
+        }
+        return try list::take{ list = &out }
+    }
+
+    fn push_unit { mut out: list::List(u8, heap::Heap), unit: u32 } -> ! {
+        try list::push{ list = &out, item = @trunc(u8, unit) }
+        try list::push{ list = &out, item = @trunc(u8, unit >> 8) }
+    }
+
+    // ---- status
+
+    // What status finds: whether the service is installed, the command it runs (its program and
+    // arguments, read back as the service manager reads them, and that as a line), and what the
+    // service manager says of it (systemd's is-enabled word; launchd's loaded or not), from the
+    // heap it is read with.
+    struct Found { installed: bool, args: [][]u8, runs: []u8, state: []u8 }
+
+    error query_failed{ code: i32 }
+
+    fn make_none {} -> Found { return Found{ installed = false, args = slice::empty([]u8){}, runs = "", state = "" } }
+
+    // The service as it is: Windows' task found in Task Scheduler's list of tasks and its
+    // definition asked of schtasks; the unit's or the LaunchAgent's file read, and the service
+    // manager asked. A file that can't be read, or a question the service manager doesn't answer,
+    // fails it: only its absence is "not installed".
+    fn read_status { os: std::Os, at: Where, mut fs: Fs, mut heap: heap::Heap, run: Run } -> !Found {
+        let path = try find_definition{ os, at, &heap }
+        match os {
+            windows => {
+                let listed = try run{ argv = ["schtasks", "/query", "/fo", "csv", "/nh"], &heap }
+                if listed.code != 0 { return query_failed{ code = listed.code } }
+                if not lists_task{ csv = listed.out, task = at.task } { return make_none{} }
+                let queried = try run{ argv = ["schtasks", "/query", "/tn", at.task, "/xml"], &heap }
+                if queried.code != 0 { return query_failed{ code = queried.code } }
+                let args = try read_task_args{ xml = queried.out, &heap }
+                return Found{ installed = true, args, runs = try write_runs{ args, &heap }, state = "" }
+            }
+            linux => {
+                let text = try read_file{ &fs, &heap, path } ifnull { return make_none{} }
+                let ran = try run{ argv = ["systemctl", "--user", "is-enabled", UNIT], &heap }
+                let args = try read_unit_args{ text, &heap }
+                return Found{ installed = true, args, runs = try write_runs{ args, &heap }, state = trim_end{ text = ran.out } }
+            }
+            macos => {
+                let text = try read_file{ &fs, &heap, path } ifnull { return make_none{} }
+                let ran = try run{ argv = ["launchctl", "list", LABEL], &heap }
+                let args = try read_plist_args{ text, &heap }
+                return Found{ installed = true, args, runs = try write_runs{ args, &heap }, state = if ran.code == 0 { "loaded" } else { "not loaded" } }
+            }
+        }
+    }
+
+    // Whether Task Scheduler's list (`schtasks /query /fo csv /nh`) has `task` in its root folder.
+    fn lists_task { csv: []u8, task: []u8 } -> bool {
+        let mut at: usize = 0
+        while at < csv.len {
+            let mut end = at
+            while end < csv.len and csv[end] != '\n' { end = end + 1 }
+            let line = csv[at..end]
+            // "\NAME",...
+            if line.len >= task.len + 3 and line[0] == '"' and line[1] == '\\' and line[2..2 + task.len] == task and line[2 + task.len] == '"' { return true }
+            at = end + 1
+        }
+        return false
+    }
+
+    // The file at `path`, from `heap`; null where there is none.
+    fn read_file { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !?[]u8 {
+        if fs::size{ &fs, path } is fs::not_found { return null }
+        return try fs::read_all{ &fs, &heap, realloc = heap::alloc, path }
+    }
+
+    fn copy { mut heap: heap::Heap, bytes: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    // A command's arguments as a line, for status: push_command's.
+    fn write_runs { args: [][]u8, mut heap: heap::Heap } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}", push_command{ argv = args, _ }) }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // A Task Scheduler definition's command: its Command, then its Arguments split as Windows
+    // splits a command line (CommandLineToArgvW's rules), the entities read.
+    fn read_task_args { xml: []u8, mut heap: heap::Heap } -> ![][]u8 {
+        let mut args = list::new([]u8){ realloc = heap::alloc, &heap }
+        let command = try read_unescaped{ text = find_element{ text = xml, name = "Command" }, &heap }
+        if command.len == 0 { return try list::take{ list = &args } }
+        try list::push{ list = &args, item = command }
+        let line = try read_unescaped{ text = find_element{ text = xml, name = "Arguments" }, &heap }
+        let mut i: usize = 0
+        while true {
+            while i < line.len and (line[i] == ' ' or line[i] == '\t') { i = i + 1 }
+            if i >= line.len { break }
+            let mut word = list::new(u8){ realloc = heap::alloc, &heap }
+            let mut quoted = false
+            while i < line.len {
+                let c = line[i]
+                if (c == ' ' or c == '\t') and not quoted { break }
+                if c == '\\' {
+                    let mut k = i
+                    while k < line.len and line[k] == '\\' { k = k + 1 }
+                    let n = k - i
+                    if k < line.len and line[k] == '"' {
+                        for _ in 0..n / 2 { try list::push{ list = &word, item = '\\' } }
+                        if n % 2 == 1 {
+                            try list::push{ list = &word, item = '"' }
+                            i = k + 1
+                        } else {
+                            i = k
+                        }
+                    } else {
+                        for _ in 0..n { try list::push{ list = &word, item = '\\' } }
+                        i = k
+                    }
+                    continue
+                }
+                if c == '"' {
+                    quoted = not quoted
+                    i = i + 1
+                    continue
+                }
+                try list::push{ list = &word, item = c }
+                i = i + 1
+            }
+            try list::push{ list = &args, item = try list::take{ list = &word } }
+        }
+        return try list::take{ list = &args }
+    }
+
+    // A unit's ExecStart, split as systemd splits it: words, a quoted one with its \ escapes read,
+    // and %% and $$ read as % and $.
+    fn read_unit_args { text: []u8, mut heap: heap::Heap } -> ![][]u8 {
+        let mut args = list::new([]u8){ realloc = heap::alloc, &heap }
+        let key: []u8 = "ExecStart="
+        let mut line: []u8 = ""
+        let mut at: usize = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let l = trim_end{ text = text[at..end] }
+            if l.len >= key.len and l[..key.len] == key { line = l[key.len..] }
+            at = end + 1
+        }
+        let mut i: usize = 0
+        while true {
+            while i < line.len and line[i] == ' ' { i = i + 1 }
+            if i >= line.len { break }
+            let mut word = list::new(u8){ realloc = heap::alloc, &heap }
+            let quoted = line[i] == '"'
+            if quoted { i = i + 1 }
+            while i < line.len {
+                let c = line[i]
+                if quoted and c == '"' {
+                    i = i + 1
+                    break
+                }
+                if not quoted and c == ' ' { break }
+                if c == '\\' and i + 1 < line.len {
+                    try list::push{ list = &word, item = line[i + 1] }
+                    i = i + 2
+                    continue
+                }
+                if (c == '%' or c == '$') and i + 1 < line.len and line[i + 1] == c {
+                    try list::push{ list = &word, item = c }
+                    i = i + 2
+                    continue
+                }
+                try list::push{ list = &word, item = c }
+                i = i + 1
+            }
+            try list::push{ list = &args, item = try list::take{ list = &word } }
+        }
+        return try list::take{ list = &args }
+    }
+
+    // A LaunchAgent's ProgramArguments, the entities read.
+    fn read_plist_args { text: []u8, mut heap: heap::Heap } -> ![][]u8 {
+        let mut args = list::new([]u8){ realloc = heap::alloc, &heap }
+        let key = find_text{ text, part = "<key>ProgramArguments</key>" } ifnull { return try list::take{ list = &args } }
+        let rest = text[key..]
+        let end = find_text{ text = rest, part = "</array>" } ifnull rest.len
+        let mut array = rest[..end]
+        while true {
+            let open = find_text{ text = array, part = "<string>" } ifnull { break }
+            let inside = array[open + "<string>".len..]
+            let close = find_text{ text = inside, part = "</string>" } ifnull { break }
+            try list::push{ list = &args, item = try read_unescaped{ text = inside[..close], &heap } }
+            array = inside[close..]
+        }
+        return try list::take{ list = &args }
+    }
+
+    // The text of `text`'s first element `name` (<name>...</name>); empty where there is none.
+    fn find_element { text: []u8, name: []u8 } -> []u8 from text {
+        let mut ob: [64]u8
+        let mut cb: [64]u8
+        let open = write_tag{ into = ob[..], name, closing = false }
+        let close = write_tag{ into = cb[..], name, closing = true }
+        let at = find_text{ text, part = open } ifnull { return text[..0] }
+        let inside = text[at + open.len..]
+        let end = find_text{ text = inside, part = close } ifnull { return text[..0] }
+        return inside[..end]
+    }
+
+    // <name> or </name>, in `into`.
+    fn write_tag { into: []mut u8, name: []u8, closing: bool } -> []u8 {
+        let mut n: usize = 0
+        into[n] = '<'
+        n = n + 1
+        if closing {
+            into[n] = '/'
+            n = n + 1
+        }
+        slice::copy(u8){ dst = into[n..n + name.len], src = name }
+        n = n + name.len
+        into[n] = '>'
+        return into[..n + 1]
+    }
+
+    // Where `part` first is in `text`.
+    fn find_text { text: []u8, part: []u8 } -> ?usize {
+        if part.len > text.len { return null }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return i } }
+        return null
+    }
+
+    // `text` with XML's five entities read, from `heap`; every other byte as it is, so a
+    // character of several bytes stays whole.
+    fn read_unescaped { text: []u8, mut heap: heap::Heap } -> ![]u8 {
+        let entities: [5][]u8 = ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"]
+        let chars: []u8 = "&<>\"'"
+        let mut out = list::new(u8){ realloc = heap::alloc, &heap }
+        let mut i: usize = 0
+        while i < text.len {
+            let mut taken = false
+            if text[i] == '&' {
+                for e at k in entities {
+                    if i + e.len <= text.len and text[i..i + e.len] == e {
+                        try list::push{ list = &out, item = chars[k] }
+                        i = i + e.len
+                        taken = true
+                        break
+                    }
+                }
+            }
+            if taken { continue }
+            try list::push{ list = &out, item = text[i] }
+            i = i + 1
+        }
+        return try list::take{ list = &out }
+    }
+
+    // The argument after `name` among `args` (`--data`, `--port`), if there is one.
+    fn find_value { args: [][]u8, name: []u8 } -> ?[]u8 from args {
+        for a at i in args { if a == name and i + 1 < args.len { return args[i + 1] } }
+        return null
+    }
+
+    // The port the arguments give their server (`--port N`), else `fallback`.
+    fn find_port { args: [][]u8, fallback: u16 } -> u16 {
+        let v = find_value{ args, name = "--port" } ifnull { return fallback }
+        let n = utf8::parse_u64{ s = utf8::of{ chars = v } } ifnull { return fallback }
+        if n == 0 or n > 65535 { return fallback }
+        return @as(u16, n)
+    }
+
+    // What status says: whether the service is installed, as what, what it runs; and what answers
+    // on `port`.
+    fn write_status { mut io: Io, os: std::Os, at: Where, found: Found, path: []u8, port: u16, answering: client::Answering } {
+        if found.installed {
+            match os {
+                windows => { io::println_fmt{ &io, text = @fmt("service: installed, the Task Scheduler task {}, at each login", at.task) } }
+                linux => { io::println_fmt{ &io, text = @fmt("service: installed, the systemd user unit {}, {}", path, found.state) } }
+                macos => { io::println_fmt{ &io, text = @fmt("service: installed, the LaunchAgent {}, {}", path, found.state) } }
+            }
+            io::println_fmt{ &io, text = @fmt("  runs: {}", found.runs) }
+        } else {
+            io::println_fmt{ &io, text = @fmt("service: not installed") }
+        }
+        match answering {
+            ours => { io::println_fmt{ &io, text = @fmt("server: running, answering on 127.0.0.1:{}", port) } }
+            other => { io::println_fmt{ &io, text = @fmt("server: not this data folder's: something else answers on 127.0.0.1:{}", port) } }
+            none => { io::println_fmt{ &io, text = @fmt("server: not running, nothing answers on 127.0.0.1:{}", port) } }
+        }
+    }
+}

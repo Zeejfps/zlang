@@ -249,7 +249,7 @@ namespace e2e_tests {
         let address = try read_address{ &proc, out, into = line[..] }
 
         let mut token: [64]u8
-        try client::read_local_token{ &fs, &proc, data, into = &token }
+        try client::read_local_token{ &fs, data, into = &token }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
@@ -537,7 +537,7 @@ namespace e2e_tests {
                 _ = proc::wait{ &proc, &child } iferr {}
             }
             let mut token: [64]u8
-            try client::read_local_token{ &fs, &proc, data, into = &token }
+            try client::read_local_token{ &fs, data, into = &token }
             let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
             let mut c = client::new_client{ heap = &h }
             let mut wakes = sync::atomic(u32){ value = 0 }
@@ -570,7 +570,7 @@ namespace e2e_tests {
             _ = proc::wait{ &proc, &child } iferr {}
         }
         let mut token: [64]u8
-        try client::read_local_token{ &fs, &proc, data, into = &token }
+        try client::read_local_token{ &fs, data, into = &token }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }

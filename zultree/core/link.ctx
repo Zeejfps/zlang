@@ -13,9 +13,15 @@
 // then reads every message into the inbox while its sending task empties the outbox. When the
 // connection fails or ends, it says why in the mailbox and tries again after RETRY_NS. A server
 // that refuses the hello (another version, a wrong token) is not tried again: that needs the
-// user. Messages the window queues while it is not connected wait for the next connection.
+// user. Messages the window queues while it is not connected wait for the next connection. A
+// `refused` that comes on a welcomed connection (a device revoked) ends it the same way.
+//
+// A client on the server's machine runs `run_local` instead: it reads the local token from the
+// data folder before each connection, says the server is `absent` while nothing answers on this
+// machine (and keeps trying, quietly), and starts one when the window asks (`ask_start`), with
+// the `start` it is given (launch.ctx's start_server, as the desktop app binds it).
 
-use std::{Mem, Net, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, thread, utf8, websocket}
+use std::{Fs, Mem, Net, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, thread, utf8, websocket}
 
 namespace client {
     const SECOND: u64 = 1000000000
@@ -30,7 +36,10 @@ namespace client {
         connecting,     // trying to connect, the first time or again
         connected,      // welcomed
         down,           // failed or ended; trying again soon
-        refused,        // the server refused the hello: not tried again
+        refused,        // the server refused the hello, or closed a welcomed connection so: not tried again
+        absent,         // run_local: nothing answers on this machine, or no server has made a token; trying again
+        starting,       // run_local: starting a server, as the window asked
+        start_failed,   // run_local: the server didn't start (`why`); not tried again until the window asks
     }
 
     // What the connection task and the window share, under one lock.
@@ -43,6 +52,8 @@ namespace client {
         why: [240]u8,                               // why it is down or refused
         why_len: usize,
         waiting: bool,                              // something waits that the window has not taken, and it was woken for it
+        start_asked: bool,                          // run_local: the window asked for a server to be started
+        start_service: bool,                        // and to install its service (it then starts at each login)
     }
 
     fn new_mailbox { heap: *mut heap::Heap } -> Mailbox {
@@ -55,6 +66,8 @@ namespace client {
             why = [0; 240],
             why_len = 0,
             waiting = false,
+            start_asked = false,
+            start_service = false,
         }
     }
 
@@ -72,26 +85,132 @@ namespace client {
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
         while true {
             tell_state{ &mailbox, state = State::connecting, why = "", wake }
-            let r = talk{ &net, &threads, &random, &mem, &mailbox, server, into, wake }
-            if r is err{ error } {
-                if error is task::cancelled { return error }
-                let mut buf: [240]u8
-                let mut f = fixed::new{ buf = buf[..] }
-                let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
-                utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
-                let why = utf8::view{ b }.bytes
-                if error is refused {
-                    tell_state{ &mailbox, state = State::refused, why, wake }
-                    return
-                }
-                tell_state{ &mailbox, state = State::down, why, wake }
-            } else {
-                tell_state{ &mailbox, state = State::down, why = "the server closed the connection", wake }
-            }
+            let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, server, into, wake }
+            if ended == State::refused { return }
+            // Nothing answers yet: tried again, as after any other failure.
+            if ended == State::absent { tell_state{ &mailbox, state = State::down, why = "nothing answers on the server's address", wake } }
             // Cancelled, it returns at once, and the next connect fails with task::cancelled.
             thread::sleep{ &threads, nanoseconds = RETRY_NS }
         }
     }
+
+    // One connection (talk), and the state it left, told to the window: `down` after a failure
+    // or the server's end, `refused` after a refusal, `absent` where nothing answers on the
+    // server's address (told only where `absent` is). Fails only with task::cancelled.
+    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
+        let r = talk{ &net, &threads, &random, &mem, &mailbox, server, into, wake }
+        let error = match r {
+            ok => {
+                tell_state{ &mailbox, state = State::down, why = "the server closed the connection", wake }
+                return State::down
+            }
+            err{ error } => error,
+        }
+        if error is task::cancelled { return task::cancelled }
+        let mut buf: [240]u8
+        let mut f = fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+        let why = utf8::view{ b }.bytes
+        if error is refused{ reason } {
+            tell_state{ &mailbox, state = State::refused, why = match reason {
+                revoked => "this device was revoked on the server: it connects again once it pairs anew",
+                wrong_token => "the server doesn't know this device's token",
+                wrong_version => "the server speaks another version of the protocol",
+                else => why,
+            }, wake }
+            return State::refused
+        }
+        if error is net::refused { return State::absent }
+        tell_state{ &mailbox, state = State::down, why, wake }
+        return State::down
+    }
+
+    // run_link for a client on the server's machine, as the header says: the server listens on
+    // `address` (`host` its name in the handshake), its data folder is `data`, and `start`
+    // starts one (launch.ctx's start_server, bound) as the window asks, installing its service
+    // where `service`.
+    fn run_local {
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut mailbox: sync::Guarded(Mailbox),
+        address: net::Address, host: []u8, data: []u8, start: &thread fn{ service: bool, mut why: Why } -> !, wake: &thread fn{},
+    } -> ! {
+        let mut h = heap::new{ &mem }
+        let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
+        let mut token: [64]u8
+        // Nothing answered the last time: the state stays `absent` while it tries again.
+        let mut quiet = false
+        while true {
+            if let service = sync::with{ guarded = &mailbox, run = take_start{ _ } } {
+                tell_state{ &mailbox, state = State::starting, why = "", wake }
+                let mut why: Why
+                let started = start{ service, &why }
+                if started is err{ error } {
+                    if error is task::cancelled { return error }
+                    let mut wb: [240]u8
+                    tell_state{ &mailbox, state = State::start_failed, why = write_start_failure{ error, why, into = wb[..] }, wake }
+                    // Not tried again until the window asks.
+                    try sync::when{ &threads, guarded = &mailbox, ready = has_start{ _ }, run = notice{ _ } }
+                    continue
+                }
+                quiet = false
+            }
+            if read_local_token{ &fs, data, into = &token } is err {
+                if not quiet { tell_state{ &mailbox, state = State::absent, why = "", wake } }
+                quiet = true
+            } else {
+                if not quiet { tell_state{ &mailbox, state = State::connecting, why = "", wake } }
+                let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, server = Server{ address, host, token = token[..] }, into, wake }
+                if ended == State::refused { return }
+                if ended == State::absent {
+                    if not quiet { tell_state{ &mailbox, state = State::absent, why = "", wake } }
+                    quiet = true
+                } else {
+                    quiet = false
+                }
+            }
+            // RETRY_NS, or less if the window asks for a start meanwhile.
+            let waited = task::run_within{ cancel = &threads, nanoseconds = RETRY_NS, run = sync::when{ &threads, guarded = &mailbox, ready = has_start{ _ }, run = notice{ _ }, _ } }
+            if waited is err{ error } { if error is task::cancelled { return error } }
+        }
+    }
+
+    // A failed start's words, into `into`: why it failed, and what the server said last.
+    fn write_start_failure { error: error, why: Why, into: []mut u8 } -> []u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        let said = why.text[..why.len]
+        if error is stopped_at_start{ code } {
+            utf8::push_fmt{ &b, text = @fmt("the server stopped as it started (exit code {}){}{}", code, if said.len > 0 { ": " } else { "" }, said) } iferr {}
+        } else if error is no_answer {
+            utf8::push_fmt{ &b, text = @fmt("the server didn't answer in 15 seconds{}{}", if said.len > 0 { ": " } else { "" }, said) } iferr {}
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("can't start the server: {}", error) } iferr {}
+        }
+        return utf8::view{ b }.bytes
+    }
+
+    // Asks run_local to start a server on this machine, installing its service where `service`.
+    fn ask_start { mut mailbox: sync::Guarded(Mailbox), service: bool } {
+        sync::with{ guarded = &mailbox, run = set_start{ service, _ } }
+    }
+
+    fn set_start { mut value: Mailbox, service: bool } {
+        value.start_asked = true
+        value.start_service = service
+    }
+
+    // A start asked for, taken: whether to install the service; null if none was asked.
+    fn take_start { mut value: Mailbox } -> ?bool {
+        if not value.start_asked { return null }
+        value.start_asked = false
+        return value.start_service
+    }
+
+    fn has_start { value: Mailbox } -> bool { return value.start_asked }
+
+    // What a wait for a start asked takes: nothing (run_local takes the ask itself).
+    fn notice { mut value: Mailbox } -> ! {}
 
     // The connection's state, told to the window: woken if nothing else waited for it.
     fn tell_state { mut mailbox: sync::Guarded(Mailbox), state: State, why: []u8, wake: &fn{} } {
@@ -159,6 +278,9 @@ namespace client {
             let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
             match message {
                 text{ text } => {
+                    let mut rb: [64]u8
+                    let mut rf = fixed::new{ buf = rb[..] }
+                    if let reason = proto::find_refusal{ text = text.bytes, heap = &rf, realloc = fixed::alloc } { return refused{ reason } }
                     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.bytes.len }
                     slice::copy(u8){ dst = copy, src = text.bytes }
                     try deliver{ &mailbox, bytes = copy, wake }

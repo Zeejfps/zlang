@@ -325,9 +325,9 @@ namespace pool {
         let mut dir: [4096]u8
         let mut threads_dir: [4096]u8
         let parent = try data::join{ into = threads_dir[..], dir = data, name = "threads" }
-        try data::make_dirs{ &fs, dir = parent }
+        try client::make_dirs{ &fs, dir = parent }
         let d = try slot::write_fmt{ into = dir[..], text = @fmt("{}/{}", parent, claim.thread) }
-        try data::make_dirs{ &fs, dir = d }
+        try client::make_dirs{ &fs, dir = d }
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
         // event says it too (PLAN.md §4.9), as it is added.
         try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode }

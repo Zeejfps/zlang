@@ -1,0 +1,179 @@
+// Starting a server on this machine (start.ctx) and the Devices dialog (devices.ctx): the start
+// dialog drawn and clicked while the real local link (client::run_local) runs, with a fake start
+// and a fake server (core's launch_test.ctx): it opens by itself when no server is there, says
+// why a start failed, starts one with its service when asked, and closes once connected. The
+// devices listed, one revoked and the list asked again, and a revoke of the app's own device
+// asked first.
+
+use std::{Fs, Mem, Net, Random, Test, Threads, fs, heap, net, sync, task, test, utf8}
+
+namespace start_tests {
+    struct Frame { ui: ui::Ui, d: ui_test::Driver }
+
+    fn step { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_dialogs{ &app, &mailbox, &mem, _ } } }
+    }
+
+    // The dialogs, over the status bar (whose Start… shows beside the start dialog).
+    fn show_dialogs { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+        desk::show_status{ &ui, &app }
+        desk::show_start_dialog{ &ui, &app, &mailbox }
+        desk::show_devices_dialog{ &ui, &app, &mailbox, &mem }
+        desk::show_question{ &ui, &app, &mailbox, &mem }
+    }
+
+    fn click { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
+        let n = find_labeled{ ui = f.ui, label } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &f.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &f.ui, button = 0, down = true, clicks = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &f.ui, button = 0, down = false, clicks = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        return true
+    }
+
+    fn make_frame { heap: *mut heap::Heap } -> !Frame {
+        return Frame{ ui = try make_transcript_ui{ heap }, d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
+    }
+
+    fn ignore_wake {} {}
+
+    // What the link said last, taken as a frame takes it.
+    fn take { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+        _ = desk::follow_start{ &app }
+    }
+
+    #test
+    fn the_start_dialog_starts_a_server_with_a_fake_launcher { mut t: Test, mut mem: Mem, mut threads: Threads, mut net: Net, mut fs: Fs, mut random: Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/desk_start_data", test::dir{ &t }) }
+        let data = utf8::view{ b = db }.bytes
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("{}/token", data) }
+        let token_path = utf8::view{ b = tb }.bytes
+        _ = fs::remove{ &fs, path = token_path } iferr {}
+        defer {
+            _ = fs::remove{ &fs, path = token_path } iferr {}
+            _ = fs::remove_dir{ &fs, path = data } iferr {}
+        }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = launch_tests::serve_fake{ &net, &threads, listener, revoke = false, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+
+        let mut app = try make_test_app{ heap = &h }
+        app.can_start = true
+        app.start_data = data
+        let mut asked = sync::atomic(u32){ value = 0 }
+        let mut failing = sync::atomic(u32){ value = 1 }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = launch_tests::start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        let mut f = try make_frame{ heap = &h }
+
+        // No server here: the dialog opens by itself, once, and says where one would listen.
+        try launch_tests::wait_state{ &threads, &mailbox, state = client::State::absent }
+        try take{ &app, &mailbox, &mem }
+        @require(&t, app.start_open)
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "No server on this machine" } and has_shape{ ui = f.ui, text = "Start server" })
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Listens on this machine only, 127.0.0.1:7421." })
+        @expect(&t, has_shape{ ui = f.ui, text = "Start…" } and f.ui.stats.problems == 0)
+
+        // A start that fails says why, and Retry asks again, with the service this time.
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "go" })
+        try launch_tests::wait_state{ &threads, &mailbox, state = client::State::start_failed }
+        try take{ &app, &mailbox, &mem }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "the server stopped as it started (exit code 1)" } and has_shape{ ui = f.ui, text = "Retry" })
+        @expect(&t, sync::load(u32){ atomic = &asked } == 1)
+        sync::store(u32){ atomic = &failing, value = 0 }
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "service" })
+        @expect(&t, app.start_service)
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "go" })
+        try launch_tests::wait_state{ &threads, &mailbox, state = client::State::connected }
+        try take{ &app, &mailbox, &mem }
+        @expect(&t, not app.start_open)
+        @expect(&t, sync::load(u32){ atomic = &asked } == 101)
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
+
+    // A dialog that opened by itself once doesn't again; "Start…" opens it while none answers.
+    #test
+    fn the_start_dialog_opens_by_itself_once { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        app.client.state = client::State::absent
+        @expect(&t, not desk::follow_start{ &app } and not app.start_open)
+        app.can_start = true
+        @expect(&t, desk::follow_start{ &app } and app.start_open)
+        app.start_open = false
+        @expect(&t, not desk::follow_start{ &app } and not app.start_open)
+        @expect(&t, desk::can_start_now{ app })
+        app.client.state = client::State::starting
+        @expect(&t, not desk::can_start_now{ app })
+    }
+
+    #test
+    fn devices_are_listed_and_revoked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        app.now = 3 * desk::DAY_MS
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut f = try make_frame{ heap = &h }
+        desk::open_devices{ &app, &mailbox, &mem }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "Asking the server…" })
+        let asked: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, asked == "{\"type\":\"devices\",\"request\":1}\n")
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true}]}" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "phone" } and has_shape{ ui = f.ui, text = "Paired 2d · last seen never" })
+        @expect(&t, has_shape{ ui = f.ui, text = "laptop (this device)" } and has_shape{ ui = f.ui, text = "Paired 1d · last seen 1m" })
+
+        // The phone revoked: the list is asked again.
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke" })
+        let revoked: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, revoked == "{\"type\":\"revoke\",\"request\":2,\"device\":1,\"sure\":false}\n")
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        let again: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, again == "{\"type\":\"devices\",\"request\":3}\n")
+
+        // A revoke whose reply the lost connection never brings: after a new connection the
+        // buttons work again.
+        app.client.connections = 1
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke" })
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, not is_enabled{ ui = f.ui, label = "revoke" })
+        app.client.connections = 2
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, is_enabled{ ui = f.ui, label = "revoke" })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4}" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+
+        // The app's own device: the server asks first.
+        client::ask_revoke{ client = &app.client, &mailbox, &mem, device = 3 } iferr {}
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":6,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "Revoke this device?" })
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "yes" })
+        let sure: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sure == "{\"type\":\"revoke\",\"request\":7,\"device\":3,\"sure\":true}\n")
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
+
+    // Whether the node labelled `label` (the first) takes clicks.
+    fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return (n.flags & ui::NODE_DISABLED) == 0
+    }
+}

@@ -31,7 +31,7 @@ namespace store_tests {
         let mut tb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
         try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = std::utf8::view{ b = tb }.bytes
-        try data::make_dirs{ &fs, dir }
+        try client::make_dirs{ &fs, dir }
         try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full }
         let mut eb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
         try std::utf8::push_fmt{ b = &eb, text = @fmt("{}/events.jsonl", dir) }
@@ -62,13 +62,13 @@ namespace store_tests {
         let one = try slot_tests::join{ heap = &h, a = data, b = "r-pool/1" }
         let other = try slot_tests::join{ heap = &h, a = data, b = "s-pool/1" }
         let third = try slot_tests::join{ heap = &h, a = data, b = "t-pool/1" }
-        try data::make_dirs{ &fs, dir = one }
-        try data::make_dirs{ &fs, dir = third }
+        try client::make_dirs{ &fs, dir = one }
+        try client::make_dirs{ &fs, dir = third }
         for id in [1, 2, 4] {
             let mut tb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
             try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/{}", data, id) }
             let dir = std::utf8::view{ b = tb }.bytes
-            try data::make_dirs{ &fs, dir }
+            try client::make_dirs{ &fs, dir }
             try store::write_meta{ &threads, &fs, &mem, dir, id, project = if id == 4 { 3 } else { 1 }, agent = proto::Agent::claude, cwd = if id == 4 { third } else { one }, mode = proto::Mode::full }
         }
         // Thread 4's archive got as far as its event.
