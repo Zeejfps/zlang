@@ -383,7 +383,7 @@ namespace ckpt_tests {
         let mut h2 = heap::new{ &mem }
         let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
         defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &loaded, run = store::load{ &fs, &mem, data, _ } }
+        try sync::with{ guarded = &loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
         @expect(&t, sync::with{ guarded = &loaded, run = is_saving{ thread, _ } })
         // First the check for a revert a stop left (none), then the checkpoint.
         save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = &loaded }

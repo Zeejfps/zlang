@@ -14,8 +14,9 @@ use std::{alloc, json, slice}
 namespace proto {
     // The protocol's version. A client and a server talk only when theirs are the same. 2: a
     // thread has an agent, Claude or Codex. 3: the pool (PLAN.md §4.8): projects' settings and
-    // slots, archive and unarchive, and a reply's question. 4: checkpoints, diffs and revert.
-    const VERSION: u32 = 4
+    // slots, archive and unarchive, and a reply's question. 4: checkpoints, diffs and revert. 5:
+    // modes and approvals (PLAN.md §4.9).
+    const VERSION: u32 = 5
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -37,9 +38,9 @@ namespace proto {
         add_project{ request: u32, path: []u8 },
         // Starts a thread in the project, in a slot of its pool, with an agent of `agent`, on a
         // new branch from `base` (null: the project's settings say; else the branch the project's
-        // folder has checked out). `more`: the answer yes to a reply's pool_full question, a slot
-        // made past the project's most.
-        new_thread{ request: u32, project: u32, agent: Agent, base: ?[]u8, more: bool },
+        // folder has checked out), in mode `mode` (null: the project's settings' `mode`). `more`:
+        // the answer yes to a reply's pool_full question, a slot made past the project's most.
+        new_thread{ request: u32, project: u32, agent: Agent, base: ?[]u8, more: bool, mode: ?Mode },
         // Archives the thread: its uncommitted work saved, its slot given back to the pool.
         archive{ request: u32, thread: u64 },
         // Unarchives the thread: a slot again (its old one if free), its work put back. `more` as
@@ -72,6 +73,14 @@ namespace proto {
         // thread started). `sure`: the answer yes to the reply's revert question; without it the
         // server only checks that it can, and asks.
         revert{ request: u32, thread: u64, turn: u32, sure: bool },
+        // Changes the mode of the thread's agent (PLAN.md §4.9), from its next turn on.
+        set_mode{ request: u32, thread: u64, mode: Mode },
+        // Answers the thread's waiting approval `approval` (an `approval` event's): allow once,
+        // allow for this agent, or deny, with `message` for the agent (a deny's why). A plan's
+        // approval (kind plan) is approved `once`, its agent then in mode `mode`, which it must
+        // name (Ask, Auto-edit or Full), or denied: it keeps planning. Only the first answer counts:
+        // the others are answered with an error, that it was already answered.
+        answer{ request: u32, thread: u64, approval: u32, answer: Answer, message: ?[]u8, mode: ?Mode },
         unknown,
     }
 
@@ -145,8 +154,8 @@ namespace proto {
     // free slots to keep ready (at least 1) and the most slots; the scripts run in a slot when it
     // is made, before it is removed, and each time it is handed to a thread ("" for none); the
     // variables its scripts and agents get, each NAME=VALUE; the claude and codex programs its
-    // agents run ("" for the server's); and the branch a new thread starts from ("" for the
-    // branch the project's folder has checked out).
+    // agents run ("" for the server's); the branch a new thread starts from ("" for the branch the
+    // project's folder has checked out); and the mode a new thread's agent starts in (§4.9).
     #json_gen::codec
     struct Settings {
         pool: []u8 = "",
@@ -159,6 +168,7 @@ namespace proto {
         claude: []u8 = "",
         codex: []u8 = "",
         branch: []u8 = "",
+        mode: Mode = Mode::auto_edit,
     }
 
     // What a reply asks before its request is sent again: whether to make a slot past the
@@ -169,14 +179,30 @@ namespace proto {
     union Question { pool_full{ slots: u32, most: u32 }, discard{ why: []u8, changes: u64 }, revert{ turn: u32 }, unknown }
 
     // A thread: its project, its agent, its title (the first line of its first message, empty
-    // before one), whether its agent is working, its last event's number and time, and whether it
-    // is archived.
+    // before one), whether its agent is working, its last event's number and time, whether it is
+    // archived, its agent's mode, and how many of its approvals wait for an answer.
     #json_gen::codec
-    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false }
+    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, mode: Mode = Mode::full, approvals: u32 = 0 }
 
     // Which program an agent is.
     #json_gen::codec
     enum Agent: u8 { claude, codex, unknown }
+
+    // An agent's permission mode (PLAN.md §4.9): what asks before it runs. Ask: every edit and
+    // command; auto_edit: commands only; full: nothing; plan: it only reads, and writes a plan.
+    #json_gen::codec
+    enum Mode: u8 { ask, auto_edit, full, plan, unknown }
+
+    // What an approval is for: a command, an edit of files, an MCP server's tool, a plan to
+    // approve (Claude's ExitPlanMode), or another tool.
+    #json_gen::codec
+    enum ApprovalKind: u8 { command, file_edit, mcp, plan, other, unknown }
+
+    // How an approval was answered: allowed once, allowed for this agent (its `patterns` from then
+    // on), denied, allowed by the server itself (it matched an earlier allow for this agent), or
+    // cancelled (a Stop, the agent's process or turn ending, the server stopping).
+    #json_gen::codec
+    enum Answer: u8 { once, always, deny, rule, cancelled, unknown }
 
     // A model an agent offers: its id, its name for people, the reasoning efforts it takes, the
     // one it uses unless told, and whether the agent uses it unless told.
@@ -247,6 +273,20 @@ namespace proto {
         // started), the commit `commit`; what they were before is the commit `saved`, kept at the
         // hidden ref `ref`.
         reverted{ turn: u32, commit: []u8, saved: []u8, ref: []u8 },
+        // The agent's mode (PLAN.md §4.9), from its next turn on: as the thread starts, and each
+        // time it changes.
+        mode{ mode: Mode },
+        // The agent asks before it does something (PLAN.md §4.9): its approval `approval`,
+        // numbered in the thread, what it is for, the tool, what it would do in a line or a few (a
+        // command, the files' paths, an MCP server's question, a plan's text), the tool's input
+        // as the agent gave it, and what allowing it for this agent allows from then on: a
+        // command's start, a folder's files of one extension (`DIR/*.EXT`), or a tool's name. The
+        // approval waits until it is answered.
+        approval{ approval: u32, kind: ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, patterns: [][]u8 },
+        // Approval `approval` was answered: how, the message the agent was given with a deny,
+        // whether the agent could be given it (`told`; Codex takes no message with a refusal),
+        // and for a plan approved, the mode its agent is in now.
+        approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode },
         // Something from an agent that no other event fits: the line it sent.
         other{ raw: json::Raw },
         unknown,

@@ -146,10 +146,12 @@ namespace pool_tests {
         desk::open_project_settings{ &app, &mailbox, &mem, project = 1 }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Reading the settings…" })
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"env\":[\"A=1\"]}}" }
+        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"env\":[\"A=1\"],\"mode\":\"ask\"}}" }
         step{ &f, &app, &mailbox, &mem, count = 3 }
         @expect(&t, app.fields.loaded and app.fields.ready.len == 1 and app.fields.ready.text[0] == '2')
         @expect(&t, has_shape{ ui = f.ui, text = "Settings of zlang" })
+        // New threads' mode, as the settings say.
+        @expect(&t, app.fields.mode == proto::Mode::ask and has_shape{ ui = f.ui, text = "Ask" })
         // A Remove for each of zlang's four slots, in the area that scrolls.
         let mut removes: u32 = 0
         for i in 0..ui::get_node_count{ ui = f.ui } {
@@ -160,7 +162,7 @@ namespace pool_tests {
         @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" })
         @require(&t, app.fields.saving)
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\"}}\n")
+        @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"ask\"}}\n")
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"project\":1}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, not app.configuring_project)

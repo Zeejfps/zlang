@@ -7,9 +7,8 @@
 //     events, and its turns' ends, do not come to the client (the server sends a thread's events
 //     to those who follow it, PLAN.md §5.3). The body is the transcript's own line for it ("Turn 3
 //     done: 1200 tokens in, 300 out").
-//   - An approval: a thread whose `approvals` rose since the last thread list (the client's data;
-//     the protocol carries none until M4 step 4, so the field is test data's until then). The
-//     approvals that waited before the app looked (`start_notices`, before its first turn) or when
+//   - An approval: a thread whose `approvals` rose since the last thread list (the server counts
+//     a thread's approvals waiting in the list it sends, PLAN.md §4.9). The approvals that waited before the app looked (`start_notices`, before its first turn) or when
 //     the first list came are not news: Threads shows them.
 //
 // One notification a thread: its tag is the thread's (`thread-ID`), so a newer one replaces the

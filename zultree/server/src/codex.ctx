@@ -7,8 +7,10 @@
 //   thread (its session). They give the folder the agent works in, the model, the approval policy
 //   and sandbox of its mode (§4.9), and when the agent has them the role brief
 //   (developerInstructions) and the zultree tools (config.mcp_servers.zultree).
-// - turn/start for each of your messages (`write_user_text`), turn/interrupt for a Stop
-//   (`write_stop`), and answers to Codex's requests (from `convert`, through agent::Tell).
+// - turn/start for each of your messages (`write_user_text`), with the approval policy and
+//   sandbox of the thread's mode, which Codex keeps from that turn on (so a mode changed between
+//   turns applies from the next); turn/interrupt for a Stop (`write_stop`); and answers to Codex's
+//   requests (from `convert`, through agent::Tell, and approval.ctx's for its approvals).
 //
 // A request's id is its method, with a number after a colon for those sent more than once
 // (`turn/start:3`): an error's answer says which request failed. The server keeps the ids whose
@@ -37,10 +39,20 @@
 // - error: `error`, which ends the turn as failed (a turn/completed after it changes nothing),
 //   or `other` when Codex retries.
 // - A notification of another Codex thread than this one's (a sub-agent's): nothing.
-// - Codex's requests: item/commandExecution/requestApproval, item/fileChange/requestApproval and
-//   mcpServer/elicitation/request are `other`, answered as the agent's mode says (an MCP form
-//   that needs input is declined, with an `error`); any other request is `other`, answered with
-//   an error.
+// - Codex's requests: item/commandExecution/requestApproval (a command: the command it runs, as
+//   its shell gets it; its own reading of it, `commandActions`, only shown; input to a running
+//   command, a checkpoint for a person and a network host's access are other approvals, never by
+//   a rule), item/fileChange/requestApproval (a file edit: the changes of the fileChange item it
+//   names, which item/started gave, a rename's both paths; one that asks for a root to write
+//   under, never by a rule) and an MCP server's form that asks for nothing
+//   (mcpServer/elicitation/request: an MCP tool's approval; one that names no tool, never by a
+//   rule) are approvals, told (agent::Said's `approval`, approval.ctx), which wait for an answer.
+//   One of another Codex thread than this one's, or another turn than the running one, is never
+//   by a rule either. A form that needs input zultree can't give is declined, with an `error`.
+//   Any other request (item/tool/requestUserInput, item/permissions/requestApproval among them)
+//   is `other`, answered with an error.
+// - serverRequest/resolved: Codex took back a request; one still waiting for an answer is
+//   withdrawn, told.
 // - When the output ends (`finish`), a turn still open ends as agent.ctx says.
 // - Status changes, MCP servers starting, the account, a request resolved: nothing.
 //   account/rateLimits/updated, warnings and anything else: `other`, with the line.
@@ -126,9 +138,40 @@ namespace codex {
     #json_gen::codec
     struct ScopeParams { threadId: ?[]u8 }
 
-    // mcpServer/elicitation/request's: a form, and the fields it requires.
+    // mcpServer/elicitation/request's: a form, the fields it requires, the server and its
+    // question. Its `_meta` (the tool and its input) is read on its own (read_meta).
     #json_gen::codec
-    struct ElicitationParams { mode: ?[]u8, requestedSchema: ?FormSchema }
+    struct ElicitationParams { mode: ?[]u8, requestedSchema: ?FormSchema, serverName: ?[]u8, message: ?[]u8, threadId: ?[]u8, turnId: ?[]u8 }
+
+    // serverRequest/resolved's: the request Codex took back.
+    #json_gen::codec
+    struct ResolvedParams { requestId: json::Raw }
+
+    #json_gen::codec
+    struct ElicitationMeta { tool_name: ?[]u8, tool_params: ?json::Raw }
+
+    // item/commandExecution/requestApproval's: the command, where it runs, and what Codex read
+    // it as (each action's command).
+    #json_gen::codec
+    struct CommandApproval { command: ?[]u8, cwd: ?[]u8, commandActions: ?[]CommandAction, kind: ?[]u8, networkApprovalContext: ?NetworkContext, threadId: ?[]u8, turnId: ?[]u8 }
+
+    #json_gen::codec
+    struct NetworkContext { host: []u8, protocol: []u8 }
+
+    #json_gen::codec
+    struct CommandAction { command: ?[]u8 }
+
+    // item/fileChange/requestApproval's: the fileChange item it asks for.
+    #json_gen::codec
+    struct FileApproval { itemId: ?[]u8, grantRoot: ?[]u8, threadId: ?[]u8, turnId: ?[]u8 }
+
+    // A change of a fileChange item's `changes`: its file.
+    #json_gen::codec
+    struct FileEntry { path: []u8, kind: ?FileKind }
+
+    // A change's kind: a rename's new path.
+    #json_gen::codec
+    struct FileKind { move_path: ?[]u8 }
 
     #json_gen::codec
     struct FormSchema { required: ?[][]u8 }
@@ -158,7 +201,11 @@ namespace codex {
     struct Headers { Authorization: []u8 }
 
     #json_gen::codec
-    struct TurnStartParams { threadId: []u8, input: []InputItem }
+    struct TurnStartParams { threadId: []u8, input: []InputItem, approvalPolicy: []u8, sandboxPolicy: SandboxPolicy }
+
+    // turn/start's sandbox, as its policy says it (thread/start's is a name: `sandbox`).
+    #json_gen::codec
+    union SandboxPolicy { readOnly, workspaceWrite, dangerFullAccess, unknown }
 
     #json_gen::codec
     union InputItem { text{ text: []u8 }, unknown }
@@ -167,7 +214,7 @@ namespace codex {
     struct TurnInterruptParams { threadId: []u8, turnId: []u8 }
 
     #json_gen::codec
-    struct Decision { decision: []u8 }
+    struct DecisionResult { decision: []u8 }
 
     #json_gen::codec
     struct Elicitation { action: []u8, content: ?json::Raw }
@@ -177,13 +224,18 @@ namespace codex {
 
     // ---- the command line and the input
 
-    // Codex's approval policy and sandbox for a mode (PLAN.md §4.9).
-    fn approval_policy { mode: agent::Mode } -> []u8 {
-        return match mode { ask => "untrusted", auto_edit => "on-request", full => "never", plan => "never" }
+    // Codex's approval policy and sandbox for a mode (PLAN.md §4.9). An unknown mode (none the
+    // server takes) is Ask's, which asks most.
+    fn approval_policy { mode: proto::Mode } -> []u8 {
+        return match mode { ask => "untrusted", auto_edit => "on-request", full => "never", plan => "never", unknown => "untrusted" }
     }
 
-    fn sandbox { mode: agent::Mode } -> []u8 {
-        return match mode { ask => "workspace-write", auto_edit => "workspace-write", full => "danger-full-access", plan => "read-only" }
+    fn sandbox { mode: proto::Mode } -> []u8 {
+        return match mode { ask => "workspace-write", auto_edit => "workspace-write", full => "danger-full-access", plan => "read-only", unknown => "workspace-write" }
+    }
+
+    fn get_sandbox_policy { mode: proto::Mode } -> SandboxPolicy {
+        return match mode { full => SandboxPolicy::dangerFullAccess, plan => SandboxPolicy::readOnly, else => SandboxPolicy::workspaceWrite }
     }
 
     // The arguments after Codex's program.
@@ -279,11 +331,11 @@ namespace codex {
         }
     }
 
-    // Your message: turn/start in Codex's thread `thread`, request `id` (write_id).
-    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, id: []u8 } -> ! {
+    // Your message: turn/start in Codex's thread `thread`, request `id` (write_id), in `mode`.
+    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, id: []u8, mode: proto::Mode } -> ! {
         let input: [1]InputItem = [InputItem::text{ text }]
         try begin_message{ &writer, id, method = "turn/start" }
-        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..] } }
+        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..], approvalPolicy = approval_policy{ mode }, sandboxPolicy = get_sandbox_policy{ mode } } }
         try end_message{ &writer }
     }
 
@@ -309,9 +361,9 @@ namespace codex {
     enum Kind: u8 { text, reasoning, tool }
 
     // An item of Codex's that has started and not completed: its id, its item in the thread (0
-    // until it gives an event), what kind it is, and its text so far (an agent's text or
-    // reasoning).
-    struct Open { id: list::List(u8, heap::Heap), item: u32, kind: Kind, text: list::List(u8, heap::Heap) }
+    // until it gives an event), what kind it is, its text so far (an agent's text or reasoning),
+    // and a tool's input (an approval of it shows it).
+    struct Open { id: list::List(u8, heap::Heap), item: u32, kind: Kind, text: list::List(u8, heap::Heap), input: list::List(u8, heap::Heap) }
 
     // What the conversion remembers between lines. `item` and `turn` are the thread's last item
     // and turn numbers, which a new thread starts at 0 and a loaded one takes from its log;
@@ -359,6 +411,7 @@ namespace codex {
     fn free_open { mut open: Open } {
         list::free{ list = &open.id }
         list::free{ list = &open.text }
+        list::free{ list = &open.input }
     }
 
     fn set_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
@@ -444,6 +497,9 @@ namespace codex {
         } else if method == "mcpServer/startupStatus/updated" {
             let p = try read_params{ params, &scratch, read = read_startup_params }
             if (p.status ifnull "") == "failed" { try emit{ event = other } }
+        } else if method == "serverRequest/resolved" {
+            let p = try read_params{ params, &scratch, read = read_resolved_params }
+            try tell{ said = agent::Said::withdrawn{ request = p.requestId.text } }
         } else if is_quiet{ method } {
         } else {
             try emit{ event = other }
@@ -453,7 +509,7 @@ namespace codex {
     // Notifications that say nothing a person needs: the thread's status, a request resolved,
     // the account and remote control.
     fn is_quiet { method: []u8 } -> bool {
-        return method == "thread/started" or method == "thread/status/changed" or method == "serverRequest/resolved"
+        return method == "thread/started" or method == "thread/status/changed"
             or method == "account/updated" or method == "remoteControl/status/changed" or method == "item/reasoning/summaryPartAdded"
     }
 
@@ -541,18 +597,117 @@ namespace codex {
         return try list::take{ list = &out }
     }
 
-    // A request from Codex: `other`, then its answer. An MCP server's form that needs input
-    // zultree can't give is declined, and an `error` says so.
+    // Whether a request of `thread` in `turn` is the thread's own agent's, in its running turn:
+    // one may be allowed by a rule (approval.ctx).
+    fn is_own { state: State, thread: ?[]u8, turn: ?[]u8 } -> bool {
+        if let x = thread { if state.session.len == 0 or x != list::items{ list = state.session } { return false } }
+        if let x = turn { if not state.in_turn or x != list::items{ list = state.turn_id } { return false } }
+        return true
+    }
+
+    // A request from Codex, as the header says: an approval, told; anything else answered at once.
     fn convert_request { state: State, id: json::Raw, method: []u8, params: json::Raw, line: []u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
-        try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
-        let mut form = true
-        if method == "mcpServer/elicitation/request" {
-            form = is_approval_form{ params, &scratch }
-            if not form { try emit{ event = proto::Event::error{ text = "an MCP server asked for input zultree can't give yet: it was declined" } } }
+        let none = slice::empty([]u8){}
+        if method == "item/commandExecution/requestApproval" {
+            let p = try read_params{ params, &scratch, read = read_command_approval }
+            let command = p.command ifnull ""
+            let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "command" }
+            try json::write_string{ &writer, s = command }
+            if let c = p.cwd {
+                try json::write_key{ &writer, key = "cwd" }
+                try json::write_string{ &writer, s = c }
+            }
+            if let actions = p.commandActions {
+                try json::write_key{ &writer, key = "actions" }
+                try json::begin_array{ &writer }
+                for a in actions { try json::write_string{ &writer, s = a.command ifnull "" } }
+                try json::end_array{ &writer }
+            }
+            try json::end_object{ &writer }
+            let input = json::Raw{ text = json::view{ writer } }
+            let own = is_own{ state, thread = p.threadId, turn = p.turnId }
+            let what = p.kind ifnull "command"
+            if let net = p.networkApprovalContext {
+                let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+                try utf8::push_fmt{ &b, text = @fmt("{}://{}", net.protocol, net.host) }
+                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "network", summary = utf8::view{ b }.bytes, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false } } }
+            }
+            if what == "writeStdin" {
+                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "commandExecution/writeStdin", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false } } }
+            }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::command, tool = "commandExecution", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = own and what == "command" }
+            return tell{ said = agent::Said::approval{ ask } }
+        }
+        if method == "item/fileChange/requestApproval" {
+            let p = try read_params{ params, &scratch, read = read_file_approval }
+            let mut input = json::Raw{ text = "[]" }
+            if let at = find_open{ state, id = p.itemId ifnull "" } { input = json::Raw{ text = list::items{ list = list::items{ list = state.open }[at].input } } }
+            let paths = try read_paths{ changes = input, &scratch }
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            for path at i in paths { try utf8::push_fmt{ &b, text = @fmt("{}{}", if i > 0 { "\n" } else { "" }, path) } }
+            if let root = p.grantRoot { try utf8::push_fmt{ &b, text = @fmt("\n(and to write anywhere under {} from now on)", root) } }
+            let own = is_own{ state, thread = p.threadId, turn = p.turnId }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null }
+            return tell{ said = agent::Said::approval{ ask } }
         }
         let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
-        try write_answer{ &writer, id, method, mode = state.start.mode, form }
+        if method == "mcpServer/elicitation/request" {
+            if not is_approval_form{ params, &scratch } {
+                try emit{ event = proto::Event::error{ text = "an MCP server asked for input zultree can't give: it was declined" } }
+                try write_form{ &writer, id, accept = false }
+                return tell{ said = agent::Said::write{ line = json::view{ writer }, request = null } }
+            }
+            let p = try read_params{ params, &scratch, read = read_elicitation_params }
+            let meta = try read_meta{ params, &scratch }
+            let server = p.serverName ifnull "mcp"
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            try utf8::push_fmt{ &b, text = @fmt("mcp__{}__{}", server, meta.tool_name ifnull "") }
+            let tool = utf8::view{ b }.bytes
+            // A form that names no tool can't be told from the server's other questions.
+            let own = is_own{ state, thread = p.threadId, turn = p.turnId } and meta.tool_name != null
+            let ask = approval::Ask{ kind = proto::ApprovalKind::mcp, tool, summary = p.message ifnull tool, input = meta.tool_params ifnull json::Raw{ text = "{}" }, paths = none, request = id.text, reply = approval::Reply::codex_form, rule = own }
+            return tell{ said = agent::Said::approval{ ask } }
+        }
+        try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
+        try begin_answer{ &writer, id }
+        try json::write_key{ &writer, key = "error" }
+        try write_answer_error{ &writer, value = AnswerError{ code = -32601, message = "zultree doesn't answer this request" } }
+        try end_message{ &writer }
         try tell{ said = agent::Said::write{ line = json::view{ writer }, request = null } }
+    }
+
+    // The files of a fileChange item's changes (an array of {path, kind, ...}), a rename's new path
+    // after its old.
+    fn read_paths { changes: json::Raw, mut scratch: arena::Arena } -> ![][]u8 from changes and scratch {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
+        let mut reader = json::Reader{ input = changes.text, .. }
+        if not (try json::read_token{ &reader } is begin_array) { return try list::take{ list = &out } }
+        while not (try json::peek_token{ reader } is end_array) {
+            let entry = try read_file_entry{ &reader, heap = &scratch, realloc = arena::alloc }
+            try list::push{ list = &out, item = entry.path }
+            if let k = entry.kind { if let to = k.move_path { try list::push{ list = &out, item = to } } }
+        }
+        return try list::take{ list = &out }
+    }
+
+    // An elicitation's `_meta`: the MCP tool it is for, and the tool's input (none if it has none).
+    fn read_meta { params: json::Raw, mut scratch: arena::Arena } -> !ElicitationMeta from params and scratch {
+        let mut reader = json::Reader{ input = params.text, .. }
+        let empty = ElicitationMeta{ tool_name = null, tool_params = null }
+        if not (try json::read_token{ &reader } is begin_object) { return empty }
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text } = k else { return empty }
+            if not json::match_string{ text, s = "_meta" } {
+                try json::skip_value{ &reader }
+                continue
+            }
+            let meta = try json::read_raw{ &reader }
+            return read_params{ params = meta, &scratch, read = read_elicitation_meta } iferr empty
+        }
+        return empty
     }
 
     // Whether an MCP server's elicitation is a form that asks for nothing (no field is
@@ -565,24 +720,20 @@ namespace codex {
         return required.len == 0
     }
 
-    // The answer to Codex's request `method` with `id`, as `mode` says (M4 step 4 asks a person
-    // where the mode does): every approval is given in full mode, refused in the others; an MCP
-    // server's form is accepted only if it asks for nothing (`form`). A request the server
-    // doesn't take is answered with an error.
-    fn write_answer(S) { mut writer: json::Writer(S), id: json::Raw, method: []u8, mode: agent::Mode, form: bool } -> ! {
-        let allow = mode == agent::Mode::full
+    // The answer to Codex's approval request `id`: its decision, accept or decline (never one
+    // "for session", PLAN.md §4.9).
+    fn write_decision(S) { mut writer: json::Writer(S), id: json::Raw, decision: []u8 } -> ! {
         try begin_answer{ &writer, id }
-        if method == "item/commandExecution/requestApproval" or method == "item/fileChange/requestApproval" {
-            try json::write_key{ &writer, key = "result" }
-            try write_decision{ &writer, value = Decision{ decision = if allow { "accept" } else { "decline" } } }
-        } else if method == "mcpServer/elicitation/request" {
-            let accept = allow and form
-            try json::write_key{ &writer, key = "result" }
-            try write_elicitation{ &writer, value = Elicitation{ action = if accept { "accept" } else { "decline" }, content = if accept { json::from_literal{ "{}" } } else { null } } }
-        } else {
-            try json::write_key{ &writer, key = "error" }
-            try write_answer_error{ &writer, value = AnswerError{ code = -32601, message = "zultree doesn't answer this request" } }
-        }
+        try json::write_key{ &writer, key = "result" }
+        try write_decision_result{ &writer, value = DecisionResult{ decision } }
+        try end_message{ &writer }
+    }
+
+    // The answer to an MCP server's form `id`: accepted with nothing in it, or declined.
+    fn write_form(S) { mut writer: json::Writer(S), id: json::Raw, accept: bool } -> ! {
+        try begin_answer{ &writer, id }
+        try json::write_key{ &writer, key = "result" }
+        try write_elicitation{ &writer, value = Elicitation{ action = if accept { "accept" } else { "decline" }, content = if accept { json::from_literal{ "{}" } } else { null } } }
         try end_message{ &writer }
     }
 
@@ -655,10 +806,12 @@ namespace codex {
         return null
     }
 
-    // Opens Codex's item `id`, of `kind`, numbered `item` (0: at its first event): where it is.
-    fn add_open { mut state: State, id: []u8, kind: Kind, item: u32 } -> !usize {
-        let mut o = Open{ id = list::new(u8){ realloc = heap::alloc, heap = state.heap }, item, kind, text = list::new(u8){ realloc = heap::alloc, heap = state.heap } }
+    // Opens Codex's item `id`, of `kind`, numbered `item` (0: at its first event), with a tool's
+    // `input`: where it is.
+    fn add_open { mut state: State, id: []u8, kind: Kind, item: u32, input: []u8 } -> !usize {
+        let mut o = Open{ id = list::new(u8){ realloc = heap::alloc, heap = state.heap }, item, kind, text = list::new(u8){ realloc = heap::alloc, heap = state.heap }, input = list::new(u8){ realloc = heap::alloc, heap = state.heap } }
         try set_bytes{ list = &o.id, bytes = id }
+        try set_bytes{ list = &o.input, bytes = input }
         try list::push{ list = &state.open, item = o }
         return state.open.len - 1
     }
@@ -676,7 +829,7 @@ namespace codex {
     // numbered at its first piece.
     fn add_piece { mut state: State, id: []u8, kind: Kind, text: []u8, emit: agent::Emit } -> ! {
         if text.len == 0 { return }
-        let at = find_open{ state, id } ifnull try add_open{ &state, id, kind, item = 0 }
+        let at = find_open{ state, id } ifnull try add_open{ &state, id, kind, item = 0, input = "" }
         let o = list::at{ list = state.open, i = at }
         if o.item == 0 { o.item = new_item{ &state } }
         let item = o.item
@@ -736,11 +889,11 @@ namespace codex {
     // numbered at its first event.
     fn start_item { mut state: State, item: Item, mut scratch: arena::Arena, emit: agent::Emit } -> ! {
         let id = id_of{ item }
-        if item is agentMessage { _ = try add_open{ &state, id, kind = Kind::text, item = 0 } }
-        if item is reasoning { _ = try add_open{ &state, id, kind = Kind::reasoning, item = 0 } }
+        if item is agentMessage { _ = try add_open{ &state, id, kind = Kind::text, item = 0, input = "" } }
+        if item is reasoning { _ = try add_open{ &state, id, kind = Kind::reasoning, item = 0, input = "" } }
         let tool = try make_tool_start{ item, &scratch } ifnull { return }
         let number = new_item{ &state }
-        _ = try add_open{ &state, id, kind = Kind::tool, item = number }
+        _ = try add_open{ &state, id, kind = Kind::tool, item = number, input = tool.input.text }
         try emit{ event = proto::Event::tool_started{ item = number, id, name = tool.name, kind = tool.kind, input = tool.input } }
     }
 

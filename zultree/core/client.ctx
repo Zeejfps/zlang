@@ -4,8 +4,9 @@
 //
 // A transcript is the thread's events as entries a person reads (`Entry`): your messages, an
 // agent's text (its pieces joined as they stream, then replaced by the whole), its reasoning, a
-// tool it ran and how it ended, a turn's end with its usage, and errors. Events of other kinds
-// change nothing here. `received` is the number of the last event taken, from which a reconnect
+// tool it ran and how it ended, a turn's end with its usage, errors, the agent's mode, and its
+// approvals (PLAN.md §4.9), each with its answer once it has one. Events of other kinds change
+// nothing here. `received` is the number of the last event taken, from which a reconnect
 // follows the thread again.
 //
 // Every list and text here is from the client's heap, which outlives it.
@@ -13,12 +14,14 @@
 use std::{Mem, alloc, arena, heap, json, list, mem, slice, sync, utf8}
 
 namespace client {
-    // How much of a tool's input or output a transcript keeps.
+    // How much of a tool's input or output a transcript keeps, and of what an approval's tool
+    // would write.
     const TOOL_TEXT_MOST: usize = 400
+    const PREVIEW_MOST: usize = 4000
     // The scratch memory one message is read into.
     const SCRATCH_MOST: usize = 268435456
 
-    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted }
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval }
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
     // the item it is (proto::Event's `item`) and whether it is whole. The thread archived: its
@@ -27,10 +30,23 @@ namespace client {
     // what they were is kept at, its item the turn they went back to. A turn's end has no text but
     // what the turn came to (`ended`), which a client writes in its own words, and once its
     // checkpoint is in (`saved`), how many files the turn changed (`files`); a checkpoint that
-    // failed leaves it unsaved, with why as its text. `version` counts
-    // its changes (a piece added, the whole set, a tool's end, its checkpoint), so a window redoes
-    // only what changed.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0 }
+    // failed leaves it unsaved, with why as its text. The agent's mode: the mode (`mode`), no
+    // text. An approval: what it would do (its summary) as its text, its number as its item,
+    // whole once answered, and the rest in `approval`. `version` counts its changes (a piece
+    // added, the whole set, a tool's end, its checkpoint, an approval's answer), so a window
+    // redoes only what changed.
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null }
+
+    // An approval of a transcript's (proto::Event's `approval`), from the client's heap: what it
+    // is for, the tool, what the tool would write (an edit's text, a tool's input; cut at
+    // PREVIEW_MOST), what allowing it for this agent allows (its patterns, a line each), and its
+    // answer (unknown while it waits), with a deny's message, whether the agent was told it, and
+    // a plan's agent's mode after it was approved. `sent`: the window sent an answer, whose event
+    // hasn't come (the client's own; the server takes the first answer of any client's).
+    struct Approval {
+        kind: proto::ApprovalKind, tool: list::List(u8, heap::Heap), preview: list::List(u8, heap::Heap), patterns: list::List(u8, heap::Heap),
+        answer: proto::Answer, message: list::List(u8, heap::Heap), told: bool, mode: ?proto::Mode, sent: bool = false,
+    }
 
     // How a turn ended: its number, how, and what it used (no cost from Codex).
     struct TurnEnded { turn: u32, end: proto::TurnEnd, input_tokens: u64, output_tokens: u64, cost_usd: ?f64 }
@@ -51,11 +67,11 @@ namespace client {
     // A slot of a project's pool, as the server lists it (proto::Slot).
     struct Slot { n: u32, path: list::List(u8, heap::Heap), state: proto::SlotState, thread: u64, why: list::List(u8, heap::Heap) }
 
-    // A thread as the server lists it, with its agent's program. `approvals`: how many of its agents' approvals wait for an
-    // answer; `parent`: the thread whose agent started it (0: a person did). The protocol carries
-    // neither yet (PLAN.md M4 step 4, M5 step 3), so a listed thread has none; the desktop app
-    // shows them when they are there.
-    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false }
+    // A thread as the server lists it, with its agent's program and mode. `approvals`: how many
+    // of its agents' approvals wait for an answer; `parent`: the thread whose agent started it (0:
+    // a person did), which the protocol doesn't carry yet (PLAN.md M5 step 3), so a listed thread
+    // has none; the desktop app shows it when it is there.
+    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full }
 
     // A model an agent offers, as the server lists it (proto::Model): its id, its name, its
     // reasoning efforts (their names one after another, each ending at `ends`), the effort it
@@ -65,9 +81,9 @@ namespace client {
     // What a request asked for, to act on its reply, and what it was sent with, to send it again
     // with a question's answer: the project, the thread, the slot, the agent, and a new thread's
     // base branch (`base`, if `has_base`).
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert }
-    const ASKED_COUNT: usize = 12
-    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false }
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode }
+    const ASKED_COUNT: usize = 14
+    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
     // (empty: it worked). A dialog follows its request so.
@@ -109,6 +125,7 @@ namespace client {
         pool: list::List(u8, heap::Heap), ready: u32, most: u32,
         setup: list::List(u8, heap::Heap), teardown: list::List(u8, heap::Heap), handout: list::List(u8, heap::Heap),
         env: list::List(u8, heap::Heap), claude: list::List(u8, heap::Heap), codex: list::List(u8, heap::Heap), branch: list::List(u8, heap::Heap),
+        mode: proto::Mode,
     }
 
     struct Client {
@@ -154,6 +171,7 @@ namespace client {
                 project = 0, have = false, pool = list::new(u8){ realloc = heap::alloc, heap }, ready = 1, most = 4,
                 setup = list::new(u8){ realloc = heap::alloc, heap }, teardown = list::new(u8){ realloc = heap::alloc, heap }, handout = list::new(u8){ realloc = heap::alloc, heap },
                 env = list::new(u8){ realloc = heap::alloc, heap }, claude = list::new(u8){ realloc = heap::alloc, heap }, codex = list::new(u8){ realloc = heap::alloc, heap }, branch = list::new(u8){ realloc = heap::alloc, heap },
+                mode = proto::Mode::auto_edit,
             },
             changes = Changes{
                 thread = 0, turn = 0, request = 0, have = false, stale = false, from = list::new(u8){ realloc = heap::alloc, heap }, to = list::new(u8){ realloc = heap::alloc, heap },
@@ -197,10 +215,12 @@ namespace client {
             changed = true
         }
         if link.connections != client.connections {
-            // A new connection: follow again every thread followed, from where it was.
+            // A new connection: follow again every thread followed, from where it was. An answer
+            // sent on the old one may not have gone: its approval can be answered again.
             client.connections = link.connections
             for tr in list::items{ list = client.transcripts } {
                 try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
+                for e in list::items{ list = tr.entries } { if let a = e.approval { a.sent = false } }
             }
         }
         let items = list::items{ list = taken }
@@ -275,7 +295,8 @@ namespace client {
                     let mut title = new_text{ client }
                     try add_text{ text = &title, bytes = t.title }
                     try list::push{ list = &client.threads, item = Thread{
-                        id = t.id, project = t.project, agent = t.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived, ..
+                        id = t.id, project = t.project, agent = t.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived,
+                        mode = t.mode, approvals = t.approvals, ..
                     } }
                     // A thread followed before it was listed: its bound is this list's.
                     for &tr in list::items{ list = client.transcripts } {
@@ -341,6 +362,9 @@ namespace client {
                     try set_question{ &client, pending, question = q, why = error ifnull "" }
                     return
                 }
+                // An answer refused (answered already, or the thread gone): its card stops
+                // waiting for it.
+                if asked == Asked::answer and error != null { mark_sent{ &client, thread = pending.thread, approval = pending.approval, sent = false } }
                 if asked == Asked::file_diff {
                     let why = error ifnull ""
                     for &d in list::items{ list = client.changes.diffs } {
@@ -357,6 +381,7 @@ namespace client {
                         add_project => " (adding the project)", new_thread => " (starting a thread)", send => " (sending)", stop => " (stopping)",
                         archive => " (archiving)", unarchive => " (unarchiving)", get_settings => " (reading the settings)", set_settings => " (saving the settings)", remove_slot => " (removing a slot)",
                         changes => " (asking for the changes)", file_diff => " (asking for a file's diff)", revert => " (reverting)",
+                        answer => " (answering an approval)", set_mode => " (changing the mode)",
                     } }
                 } else {
                     list::clear{ list = &client.note }
@@ -396,6 +421,7 @@ namespace client {
         try set_text{ text = &s.claude, bytes = settings.claude }
         try set_text{ text = &s.codex, bytes = settings.codex }
         try set_text{ text = &s.branch, bytes = settings.branch }
+        s.mode = settings.mode
     }
 
     // What a reply asked, kept with its request until it is answered.
@@ -614,8 +640,109 @@ namespace client {
             }
             reverted{ turn, ref } => { try add_entry{ client, &entries, kind = Kind::reverted, item = turn, whole = true, text = ref } }
             unarchived{ slot, restored } => { try add_entry{ client, &entries, kind = Kind::unarchived, item = @as(u32, restored), whole = true, text = slot } }
+            mode{ mode } => { try list::push{ list = &entries, item = Entry{ kind = Kind::mode, text = new_text{ client }, item = 0, whole = true, failed = false, mode, .. } } }
+            approval{ approval = id, kind, tool, summary, input, patterns } => {
+                let mut a = Approval{
+                    kind, tool = new_text{ client }, preview = new_text{ client }, patterns = new_text{ client },
+                    answer = proto::Answer::unknown, message = new_text{ client }, told = true, mode = null, ..
+                }
+                try add_text{ text = &a.tool, bytes = tool }
+                try add_preview{ client, text = &a.preview, kind, input }
+                for p at i in patterns {
+                    if i > 0 { try add_text{ text = &a.patterns, bytes = "\n" } }
+                    try add_text{ text = &a.patterns, bytes = p }
+                }
+                let made = try alloc::new(Approval, heap::Heap){ realloc = heap::alloc, heap = client.heap, value = a }
+                let mut t = new_text{ client }
+                try add_text{ text = &t, bytes = summary }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::approval, text = t, item = id, whole = false, failed = false, approval = made, .. } }
+            }
+            approval_answered{ approval = id, answer, message, told, mode } => {
+                let e = find_approval{ entries, approval = id } ifnull { return }
+                e.version = e.version +% 1
+                e.whole = true
+                let a = e.approval ifnull { return }
+                a.answer = answer
+                a.told = told
+                a.mode = mode
+                try set_text{ text = &a.message, bytes = message ifnull "" }
+            }
             else => {}
         }
+    }
+
+    // The transcript's entry of approval `approval`.
+    fn find_approval { entries: list::List(Entry, heap::Heap), approval: u32 } -> ?*mut Entry from entries {
+        let items = list::items{ list = entries }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let e = &items[i]
+            if e.kind == Kind::approval and e.item == approval { return e }
+        }
+        return null
+    }
+
+    // What an approval's tool would write, from its input, cut at PREVIEW_MOST: an edit's text,
+    // each of its strings `content`, `diff` and `new_source` as they are, `old_string` and
+    // `new_string` a line each with `- ` and `+ ` before it (as a diff shows them), with what
+    // changes the edit's meaning: Claude's `replace_all` ("(every occurrence)"), Codex's change's
+    // kind (`[add]`, `[delete]`, `[update]`) and a rename's new path (`→ PATH`); an MCP or other
+    // tool's input as its JSON; nothing for a command or a plan, whose summary is all.
+    fn add_preview { client: Client, mut text: list::List(u8, heap::Heap), kind: proto::ApprovalKind, input: json::Raw } -> ! {
+        if kind == proto::ApprovalKind::mcp or kind == proto::ApprovalKind::other {
+            try add_cut{ &text, bytes = input.text }
+            return
+        }
+        if kind != proto::ApprovalKind::file_edit { return }
+        let mut out = new_text{ client }
+        defer list::free{ list = &out }
+        let mut reader = json::Reader{ input = input.text, .. }
+        let mut key: []u8 = ""
+        while out.len < PREVIEW_MOST {
+            let token = json::read_token{ &reader } iferr { break }
+            if token is end { break }
+            if token is key{ text } {
+                key = text
+                continue
+            }
+            if token is boolean{ value == true } and json::match_string{ text = key, s = "replace_all" } {
+                if out.len > 0 { try add_text{ text = &out, bytes = "\n" } }
+                try add_text{ text = &out, bytes = "(every occurrence)" }
+                continue
+            }
+            let string{ text = raw } = token else { continue }
+            let marked = json::match_string{ text = key, s = "type" } or json::match_string{ text = key, s = "move_path" }
+            if marked {
+                if out.len > 0 { try add_text{ text = &out, bytes = "\n" } }
+                try add_text{ text = &out, bytes = if json::match_string{ text = key, s = "type" } { "[" } else { "→ " } }
+                try add_decoded{ &out, raw }
+                if json::match_string{ text = key, s = "type" } { try add_text{ text = &out, bytes = "]" } }
+                continue
+            }
+            let prefix: []u8 = if json::match_string{ text = key, s = "old_string" } { "- " } else if json::match_string{ text = key, s = "new_string" } { "+ " } else { "" }
+            let whole = json::match_string{ text = key, s = "content" } or json::match_string{ text = key, s = "diff" } or json::match_string{ text = key, s = "new_source" }
+            if (prefix.len == 0 and not whole) or raw.len == 0 { continue }
+            let mut one = new_text{ client }
+            defer list::free{ list = &one }
+            try add_decoded{ out = &one, raw }
+            if out.len > 0 { try add_text{ text = &out, bytes = "\n" } }
+            let lines = list::items{ list = one }
+            let mut from: usize = 0
+            for c at i in lines {
+                if c != '\n' and i + 1 < lines.len { continue }
+                let end = if c == '\n' { i } else { i + 1 }
+                try add_text{ text = &out, bytes = prefix }
+                try add_text{ text = &out, bytes = lines[from..end] }
+                if c == '\n' and i + 1 < lines.len { try add_text{ text = &out, bytes = "\n" } }
+                from = i + 1
+            }
+        }
+        let all = list::items{ list = out }
+        let mut n = @min(all.len, PREVIEW_MOST)
+        while n > 0 and n < all.len and not utf8::is_boundary{ s = utf8::of{ chars = all }, i = n } { n = n - 1 }
+        try add_text{ &text, bytes = all[..n] }
+        if n < all.len { try add_text{ &text, bytes = "..." } }
     }
 
     // The transcript's last entry of turn `turn`'s end.
@@ -761,7 +888,7 @@ namespace client {
         let request = try take_pending_request{ &client, pending }
         let base: ?[]u8 = if pending.has_base { pending.base[..pending.base_len] } else { null }
         let message = match pending.asked {
-            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes },
+            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = null },
             archive => proto::ToServer::archive{ request, thread = pending.thread },
             unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },
             get_settings => proto::ToServer::get_settings{ request, project = pending.project },
@@ -829,6 +956,32 @@ namespace client {
     fn ask_stop { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
         let request = try take_request{ &client, asked = Asked::stop }
         try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread } }
+    }
+
+    // Answers the thread's approval `approval` (PLAN.md §4.9): `answer` once, always (allow for
+    // this agent) or deny, with `message` for a deny; a plan's approve with the mode its agent goes
+    // on in (Ask, Auto-edit or Full). The server takes the first answer of any client's; the entry's
+    // answer comes with its `approval_answered` event.
+    // Its approval is `sent` once the answer is queued, until its event or a refusal comes, or
+    // the connection is made again.
+    fn ask_answer { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::answer, thread, approval, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::answer{ request, thread, approval, answer, message, mode } }
+        mark_sent{ &client, thread, approval, sent = true }
+    }
+
+    // Whether the window sent an answer to the thread's approval `approval` that hasn't come back.
+    fn mark_sent { mut client: Client, thread: u64, approval: u32, sent: bool } {
+        let tr = find_transcript{ client, thread } ifnull { return }
+        let e = find_approval{ entries = tr.entries, approval } ifnull { return }
+        let a = e.approval ifnull { return }
+        a.sent = sent
+    }
+
+    // Changes the mode of the thread's agent, from its next turn on.
+    fn ask_set_mode { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, mode: proto::Mode } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::set_mode, thread, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::set_mode{ request, thread, mode } }
     }
 
     // Your message to the thread's agent.

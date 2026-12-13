@@ -1,7 +1,7 @@
 // The conversion of Claude's output, over the sessions recorded in zultree/fixtures: each
 // session's events, summed up one a line (summary_test.ctx), are what the conversion should give.
 
-use std::{Fs, Io, Mem, Test, arena, heap}
+use std::{Fs, Io, Mem, Test, arena, heap, utf8}
 
 namespace claude_tests {
     // What each recorded session gives, summed up.
@@ -16,7 +16,7 @@ namespace claude_tests {
         \\session 4cd6e47a-351e-406f-b796-ff2b67e59c7c
         \\turn_started 1
         \\tool_started 1 Write proto::ToolKind::file_edit
-        \\other control_request
+        \\told approval proto::ApprovalKind::file_edit Write 415267c0-918e-4a0f-90eb-993d253ca0f0 approval::Reply::claude_tool C:\work\proj\notes.txt path=C:\work\proj\notes.txt rule=true
         \\other rate_limit_event
         \\tool_ended 1 failed=false
         \\text_delta 2 x5
@@ -30,6 +30,7 @@ namespace claude_tests {
         \\turn_ended 2 proto::TurnEnd::done in=75504 out=151 cost=true
         \\turn_started 3
         \\text_delta 5 x57
+        \\told control int-1 ok
         \\text 5 1
         \\turn_ended 3 proto::TurnEnd::interrupted in=0 out=0 cost=true
         \\turn_started 4
@@ -46,13 +47,13 @@ namespace claude_tests {
         \\turn_started 1
         \\tool_started 1 Bash proto::ToolKind::command
         \\other rate_limit_event
-        \\other control_request
+        \\told approval proto::ApprovalKind::command Bash fb0f38f2-a25e-467c-a4b8-aa5e01a4a50c approval::Reply::claude_tool git add notes.txt rule=true
         \\tool_ended 1 failed=true
         \\text 2 The `git add notes.txt` command was refu
         \\turn_ended 1 proto::TurnEnd::done in=70360 out=275 cost=true
         \\turn_started 2
         \\tool_started 3 Bash proto::ToolKind::command
-        \\other control_request
+        \\told approval proto::ApprovalKind::command Bash 6184d406-eb38-4cdb-a5d6-29c41dd343a2 approval::Reply::claude_tool mkdir art rule=true
         \\tool_started 4 Bash proto::ToolKind::command
         \\tool_ended 3 failed=false
         \\tool_ended 4 failed=false
@@ -77,7 +78,7 @@ namespace claude_tests {
         \\tool_ended 1 failed=false
         \\other rate_limit_event
         \\tool_started 2 mcp__zultree__todo_add proto::ToolKind::zultree
-        \\other control_request
+        \\told approval proto::ApprovalKind::mcp mcp__zultree__todo_add 0c40c86e-2fcc-4fec-8de3-98b2e87bae4c approval::Reply::claude_tool mcp__zultree__todo_add rule=true
         \\tool_ended 2 failed=false
         \\text 3 My codename is HERON.
         \\turn_ended 1 proto::TurnEnd::done in=112142 out=234 cost=true
@@ -101,12 +102,15 @@ namespace claude_tests {
         \\other rate_limit_event
         \\turn_ended 1 proto::TurnEnd::done in=39224 out=7 cost=true
 
-    const INITIALIZE: []u8 = ""
+    const INITIALIZE: []u8 =
+        \\told control init-1 ok
 
-    // Claude's line, converted into the summary.
-    fn convert_claude { mut state: claude::State, input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: summary_tests::Summary } -> ! {
+    // Claude's line, converted into the summary, with what the conversion told after its events.
+    fn convert_claude { mut state: claude::State, mut told: utf8::Builder(heap::Heap), input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: summary_tests::Summary } -> ! {
         if input { return }
-        try claude::convert{ &state, line, &scratch, emit = summary_tests::add{ &summary, line = &lines, _ } }
+        utf8::clear{ b = &told }
+        try claude::convert{ &state, line, &scratch, emit = summary_tests::add{ &summary, line = &lines, _ }, tell = codex_tests::keep_told{ &told, _ } }
+        try codex_tests::add_told{ &summary, text = utf8::view{ b = told }.bytes }
     }
 
     // Checks that session `name`'s summary is `want`.
@@ -114,7 +118,9 @@ namespace claude_tests {
         let mut h = heap::new{ &mem }
         let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
         defer claude::free_state{ &state }
-        try summary_tests::check{ &t, &io, &fs, &mem, name, want, convert = convert_claude{ &state, _ } }
+        let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &told }
+        try summary_tests::check{ &t, &io, &fs, &mem, name, want, convert = convert_claude{ &state, &told, _ } }
     }
 
     #test
@@ -160,5 +166,29 @@ namespace claude_tests {
     #test
     fn session_initialize { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
         try check{ &t, &io, &fs, &mem, name = "claude_initialize.jsonl", want = INITIALIZE }
+    }
+
+    // A sub-agent's request (`agent_id`) is never by a rule; Claude taking back a request
+    // withdraws it; its answers to the server's requests are told, with why where it refused.
+    #test
+    fn sub_agents_withdrawals_and_answers { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let lines: [_]summary_tests::Line = [
+            summary_tests::Line{ input = false, text = "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"},\"agent_id\":\"a1\"}}" },
+            summary_tests::Line{ input = false, text = "{\"type\":\"control_cancel_request\",\"request_id\":\"r1\"}" },
+            summary_tests::Line{ input = false, text = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"mode-3\",\"error\":\"bypass_not_launched\"}}" },
+        ]
+        let mut h = heap::new{ &mem }
+        let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
+        defer claude::free_state{ &state }
+        let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &told }
+        let mut heap = try summary_tests::new_arena{ &mem }
+        defer std::mem::release{ &mem, pages = heap.buf }
+        let got = try summary_tests::summarize_lines{ &mem, &heap, lines = lines[..], convert = convert_claude{ &state, &told, _ } }
+        let want: []u8 =
+            \\told approval proto::ApprovalKind::command Bash r1 approval::Reply::claude_tool ls rule=false
+            \\told withdrawn r1
+            \\told control mode-3 bypass_not_launched
+        codex_tests::expect_summary{ &t, &io, got, want }
     }
 }

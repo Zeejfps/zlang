@@ -113,7 +113,8 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - The server runs the real `claude` and `codex` programs and talks to them through their standard
   input and output, in JSON.
   - Claude: `claude -p --input-format stream-json --output-format stream-json --verbose
-    --include-partial-messages --permission-prompt-tool stdio --permission-mode <mode>`, plus
+    --include-partial-messages --permission-prompt-tool stdio --allow-dangerously-skip-permissions
+    --permission-mode <mode>`, plus
     `--model`, `--effort`, `--resume <session>`, `--append-system-prompt <role brief>`,
     `--mcp-config <zultree tools>` and `--allowedTools mcp__zultree`.
   - Codex: `codex app-server`. Each process first sends `initialize`, `initialized`,
@@ -240,7 +241,8 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   pool folder).
 - Project settings: the pool's folder, how many free slots to keep ready (at least 1; default 1),
   the most slots (default 4), the three scripts, environment variables, other `claude` and `codex`
-  programs, and the branch new threads start from. They are changed in the desktop's Project
+  programs, the branch new threads start from, and the mode new threads' agents start in (§4.9;
+  default Auto-edit). They are changed in the desktop's Project
   settings dialog (the project's context menu).
 - The server makes slots ahead of need, one at a time, while a project has fewer free slots than
   it keeps ready and fewer slots than its most. When all slots are busy and the pool is full,
@@ -318,19 +320,59 @@ Every agent has a mode, and the mode can change between turns:
 | **Full** | nothing | `bypassPermissions` | `never` + `danger-full-access` |
 | **Plan** | read only, writes a plan | `plan` | `never` + `read-only` |
 
-- Answers: **allow once**, **allow for this agent** (same tool and command start, or same path
-  pattern), **deny** (with an optional message). The server answers repeat requests itself.
+- The mode is the thread's agent's, kept in its log (a `mode` event, the thread's first). A new
+  thread's agent starts in the mode the request names, else the project's setting (Auto-edit
+  unless changed). A thread from before modes ran in Full and stays so until changed.
+- A change of mode applies from the agent's next turn. Claude is asked before your next message
+  (its control request `set_permission_mode`, which it takes while it runs; it is started with
+  `--allow-dangerously-skip-permissions`, without which it refuses a change to
+  `bypassPermissions`), and the message waits for its answer; if it refuses, its process ends and
+  starts again in the new mode. Codex gets the mode's policy and sandbox on every `turn/start`
+  (`approvalPolicy`, `sandboxPolicy`), which it keeps from that turn on. A new thread's mode is in
+  its `meta.json` too, for a stop before its log says it.
+- What asks: Claude's `can_use_tool` control requests; Codex's
+  `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` (the files are the
+  fileChange item's, from its `item/started`) and an MCP server's form that asks for nothing
+  (`mcpServer/elicitation/request`). Each is an `approval` event: what it is for (command, file
+  edit, MCP tool, plan, other), the tool, a summary (the command, the paths, the question, the
+  plan), the tool's input, and what allowing it for this agent allows. A thread lists how many
+  wait. A form that needs input is declined with an error; other Codex requests get an error
+  answer.
+- Answers: **allow once**, **allow for this agent**, **deny** (with an optional message). Allow
+  for this agent allows, for the same agent of the thread, from then on: a command of the same
+  tool whose first words are the approved command's first two (`git status --short` allows
+  `git status -s`, not `git push`), but only a plain one, of letters, digits, spaces and
+  `. _ / : @ + = -`, whose first word is no `NAME=value` nor an option (any other allows only
+  itself; Codex's is its shell's whole line); an edit, by any edit tool, whose every file (a
+  rename's both) is in an approved file's folder with its extension (`DIR/*.EXT`, or `DIR/*`),
+  and only for files inside the thread's slot with no `.`, `..` or empty part (`\` a separator
+  on Windows only, case ignored there); an MCP or other tool, by its name. These are once only:
+  a plan, a sub-agent's request (Claude's `agent_id`, another Codex thread or turn), an MCP form
+  that names no tool, Codex's input to a running command, its `humanCommand`, a network host, and
+  a file change asking for a root. The server answers what a rule allows itself (`rule`). The
+  rules come from the log, so they last through a restart; setting a stricter mode (Plan, Ask,
+  Auto-edit, Full, in that order) drops them. std can't tell a link in a path, so a link made in
+  the slot (a command, which asks) is followed.
+- A deny's message goes to Claude with its deny. Codex's `decline` takes no message: the event
+  says it wasn't told.
+- **Plan:** Claude's `ExitPlanMode` asks as a plan, whose card shows it. Approve, which names the
+  mode (Auto-edit, Ask or Full), allows it and asks Claude for that mode at once: the agent goes on
+  in it in the same turn.
+  Keep planning denies it, with the message. Codex has no plan to approve: its plan is its text,
+  and the mode picker moves it on.
 - zultree never sends back Claude's suggested permission rules or Codex's "for session" answers.
   Claude's suggestions write rules into the slot's `.claude/settings.local.json` and can change
   the mode.
 - Claude doesn't ask before read-only commands, even in `manual` mode.
 - An approval waits until someone answers. Any connected client can answer; the first answer counts
   and the others are told it was already answered.
+- A Stop cancels the approvals waiting: the agent is answered no, then stopped; one that comes
+  while the Stop waits is refused. A turn or an agent's process that ends cancels them too, and an
+  agent that takes back its request (Codex's `serverRequest/resolved`, Claude's
+  `control_cancel_request`) or uses its id again withdraws it. An answer's event is written
+  before the answer goes to the agent.
 - If the server restarts while an approval waits, the approval is cancelled and the turn is marked
   interrupted. Continuing resumes the session and the agent asks again.
-- Until approvals are built (M4 step 4) every agent runs in Full mode. A Codex request that still
-  comes is answered by the mode: allowed in Full, refused in the others. Other Codex requests get
-  an error answer.
 
 ### 4.10 Inside the server
 
@@ -441,16 +483,15 @@ Every agent has a mode, and the mode can change between turns:
   over a later version's file).
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
-- M6 step 7 built all of this but what the client does not know yet: approvals (M4 step 4; no
-  count of approvals waiting in the status bar), threads started by agents (M5 step 3), several
-  servers (M7 step 6), and what M7 builds: the real
+- M6 step 7 built all of this but what the client does not know yet: threads started by agents
+  (M5 step 3), several servers (M7 step 6), and what M7 builds: the real
   transcript and composer (§6.2, §6.3; drafts are kept while the app runs), the diff view and the
   todo lists (Changes and Todos only say which thread they follow). M6 step 11 made the composer
   the multi-line editor: Enter sends, Shift+Enter starts a new line, two to twelve lines high, each
   thread's draft its own editor's text (caret and undo included).
 - The Threads tree (2026-12-12) is built for what the client does not know yet: a thread's
-  `approvals` and `parent` (core's `Thread`, 0 until the protocol carries them: the amber dot,
-  "approval", a folded project's "1 approval", a thread under the thread that started it) and other
+  `parent` (core's `Thread`, 0 until the protocol carries it: a thread under the thread that
+  started it) and other
   servers (`App.others`: a root each, folded and filtered like the rest). The app has one link, so
   a project of another server has its new-thread button disabled, its threads open no tab, and Add
   project… refuses it ("This app has no connection to …"); M7 step 6 gives each server its link and
@@ -472,7 +513,13 @@ Every agent has a mode, and the mode can change between turns:
   colours an agent's code blocks by their language (`syntax/`, `ui/PLAN.md` §12.15); inline code,
   a person's message and a tool's output stay plain.
 - Tool calls shown as collapsible blocks: title, status, input, output.
-- Approval cards with allow once, allow for this agent, and deny.
+- Approval cards with allow once, allow for this agent, and deny. M4 step 4 built them: who wants
+  to do what, the command or the paths and what would be written, the buttons (Allow for this
+  agent's tooltip says what it allows; Deny… opens a field for the agent's message), and once
+  answered, how (another client's answer, or the server's own, shows the same). A plan's card has
+  Approve… (the mode to go on in) and Keep planning…. The agent's mode is a line where it is set.
+  The Threads tree's amber dot, the status bar's "N approvals waiting" and the desktop
+  notifications go by the thread list's count.
 - Text can be selected and copied anywhere in the transcript.
 - Stays pinned to the bottom while agents write; stays put if you have scrolled up.
 - Loads the last few turns first, older turns as you scroll up. M6 step 9 does this in the
@@ -497,7 +544,8 @@ Every agent has a mode, and the mode can change between turns:
   as a path: the path is the client's). Sending them is M7 step 2; sending the text leaves them in
   the draft.
 - `@` completes file paths from the thread's slot.
-- Controls for the picked agent's model, effort and mode. Changes apply from its next turn.
+- Controls for the picked agent's model, effort and mode. Changes apply from its next turn. The
+  mode's picker is built (M4 step 4); the model's and effort's are M7.
 - Up recalls earlier prompts in this thread.
 - Unsent drafts are kept per thread, even after restarting the app.
 
@@ -652,7 +700,7 @@ test passes.
 - [x] 1. Codex.
 - [x] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
 - [x] 3. Checkpoints and revert.
-- [ ] 4. Approvals and modes.
+- [x] 4. Approvals and modes.
 - [ ] 5. Closing idle agents, resume, stopping turns.
 - [ ] 6. `service install`, starting a detached server, devices and revoking.
 
@@ -741,6 +789,13 @@ in `zultree/fixtures/`.
   suggested rules). Answer with `{"behavior": "allow", "updatedInput": ...}` or
   `{"behavior": "deny", "message": ...}`. A denied tool shows up as a tool result with
   `is_error: true`.
+- **Mode while it runs** (checked 2026-12-13, Claude Code 2.1.346): a `control_request` with
+  subtype `set_permission_mode` and `mode` changes it at once, in a turn too; `manual` comes back
+  as `default`. `bypassPermissions` is refused (`bypass_not_launched`) unless Claude was started
+  with `--allow-dangerously-skip-permissions`.
+- **Plan mode:** the plan is `ExitPlanMode`'s `can_use_tool` (input `plan`, no suggestions).
+  Allowed, then `set_permission_mode` to `acceptEdits`, Claude wrote the plan's file without asking
+  (`claude_plan.jsonl`).
 - **Stop:** send a `control_request` with subtype `interrupt`. The turn ends at once with a
   `result` whose `stop_reason` is null, after a user message `[Request interrupted by user]`.
 - **Queued messages:** messages sent while a turn runs are run as separate turns, in order.
@@ -764,7 +819,12 @@ in `zultree/fixtures/`.
 - **Approvals:** requests from Codex: `item/fileChange/requestApproval` and
   `item/commandExecution/requestApproval` (answer `{"decision": "accept"}` or `"decline"`), and
   `mcpServer/elicitation/request` for MCP tools (answer `{"action": "accept", "content": {}}` or
-  `"decline"`).
+  `"decline"`). A command's request has `commandActions`, the command as Codex read it (`git add
+  c.txt`), besides the shell's command line; a file change's has only the item's id. A decline
+  carries no message.
+- **Mode per turn** (codex-cli 0.177.1's schema): `turn/start` takes `approvalPolicy` and
+  `sandboxPolicy` (`{"type": "workspaceWrite"}`, `"readOnly"`, `"dangerFullAccess"`), kept for
+  later turns.
 - **Stop:** `turn/interrupt` with the thread and turn id. The turn completes with status
   `interrupted`.
 - **Model changes stick:** a `model` given on `turn/start` stays for later turns, including after

@@ -30,10 +30,10 @@ fn a_turns_end_says_what_it_changed { mut t: Test, mut mem: Mem } -> ! {
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
     @expect(&t, has_drawn{ ui, text = "Turn 3 changed 4 files" })
     @require(&t, ui_test::click{ &d, &ui, path = "show changes", show = desk::show_transcript{ &app, thread = 9, _ } })
-    @expect(&t, app.turn_act == desk::TurnAct{ turn = 3, revert = false })
-    app.turn_act = null
+    @expect(&t, app.entry_act == desk::EntryAct::turn{ turn = 3, revert = false })
+    app.entry_act = null
     @require(&t, ui_test::click{ &d, &ui, path = "revert", show = desk::show_transcript{ &app, thread = 9, _ } })
-    @expect(&t, app.turn_act == desk::TurnAct{ turn = 3, revert = true })
+    @expect(&t, app.entry_act == desk::EntryAct::turn{ turn = 3, revert = true })
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
 }
 

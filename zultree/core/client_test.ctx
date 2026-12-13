@@ -432,4 +432,88 @@ namespace client_tests {
         @expect(&t, failed)
         @expect(&t, list::items{ list = entries }[0].version != before)
     }
+
+    // The agent's mode and its approvals (PLAN.md §4.9): the thread list's mode and count; a
+    // mode's entry; an approval's entry with its tool, what it would write (an edit's text as a
+    // diff's lines) and what allowing it for this agent allows, answered later; and the requests
+    // that answer one and change the mode.
+    #test
+    fn modes_and_approvals_are_kept_and_answered { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"mode\":\"ask\",\"approvals\":1}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let th = list::items{ list = c.threads }[0]
+        @expect(&t, th.mode == proto::Mode::ask and th.approvals == 1)
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"mode\",\"mode\":\"ask\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"Edit\",\"summary\":\"C:/w/a.txt\",\"input\":{\"file_path\":\"C:/w/a.txt\",\"old_string\":\"one\\ntwo\",\"new_string\":\"three\"},\"patterns\":[\"C:/w/*.txt\"]}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status\",\"input\":{\"command\":\"git status\"},\"patterns\":[\"git status\"]}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        @require(&t, tr.entries.len == 3)
+        let es = list::items{ list = tr.entries }
+        @expect(&t, es[0].kind == client::Kind::mode and es[0].mode == proto::Mode::ask)
+        @expect(&t, es[1].kind == client::Kind::approval and es[1].item == 1 and not es[1].whole)
+        @expect(&t, entry_text{ e = es[1] } == "C:/w/a.txt")
+        let a = es[1].approval ifnull { return alloc::out_of_memory }
+        let tool: []u8 = list::items{ list = a.tool }
+        let preview: []u8 = list::items{ list = a.preview }
+        let patterns: []u8 = list::items{ list = a.patterns }
+        @expect(&t, a.kind == proto::ApprovalKind::file_edit and tool == "Edit" and patterns == "C:/w/*.txt")
+        @expect(&t, preview == "- one\n- two\n+ three")
+        @expect(&t, a.answer == proto::Answer::unknown)
+        let b = es[2].approval ifnull { return alloc::out_of_memory }
+        @expect(&t, b.preview.len == 0 and entry_text{ e = es[2] } == "git status")
+
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 1, answer = proto::Answer::deny, message = "not there", mode = null }
+        try client::ask_set_mode{ client = &c, &mailbox, &mem, thread = 4, mode = proto::Mode::plan }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"deny\",\"message\":\"not there\"}\n{\"type\":\"set_mode\",\"request\":2,\"thread\":4,\"mode\":\"plan\"}\n")
+        let version = es[1].version
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"not there\",\"told\":false}}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"no such thread\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let answered = list::items{ list = tr.entries }[1]
+        @expect(&t, answered.whole and answered.version != version)
+        let message: []u8 = list::items{ list = a.message }
+        @expect(&t, a.answer == proto::Answer::deny and message == "not there" and not a.told)
+        let note: []u8 = list::items{ list = c.note }
+        @expect(&t, note == "no such thread (changing the mode)")
+    }
+
+    // A card's answer sent is waited for until its event, a refusal, or a new connection (where
+    // it may not have gone); an edit's preview says what changes its meaning: every occurrence,
+    // a change's kind, a rename's new path.
+    #test
+    fn a_sent_answer_and_what_an_edit_does { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"Edit\",\"summary\":\"a\",\"input\":{\"file_path\":\"a\",\"old_string\":\"x\",\"new_string\":\"y\",\"replace_all\":true},\"patterns\":[]}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"a\",\"input\":[{\"path\":\"a\",\"kind\":{\"type\":\"delete\"},\"diff\":\"\"},{\"path\":\"b\",\"kind\":{\"type\":\"update\",\"move_path\":\"c\"},\"diff\":\"-1\\n+2\"}],\"patterns\":[]}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        let es = list::items{ list = tr.entries }
+        let one = es[0].approval ifnull { return alloc::out_of_memory }
+        let two = es[1].approval ifnull { return alloc::out_of_memory }
+        let p1: []u8 = list::items{ list = one.preview }
+        let p2: []u8 = list::items{ list = two.preview }
+        @expect(&t, p1 == "- x\n+ y\n(every occurrence)")
+        @expect(&t, p2 == "[delete]\n[update]\n→ c\n-1\n+2")
+
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 1, answer = proto::Answer::once, message = null, mode = null }
+        @expect(&t, one.sent)
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"approval 1 was already answered\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not one.sent)
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 2, answer = proto::Answer::deny, message = null, mode = null }
+        @expect(&t, two.sent)
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not two.sent)
+    }
 }

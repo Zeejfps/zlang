@@ -61,7 +61,7 @@ namespace agent_tests {
         let dir = utf8::view{ b }.bytes
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
-        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind = proto::Agent::claude, dir, cwd = dir, _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind = proto::Agent::claude, mode = proto::Mode::full, dir, cwd = dir, _ } }
         defer remove_thread{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
 
@@ -153,7 +153,7 @@ namespace agent_tests {
         remove_thread{ &fs, &mem, dir }         // what a run that crashed left
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
-        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind = proto::Agent::claude, dir, cwd = dir, _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind = proto::Agent::claude, mode = proto::Mode::full, dir, cwd = dir, _ } }
         defer remove_thread{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
 
@@ -215,13 +215,14 @@ namespace agent_tests {
         let dir = try slot_tests::path_in{ &t, &b, name }
         slot_tests::remove_tree{ &fs, &mem, dir }         // what a run that crashed left
         let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
-        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind, dir, cwd = dir, _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind, mode = proto::Mode::full, dir, cwd = dir, _ } }
         return id
     }
 
     // fixtures/codex_main.jsonl, through the server: five messages, the fourth stopped while it
     // runs (turn/interrupt), the fifth with a model Codex doesn't have (a failed turn). Each
-    // message waits for the turn before it, as Codex takes one at a time.
+    // message waits for the turn before it, as Codex takes one at a time. Its approvals are
+    // answered as recorded: its MCP tool's and file change allowed, its command denied.
     #test
     fn a_codex_session_of_fakeagent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let program = test::program{ &t, name = "fakeagent" } ifnull {
@@ -243,6 +244,9 @@ namespace agent_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, _ } }
         let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt.", "Count to 400.", "Reply ok"]
         for m in messages { try send{ &hub, &fs, &mem, thread = id, text = m } }
+        try approval_tests::answer_when{ &threads, &hub, &fs, &mem, thread = id, number = 1, answer = proto::Answer::once, message = null, mode = null }
+        try approval_tests::answer_when{ &threads, &hub, &fs, &mem, thread = id, number = 2, answer = proto::Answer::once, message = null, mode = null }
+        try approval_tests::answer_when{ &threads, &hub, &fs, &mem, thread = id, number = 3, answer = proto::Answer::deny, message = null, mode = null }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turn_running{ &threads, &hub, thread = id, turn = 4, _ } }
         try sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 5, _ } }
@@ -284,23 +288,24 @@ namespace agent_tests {
         try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = utf8::view{ b = tb }.bytes
         try data::make_dirs{ &fs, dir }
-        try store::write_meta{ &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full }
 
         {
             let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
             defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-            try sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data, _ } }
+            try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
             let command: [2][]u8 = [program, main]
             let mut agents: task::Task(!)
             task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, _ } }
             try send{ &hub, &fs, &mem, thread = 1, text = "What is your codename?" }
+            try approval_tests::answer_when{ &threads, &hub, &fs, &mem, thread = 1, number = 1, answer = proto::Answer::once, message = null, mode = null }
             try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = 1, n = 1, _ } }
             _ = task::cancel{ &threads, task = &agents }
         }
 
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data, _ } }
+        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
         let command: [2][]u8 = [program, resume]
         let mut agents: task::Task(!)
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, _ } }

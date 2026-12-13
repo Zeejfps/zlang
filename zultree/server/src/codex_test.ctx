@@ -22,8 +22,8 @@ namespace codex_tests {
         \\text 1 My codename is OSPREY. I’ll call the z
         \\other account/rateLimits/updated
         \\tool_started 2 mcp__zultree__todo_add proto::ToolKind::zultree
-        \\other mcpServer/elicitation/request
-        \\told write {"jsonrpc":"2.0","id":0,"result":{"action":"accept","content":{}}}
+        \\told approval proto::ApprovalKind::mcp mcp__zultree__todo_add 0 approval::Reply::codex_form Allow the zultree MCP server to run tool rule=true
+        \\told withdrawn 0
         \\tool_ended 2 failed=true
         \\other account/rateLimits/updated
         \\text_delta 3 x38
@@ -36,8 +36,8 @@ namespace codex_tests {
         \\text_delta 4 x14
         \\text 4 I’ll create `c.txt` containing the sin
         \\tool_started 5 fileChange proto::ToolKind::file_edit
-        \\other item/fileChange/requestApproval
-        \\told write {"jsonrpc":"2.0","id":1,"result":{"decision":"accept"}}
+        \\told approval proto::ApprovalKind::file_edit fileChange 1 approval::Reply::codex_decision C:\work\proj-pool\1\c.txt path=C:\work\proj-pool\1\c.txt rule=true
+        \\told withdrawn 1
         \\tool_ended 5 failed=false
         \\other account/rateLimits/updated
         \\text_delta 6 x15
@@ -51,8 +51,8 @@ namespace codex_tests {
         \\text_delta 7 x9
         \\text 7 I’ll run `git add c.txt`.
         \\tool_started 8 commandExecution proto::ToolKind::command
-        \\other item/commandExecution/requestApproval
-        \\told write {"jsonrpc":"2.0","id":2,"result":{"decision":"accept"}}
+        \\told approval proto::ApprovalKind::command commandExecution 2 approval::Reply::codex_decision "C:\\WINDOWS\\System32\\WindowsPowerShel rule=true
+        \\told withdrawn 2
         \\tool_ended 8 failed=true
         \\other account/rateLimits/updated
         \\text_delta 9 x20
@@ -121,8 +121,8 @@ namespace codex_tests {
         \\text 4 I’ll call `todo_add` with “paint the
         \\other account/rateLimits/updated
         \\tool_started 5 mcp__zultree__todo_add proto::ToolKind::zultree
-        \\other mcpServer/elicitation/request
-        \\told write {"jsonrpc":"2.0","id":0,"result":{"action":"accept","content":{}}}
+        \\told approval proto::ApprovalKind::mcp mcp__zultree__todo_add 0 approval::Reply::codex_form Allow the zultree MCP server to run tool rule=true
+        \\told withdrawn 0
         \\tool_ended 5 failed=false
         \\other account/rateLimits/updated
         \\text_delta 6 x8
@@ -147,6 +147,23 @@ namespace codex_tests {
                 let first = if models.len > 0 { models[0].id } else { "" }
                 try utf8::push_fmt{ b = &told, text = @fmt("told models {} {}\n", models.len, first) }
             }
+            approval{ ask } => {
+                try utf8::push_fmt{ b = &told, text = @fmt("told approval {:?} {} {} {:?} {}", ask.kind, ask.tool, ask.request, ask.reply, summary_tests::first_line{ text = ask.summary }) }
+                for p in ask.paths { try utf8::push_fmt{ b = &told, text = @fmt(" path={}", p) } }
+                try utf8::push_fmt{ b = &told, text = @fmt(" rule={}\n", ask.rule) }
+            }
+            control{ id, error } => { try utf8::push_fmt{ b = &told, text = @fmt("told control {} {}\n", id, error ifnull "ok") } }
+            withdrawn{ request } => { try utf8::push_fmt{ b = &told, text = @fmt("told withdrawn {}\n", request) } }
+        }
+    }
+
+    // What a conversion told (keep_told's lines), as lines of the summary.
+    fn add_told { mut summary: summary_tests::Summary, text: []u8 } -> ! {
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            try summary_tests::add_text{ &summary, text = text[from..i] }
+            from = i + 1
         }
     }
 
@@ -190,7 +207,7 @@ namespace codex_tests {
         }
     }
 
-    fn new_start { session: []mut u8, mode: agent::Mode } -> agent::Start {
+    fn new_start { session: []mut u8, mode: proto::Mode } -> agent::Start {
         return agent::Start{ kind = proto::Agent::codex, mode, dir = session[..0], cwd = session[..0], session, item = 0, turn = 0, .. }
     }
 
@@ -198,7 +215,7 @@ namespace codex_tests {
     fn check { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let mut none: [0]u8
-        let mut state = try codex::new_state{ heap = &h, start = new_start{ session = none[..], mode = agent::Mode::full } }
+        let mut state = try codex::new_state{ heap = &h, start = new_start{ session = none[..], mode = proto::Mode::full } }
         defer codex::free_state{ &state }
         let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &told }
@@ -230,7 +247,7 @@ namespace codex_tests {
         let mut h = heap::new{ &mem }
         let mut cwd: [9]u8 = "C:/work/1"
         let mut none: [0]u8
-        let mut fresh = new_start{ session = none[..], mode = agent::Mode::full }
+        let mut fresh = new_start{ session = none[..], mode = proto::Mode::full }
         fresh.cwd = cwd[..]
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
@@ -245,7 +262,7 @@ namespace codex_tests {
         @expect(&t, json::view{ writer } == want)
 
         let mut session: [4]u8 = "0a1b"
-        let mut resumed = new_start{ session = session[..], mode = agent::Mode::ask }
+        let mut resumed = new_start{ session = session[..], mode = proto::Mode::ask }
         resumed.cwd = cwd[..]
         resumed.tools = agent::Tools{ url = "http://127.0.0.1:7421/mcp", token = "k" }
         json::clear{ &writer }
@@ -253,12 +270,12 @@ namespace codex_tests {
         @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"thread/resume\",\"method\":\"thread/resume\",\"params\":{\"threadId\":\"0a1b\",\"cwd\":\"C:/work/1\",\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer k\"},\"default_tools_approval_mode\":\"approve\"}}},\"excludeTurns\":true}}\n")
         json::clear{ &writer }
         let mut ib: [40]u8
-        try codex::write_user_text{ &writer, thread = "0a1b", text = "hi", id = try codex::write_id{ into = ib[..], method = "turn/start", n = 3 } }
+        try codex::write_user_text{ &writer, thread = "0a1b", text = "hi", id = try codex::write_id{ into = ib[..], method = "turn/start", n = 3 }, mode = proto::Mode::auto_edit }
         try codex::write_stop{ &writer, thread = "0a1b", turn = "t9", id = try codex::write_id{ into = ib[..], method = "turn/interrupt", n = 4 } }
-        @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"turn/start:3\",\"method\":\"turn/start\",\"params\":{\"threadId\":\"0a1b\",\"input\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n{\"jsonrpc\":\"2.0\",\"id\":\"turn/interrupt:4\",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"0a1b\",\"turnId\":\"t9\"}}\n")
+        @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"turn/start:3\",\"method\":\"turn/start\",\"params\":{\"threadId\":\"0a1b\",\"input\":[{\"type\":\"text\",\"text\":\"hi\"}],\"approvalPolicy\":\"on-request\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":\"turn/interrupt:4\",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"0a1b\",\"turnId\":\"t9\"}}\n")
         // The modes, as PLAN.md §4.9 says.
-        @expect(&t, codex::approval_policy{ mode = agent::Mode::auto_edit } == "on-request")
-        @expect(&t, codex::sandbox{ mode = agent::Mode::plan } == "read-only")
+        @expect(&t, codex::approval_policy{ mode = proto::Mode::auto_edit } == "on-request")
+        @expect(&t, codex::sandbox{ mode = proto::Mode::plan } == "read-only")
     }
 
     // Runs `lines` through a Codex conversion that starts from `start`: its summary.
@@ -283,8 +300,8 @@ namespace codex_tests {
 
     // Answers that failed: a resume starts a new thread, and when that fails too the process is
     // to end; a turn that can't start fails, and the same answer again, or one to no request, is
-    // dropped. An approval outside full mode is refused, a request the server doesn't take is
-    // answered with an error, and a line that is JSON followed by more isn't JSON.
+    // dropped. An approval is told (even one without the item it names), a request the server
+    // doesn't take is answered with an error, and a line that is JSON followed by more isn't JSON.
     #test
     fn failures_and_requests { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         let mut session: [4]u8 = "0a1b"
@@ -303,7 +320,7 @@ namespace codex_tests {
         ]
         let mut heap = try summary_tests::new_arena{ &mem }
         defer std::mem::release{ &mem, pages = heap.buf }
-        let got = try summarize_codex{ &mem, &heap, start = new_start{ session = session[..], mode = agent::Mode::ask }, lines = lines[..] }
+        let got = try summarize_codex{ &mem, &heap, start = new_start{ session = session[..], mode = proto::Mode::ask }, lines = lines[..] }
         let want: []u8 =
             \\error Codex can't resume its thread (no rollou
             \\told answered thread/resume
@@ -316,8 +333,7 @@ namespace codex_tests {
             \\error bad input
             \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
             \\told answered turn/start:1
-            \\other item/fileChange/requestApproval
-            \\told write {"jsonrpc":"2.0","id":7,"result":{"decision":"decline"}}
+            \\told approval proto::ApprovalKind::file_edit fileChange 7 approval::Reply::codex_decision  rule=true
             \\other item/tool/requestUserInput
             \\told write {"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"zultree doesn't answer this request"}}
             \\error codex wrote a line that isn't JSON
@@ -325,14 +341,14 @@ namespace codex_tests {
         expect_summary{ &t, &io, got, want }
     }
 
-    // In full mode an MCP server's form that asks for nothing (a tool's approval) is accepted,
-    // and one that needs input is declined with an `error`. A sub-agent's thread's notifications
+    // An MCP server's form that asks for nothing (a tool's approval) is an approval, and one that
+    // needs input is declined with an `error`. A sub-agent's thread's notifications
     // don't touch this thread's turn. An error Codex doesn't retry ends the turn, and the
     // turn/completed after it changes nothing. Numbers stay at the largest instead of overflowing.
     #test
-    fn full_mode_forms_sub_agents_and_terminal_errors { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    fn forms_sub_agents_and_terminal_errors { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         let mut session: [2]u8 = "p1"
-        let mut start = new_start{ session = session[..], mode = agent::Mode::full }
+        let mut start = new_start{ session = session[..], mode = proto::Mode::full }
         start.item = 4294967295
         let lines: [_]summary_tests::Line = [
             line_out{ text = "{\"id\":0,\"method\":\"mcpServer/elicitation/request\",\"params\":{\"threadId\":\"p1\",\"mode\":\"form\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{}}}}" },
@@ -349,9 +365,7 @@ namespace codex_tests {
         defer std::mem::release{ &mem, pages = heap.buf }
         let got = try summarize_codex{ &mem, &heap, start, lines = lines[..] }
         let want: []u8 =
-            \\other mcpServer/elicitation/request
-            \\told write {"jsonrpc":"2.0","id":0,"result":{"action":"accept","content":{}}}
-            \\other mcpServer/elicitation/request
+            \\told approval proto::ApprovalKind::mcp mcp__mcp__ 0 approval::Reply::codex_form mcp__mcp__ rule=false
             \\error an MCP server asked for input zultree ca
             \\told write {"jsonrpc":"2.0","id":1,"result":{"action":"decline"}}
             \\turn_started 1
@@ -360,6 +374,43 @@ namespace codex_tests {
             \\error stream lost
             \\text 4294967295 hi
             \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
+        expect_summary{ &t, &io, got, want }
+    }
+
+    // What an approval request asks for, as the review found it must be read: the command Codex
+    // runs, not its reading of it; a request of another thread or turn, a network host's access,
+    // input to a running command, a root to write under and a form that names no tool, never by
+    // a rule; a rename's both paths; a request Codex takes back, withdrawn.
+    #test
+    fn approvals_are_read_as_they_ask { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut session: [2]u8 = "p1"
+        let lines: [_]summary_tests::Line = [
+            line_out{ text = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"p1\",\"turn\":{\"id\":\"u1\"}}}" },
+            line_out{ text = "{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"bash -lc 'git status; rm x'\",\"commandActions\":[{\"command\":\"git status\"},{\"command\":\"rm x\"}]}}" },
+            line_out{ text = "{\"id\":2,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"child\",\"turnId\":\"c1\",\"command\":\"git status\"}}" },
+            line_out{ text = "{\"id\":3,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u0\",\"command\":\"git status\"}}" },
+            line_out{ text = "{\"id\":4,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"curl x\",\"networkApprovalContext\":{\"host\":\"example.com\",\"protocol\":\"https\"}}}" },
+            line_out{ text = "{\"id\":5,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"y\",\"kind\":\"writeStdin\"}}" },
+            line_out{ text = "{\"method\":\"item/started\",\"params\":{\"threadId\":\"p1\",\"item\":{\"type\":\"fileChange\",\"id\":\"f1\",\"changes\":[{\"path\":\"/w/a.md\",\"kind\":{\"type\":\"update\",\"move_path\":\"/x/a.md\"},\"diff\":\"\"}],\"status\":\"inProgress\"}}}" },
+            line_out{ text = "{\"id\":6,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"itemId\":\"f1\"}}" },
+            line_out{ text = "{\"id\":7,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"itemId\":\"f1\",\"grantRoot\":\"/\"}}" },
+            line_out{ text = "{\"method\":\"serverRequest/resolved\",\"params\":{\"threadId\":\"p1\",\"requestId\":7}}" },
+        ]
+        let mut heap = try summary_tests::new_arena{ &mem }
+        defer std::mem::release{ &mem, pages = heap.buf }
+        let got = try summarize_codex{ &mem, &heap, start = new_start{ session = session[..], mode = proto::Mode::ask }, lines = lines[..] }
+        let want: []u8 =
+            \\turn_started 1
+            \\told turn 1 u1
+            \\told approval proto::ApprovalKind::command commandExecution 1 approval::Reply::codex_decision bash -lc 'git status; rm x' rule=true
+            \\told approval proto::ApprovalKind::command commandExecution 2 approval::Reply::codex_decision git status rule=false
+            \\told approval proto::ApprovalKind::command commandExecution 3 approval::Reply::codex_decision git status rule=false
+            \\told approval proto::ApprovalKind::other network 4 approval::Reply::codex_decision https://example.com rule=false
+            \\told approval proto::ApprovalKind::other commandExecution/writeStdin 5 approval::Reply::codex_decision y rule=false
+            \\tool_started 1 fileChange proto::ToolKind::file_edit
+            \\told approval proto::ApprovalKind::file_edit fileChange 6 approval::Reply::codex_decision /w/a.md path=/w/a.md path=/x/a.md rule=true
+            \\told approval proto::ApprovalKind::file_edit fileChange 7 approval::Reply::codex_decision /w/a.md path=/w/a.md path=/x/a.md rule=false
+            \\told withdrawn 7
         expect_summary{ &t, &io, got, want }
     }
 }

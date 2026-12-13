@@ -32,7 +32,7 @@ namespace store_tests {
         try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = std::utf8::view{ b = tb }.bytes
         try data::make_dirs{ &fs, dir }
-        try store::write_meta{ &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full }
         let mut eb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
         try std::utf8::push_fmt{ b = &eb, text = @fmt("{}/events.jsonl", dir) }
         let events = std::utf8::view{ b = eb }.bytes
@@ -41,7 +41,7 @@ namespace store_tests {
 
         let mut hub = std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         defer std::sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try std::sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data, _ } }
+        try std::sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
         let text = try std::fs::read_all{ &fs, heap = &h, realloc = std::heap::alloc, path = events }
         @expect(&t, agent_tests::contains{ text, part = "{\"n\":4,\"time\":7,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
         @expect(&t, agent_tests::contains{ text, part = "{\"n\":5,\"time\":7,\"agent\":1,\"event\":{\"type\":\"error\",\"text\":\"1 of your messages didn't run: the server stopped\"}}" })
@@ -68,7 +68,7 @@ namespace store_tests {
             try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/{}", data, id) }
             let dir = std::utf8::view{ b = tb }.bytes
             try data::make_dirs{ &fs, dir }
-            try store::write_meta{ &fs, &mem, dir, id, project = if id == 4 { 3 } else { 1 }, agent = proto::Agent::claude, cwd = if id == 4 { third } else { one } }
+            try store::write_meta{ &threads, &fs, &mem, dir, id, project = if id == 4 { 3 } else { 1 }, agent = proto::Agent::claude, cwd = if id == 4 { third } else { one }, mode = proto::Mode::full }
         }
         // Thread 4's archive got as far as its event.
         let mut eb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
@@ -81,7 +81,7 @@ namespace store_tests {
         _ = try std::fs::write_all{ &fs, path = std::utf8::view{ b = sb }.bytes, bytes = std::utf8::view{ b = jb }.bytes }
         let mut hub = std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         defer std::sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try std::sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data, _ } }
+        try std::sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
         @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::slot_state{ project = 1, n = 1, _ } } == proto::SlotState::busy)
         @expect(&t, std::sync::with{ guarded = &hub, run = holder_of{ project = 1, n = 1, _ } } == 2)
         @expect(&t, std::sync::with{ guarded = &hub, run = slot_tests::is_archived{ thread = 1, _ } })

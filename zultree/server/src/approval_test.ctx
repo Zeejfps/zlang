@@ -1,0 +1,920 @@
+// Approvals and modes (PLAN.md §4.9, approval.ctx): what allowing for this agent allows, each
+// mode as Claude's and Codex's settings, and approvals through real processes, fakeagent replaying
+// recordings (zultree/fixtures, and short ones here) that ask: Claude's tool allowed once, denied
+// with a message and allowed for this agent, a repeat the server answers itself, a plan approved
+// into another mode, Codex's command, file change and MCP tool; a Stop and a restart cancelling
+// what waits; and a mode changed between turns, which the next turn takes. Each recording starts
+// with fakeagent's `echo`, so what the server wrote to the agent is in the thread's stderr.log.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, arena, fs, heap, json, list, mem, slice, sync, task, test, utf8}
+
+namespace approval_tests {
+    const SECOND: u64 = 1000000000
+    const ECHO: []u8 = "{\"dir\": \"meta\", \"line\": \"{\\\"echo\\\": 1}\"}\n"
+
+    fn new_ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask from tool and summary and paths {
+        return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true }
+    }
+
+    // A command's start, and what a command rule allows; a file's pattern; and whether earlier
+    // allows for this agent allow an ask.
+    #test
+    fn allowing_for_this_agent_allows_the_same_start_folder_and_tool { mut t: Test, mut mem: Mem } -> ! {
+        @expect(&t, approval::get_command_start{ command = "git status --short" } == "git status")
+        @expect(&t, approval::get_command_start{ command = "  ls\t-la  x" } == "ls\t-la")
+        @expect(&t, approval::get_command_start{ command = "make" } == "make")
+        @expect(&t, approval::get_command_start{ command = "cd x && make" } == "cd x && make")
+        @expect(&t, approval::get_command_start{ command = "" } == "")
+        @expect(&t, approval::matches_command{ pattern = "git status", command = "git status" })
+        @expect(&t, approval::matches_command{ pattern = "git status", command = "git  status -s" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git push" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git statuses" })
+        // A command that isn't plain only by itself: never by its start.
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status && rm -rf x" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status; rm x" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status $(rm x)" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status\nrm x" })
+        @expect(&t, approval::matches_command{ pattern = "cd x && make", command = "cd x && make" })
+        @expect(&t, not approval::matches_command{ pattern = "cd x && make", command = "cd x && make clean" })
+        @expect(&t, not approval::matches_command{ pattern = "", command = "ls" })
+
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "C:\\w\\notes.txt", cwd = "C:/w", windows = true })
+        @expect(&t, utf8::view{ b }.bytes == "C:/w/*.txt")
+        utf8::clear{ &b }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "/home/me/w/Makefile", cwd = "/home/me/w/", windows = false })
+        @expect(&t, utf8::view{ b }.bytes == "/home/me/w/*")
+        utf8::clear{ &b }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "c:/W/src/.gitignore", cwd = "C:\\w", windows = true })
+        @expect(&t, utf8::view{ b }.bytes == "c:/W/src/*")
+        utf8::clear{ &b }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "/w/a.tar.gz", cwd = "/w", windows = false })
+        @expect(&t, utf8::view{ b }.bytes == "/w/*.gz")
+        // Not taken: outside the slot, `..`, `.`, an empty part, a stream's `:`, `\` on POSIX.
+        for path in ["C:/other/a.txt", "C:/w/../x/a.txt", "C:/w/./a.txt", "C:/w//a.txt", "C:/w/a.txt:s", "C:/wx/a.txt", "C:/w"] {
+            utf8::clear{ &b }
+            @expect(&t, not try approval::write_path_pattern{ &b, path, cwd = "C:/w", windows = true })
+        }
+        utf8::clear{ &b }
+        @expect(&t, not try approval::write_path_pattern{ &b, path = "/w/a\\b.txt", cwd = "/w", windows = false })
+        utf8::clear{ &b }
+        @expect(&t, not try approval::write_path_pattern{ &b, path = "/W/a.txt", cwd = "/w", windows = false })
+
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let two: [2][]u8 = ["C:\\w\\a.txt", "c:/w/b.TXT"]
+        let edit = new_ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "", paths = two[..] }
+        let patterns = try approval::make_patterns{ ask = edit, cwd = "C:/w", windows = true, &scratch }
+        @require(&t, patterns.len == 1)
+        @expect(&t, patterns[0] == "C:/w/*.txt")
+        // One file not taken: no pattern at all, asked every time.
+        let out: [2][]u8 = ["C:/w/a.txt", "C:/x/b.txt"]
+        @expect(&t, (try approval::make_patterns{ ask = new_ask{ kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "", paths = out[..] }, cwd = "C:/w", windows = true, &scratch }).len == 0)
+        let none = slice::empty([]u8){}
+        @expect(&t, (try approval::make_patterns{ ask = new_ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", paths = none }, cwd = "C:/w", windows = true, &scratch }).len == 0)
+        let mcp = try approval::make_patterns{ ask = new_ask{ kind = proto::ApprovalKind::mcp, tool = "mcp__s__t", summary = "Allow?", paths = none }, cwd = "C:/w", windows = true, &scratch }
+        @expect(&t, mcp.len == 1 and mcp[0] == "mcp__s__t")
+        // An ask that may make no rule has no pattern, and no rule takes it.
+        let mut once = new_ask{ kind = proto::ApprovalKind::mcp, tool = "mcp__s__t", summary = "Allow?", paths = none }
+        once.rule = false
+        @expect(&t, (try approval::make_patterns{ ask = once, cwd = "C:/w", windows = true, &scratch }).len == 0)
+
+        // Rules as a thread's allows for this agent made them.
+        let mut rules = list::new(approval::Rule){ realloc = heap::alloc, heap = &h }
+        try add_rule{ &rules, heap = &h, kind = proto::ApprovalKind::command, tool = "Bash", pattern = "git status" }
+        try add_rule{ &rules, heap = &h, kind = proto::ApprovalKind::file_edit, tool = "Write", pattern = "c:/W/*.txt" }
+        try add_rule{ &rules, heap = &h, kind = proto::ApprovalKind::mcp, tool = "mcp__s__t", pattern = "mcp__s__t" }
+        let rs = list::items{ list = rules }
+        let status = new_ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status -s", paths = none }
+        @expect(&t, approval::is_allowed{ rules = rs, agent = 1, ask = status, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 2, ask = status, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 1, ask = new_ask{ kind = proto::ApprovalKind::command, tool = "PowerShell", summary = "git status", paths = none }, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 1, ask = new_ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = "git push", paths = none }, patterns = none, windows = true })
+        // Any edit tool, every file in a folder and extension allowed.
+        @expect(&t, approval::is_allowed{ rules = rs, agent = 1, ask = edit, patterns, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 1, ask = edit, patterns, windows = false })
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 1, ask = once, patterns = none, windows = true })
+        let other: [2][]u8 = ["C:/w/a.txt", "C:/w/sub/c.txt"]
+        let wider = new_ask{ kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "", paths = other[..] }
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 1, ask = wider, patterns = try approval::make_patterns{ ask = wider, cwd = "C:/w", windows = true, &scratch }, windows = true })
+        @expect(&t, approval::is_allowed{ rules = rs, agent = 1, ask = new_ask{ kind = proto::ApprovalKind::mcp, tool = "mcp__s__t", summary = "", paths = none }, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, agent = 1, ask = new_ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "", paths = none }, patterns = none, windows = true })
+        for &r in list::items{ list = rules } { approval::free_rule{ r = &r } }
+        list::free{ list = &rules }
+    }
+
+    fn add_rule { mut rules: list::List(approval::Rule, heap::Heap), heap: *mut heap::Heap, kind: proto::ApprovalKind, tool: []u8, pattern: []u8 } -> ! {
+        try list::push{ list = &rules, item = approval::Rule{ agent = 1, kind, tool = try approval::copy_list{ heap, bytes = tool }, pattern = try approval::copy_list{ heap, bytes = pattern } } }
+    }
+
+    // Each mode as Claude's permission mode and Codex's approval policy and sandbox (PLAN.md §4.9),
+    // and Claude's command line, which asks for approvals on its standard output.
+    #test
+    fn modes_are_each_agents_settings { mut t: Test, mut mem: Mem } -> ! {
+        @expect(&t, claude::mode_name{ mode = proto::Mode::ask } == "manual")
+        @expect(&t, claude::mode_name{ mode = proto::Mode::auto_edit } == "acceptEdits")
+        @expect(&t, claude::mode_name{ mode = proto::Mode::full } == "bypassPermissions")
+        @expect(&t, claude::mode_name{ mode = proto::Mode::plan } == "plan")
+        @expect(&t, codex::approval_policy{ mode = proto::Mode::ask } == "untrusted" and codex::sandbox{ mode = proto::Mode::ask } == "workspace-write")
+        @expect(&t, codex::approval_policy{ mode = proto::Mode::auto_edit } == "on-request" and codex::sandbox{ mode = proto::Mode::auto_edit } == "workspace-write")
+        @expect(&t, codex::approval_policy{ mode = proto::Mode::full } == "never" and codex::sandbox{ mode = proto::Mode::full } == "danger-full-access")
+        @expect(&t, codex::approval_policy{ mode = proto::Mode::plan } == "never" and codex::sandbox{ mode = proto::Mode::plan } == "read-only")
+        @expect(&t, codex::get_sandbox_policy{ mode = proto::Mode::ask } == codex::SandboxPolicy::workspaceWrite)
+        @expect(&t, codex::get_sandbox_policy{ mode = proto::Mode::full } == codex::SandboxPolicy::dangerFullAccess)
+        @expect(&t, codex::get_sandbox_policy{ mode = proto::Mode::plan } == codex::SandboxPolicy::readOnly)
+
+        let mut h = heap::new{ &mem }
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &argv }
+        let mut none: [0]u8
+        try claude::push_args{ &argv, start = agent::Start{ kind = proto::Agent::claude, mode = proto::Mode::plan, dir = none[..], cwd = none[..], session = none[..], item = 0, turn = 0, .. } }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        for a in list::items{ list = argv } { try utf8::push_fmt{ &b, text = @fmt("{} ", a) } }
+        @expect(&t, utf8::view{ b }.bytes == "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --allow-dangerously-skip-permissions --permission-mode plan ")
+    }
+
+    // ---- through fakeagent
+
+    fn read_log { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+        return try agent_tests::read_log{ &value, &mem, thread }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool { return agent_tests::contains{ text, part } }
+
+    // Where `part` is in `text` first (text.len if it isn't).
+    fn find { text: []u8, part: []u8 } -> usize {
+        if part.len > text.len { return text.len }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return i } }
+        return text.len
+    }
+
+    fn is_waiting { value: hub::Hub, thread: u64, number: u32 } -> bool {
+        let t = hub::find{ value, id = thread } ifnull { return true }
+        for p in list::items{ list = t.approvals } { if p.id == number { return true } }
+        return false
+    }
+
+    fn nothing { mut value: hub::Hub } -> ! {}
+
+    // Waits until the thread's approval `number` waits, then answers it as a client would.
+    fn answer_when { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, number: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode } -> ! {
+        try wait_asked{ &threads, &hub, thread, number }
+        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time = 0, _ } }
+    }
+
+    fn wait_asked { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_ask{ &threads, &hub, thread, number, _ } }
+    }
+
+    fn wait_for_ask { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
+        try sync::when{ &threads, guarded = &hub, ready = is_waiting{ thread, number, _ }, run = nothing{ _ } }
+    }
+
+    fn wait_turns { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = agent_tests::wait_turns{ &threads, &hub, thread, n, _ } }
+    }
+
+    // A thread of `kind` in a fresh folder `name` beside this test, in mode `mode`, whose agent is
+    // to be fakeagent replaying `file`: `recording` (fixtures/`fixture` when that is
+    // empty), echo first. What it needs to be run, undone, and read after.
+    struct Fake { thread: u64, dir: []u8, file: []u8 }
+
+    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub) &into hub, mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, kind: proto::Agent, mode: proto::Mode, recording: []u8, fixture: []u8 } -> !?Fake from db and fb and &hub {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return null
+        }
+        let mut h = heap::new{ &mem }
+        let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &text }
+        try utf8::push_fmt{ b = &text, text = @fmt("{}", ECHO) }
+        if fixture.len > 0 {
+            let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &pb }
+            let recorded = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try agent_tests::fixture{ &t, b = &pb, name = fixture } }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = recorded, count = 0 }
+            try utf8::push_fmt{ b = &text, text = @fmt("{}", recorded) }
+        } else {
+            // `@DIR@` is the thread's folder (where it works), `/` between its parts.
+            let mut hb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &hb }
+            try utf8::push_fmt{ b = &hb, text = @fmt("{}/{}", test::dir{ &t }, name) }
+            let home = utf8::view{ b = hb }.bytes
+            let mark: []u8 = "@DIR@"
+            let mut i: usize = 0
+            while i < recording.len {
+                if i + mark.len <= recording.len and recording[i..i + mark.len] == mark {
+                    for c in home { try list::push{ list = &text.bytes, item = if c == '\\' { '/' } else { c } } }
+                    i = i + mark.len
+                    continue
+                }
+                try list::push{ list = &text.bytes, item = recording[i] }
+                i = i + 1
+            }
+        }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/{}.jsonl", test::dir{ &t }, name) }
+        let file = utf8::view{ b = fb }.bytes
+        _ = try fs::write_all{ &fs, path = file, bytes = utf8::view{ b = text }.bytes }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name, kind }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode, time = 0, _ } }
+        return Fake{ thread = id, dir = utf8::view{ b = db }.bytes, file }
+    }
+
+    // The agents' programs: `command`, fakeagent and its recording, for both.
+    fn make_programs { command: [][]u8 } -> agent::Programs from command {
+        return agent::Programs{ claude = command, codex = command, stop_ns = SECOND, retry_ns = SECOND / 20 }
+    }
+
+    // What the server wrote to the agent (fakeagent's echo), from the thread's stderr.log.
+    fn read_written { mut fs: Fs, mut mem: Mem, dir: []u8 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        try utf8::push_fmt{ &b, text = @fmt("{}/stderr.log", dir) }
+        return try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b }.bytes }
+    }
+
+    fn end_fake { mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), fake: Fake } {
+        sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        _ = fs::remove{ &fs, path = fake.file } iferr {}
+        slot_tests::remove_tree{ &fs, &mem, dir = fake.dir }
+    }
+
+    // fixtures/claude_approve.jsonl's first turn: Write asks, and is allowed once, its input given
+    // back as it was, Claude's suggestion (setMode) never sent.
+    #test
+    fn claude_asks_and_is_allowed_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "approve_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = "", fixture = "claude_approve.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Create notes.txt" }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = null }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        // The thread lists it no more as waiting.
+        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"mode\",\"mode\":\"ask\"" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"Write\",\"summary\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"input\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"},\"patterns\":[]" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        @expect(&t, contains{ text = written, part = "< {\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"415267c0-918e-4a0f-90eb-993d253ca0f0\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"}}}}" })
+        @expect(&t, not contains{ text = written, part = "updatedPermissions" })
+        @expect(&t, not contains{ text = written, part = "setMode" })
+    }
+
+    fn get_rules { value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let t = hub::find{ value, id = thread } ifnull { return try list::take{ list = &b.bytes } }
+        for r in list::items{ list = t.rules } { try utf8::push_fmt{ &b, text = @fmt("{:?} {} {};", r.kind, list::items{ list = r.tool }, list::items{ list = r.pattern }) } }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // fixtures/claude_deny.jsonl: a command denied with a message, which Claude is given; then one
+    // allowed for this agent, which makes the thread's rule, and sends none of Claude's suggested
+    // rules (they would write settings.local.json).
+    #test
+    fn claude_is_denied_with_a_message_then_allowed_for_this_agent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "deny_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = "", fixture = "claude_deny.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Run git add notes.txt" }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::deny, message = "Do not stage files in this test.", mode = null }
+        // Answered once: a second answer, from another client, is refused.
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered{ approval == 1 })
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 9, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::no_approval)
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Make art" }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git add notes.txt\"" })
+        @expect(&t, contains{ text = log, part = "\"patterns\":[\"git add\"]" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"Do not stage files in this test.\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"always\",\"told\":true" })
+        let rules: []u8 = try sync::with{ guarded = &hub, run = get_rules{ &mem, thread = fake.thread, _ } }
+        @expect(&t, rules == "proto::ApprovalKind::command Bash mkdir art;")
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        @expect(&t, contains{ text = written, part = "\"response\":{\"behavior\":\"deny\",\"message\":\"Do not stage files in this test.\"}" })
+        @expect(&t, contains{ text = written, part = "\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"mkdir art\",\"description\":\"Create art directory\"}}" })
+        @expect(&t, not contains{ text = written, part = "updatedPermissions" })
+        @expect(&t, not contains{ text = written, part = "addRules" })
+    }
+
+    // Claude asks for `git status --short`, then `git status -s`, `git push`, then writes two
+    // files of one folder and one in another.
+    const REPEATS: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git status --short\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git status -s\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r3\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git status && git push\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r4\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"input\":{\"file_path\":\"@DIR@/a.txt\",\"content\":\"a\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r5\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Edit\",\"input\":{\"file_path\":\"@DIR@/b.txt\",\"old_string\":\"x\",\"new_string\":\"y\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r6\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"input\":{\"file_path\":\"@DIR@/sub/c.txt\",\"content\":\"c\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    // An allow for this agent answers what it allows when it comes again, the server itself: the
+    // command of the same start, the edit in the same folder; not a command that isn't simple,
+    // nor a file in another folder.
+    #test
+    fn the_server_answers_what_an_allow_for_this_agent_allows { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "repeat_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = REPEATS, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "go" }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::always, message = null, mode = null }
+        // 2 is answered by the server; 3 waits.
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::deny, message = null, mode = null }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 4, answer = proto::Answer::always, message = null, mode = null }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 6, answer = proto::Answer::once, message = null, mode = null }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"rule\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"deny\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"rule\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":6,\"answer\":\"once\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"summary\":\"git status && git push\",\"input\":{\"command\":\"git status && git push\"},\"patterns\":[\"git status && git push\"]" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        @expect(&t, contains{ text = written, part = "\"request_id\":\"r2\",\"response\":{\"behavior\":\"allow\"" })
+        @expect(&t, contains{ text = written, part = "\"request_id\":\"r3\",\"response\":{\"behavior\":\"deny\",\"message\":\"The user denied this.\"}" })
+        @expect(&t, contains{ text = written, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":" })
+    }
+
+    // fixtures/claude_plan.jsonl, in Plan mode: ExitPlanMode's plan, which isn't allowed for this
+    // agent, is approved into Auto-edit: Claude is allowed and its mode set at once, and the
+    // thread's mode is Auto-edit.
+    #test
+    fn a_plan_approved_goes_on_in_the_mode_picked { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "plan_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = "", fixture = "claude_plan.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Plan hello.txt" }
+        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = proto::Mode::auto_edit }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"# Plan: create hello.txt" })
+        @expect(&t, contains{ text = log, part = "\"patterns\":[]" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"" })
+        @expect(&t, find{ text = log, part = "\"type\":\"mode\",\"mode\":\"auto_edit\"" } > find{ text = log, part = "\"type\":\"mode\",\"mode\":\"plan\"" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, not contains{ text = log, part = "\"type\":\"error\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        let allowed = find{ text = written, part = "\"behavior\":\"allow\",\"updatedInput\":{\"plan\":" }
+        let moded = find{ text = written, part = "{\"type\":\"control_request\",\"request_id\":\"mode-a1\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"acceptEdits\"}}" }
+        @expect(&t, allowed < written.len and moded < written.len and allowed < moded)
+    }
+
+    // fixtures/codex_main.jsonl's first three turns: its MCP tool's form allowed once, its file
+    // change allowed for this agent, its command denied with a message, which Codex can't be
+    // given (the event says so). Codex is never answered "for session".
+    #test
+    fn codex_asks_for_its_tool_file_change_and_command { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "approve_codex", kind = proto::Agent::codex, mode = proto::Mode::ask, recording = "", fixture = "codex_main.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt."]
+        for m in messages { try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = m } }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = null }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
+        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::deny, message = "no staging", mode = null }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 3 }
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"mcp\",\"tool\":\"mcp__zultree__todo_add\",\"summary\":\"Allow the zultree MCP server to run tool \\\"todo_add\\\"?\",\"input\":{\"text\":\"paint the boat\"},\"patterns\":[\"mcp__zultree__todo_add\"]" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"C:\\\\work\\\\proj-pool\\\\1\\\\c.txt\",\"input\":[{\"path\":\"C:\\\\work\\\\proj-pool\\\\1\\\\c.txt\",\"kind\":{\"type\":\"add\"},\"diff\":\"x\\n\"}],\"patterns\":[]" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":3,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"\\\"C:" })
+        @expect(&t, contains{ text = log, part = "\"actions\":[\"git add c.txt\"]" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"deny\",\"message\":\"no staging\",\"told\":false" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":3,\"end\":\"done\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        @expect(&t, contains{ text = written, part = "< {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"action\":\"accept\",\"content\":{}}}" })
+        @expect(&t, contains{ text = written, part = "< {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"decision\":\"accept\"}}" })
+        @expect(&t, contains{ text = written, part = "< {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"decision\":\"decline\"}}" })
+        @expect(&t, not contains{ text = written, part = "ForSession" })
+        // Each turn in the thread's mode: Ask's policy and sandbox.
+        @expect(&t, contains{ text = written, part = "\"approvalPolicy\":\"untrusted\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"}" })
+    }
+
+    // Claude asks, and is stopped while the approval waits.
+    const ASKED_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"rm -rf build\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"terminal_reason\":\"aborted_streaming\",\"is_error\":false}"}
+        \\
+
+    // A Stop while an approval waits cancels it: the agent is told no, then stopped, and the turn
+    // ends interrupted.
+    #test
+    fn a_stop_cancels_a_waiting_approval { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "stopped_ask", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = ASKED_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "clean" }
+        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = fake.thread, time = 0, _ } }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        let denied = find{ text = written, part = "\"request_id\":\"r1\",\"response\":{\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"}" }
+        let stopped = find{ text = written, part = "\"subtype\":\"interrupt\"" }
+        @expect(&t, denied < written.len and stopped < written.len and denied < stopped)
+    }
+
+    // Claude asks, then nothing: the server stops while the approval waits.
+    const PAUSED_ASK: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"make\"}}}"}
+        \\{"dir": "meta", "line": "{\"pause\": 1}"}
+        \\
+
+    fn count_waiting { value: hub::Hub, thread: u64 } -> usize {
+        let t = hub::find{ value, id = thread } ifnull { return 0 }
+        return t.approvals.len
+    }
+
+    // The server stops while an approval waits (nothing is written as it stops): loaded again, the
+    // log says the approval was cancelled and the turn interrupted, and nothing waits.
+    #test
+    fn a_restart_cancels_a_waiting_approval { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "restart_ask_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
+        let dir = utf8::view{ b = tb }.bytes
+        try data::make_dirs{ &fs, dir }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::full }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/paused_ask.jsonl", data) }
+        let file = utf8::view{ b = fb }.bytes
+        _ = try fs::write_all{ &fs, path = file, bytes = PAUSED_ASK }
+        {
+            let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+            try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+            let command: [2][]u8 = [program, file]
+            let mut agents: task::Task(!)
+            task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, _ } }
+            try agent_tests::send{ &hub, &fs, &mem, thread = 1, text = "make it" }
+            try wait_asked{ &threads, &hub, thread = 1, number = 1 }
+            _ = task::cancel{ &threads, task = &agents }
+        }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ thread = 1, _ } } == 0)
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = 1, _ } }
+        let cancelled = find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\"" }
+        let ended = find{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" }
+        @expect(&t, cancelled < log.len and ended < log.len and cancelled < ended)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = 1, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+    }
+
+    // Claude: two turns, the thread's mode changed between them.
+    const TWO_TURNS_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mode-2\",\"response\":{\"mode\":\"plan\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    // Codex: two turns.
+    const TWO_TURNS_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 3, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-1\",\"status\":\"completed\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 4, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-2\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-2\",\"status\":\"completed\"}}}"}
+        \\
+
+    // A mode changed between turns is the next turn's: Claude's is set just before your next
+    // message (the process goes on); Codex's next turn/start says the new policy and sandbox.
+    #test
+    fn a_mode_change_applies_from_the_next_turn { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        for kind in [proto::Agent::claude, proto::Agent::codex] {
+            let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let claude = kind == proto::Agent::claude
+            let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = if claude { "mode_claude" } else { "mode_codex" }, kind, mode = proto::Mode::ask,
+                recording = if claude { TWO_TURNS_CLAUDE } else { TWO_TURNS_CODEX }, fixture = "" } ifnull { return }
+            defer end_fake{ &fs, &mem, &hub, fake }
+            let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+            let mut agents: task::Task(!)
+            task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+            try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
+            try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+            try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, mode = proto::Mode::plan, time = 0, _ } }
+            @expect(&t, sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, mode = proto::Mode::unknown, time = 0, _ } } is hub::bad_mode)
+            try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
+            try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+            _ = task::cancel{ &threads, task = &agents }
+            let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+            let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+            @expect(&t, contains{ text = log, part = "\"type\":\"mode\",\"mode\":\"plan\"" })
+            @expect(&t, not contains{ text = log, part = "\"type\":\"error\"" })
+            if claude {
+                let first = find{ text = written, part = "\"text\":\"one\"" }
+                let change = find{ text = written, part = "{\"type\":\"control_request\",\"request_id\":\"mode-2\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"plan\"}}" }
+                let second = find{ text = written, part = "\"text\":\"two\"" }
+                @expect(&t, first < change and change < second and second < written.len)
+            } else {
+                let first = find{ text = written, part = "\"text\":\"one\"}],\"approvalPolicy\":\"untrusted\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"}" }
+                let second = find{ text = written, part = "\"text\":\"two\"}],\"approvalPolicy\":\"never\",\"sandboxPolicy\":{\"type\":\"readOnly\"}" }
+                @expect(&t, first < second and second < written.len)
+                @expect(&t, contains{ text = written, part = "\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\"" })
+            }
+        }
+    }
+
+    // ---- live
+
+    fn get_waiting { value: hub::Hub, thread: u64 } -> u32 {
+        let t = hub::find{ value, id = thread } ifnull { return 0 }
+        if t.approvals.len == 0 { return 0 }
+        return list::items{ list = t.approvals }[0].id
+    }
+
+    fn is_asked_or_ended { value: hub::Hub, thread: u64 } -> bool {
+        let t = hub::find{ value, id = thread } ifnull { return true }
+        return t.approvals.len > 0 or t.ended >= 1
+    }
+
+    // The real agent (its program after `--`), in Ask mode, in a git repo made beside this test,
+    // given `prompt`: a command it asks for, and the branch it says. Each approval it asks for is
+    // allowed once, as a client would; the log is written to the file after the program, if given.
+    fn run_live_ask { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, kind: proto::Agent, name: []u8, prompt: []u8 } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "live: give the agent's program after --" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try slot_tests::path_in{ &t, b = &rb, name }
+        slot_tests::remove_tree{ &fs, &mem, dir = repo }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["init", "-q", "-b", "live-branch"] }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}_thread", repo) }
+        let dir = utf8::view{ b = db }.bytes
+        slot_tests::remove_tree{ &fs, &mem, dir }
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind, mode = proto::Mode::full, dir, cwd = repo, _ } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::ask, time = 0, _ } }
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = id, text = prompt }
+        let mut asked: u32 = 0
+        while true {
+            try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_ask_or_end{ &threads, &hub, thread = id, _ } }
+            let waiting = sync::with{ guarded = &hub, run = get_waiting{ thread = id, _ } }
+            if waiting == 0 { break }
+            try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = waiting, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } }
+            asked = asked + 1
+        }
+        _ = task::cancel{ &threads, task = &agents }
+        let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        try agent_tests::keep_log{ &t, &fs, text }
+        @expect(&t, asked >= 1)
+        @expect(&t, contains{ text, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, contains{ text, part = "live-branch" })
+    }
+
+    fn wait_ask_or_end { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        try sync::when{ &threads, guarded = &hub, ready = is_asked_or_ended{ thread, _ }, run = nothing{ _ } }
+    }
+
+    // `ctxc test zultree/server live_claude_asks -- claude [LOG]`. Claude doesn't ask before a
+    // command that only reads (`git status`), even in Ask mode: it is asked to make a folder.
+    #test
+    fn live_claude_asks { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        try run_live_ask{ &t, &threads, &proc, &fs, &mem, &clock, kind = proto::Agent::claude, name = "live_claude_ask", prompt = "Run `mkdir out` with your shell tool, then tell me the git branch." }
+    }
+
+    // `ctxc test zultree/server live_codex_asks -- codex [LOG]`
+    #test
+    fn live_codex_asks { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        try run_live_ask{ &t, &threads, &proc, &fs, &mem, &clock, kind = proto::Agent::codex, name = "live_codex_ask", prompt = "Run `git status` and tell me the branch." }
+    }
+
+    // ---- the review's findings (2026-12-13)
+
+    // A rule's command start covers only a command whose words the server can tell apart: an
+    // environment assignment, quotes, a PowerShell comma or a backslash make it exact-only.
+    #test
+    fn a_command_start_is_only_plain_words { mut t: Test } -> ! {
+        @expect(&t, approval::get_command_start{ command = "FOO=1 git status" } == "FOO=1 git status")
+        @expect(&t, not approval::matches_command{ pattern = "FOO=1 git", command = "FOO=1 git push" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status, rm x" })
+        @expect(&t, not approval::matches_command{ pattern = "\"C:\\Program", command = "\"C:\\Program Files\\x.exe\" a" })
+        @expect(&t, approval::get_command_start{ command = "\"C:\\Program Files\\x.exe\" a" } == "\"C:\\Program Files\\x.exe\" a")
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status %PATH%" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status {x}" })
+        @expect(&t, approval::matches_command{ pattern = "git status", command = "git status --short" })
+    }
+
+    fn record_events { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, events: []proto::Event } -> ! {
+        for e in events { _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time = 0, event = e } }
+    }
+
+    fn count_rules { value: hub::Hub, thread: u64 } -> usize {
+        let t = hub::find{ value, id = thread } ifnull { return 0 }
+        return t.rules.len
+    }
+
+    // A rule made in a looser mode is dropped when a stricter one is set (also as the log loads).
+    #test
+    fn a_stricter_mode_drops_the_rules { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "stricter_rules", kind = proto::Agent::claude }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let patterns: [1][]u8 = ["git status"]
+        let events: [_]proto::Event = [
+            proto::Event::mode{ mode = proto::Mode::auto_edit },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..] },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
+        ]
+        try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::ask, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 0)
+    }
+
+    fn new_command { request: []u8, command: []u8 } -> approval::Ask from request and command {
+        return approval::Ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true }
+    }
+
+    fn take_ask_at { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, thread: u64, ask: approval::Ask } -> ! {
+        try approval::take_ask{ &value, &fs, &mem, thread, time = 0, ask, &scratch }
+    }
+
+    // The thread's outbox (lines for its agent), joined, and emptied.
+    fn take_outbox { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let t = hub::find{ value, id = thread } ifnull { return try list::take{ list = &out } }
+        while t.link.outbox.len > 0 {
+            let line = hub::take_first{ list = &t.link.outbox }
+            for c in line { try list::push{ list = &out, item = c } }
+            hub::free_bytes{ heap = value.heap, bytes = line }
+        }
+        return try list::take{ list = &out }
+    }
+
+    // A running turn, as the agents' task would have it, so a Stop can be asked.
+    fn make_running { mut value: hub::Hub, thread: u64 } {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        t.busy = true
+        t.agent = hub::Agent::running
+        t.turn = 1
+    }
+
+    fn set_last_approval { mut value: hub::Hub, thread: u64, n: u32 } {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        t.last_approval = n
+    }
+
+    fn get_mode { value: hub::Hub, thread: u64 } -> proto::Mode {
+        let t = hub::find{ value, id = thread } ifnull { return proto::Mode::unknown }
+        return t.mode
+    }
+
+    // The hub's side of the review's findings: an approval that comes while a Stop waits is
+    // refused, never allowed by a rule; a request id used again withdraws the approval waiting for
+    // it, and so does the agent taking it back; past the last number the agent is refused; an
+    // answer whose event can't be written sends nothing, and the approval still waits; a plan is
+    // approved only into a mode it names, Ask, Auto-edit or Full, which the log keeps as it loads.
+    #test
+    fn the_hub_never_allows_what_it_shouldnt { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "hub_safety", kind = proto::Agent::claude }
+        let dir = utf8::view{ b = db }.bytes
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let patterns: [1][]u8 = ["git status"]
+        let events: [_]proto::Event = [
+            proto::Event::mode{ mode = proto::Mode::ask },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..] },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
+        ]
+        try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
+
+        // A Stop, then a request a rule allows: refused.
+        sync::with{ guarded = &hub, run = make_running{ thread = id, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "git status -s" }, _ } }
+        let refused: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = refused, part = "\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"" })
+        @expect(&t, not contains{ text = refused, part = "\"behavior\":\"allow\"" })
+        let log1: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = log1, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\"" })
+        // The stopped turn ends.
+        let ended: [1]proto::Event = [proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }]
+        try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = ended[..], _ } }
+
+        // A request id used again, then the agent taking it back.
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make" }, _ } }
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make all" }, _ } }
+        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 3, _ } })
+        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
+        try sync::with{ guarded = &hub, run = approval::withdraw{ &fs, &mem, thread = id, time = 0, request = "r2", _ } }
+        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 4, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        _ = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+
+        // An answer whose event can't be written: nothing sent, still waiting.
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r3", command = "make" }, _ } }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/events.jsonl", dir) }
+        let blocked = try fs::open{ &fs, path = utf8::view{ b = pb }.bytes, mode = fs::Mode::read }
+        let real = sync::with{ guarded = &hub, run = ckpt_safety_tests::swap_events{ thread = id, file = blocked, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is err)
+        _ = sync::with{ guarded = &hub, run = ckpt_safety_tests::swap_events{ thread = id, file = real, _ } }
+        _ = fs::close{ &fs, file = blocked } iferr {}
+        let nothing: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        @expect(&t, nothing.len == 0)
+        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 5, _ } })
+        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::deny, message = null, mode = null, time = 0, _ } }
+
+        // A plan: approved only into Ask, Auto-edit or Full, named.
+        let plan = approval::Ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false }
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = plan, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::plan, time = 0, _ } } is approval::bad_answer)
+        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = id, _ } } == proto::Mode::full)
+
+        // Past the last number.
+        sync::with{ guarded = &hub, run = set_last_approval{ thread = id, n = 4294967295, _ } }
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r5", command = "ls" }, _ } }
+        let last: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = last, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"deny\"" })
+        let log2: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = log2, part = "\"type\":\"error\",\"text\":\"this thread has had 4294967295 approvals" })
+    }
+
+    // A plan approved into a mode is that mode as the log loads, its `mode` event lost or not; a
+    // thread whose log says no mode starts in its meta.json's.
+    #test
+    fn the_mode_survives_a_stop_part_way { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "mode_load_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        for n in 1..3 {
+            let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/{}", data, n) }
+            let dir = utf8::view{ b = tb }.bytes
+            try data::make_dirs{ &fs, dir }
+            try store::write_meta{ &threads, &fs, &mem, dir, id = @as(u64, n), project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::plan }
+        }
+        let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &eb, text = @fmt("{}/threads/2/events.jsonl", data) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = eb }.bytes, bytes = "{\"n\":1,\"time\":0,\"agent\":1,\"event\":{\"type\":\"mode\",\"mode\":\"plan\"}}\n{\"n\":2,\"time\":0,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"p\",\"input\":{},\"patterns\":[]}}\n{\"n\":3,\"time\":0,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"}}\n" }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = 1, _ } } == proto::Mode::plan)
+        @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = 2, _ } } == proto::Mode::auto_edit)
+        // A new thread's mode none of the four is refused before anything is made.
+        @expect(&t, sync::with{ guarded = &hub, run = hub::get_start_mode{ project = 0, mode = proto::Mode::unknown, _ } } is hub::bad_mode)
+    }
+
+    // Claude refuses the mode the thread is now in (Full to Ask, here as recorded): the message
+    // that was to follow never goes to that process, which ends; Claude starts again in the
+    // thread's mode, and the message runs there.
+    const REFUSING_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"mode-2\",\"error\":\"no\"}}"}
+        \\{"dir": "meta", "line": "{\"pause\": 1}"}
+        \\
+
+    #test
+    fn a_refused_mode_holds_the_message { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "refusing_claude", kind = proto::Agent::claude, mode = proto::Mode::full, recording = REFUSING_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, &hub, fake }
+        let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, mode = proto::Mode::ask, time = 0, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
+        try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+        _ = task::cancel{ &threads, task = &agents }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"error\",\"text\":\"Claude refused to change its mode (no): it starts again in it\"" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        // "two" went once, to the process started again, never after the refused request.
+        let asked = find{ text = written, part = "\"subtype\":\"set_permission_mode\"" }
+        let two = find{ text = written, part = "\"text\":\"two\"" }
+        @expect(&t, asked < two and two < written.len)
+        @expect(&t, find{ text = written[two + 1..], part = "\"text\":\"two\"" } == written.len - two - 1)
+        @expect(&t, not contains{ text = written, part = "after the recording's end" })
+    }
+}

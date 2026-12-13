@@ -112,7 +112,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     let mut h = heap::new{ &mem }
     let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
     defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-    sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data = dir, _ } } iferr err{ error } {
+    sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data = dir, _ } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read the data folder {}: {}\n", dir, error) }
         return 1
     }

@@ -1,5 +1,6 @@
-// Claude Code (PLAN.md §4.1, §10), for agent.ctx: its command line (`push_args`), your message
-// and its stop as it reads them on its standard input (`write_user_text`, `write_stop`), and its
+// Claude Code (PLAN.md §4.1, §10), for agent.ctx: its command line (`push_args`), your message,
+// its stop, a change of its mode and the answer to its approval as it reads them on its standard
+// input (`write_user_text`, `write_stop`, `write_mode`, `write_permission_answer`), and its
 // output turned into the thread's events (§4.6). Claude Code writes one JSON message a line on
 // its standard output (`--output-format stream-json --verbose --include-partial-messages`);
 // `convert` reads one line and gives the events it stands for, in order, through `emit`. What it
@@ -21,11 +22,17 @@
 //   interrupted when Claude says `aborted_streaming`, failed when it says it is an error, and
 //   done otherwise. Its input tokens are what the model read, cached or not; its cost is
 //   model_usage_since_last_result's, since total_cost_usd counts the whole session.
-// - control_response: nothing (answers to the server's own requests). Anything else,
-//   control_request and rate_limit_event among them: `other`, with the line.
+// - control_request can_use_tool, Claude asking before a tool runs: an approval, told
+//   (agent::Said's `approval`, approval.ctx): ExitPlanMode's a plan, Bash's and PowerShell's a
+//   command, an edit tool's a file edit, an MCP tool's an MCP tool, any other tool's other; a
+//   sub-agent's (`agent_id`) never by a rule. Other control requests: `other`.
+// - control_cancel_request: the request it names is withdrawn, told.
+// - control_response, an answer to the server's own requests (a stop, a mode): told, with why
+//   where Claude refused it (agent.ctx). Anything else, rate_limit_event among them: `other`,
+//   with the line.
 // - A line that isn't JSON: `error`. raw.jsonl keeps every line as it came.
 
-use std::{arena, heap, json, list, slice, utf8}
+use std::{alloc, arena, heap, json, list, slice, utf8}
 
 namespace claude {
     // ---- Claude's messages: the fields the conversion reads. json_gen skips the rest.
@@ -45,9 +52,23 @@ namespace claude {
             usage: ?Usage,
             model_usage_since_last_result: ?json::Raw,
         },
-        control_response,
+        control_request{ request_id: []u8, request: ControlIn },
+        control_response{ response: ?ControlOut },
+        control_cancel_request{ request_id: []u8 },
         unknown,
     }
+
+    // A control request of Claude's: can_use_tool's tool, its input, and what it is about.
+    #json_gen::codec
+    struct ControlIn { subtype: []u8, tool_name: ?[]u8, input: ?json::Raw, description: ?[]u8, agent_id: ?[]u8 }
+
+    // Claude's answer to a control request of the server's: an error says why it was refused.
+    #json_gen::codec
+    struct ControlOut { subtype: []u8, request_id: ?[]u8, error: ?[]u8 }
+
+    // The fields of a tool's input that say what it does: a command, a file, a plan.
+    #json_gen::codec
+    struct ToolInput { command: ?[]u8, file_path: ?[]u8, notebook_path: ?[]u8, plan: ?[]u8 }
 
     #json_gen::codec
     union StreamEvent {
@@ -93,13 +114,20 @@ namespace claude {
         cache_read_input_tokens: u64 = 0,
     }
 
-    // What Claude reads on its standard input (`--input-format stream-json`): your messages, and
-    // requests such as a stop (`interrupt`).
+    // What Claude reads on its standard input (`--input-format stream-json`): your messages,
+    // requests such as a stop (`interrupt`) and a mode (`set_permission_mode`), and the answers to
+    // its can_use_tool: allowed, with its input as it was, or denied, with a message.
     #json_gen::codec
-    union Input { user{ message: InputMessage }, control_request{ request_id: []u8, request: ControlRequest }, unknown }
+    union Input { user{ message: InputMessage }, control_request{ request_id: []u8, request: ControlRequest }, control_response{ response: ControlAnswer }, unknown }
 
     #json_gen::codec
-    struct ControlRequest { subtype: []u8 }
+    struct ControlRequest { subtype: []u8, mode: ?[]u8 }
+
+    #json_gen::codec
+    struct ControlAnswer { subtype: []u8, request_id: []u8, response: Permission }
+
+    #json_gen::codec
+    struct Permission { behavior: []u8, updatedInput: ?json::Raw, message: ?[]u8 }
 
     #json_gen::codec
     struct InputMessage { role: []u8, content: []InputBlock }
@@ -109,15 +137,21 @@ namespace claude {
 
     // ---- the command line and the input
 
-    // Claude Code's settings for a mode (PLAN.md §4.9).
-    fn mode_name { mode: agent::Mode } -> []u8 {
-        return match mode { ask => "manual", auto_edit => "acceptEdits", full => "bypassPermissions", plan => "plan" }
+    // Claude Code's settings for a mode (PLAN.md §4.9); Claude reads `manual` as `default`.
+    fn mode_name { mode: proto::Mode } -> []u8 {
+        return match mode { ask => "manual", auto_edit => "acceptEdits", full => "bypassPermissions", plan => "plan", unknown => "manual" }
     }
 
-    // The arguments after Claude's program: stream-json in and out, the mode, and the session it
-    // resumes, if it has one. They point into `start`.
+    // The arguments after Claude's program: stream-json in and out, its approvals asked on its
+    // standard output (`--permission-prompt-tool stdio`), the mode, and the session it resumes, if
+    // it has one. They point into `start`. `--allow-dangerously-skip-permissions` lets the mode be
+    // changed to bypassPermissions (Full) while it runs; without it Claude refuses that change
+    // (bypass_not_launched). It starts in no mode but the one given.
     fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start } -> ! {
-        let fixed: [_][]u8 = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode"]
+        let fixed: [_][]u8 = [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--permission-prompt-tool", "stdio", "--allow-dangerously-skip-permissions", "--permission-mode",
+        ]
         for a in fixed { try list::push{ list = &argv, item = a } }
         try list::push{ list = &argv, item = mode_name{ mode = start.mode } }
         if let model = start.model {
@@ -147,7 +181,30 @@ namespace claude {
         let mut fixed = std::fixed::new{ buf = buf[..] }
         let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
         try utf8::push_fmt{ &b, text = @fmt("stop-{}", n) }
-        try write_input{ &writer, value = Input::control_request{ request_id = utf8::view{ b }.bytes, request = ControlRequest{ subtype = "interrupt" } } }
+        try write_input{ &writer, value = Input::control_request{ request_id = utf8::view{ b }.bytes, request = ControlRequest{ subtype = "interrupt", mode = null } } }
+        try json::end_line{ &writer }
+    }
+
+    // `PREFIX` and `n`, a request's id, written into `into`.
+    fn write_request_id { into: []mut u8, prefix: []u8, n: u32 } -> ![]u8 {
+        let mut fixed = std::fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        try utf8::push_fmt{ &b, text = @fmt("{}{}", prefix, n) }
+        return utf8::view{ b }.bytes
+    }
+
+    // A change of Claude's mode, request `id`, as a line of its input: it takes it at once, in a
+    // turn too.
+    fn write_mode(S) { mut writer: json::Writer(S), mode: proto::Mode, id: []u8 } -> ! {
+        try write_input{ &writer, value = Input::control_request{ request_id = id, request = ControlRequest{ subtype = "set_permission_mode", mode = mode_name{ mode } } } }
+        try json::end_line{ &writer }
+    }
+
+    // The answer to Claude's can_use_tool `request`, as a line of its input: allowed, with the
+    // tool's input as it was; or denied, with `message`.
+    fn write_permission_answer(S) { mut writer: json::Writer(S), request: []u8, allow: bool, input: json::Raw, message: []u8 } -> ! {
+        let permission = if allow { Permission{ behavior = "allow", updatedInput = input, message = null } } else { Permission{ behavior = "deny", updatedInput = null, message } }
+        try write_input{ &writer, value = Input::control_response{ response = ControlAnswer{ subtype = "success", request_id = request, response = permission } } }
         try json::end_line{ &writer }
     }
 
@@ -208,7 +265,7 @@ namespace claude {
     // Turns one line of Claude's output, without its line feed, into events. What it reads is
     // decoded into `scratch`, which the events point into, as they point into `line`: emit
     // copies what it keeps.
-    fn convert { mut state: State, line: []u8, mut scratch: arena::Arena, emit: Emit } -> ! {
+    fn convert { mut state: State, line: []u8, mut scratch: arena::Arena, emit: Emit, tell: agent::Tell } -> ! {
         // The whole line is checked, so that `other` keeps only JSON.
         _ = json::from{ text = line } iferr {
             return emit{ event = proto::Event::error{ text = "claude wrote a line that isn't JSON" } }
@@ -267,9 +324,45 @@ namespace claude {
                     },
                 } }
             }
-            control_response => {}
+            control_request{ request_id, request } => {
+                if request.subtype != "can_use_tool" { return emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
+                try tell{ said = agent::Said::approval{ ask = try make_ask{ request_id, request, &scratch } } }
+            }
+            control_response{ response } => {
+                let r = response ifnull { return }
+                let error: ?[]u8 = if r.subtype == "error" { r.error ifnull "no reason given" } else { null }
+                try tell{ said = agent::Said::control{ id = r.request_id ifnull "", error } }
+            }
+            control_cancel_request{ request_id } => { try tell{ said = agent::Said::withdrawn{ request = request_id } } }
             unknown => { try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
         }
+    }
+
+    // can_use_tool's request as an approval (the header): what it is for, and its summary, the
+    // command, the file, the plan, or else what Claude says it is about.
+    fn make_ask { request_id: []u8, request: ControlIn, mut scratch: arena::Arena } -> !approval::Ask from request_id and request and scratch {
+        let tool = request.tool_name ifnull ""
+        let input = request.input ifnull json::Raw{ text = "{}" }
+        let mut reader = json::Reader{ input = input.text, .. }
+        let fields = read_tool_input{ &reader, heap = &scratch, realloc = arena::alloc } iferr ToolInput{ command = null, file_path = null, notebook_path = null, plan = null }
+        let about = request.description ifnull tool
+        let tool_kind = kind_of{ name = tool }
+        // A sub-agent's request is its own, not the thread's agent's: never by a rule.
+        let own = request.agent_id == null
+        if tool == "ExitPlanMode" {
+            return approval::Ask{ kind = proto::ApprovalKind::plan, tool, summary = fields.plan ifnull "", input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_plan, rule = false }
+        }
+        if tool_kind == proto::ToolKind::command {
+            return approval::Ask{ kind = proto::ApprovalKind::command, tool, summary = fields.command ifnull about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own }
+        }
+        if tool_kind == proto::ToolKind::file_edit {
+            let path = fields.file_path ifnull (fields.notebook_path ifnull "")
+            let paths = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = if path.len > 0 { 1 } else { 0 } }
+            if path.len > 0 { paths[0] = path }
+            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own }
+        }
+        let kind = if tool_kind == proto::ToolKind::mcp or tool_kind == proto::ToolKind::zultree { proto::ApprovalKind::mcp } else { proto::ApprovalKind::other }
+        return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own }
     }
 
     fn start_turn { mut state: State, emit: Emit } -> ! {

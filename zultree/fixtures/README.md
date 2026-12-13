@@ -20,6 +20,7 @@ other pieces are empty.
 | `claude_deny.jsonl` | A command is denied with a message; one is allowed with Claude's suggested rules (which wrote `settings.local.json`) |
 | `claude_mcp.jsonl` | A role brief (`--append-system-prompt`) and a call to an HTTP MCP server with a token |
 | `claude_mcp_allowed.jsonl` | The same MCP tool, allowed up front with `--allowedTools mcp__zultree` |
+| `claude_plan.jsonl` | In plan mode, ExitPlanMode asks with the plan; allowed, then the mode set to `acceptEdits` (`set_permission_mode`), Claude writes the file without asking. Recorded 2026-12-13 with Claude Code 2.1.346, whole messages only (no `--include-partial-messages`), its `system/init` cut to the session, folder, model and mode |
 | `claude_initialize.jsonl` | The `initialize` control request: models, effort levels, account |
 | `claude_err_model.jsonl` | An unknown model |
 | `claude_err_resume.jsonl` | Resuming a session that doesn't exist |

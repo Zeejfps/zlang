@@ -28,7 +28,7 @@ namespace desk {
         loaded: bool = false, saving: bool = false, removing: bool = false,
         too_long: bool = false,         // a setting came longer than its field: it isn't saved, cut
         pool: Field = Field{ .. }, ready: Field = Field{ .. }, most: Field = Field{ .. }, branch: Field = Field{ .. },
-        claude: Field = Field{ .. }, codex: Field = Field{ .. },
+        claude: Field = Field{ .. }, codex: Field = Field{ .. }, mode: proto::Mode = proto::Mode::auto_edit,
         env: ui::TextEdit, setup: ui::TextEdit, teardown: ui::TextEdit, handout: ui::TextEdit,
     }
 
@@ -241,6 +241,7 @@ namespace desk {
         fits = set_field{ field = &fields.branch, text = list::items{ list = settings.branch } } and fits
         fits = set_field{ field = &fields.claude, text = list::items{ list = settings.claude } } and fits
         fits = set_field{ field = &fields.codex, text = list::items{ list = settings.codex } } and fits
+        fields.mode = settings.mode
         fields.too_long = not fits
         try ui::set_edit_text{ edit = &fields.env, text = list::items{ list = settings.env } }
         try ui::set_edit_text{ edit = &fields.setup, text = list::items{ list = settings.setup } }
@@ -297,6 +298,7 @@ namespace desk {
             setup = ui::get_edit_text{ edit = fields.setup }, teardown = ui::get_edit_text{ edit = fields.teardown }, handout = ui::get_edit_text{ edit = fields.handout },
             env = vars[..n],
             claude = trim{ text = fields.claude.text[..fields.claude.len] }, codex = trim{ text = fields.codex.text[..fields.codex.len] }, branch = trim{ text = fields.branch.text[..fields.branch.len] },
+            mode = fields.mode,
         }
     }
 
@@ -311,6 +313,20 @@ namespace desk {
         let filter: ?fn{ c: u32 } -> bool = if count { is_digit } else { null }
         _ = ui::add_text_field{ &ui, label = id, text = &buf, rules = ui::TextRules{ hint, max_chars = if count { 4 } else { 0 }, filter, .. }, opts = ui::Opts{ box = ui::Box{ width = if count { ui::fix{ size = t.font_size * 6.0 } } else { ui::GROW }, .. }, .. } }
         field.len = buf.len
+        ui::end{ &ui, scope = row }
+    }
+
+    // The settings' row of the mode a new thread's agent starts in (PLAN.md §4.9): its label,
+    // then a button whose menu picks it.
+    fn add_mode_row { mut ui: ui::Ui, mut fields: ProjectFields } {
+        let t = ui.theme
+        let lang = ui.lang
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
+        ui::add_label{ &ui, text = tr::project_settings_mode{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 9.0 }, .. }, .. } }
+        let open = ui::add_button{ &ui, label = get_mode_name{ &ui, mode = fields.mode }, opts = ui::Opts{ id = "new mode", icon = ui::lucide::shield, tip = tr::project_settings_mode_tip{ lang }, .. } }
+        let menu = ui::begin_button_menu{ &ui, id = "new mode menu", anchor = ui::make_id{ ui, name = "new mode" }, open, opts = ui::Opts{ .. } }
+        if menu.open { if let m = add_mode_items{ &ui, now = fields.mode } { fields.mode = m } }
+        ui::end{ &ui, scope = menu }
         ui::end{ &ui, scope = row }
     }
 
@@ -358,6 +374,7 @@ namespace desk {
                 add_field_row{ &ui, label = tr::project_settings_ready{ lang }, id = "ready", field = &app.fields.ready, hint = "1", count = true }
                 add_field_row{ &ui, label = tr::project_settings_most{ lang }, id = "most", field = &app.fields.most, hint = "4", count = true }
                 add_field_row{ &ui, label = tr::project_settings_branch{ lang }, id = "branch", field = &app.fields.branch, hint = tr::project_settings_branch_hint{ lang }, count = false }
+                add_mode_row{ &ui, &app.fields }
                 add_field_row{ &ui, label = tr::project_settings_claude{ lang }, id = "claude", field = &app.fields.claude, hint = tr::project_settings_program_hint{ lang }, count = false }
                 add_field_row{ &ui, label = tr::project_settings_codex{ lang }, id = "codex", field = &app.fields.codex, hint = tr::project_settings_program_hint{ lang }, count = false }
                 add_editor_row{ &ui, label = tr::project_settings_env{ lang }, id = "variables", edit = &app.fields.env, hint = tr::project_settings_env_hint{ lang } }

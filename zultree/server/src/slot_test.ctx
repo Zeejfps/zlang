@@ -582,7 +582,7 @@ namespace slot_tests {
     // they aren't passed up).
     fn start { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, more: bool } -> u64 {
         let mut said: slot::Said
-        return pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent, base = null, more, &said } iferr err{ error } {
+        return pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent, base = null, more, mode = null, time = 0, &said } iferr err{ error } {
             fail_with{ &t, error }
             0
         }
@@ -612,13 +612,13 @@ namespace slot_tests {
     }
 
     // What the keeping task does, until the pool wants nothing: how many slots it made.
-    fn keep_until_ready { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8 } -> !u32 {
+    fn keep_until_ready { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8 } -> !u32 {
         let mut made: u32 = 0
         while sync::with{ guarded = &hub, run = pool::needs_slot{ _ } } {
-            let claim = try sync::with{ guarded = &hub, run = pool::claim_ready{ &fs, &mem, data, _ } }
+            let claim = try sync::with{ guarded = &hub, run = pool::claim_ready{ &threads, &fs, &mem, data, _ } }
             defer pool::free_claim{ &mem, claim }
             let mut said: slot::Said
-            _ = pool::ready_slot{ &proc, &fs, &mem, &hub, data, claim, &said } iferr {}
+            _ = pool::ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said } iferr {}
             made = made + 1
             if made > 10 { break }
         }
@@ -637,8 +637,8 @@ namespace slot_tests {
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
         let data = scene.data
         let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
-        try sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ ready = 2, most = 3, .. }, _ } }
-        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 2)
+        try sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ ready = 2, most = 3, .. }, _ } }
+        @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 2)
         @expect(&t, sync::with{ guarded = &hub, run = count_slots{ project, state = proto::SlotState::free, _ } } == 2)
 
         let mut said: slot::Said
@@ -649,13 +649,13 @@ namespace slot_tests {
         @expect(&t, cwd == try join{ heap = &h, a = scene.pool, b = "1" })
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = cwd, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/1")
         // One free, one wanted: the third, the project's most.
-        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 1)
         _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
         _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::codex, more = false }
         @expect(&t, sync::with{ guarded = &hub, run = count_slots{ project, state = proto::SlotState::busy, _ } } == 3)
-        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 0)
+        @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 0)
         // Every slot busy and the most made: asked first.
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, &said } is hub::pool_full{ slots == 3, most == 3 })
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, mode = null, time = 0, &said } is hub::pool_full{ slots == 3, most == 3 })
         let fourth = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = true }
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 4, _ } } == proto::SlotState::busy)
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = try join{ heap = &h, a = scene.pool, b = "4" }, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/5")
@@ -665,7 +665,7 @@ namespace slot_tests {
         let mut h2 = heap::new{ &mem }
         let mut again = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
         defer sync::with{ guarded = &again, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &again, run = store::load{ &fs, &mem, data, _ } }
+        try sync::with{ guarded = &again, run = store::load{ &threads, &fs, &mem, data, _ } }
         @expect(&t, sync::with{ guarded = &again, run = count_slots{ project, state = proto::SlotState::busy, _ } } == 4)
         @expect(&t, sync::with{ guarded = &again, run = pool::needs_slot{ _ } } == false)
     }
@@ -683,18 +683,18 @@ namespace slot_tests {
         let data = scene.data
         let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
         let failing: []u8 = if is_windows{ &proc } { "echo no tools here\nexit /b 2" } else { "echo no tools here\nexit 2" }
-        try sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ setup = failing, .. }, _ } }
+        try sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ setup = failing, .. }, _ } }
         let mut said: slot::Said
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, &said } is slot::script_failed)
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, mode = null, time = 0, &said } is slot::script_failed)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::broken)
         let why: []u8 = try sync::with{ guarded = &hub, run = slot_why{ &mem, project, n = 1, _ } }
         @expect(&t, has{ text = why, part = "no tools here" })
         @expect(&t, sync::with{ guarded = &hub, run = pool::needs_slot{ _ } } == false)
         // Fixed, and the broken slot removed: the pool fills again.
-        try sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ .. }, _ } }
-        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is ok)
+        try sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ .. }, _ } }
+        @expect(&t, pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is ok)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == null)
-        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 1)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::free)
     }
 
@@ -744,7 +744,7 @@ namespace slot_tests {
         let mut h2 = heap::new{ &mem }
         let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
         defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &loaded, run = store::load{ &fs, &mem, data, _ } }
+        try sync::with{ guarded = &loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
         @expect(&t, not sync::with{ guarded = &loaded, run = is_archived{ thread, _ } })
         @expect(&t, sync::with{ guarded = &loaded, run = is_archived{ thread = other, _ } })
         let loaded_cwd: []u8 = try sync::with{ guarded = &loaded, run = cwd_of{ &mem, thread, _ } }
@@ -804,7 +804,7 @@ namespace slot_tests {
         @expect(&t, not is_there{ &fs, path = work })
 
         let failing: []u8 = if is_windows{ &proc } { "exit /b 3" } else { "exit 3" }
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ handout = failing, .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ handout = failing, .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }
@@ -814,7 +814,7 @@ namespace slot_tests {
         @expect(&t, has_stash{ &proc, &fs, repo = scene.repo, thread })
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::free)
         @expect(&t, not is_there{ &fs, path = work })
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }
@@ -841,51 +841,51 @@ namespace slot_tests {
         let data = scene.data
         let a = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
         let b = try sync::with{ guarded = &hub, run = hub::add_project{ repo = second.repo, _ } }
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = b, settings = proto::Settings{ pool = scene.pool, .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project = b, settings = proto::Settings{ pool = scene.pool, .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }
         // B's claim while A's slot 1 is still being made: B takes 2.
-        let ca = try sync::with{ guarded = &hub, run = pool::claim_ready{ &fs, &mem, data, _ } }
+        let ca = try sync::with{ guarded = &hub, run = pool::claim_ready{ &threads, &fs, &mem, data, _ } }
         defer pool::free_claim{ &mem, claim = ca }
-        let cb = try sync::with{ guarded = &hub, run = pool::claim_ready{ &fs, &mem, data, _ } }
+        let cb = try sync::with{ guarded = &hub, run = pool::claim_ready{ &threads, &fs, &mem, data, _ } }
         defer pool::free_claim{ &mem, claim = cb }
         @expect(&t, ca.project == a and ca.n == 1 and cb.project == b and cb.n == 2)
         // A waits for its slot being made, rather than call its pool full (ready = most = 1).
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = a, settings = proto::Settings{ most = 1, .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project = a, settings = proto::Settings{ most = 1, .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }
         @expect(&t, not sync::with{ guarded = &hub, run = pool::is_claimable{ project = a, _ } })
         let mut said: slot::Said
-        pool::ready_slot{ &proc, &fs, &mem, &hub, data, claim = ca, &said } iferr err{ error } { fail_with{ &t, error } }
-        pool::ready_slot{ &proc, &fs, &mem, &hub, data, claim = cb, &said } iferr err{ error } { fail_with{ &t, error } }
+        pool::ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim = ca, &said } iferr err{ error } { fail_with{ &t, error } }
+        pool::ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim = cb, &said } iferr err{ error } { fail_with{ &t, error } }
         @expect(&t, sync::with{ guarded = &hub, run = pool::is_claimable{ project = a, _ } })
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = try join{ heap = &h, a = scene.pool, b = "2" }, args = ["rev-parse", "--path-format=absolute", "--git-common-dir"] } == try ask{ &proc, &fs, heap = &h, dir = second.repo, args = ["rev-parse", "--path-format=absolute", "--git-common-dir"] })
 
         // A claim that can't be saved isn't made.
         let blocker = try join{ heap = &h, a = data, b = "state.json.new" }
         try fs::make_dir{ &fs, path = blocker }
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = a, agent = proto::Agent::claude, base = null, more = false, &said } is err)
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = a, agent = proto::Agent::claude, base = null, more = false, mode = null, time = 0, &said } is err)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project = a, n = 1, _ } } == proto::SlotState::free)
         try fs::remove_dir{ &fs, path = blocker }
 
         // Settings that can't be saved aren't used.
         let old = sync::with{ guarded = &hub, run = settings_ready{ project = b, _ } }
         try data::make_dirs{ &fs, dir = try join{ heap = &h, a = data, b = "projects/1/settings.json.new" } }
-        @expect(&t, sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = a, settings = proto::Settings{ ready = 2, most = 4, .. }, _ } } is err)
+        @expect(&t, sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project = a, settings = proto::Settings{ ready = 2, most = 4, .. }, _ } } is err)
         @expect(&t, sync::with{ guarded = &hub, run = settings_ready{ project = a, _ } } == 1)
         @expect(&t, old == 1)
 
         // A pool folder that is a file.
         let plain = try join{ heap = &h, a = scene.aside, b = "plain.txt" }
         _ = try fs::write_all{ &fs, path = plain, bytes = "x" }
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = b, settings = proto::Settings{ pool = plain, .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project = b, settings = proto::Settings{ pool = plain, .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }
         _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, more = false }
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, base = null, more = true, &said } is pool::bad_pool)
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, base = null, more = true, mode = null, time = 0, &said } is pool::bad_pool)
     }
 
     // A slot whose teardown ran but which git won't then remove is broken, not free.
@@ -899,14 +899,14 @@ namespace slot_tests {
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
         let data = scene.data
         let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
-        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 1)
         let litter: []u8 = if is_windows{ &proc } { "echo x>litter.txt" } else { "echo x > litter.txt" }
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ teardown = litter, .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ teardown = litter, .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }
         let mut said: slot::Said
-        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is slot::git_failed)
+        @expect(&t, pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is slot::git_failed)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::broken)
     }
 
@@ -923,17 +923,17 @@ namespace slot_tests {
         let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
         let mut said: slot::Said
         _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
-        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is hub::slot_in_use)
-        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        @expect(&t, pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is hub::slot_in_use)
+        @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 1)
         let second = try join{ heap = &h, a = scene.pool, b = "2" }
         let stray = try join{ heap = &h, a = second, b = "stray.txt" }
         _ = try fs::write_all{ &fs, path = stray, bytes = "left\n" }
-        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 2, discard = 0, &said } is slot::has_changes)
+        @expect(&t, pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data, project, n = 2, discard = 0, &said } is slot::has_changes)
         @expect(&t, has{ text = said.out[..said.len], part = "stray.txt" })
         @expect(&t, read{ &fs, heap = &h, path = stray } == "left\n")
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 2, _ } } == proto::SlotState::free)
         let changes = said.hash
-        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 2, discard = changes, &said } is ok)
+        @expect(&t, pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data, project, n = 2, discard = changes, &said } is ok)
         @expect(&t, not is_there{ &fs, path = second })
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 2, _ } } == null)
     }
@@ -956,7 +956,7 @@ namespace slot_tests {
         try sync::with{ guarded = &hub, run = hub::set_settings{ project, settings = proto::Settings{ env = vars[..], codex = "C:/tools/codex.exe", .. }, text = "{}", _ } }
         for id in [1, 2] {
             let dir = try join{ heap = &h, a = data, b = if id == 1 { "1" } else { "2" } }
-            try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project, kind = if id == 1 { proto::Agent::codex } else { proto::Agent::claude }, dir, cwd = data, _ } }
+            try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project, kind = if id == 1 { proto::Agent::codex } else { proto::Agent::claude }, mode = proto::Mode::full, dir, cwd = data, _ } }
             let start = try sync::with{ guarded = &hub, run = agent::read_start{ &mem, thread = id, _ } }
             defer agent::free_start{ heap = &h, start }
             let env: []u8 = start.env
@@ -986,7 +986,7 @@ namespace slot_tests {
         let data = scene.data
         let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
         let vars: [1][]u8 = ["ZULTREE_LIVE_WORD=HERON"]
-        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ env = vars[..], .. }, _ } } iferr err{ error } {
+        sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ env = vars[..], .. }, _ } } iferr err{ error } {
             fail_with{ &t, error }
             return
         }

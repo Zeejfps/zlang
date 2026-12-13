@@ -1,0 +1,164 @@
+// Approval cards and the mode picker (panels.ctx, PLAN.md §4.9): a waiting approval's card says who
+// wants to do what, with the command, and answers by its buttons, the mouse's or the keys'; Deny…
+// opens a field for the agent's message, which Enter sends; answered, the card says how; a plan's
+// card approves into the mode picked; the composer's picker asks for a mode; the status bar counts
+// the approvals waiting.
+
+use std::{Mem, Test, Threads, heap, sync}
+
+namespace approval_cards {
+    struct Pane { ui: ui::Ui, d: ui_test::Driver }
+
+    fn make_pane { heap: *mut heap::Heap } -> !Pane {
+        let pane_ui = try make_transcript_ui{ heap }
+        return Pane{ ui = pane_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 900, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 } }
+    }
+
+    // `count` frames of the thread's tab (its transcript and its composer).
+    fn step { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = 4, _ } } }
+    }
+
+    fn click { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
+        let n = find_labeled{ ui = p.ui, label } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        return true
+    }
+
+    fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return n.flags & ui::NODE_DISABLED == 0
+    }
+
+    fn is_focused { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return n.flags & ui::NODE_FOCUSED != 0
+    }
+
+    // Thread 4, Claude's, followed, in Ask mode, its transcript `events` (a records array's
+    // insides).
+    fn add_thread_4 { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, events: []u8 } -> ! {
+        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"mode\":\"ask\",\"approvals\":1}]}" }
+        try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = events }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+    }
+
+    const COMMAND: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"mode\",\"mode\":\"ask\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"status?\"}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status --short\",\"input\":{\"command\":\"git status --short\"},\"patterns\":[\"git status\"]}}]}"
+
+    // A command's card: who wants to run what, its three buttons; Allow once sends its answer,
+    // and the buttons wait for its event; answered, the card says how, without buttons.
+    #test
+    fn a_commands_card_is_allowed_once { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_thread_4{ &app, &mailbox, &mem, events = COMMAND }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, has_shape{ ui = p.ui, text = "Claude wants to run a command" })
+        @expect(&t, has_shape{ ui = p.ui, text = "git status --short" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Mode: Ask. Asks before every edit and command." })
+        @expect(&t, is_enabled{ ui = p.ui, label = "allow once" } and is_enabled{ ui = p.ui, label = "allow always" } and is_enabled{ ui = p.ui, label = "deny" })
+        // The composer's picker says the thread's mode.
+        @expect(&t, find_labeled{ ui = p.ui, label = "mode" } != null)
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "allow once" })
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"once\"}\n")
+        @expect(&t, not is_enabled{ ui = p.ui, label = "allow once" })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowed once" })
+        @expect(&t, find_labeled{ ui = p.ui, label = "allow once" } == null)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Deny… opens the message's field, focused; Enter sends the deny with its message; the card
+    // then says it, and that Codex wasn't told when it wasn't. Allow for this agent by the keys:
+    // Enter on its focused button.
+    #test
+    fn a_deny_takes_a_message_and_the_keys_work_the_buttons { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_thread_4{ &app, &mailbox, &mem, events = COMMAND }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "deny" })
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, is_focused{ ui = p.ui, label = "deny why" })
+        _ = ui_test::type_text{ ui = &p.ui, text = "not that" }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"deny\",\"message\":\"not that\"}\n")
+        @expect(&t, app.deny.thread == 0)
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"not that\",\"told\":false}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Denied: not that (Codex takes no message with a refusal: it wasn't told why.)" })
+
+        // A second approval, allowed for this agent by Enter on its focused button.
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"ls -la\",\"input\":{\"command\":\"ls -la\"},\"patterns\":[\"ls -la\"]}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        let n = find_labeled{ ui = p.ui, label = "allow always" } ifnull { return }
+        ui::set_focus{ ui = &p.ui, id = n.id }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        let always: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, always == "{\"type\":\"answer\",\"request\":2,\"thread\":4,\"approval\":2,\"answer\":\"always\"}\n")
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // A plan's card: Approve… opens the modes the agent may go on in; one picked approves it so.
+    // The composer's picker asks for another mode.
+    #test
+    fn a_plan_is_approved_into_a_mode_and_the_picker_asks_for_one { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_thread_4{ &app, &mailbox, &mem, events = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"# Plan\\n1. Write hello.txt\",\"input\":{\"plan\":\"# Plan\"},\"patterns\":[]}}]}" }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, has_shape{ ui = p.ui, text = "Claude has a plan" })
+        @expect(&t, find_labeled{ ui = p.ui, label = "deny" } != null)
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "plan approve" })
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "Approve, then Auto-edit" })
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"once\",\"mode\":\"auto_edit\"}\n")
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Approved; the agent goes on in Auto-edit" })
+        // The composer's picker: Ask, as the list says; Full picked.
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "mode" })
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "Full" })
+        let picked: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, picked == "{\"type\":\"set_mode\",\"request\":2,\"thread\":4,\"mode\":\"full\"}\n")
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // The status bar counts the approvals waiting in the server's threads.
+    #test
+    fn the_status_bar_counts_the_approvals_waiting { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_thread_4{ &app, &mailbox, &mem, events = COMMAND }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 60, scale = 1.0, dt = 0.125, clipboard = 16 }
+        for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
+        @expect(&t, has_shape{ ui, text = "1 approval waiting" })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":4,\"last_time\":10,\"mode\":\"ask\",\"approvals\":0}]}" }
+        for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
+        @expect(&t, not has_shape{ ui, text = "1 approval waiting" })
+    }
+}

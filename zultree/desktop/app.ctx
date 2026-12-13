@@ -84,7 +84,8 @@ namespace desk {
         // The Changes panel (changes.ctx): the changes request its diffs' markdown is of, and the
         // markdown.
         changes_request: u32, change_docs: list::List(ChangeDoc, heap::Heap),
-        turn_act: ?TurnAct,                 // what a turn's end in a transcript was asked to do this frame (panels.ctx)
+        entry_act: ?EntryAct,               // what an entry of a transcript was asked to do this frame (panels.ctx)
+        deny: DenyDraft,                    // the message of the approval being denied (panels.ctx)
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -111,7 +112,7 @@ namespace desk {
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
             archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
             configuring_project = false, setting = 0, fields = make_project_fields{ heap },
-            changes_request = 0, change_docs = list::new(ChangeDoc){ realloc = heap::alloc, heap }, turn_act = null,
+            changes_request = 0, change_docs = list::new(ChangeDoc){ realloc = heap::alloc, heap }, entry_act = null, deny = DenyDraft{ .. },
         }
     }
 
@@ -594,6 +595,13 @@ namespace desk {
         ui::write_fmt{ &ui, text = tr::status_running{ lang, count = running, _ } }
         let counted = ui::take_text{ &ui }
         ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = if running > 0 { t.info } else { t.text_muted }, .. }, box = ui::Box{ .. } }
+        let mut approvals: i64 = 0
+        for th in list::items{ list = app.client.threads } { approvals = approvals + @as(i64, th.approvals) }
+        if approvals > 0 {
+            ui::write_fmt{ &ui, text = tr::status_approvals{ lang, count = approvals, _ } }
+            let waiting = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = waiting, style = ui::TextStyle{ color = t.warning, .. }, box = ui::Box{ .. } }
+        }
         let note: []u8 = list::items{ list = app.client.note }
         if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
         ui::add_spacer{ &ui }

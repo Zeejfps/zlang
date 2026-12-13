@@ -7,12 +7,14 @@
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
 // rest: its title, its agent's session (Claude's session or Codex's thread, which a new process
-// resumes), its last item and turn, whether it is archived, its checkpoints, and a turn whose
-// checkpoint is still due (ckpt.ctx takes it). A slot being made or removed as the
+// resumes), its last item and turn, whether it is archived, its checkpoints, a turn whose
+// checkpoint is still due (ckpt.ctx takes it), its agent's mode and the rules its allows for this
+// agent made (approval.ctx). An approval left waiting is cancelled, and a turn left running ends
+// interrupted. A slot being made or removed as the
 // server stopped is saved broken. A state.json from before the pool (a project's one `slot`)
 // reads as slot 1, if it was made; then `reconcile` puts right what a stop part way left.
 
-use std::{Fs, Mem, alloc, arena, fixed, fs, heap, json, list, mem, slice, utf8}
+use std::{Fs, Mem, Threads, alloc, arena, fixed, fs, heap, json, list, mem, slice, thread, utf8}
 
 namespace store {
     #json_gen::codec
@@ -28,8 +30,10 @@ namespace store {
     const STOPPED_MAKING: []u8 = "the server stopped while the slot was being made"
     const STOPPED_REMOVING: []u8 = "the server stopped while the slot was being removed"
 
+    // A thread's meta.json: its project, its agent, where it works, and the mode its agent starts
+    // in until its log says (a thread from before modes has none: Full, as it ran).
     #json_gen::codec
-    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8 }
+    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full }
 
     #json_gen::codec
     struct SavedDevices { devices: []SavedDevice }
@@ -42,19 +46,40 @@ namespace store {
     // Scratch memory for reading a saved file, and a log's records.
     const SCRATCH_MOST: usize = 1073741824
 
+    // How often replace tries a file Windows refuses for a moment, and its first wait.
+    const REPLACE_TRIES: u32 = 8
+    const REPLACE_WAIT_NS: u64 = 5000000
+
     // Writes `bytes` to `path` whole: to `path`.new, then renamed over `path`.
-    fn replace { mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
+    fn replace { mut threads: Threads, mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
         let mut buf: [4096]u8
         if path.len + 4 > buf.len { return data::too_long }
         slice::copy(u8){ dst = buf[..path.len], src = path }
         slice::copy(u8){ dst = buf[path.len..path.len + 4], src = ".new" }
         let fresh = buf[..path.len + 4]
+        // Windows refuses a file a moment after another program opened it (a virus scanner, the
+        // search indexer, a file just renamed over: access denied, a pending delete): that is
+        // tried again, after 5 ms, then twice as long, REPLACE_TRIES times in all.
+        let mut wait: u64 = REPLACE_WAIT_NS
+        for k in 0..REPLACE_TRIES {
+            let last = k + 1 == REPLACE_TRIES
+            let r = write_and_rename{ &fs, fresh, path, bytes }
+            if r is ok { return }
+            if r is err{ error } {
+                if last or not (error is fs::permission_denied) { return error }
+            }
+            thread::sleep{ &threads, nanoseconds = wait }
+            wait = wait * 2
+        }
+    }
+
+    fn write_and_rename { mut fs: Fs, fresh: []u8, path: []u8, bytes: []u8 } -> ! {
         _ = try fs::write_all{ &fs, path = fresh, bytes }
         try fs::rename{ &fs, from = fresh, to = path }
     }
 
     // Saves the projects to the data folder's state.json.
-    fn save_projects { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
+    fn save_projects { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let projects = list::items{ list = value.projects }
         let saved = try alloc::make(SavedProject, heap::Heap){ realloc = heap::alloc, heap = &h, count = projects.len }
@@ -83,11 +108,11 @@ namespace store {
         try write_saved{ &writer, value = Saved{ projects = saved } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
-        try replace{ &fs, path = try data::join{ into = buf[..], dir = data, name = "state.json" }, bytes = json::view{ writer } }
+        try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir = data, name = "state.json" }, bytes = json::view{ writer } }
     }
 
     // Saves the paired devices to the data folder's devices.json.
-    fn save_devices { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
+    fn save_devices { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let devices = list::items{ list = value.devices }
         let saved = try alloc::make(SavedDevice, heap::Heap){ realloc = heap::alloc, heap = &h, count = devices.len }
@@ -98,16 +123,16 @@ namespace store {
         try write_saved_devices{ &writer, value = SavedDevices{ devices = saved } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
-        try replace{ &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
+        try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
     }
 
     // Saves project `project`'s settings, `text` (JSON), to projects/<id>/settings.json.
-    fn save_settings { mut fs: Fs, data: []u8, project: u32, text: []u8 } -> ! {
+    fn save_settings { mut threads: Threads, mut fs: Fs, data: []u8, project: u32, text: []u8 } -> ! {
         let mut db: [4096]u8
         let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/projects/{}", data, project) }
         try data::make_dirs{ &fs, dir }
         let mut buf: [4200]u8
-        try replace{ &fs, path = try data::join{ into = buf[..], dir, name = "settings.json" }, bytes = text }
+        try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "settings.json" }, bytes = text }
     }
 
     // Reads project `project`'s settings from projects/<id>/settings.json into the hub, if there
@@ -126,18 +151,18 @@ namespace store {
     }
 
     // Writes thread `id`'s meta.json into its folder `dir`.
-    fn write_meta { mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8 } -> ! {
+    fn write_meta { mut threads: Threads, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8, mode: proto::Mode } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd } }
+        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd, mode } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
-        try replace{ &fs, path = try data::join{ into = buf[..], dir, name = "meta.json" }, bytes = json::view{ writer } }
+        try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "meta.json" }, bytes = json::view{ writer } }
     }
 
     // Reads the projects and the threads in the data folder `data` into the hub, which is empty.
-    fn load { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
+    fn load { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -190,7 +215,7 @@ namespace store {
         let threads_dir = try data::join{ into = tb[..], dir = data, name = "threads" }
         let names = fs::list{ &fs, heap = &scratch, realloc = arena::alloc, path = threads_dir } iferr err{ error } {
             if not (error is fs::not_found) { return error }
-            if try reconcile{ &value, &fs, &mem } { try save_projects{ &value, &fs, &mem, data } }
+            if try reconcile{ &value, &fs, &mem } { try save_projects{ &threads, &value, &fs, &mem, data } }
             return
         }
         // By id, oldest first: the folders list as their names sort (10 before 2), and the thread list
@@ -210,7 +235,7 @@ namespace store {
             try load_thread{ &value, &fs, &mem, &scratch, threads_dir, name, id }
             arena::restore{ heap = &scratch, to = m }
         }
-        if try reconcile{ &value, &fs, &mem } { try save_projects{ &value, &fs, &mem, data } }
+        if try reconcile{ &value, &fs, &mem } { try save_projects{ &threads, &value, &fs, &mem, data } }
     }
 
     // Reads thread `id`, in folder `name` of `threads_dir`, into the hub.
@@ -225,7 +250,7 @@ namespace store {
         }
         let mut reader = json::Reader{ input = text, .. }
         let meta = read_thread_meta{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "meta.json" } }
-        try hub::add_thread{ &value, &fs, id, project = meta.project, kind = meta.agent, dir, cwd = meta.cwd }
+        try hub::add_thread{ &value, &fs, id, project = meta.project, kind = meta.agent, mode = meta.mode, dir, cwd = meta.cwd }
         value.next_id = @max(value.next_id, id + 1)
         let t = hub::find{ value, id } ifnull { return }
         let mut eb: [4096]u8
@@ -235,15 +260,16 @@ namespace store {
             let m = arena::mark{ heap = scratch }
             let mut lr = json::Reader{ input = log::get{ lines = t.lines, n }, .. }
             let record = try proto::read_record{ reader = &lr, heap = &scratch, realloc = arena::alloc }
-            _ = try hub::note{ t, time = record.time, event = record.event }
+            _ = try hub::note{ t, time = record.time, agent = record.agent, event = record.event }
             arena::restore{ heap = &scratch, to = m }
         }
-        // A turn running when the server stopped ended then, and messages its agent hadn't run
-        // won't run: the log says so.
+        // An approval waiting when the server stopped was cancelled then (PLAN.md §4.9), a turn
+        // running ended then, and messages its agent hadn't run won't run: the log says so.
         let time = t.last_time
         let turn = t.turn
         let busy = t.busy
         let pending = t.pending
+        try approval::cancel_all{ &value, &fs, &mem, thread = id, time, write = false }
         if busy {
             _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
         }

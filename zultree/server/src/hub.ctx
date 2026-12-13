@@ -36,8 +36,11 @@ namespace hub {
     // whose answers haven't come (Codex's, each as codex::id_key gives it); whether it takes your
     // messages now; whether one was written whose turn hasn't started; the agent's own id of the
     // running turn and the thread's turn it is (Codex's, which its stop names); the Stop and the
-    // turn it was asked for; and whether the process is to end: it can't go on (`close`), or its
-    // input can't be written (`broken`).
+    // turn it was asked for; whether the process is to end: it can't go on (`close`), or its
+    // input can't be written (`broken`); and the mode the process runs in (Claude's is changed
+    // ahead of your next message, when the thread's has changed: agent.ctx), with the id of
+    // Claude's request for a mode whose answer hasn't come (`mode_request`, empty for none; no
+    // message goes while one waits) and the mode it asks for.
     struct Link {
         outbox: list::List(Message, heap::Heap),
         requests: list::List(Message, heap::Heap),
@@ -49,6 +52,9 @@ namespace hub {
         stop_turn: u32,
         close: bool,
         broken: bool,
+        mode: proto::Mode,
+        mode_request: list::List(u8, heap::Heap),
+        mode_wanted: proto::Mode,
     }
 
     // A slot of a project's pool (pool.ctx, slot.ctx): its number, its folder, what it is doing,
@@ -59,7 +65,8 @@ namespace hub {
     // A git repo whose threads work in the slots of its pool, and its settings (PLAN.md §4.8):
     // as JSON (proto::Settings, "{}" for the defaults), and what the server reads of them often:
     // the pool's folder, the free slots kept ready and the most slots, the variables (each
-    // NAME=VALUE and a line feed), and the claude and codex programs (empty for the server's).
+    // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), and the
+    // mode a new thread's agent starts in.
     struct Project {
         id: u32,
         repo: []mut u8,
@@ -70,6 +77,7 @@ namespace hub {
         env: []mut u8,
         claude: []mut u8,
         codex: []mut u8,
+        mode: proto::Mode,
         slots: list::List(Slot, heap::Heap),
     }
 
@@ -108,6 +116,10 @@ namespace hub {
         pending: u32,                           // your messages whose turns haven't started
         title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
         last_time: u64,                         // its last event's time
+        mode: proto::Mode,                      // its agent's mode, as its last `mode` event said; full before one (a thread from before modes ran so)
+        approvals: list::List(approval::Pending, heap::Heap),  // its approvals waiting for an answer, oldest first (approval.ctx)
+        rules: list::List(approval::Rule, heap::Heap),         // what its agents' allows for this agent allow
+        last_approval: u32,                     // its last approval's number
     }
 
     // A title's most bytes.
@@ -144,6 +156,7 @@ namespace hub {
         codes: list::List(PairCode, heap::Heap),
         models: list::List(u8, heap::Heap),     // the `models` message of Codex's models, as clients are sent it; empty before one
         models_version: u64,                    // counts its changes
+        windows: bool,                          // the server runs on Windows: approval.ctx reads its paths so
     }
 
     error no_thread{ id: u64 }
@@ -156,6 +169,7 @@ namespace hub {
     error not_archived{ thread: u64 }
     error thread_running{ thread: u64 }     // an archive of a thread whose agent has work
     error thread_moving{ thread: u64 }      // the thread is being archived or unarchived
+    error bad_mode                          // a mode that isn't one of the four
 
     fn new { heap: *mut heap::Heap } -> Hub {
         return Hub{
@@ -173,6 +187,7 @@ namespace hub {
             codes = list::new(PairCode){ realloc = heap::alloc, heap },
             models = list::new(u8){ realloc = heap::alloc, heap },
             models_version = 0,
+            windows = false,
         }
     }
 
@@ -182,7 +197,7 @@ namespace hub {
         let r = try copy{ value, bytes = repo }
         try list::push{ list = &value.projects, item = Project{
             id, repo = r, settings = try copy{ value, bytes = "{}" }, pool = try copy{ value, bytes = "" }, ready = 1, most = 4,
-            env = try copy{ value, bytes = "" }, claude = try copy{ value, bytes = "" }, codex = try copy{ value, bytes = "" },
+            env = try copy{ value, bytes = "" }, claude = try copy{ value, bytes = "" }, codex = try copy{ value, bytes = "" }, mode = proto::Mode::auto_edit,
             slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap },
         } }
         value.next_project = id + 1
@@ -213,6 +228,7 @@ namespace hub {
         p.codex = try copy{ value, bytes = settings.codex }
         p.ready = settings.ready
         p.most = settings.most
+        p.mode = settings.mode
         value.projects_version = value.projects_version + 1
     }
 
@@ -253,8 +269,9 @@ namespace hub {
     }
 
     // Adds thread `id` (take_id, claim_slot) of `project`, whose folder `dir` is made and whose
-    // agent, a `kind`, works in `cwd`. Its events.jsonl is opened to append.
-    fn add_thread { mut value: Hub, mut fs: Fs, id: u64, project: u32, kind: proto::Agent, dir: []u8, cwd: []u8 } -> ! {
+    // agent, a `kind` in `mode` until its log says another, works in `cwd`. Its events.jsonl is
+    // opened to append.
+    fn add_thread { mut value: Hub, mut fs: Fs, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, dir: []u8, cwd: []u8 } -> ! {
         fs::make_dir{ &fs, path = dir } iferr err{ error } { if not (error is fs::exists) { return error } }
         let mut path: [4096]u8
         let events = try fs::open{ &fs, path = try data::join{ into = path[..], dir, name = "events.jsonl" }, mode = fs::Mode::append }
@@ -279,6 +296,9 @@ namespace hub {
                 stop_turn = 0,
                 close = false,
                 broken = false,
+                mode,
+                mode_request = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+                mode_wanted = mode,
             },
             session = list::new(u8){ realloc = heap::alloc, heap = value.heap },
             item = 0,
@@ -304,6 +324,10 @@ namespace hub {
             pending = 0,
             title = list::new(u8){ realloc = heap::alloc, heap = value.heap },
             last_time = 0,
+            mode,
+            approvals = list::new(approval::Pending){ realloc = heap::alloc, heap = value.heap },
+            rules = list::new(approval::Rule){ realloc = heap::alloc, heap = value.heap },
+            last_approval = 0,
         } }
         value.threads_version = value.threads_version + 1
     }
@@ -326,15 +350,16 @@ namespace hub {
         let line = json::view{ writer }
         try log::append{ &fs, file = t.events, line }
         try log::push{ lines = &t.lines, line }
-        if try note{ t, time, event } { value.threads_version = value.threads_version + 1 }
+        if try note{ t, time, agent, event } { value.threads_version = value.threads_version + 1 }
         return n
     }
 
     // What the thread keeps of an event besides its line: the session, the last item and turn,
     // its title and whether a turn runs, its checkpoints and a revert its agent isn't told of,
-    // and its time. Whether the thread list changed. A turn that ends in a project's slot is
-    // checkpointed (ckpt.ctx).
-    fn note { t: *mut Thread, time: u64, event: proto::Event } -> !bool {
+    // its agent's mode, its approvals waiting and the rules its allows for this agent made
+    // (approval.ctx), and its time. `agent` is the event's. Whether the thread list changed. A
+    // turn that ends in a project's slot is checkpointed (ckpt.ctx).
+    fn note { t: *mut Thread, time: u64, agent: ?u32, event: proto::Event } -> !bool {
         t.last_time = time
         match event {
             session{ id } => {
@@ -394,6 +419,19 @@ namespace hub {
                 t.reverted = true
                 t.reverted_turn = turn
             }
+            mode{ mode } => {
+                approval::set_mode{ t, mode }
+                return true
+            }
+            approval{ approval = number, kind, tool, patterns } => {
+                try approval::add_pending{ t, agent = agent ifnull 1, approval = number, kind, tool, patterns }
+                return true
+            }
+            approval_answered{ approval = number, answer, mode } => {
+                try approval::settle_pending{ t, approval = number, answer }
+                if let m = mode { approval::set_mode{ t, mode = m } }
+                return true
+            }
             text_delta{ item } => { t.item = @max(t.item, item) }
             text{ item } => { t.item = @max(t.item, item) }
             reasoning_delta{ item } => { t.item = @max(t.item, item) }
@@ -432,6 +470,7 @@ namespace hub {
 
     // Asks the agent of thread `thread` to stop its running turn: its writing task sends the
     // agent's stop, and the process is killed if that turn hasn't ended soon after (agent.ctx).
+    // Its waiting approvals are cancelled too (approval::stop).
     fn ask_stop { mut value: Hub, thread: u64 } -> ! {
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         if not t.busy or t.agent != Agent::running { return not_running{ thread } }
@@ -439,6 +478,30 @@ namespace hub {
             t.link.stop = Stop::asked
             t.link.stop_turn = t.turn
         }
+    }
+
+    // Changes the mode of the thread's agent (PLAN.md §4.9): its `mode` event, if it is another;
+    // the agent takes it at its next turn (agent.ctx).
+    fn set_mode { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, mode: proto::Mode, time: u64 } -> ! {
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        if mode == proto::Mode::unknown { return bad_mode }
+        if t.mode == mode { return }
+        _ = try record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::mode{ mode } }
+    }
+
+    // A new thread's agent's mode: `mode`, or its project's settings' when null; bad_mode where it
+    // is none of the four.
+    fn get_start_mode { value: Hub, project: u32, mode: ?proto::Mode } -> !proto::Mode {
+        let mut m = proto::Mode::auto_edit
+        if let given = mode { m = given } else if let p = find_project{ value, id = project } { m = p.mode }
+        if m == proto::Mode::unknown { return bad_mode }
+        return m
+    }
+
+    // Adds a new thread (add_thread), its agent in `mode`, whose first event says so.
+    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, dir: []u8, cwd: []u8, time: u64 } -> ! {
+        try add_thread{ &value, &fs, id, project, kind, mode, dir, cwd }
+        _ = try record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::mode{ mode } }
     }
 
     // Drops the messages waiting for the thread's agent.

@@ -1,0 +1,490 @@
+// Approvals (PLAN.md §4.9): what an agent asks before it runs a tool, held until someone answers.
+//
+// A conversion (claude.ctx, codex.ctx) tells an agent's request as an Ask (agent::Said's
+// `approval`): Claude's control request can_use_tool, Codex's item/commandExecution/
+// requestApproval, item/fileChange/requestApproval and an MCP server's form that asks for nothing
+// (mcpServer/elicitation/request). `take_ask` records it as the thread's `approval` event, with
+// what allowing it for this agent allows (`patterns`), and keeps it waiting (hub::Thread's
+// `approvals`), with what its answer is written with; unless an earlier allow for this agent
+// takes it, when the server answers it at once (`rule`).
+//
+// What "allow for this agent" allows, the same agent of the same thread, from then on, until a
+// stricter mode is set (Plan, then Ask, then Auto-edit, then Full: setting one earlier in that
+// order drops every rule, hub::note):
+// - A command (Claude's Bash or PowerShell, Codex's commandExecution): the same tool, and a
+//   command that starts with the same words as the approved one's first two (`git status --short`
+//   allows `git status` and `git status -s`, not `git push`). Words are split at spaces and tabs.
+//   Only a plain command matches so: one of letters, digits, spaces and `. _ / : @ + = -`, whose
+//   first word is no variable's assignment (`FOO=1`) nor an option. Allowing any other (quotes,
+//   backslashes, `$`, `%`, commas, brackets, operators) allows that very command again, nothing
+//   else. Codex's is the command it runs (its shell's line), not its reading of it.
+// - An edit of files (Claude's Write, Edit, MultiEdit, NotebookEdit; Codex's fileChange, a
+//   rename's both paths): any edit, by any of those tools, whose every file is in the same folder
+//   as an approved file and has the same extension: `C:\work\a\notes.txt` gives
+//   `C:/work/a/*.txt`; a file without an extension gives `DIR/*`. Only files the server can place
+//   are taken: inside the thread's folder (its slot), named with no `.`, `..` or empty part and
+//   no `:` past it, `\` read as `/` on Windows only (elsewhere a path with `\` isn't taken), the
+//   folder compared without case on Windows. An edit with any other file is asked every time.
+//   std has no way to see a link in a path (no lstat or realpath): a link made in the slot is
+//   followed; making one is a command, which asks.
+// - An MCP server's tool, or another tool: the same tool, whatever its input.
+// - Asked once only, never by a rule: a plan (Claude's ExitPlanMode), a request of another agent
+//   than the thread's own (Claude's sub-agent's, `agent_id`; Codex's of another thread or turn),
+//   an MCP form that names no tool, Codex's input to a running command, its checkpoint for a
+//   person (`humanCommand`), a network host's access, and a file change that asks for a root to
+//   write under.
+// The rules come from the log's `approval_answered` events (hub::note), so they last through a
+// restart; they are the agent's, never written to Claude's or Codex's own settings. zultree never
+// sends Claude's suggested permission rules (`permission_suggestions`) nor answers Codex "for
+// session" (acceptForSession or an execpolicy amendment).
+//
+// `answer` takes a client's answer: the first one counts; once answered, cancelled or withdrawn,
+// an approval is answered no more (already_answered). Its `approval_answered` event is written
+// before its answer goes to the agent, so a failed write sends nothing. A deny's message goes to
+// Claude with its deny; Codex takes none with a refusal (`decline`), so the event says it wasn't
+// told. A plan approved is allowed, into the mode picked (Ask, Auto-edit or Full, which the
+// answer must name), and Claude's mode is set at once (set_permission_mode, which it takes in a
+// turn); the agent's process takes no message until Claude says it took it (agent.ctx). A plan
+// denied keeps the agent planning.
+//
+// `cancel_all` cancels what waits: on Stop (the agent is answered no, then stopped; an approval
+// that comes while a Stop waits is refused at once), and with no answer written when the turn or
+// the agent's process ends, and when the server loads a log a stop left an approval waiting in
+// (store.ctx). An agent that takes back its request (Codex's serverRequest/resolved, Claude's
+// control_cancel_request) withdraws it (`withdraw`), as does a new request with the same id.
+// Each is an `approval_answered` event. A thread's approvals are numbered to 4294967295; past it,
+// the agent is refused and an `error` says so.
+
+use std::{Fs, Mem, arena, heap, json, list, utf8}
+
+namespace approval {
+    // How an approval's answer is written to its agent: Claude's control response to can_use_tool
+    // (a tool, or ExitPlanMode's plan), Codex's decision, or Codex's answer to an MCP server's form.
+    #json_gen::codec
+    enum Reply: u8 { claude_tool, claude_plan, codex_decision, codex_form, unknown }
+
+    // An agent's request for approval, as its conversion tells it: what it is for, the tool, its
+    // summary and input (proto::Event's `approval`), the files an edit writes, the agent's id of
+    // the request (Claude's request_id; Codex's JSON-RPC id as it was written), how it is
+    // answered, and whether allowing it for this agent may make a rule, or a rule allow it
+    // (`rule`; the header says which can't).
+    #json_gen::codec
+    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool }
+
+    // What allowing an approval for this agent allows (the header): its agent, its kind and tool,
+    // and its pattern, a command's start or a files' pattern (none for another tool's: its name
+    // is the tool).
+    struct Rule { agent: u32, kind: proto::ApprovalKind, tool: list::List(u8, heap::Heap), pattern: list::List(u8, heap::Heap) }
+
+    // An approval waiting for its answer: its number, its agent, what it is for, the rules allowing
+    // it for this agent makes, and what its answer is written with: the agent's id of the request
+    // (empty for one a loaded log has: no agent waits for it), how, and the tool's input (Claude's
+    // allow gives it back).
+    struct Pending { id: u32, agent: u32, kind: proto::ApprovalKind, rules: list::List(Rule, heap::Heap), request: list::List(u8, heap::Heap), reply: Reply, input: list::List(u8, heap::Heap) }
+
+    error no_approval{ approval: u32 }          // no approval of the thread has that number
+    error already_answered{ approval: u32 }     // answered, or cancelled, before
+    error bad_answer                            // not once, always or deny; a plan allowed always
+
+    // What Claude is told with a deny that has no message, and with a plan denied without one.
+    const DENIED: []u8 = "The user denied this."
+    const KEEP_PLANNING: []u8 = "The user wants you to keep planning."
+    // What Claude is told when its approval is cancelled by a Stop.
+    const STOPPED: []u8 = "The user stopped the turn."
+    // What an agent is told, and the thread's `error`, when its approvals' numbers have run out.
+    const NO_NUMBERS: []u8 = "this thread has had 4294967295 approvals, which is all zultree numbers: the agent's request was refused"
+
+    // ---- what allowing for this agent allows
+
+    // Whether the server can tell a command's words apart (the header): plain bytes only, its
+    // first word no assignment and no option.
+    fn is_plain { command: []u8 } -> bool {
+        for c in command {
+            let ok = c is 'a'..='z' or c is 'A'..='Z' or c is '0'..='9' or c == ' ' or c == '\t'
+                or c == '.' or c == '_' or c == '/' or c == ':' or c == '@' or c == '+' or c == '=' or c == '-'
+            if not ok { return false }
+        }
+        let first = find_word{ text = command, from = 0 }
+        if first.from == first.to or command[first.from] == '-' { return false }
+        for c in command[first.from..first.to] { if c == '=' { return false } }
+        return true
+    }
+
+    // Where a word is in a text: its first byte and the one after it (both text.len for none).
+    struct Span { from: usize, to: usize }
+
+    // The first word of `text` at or after `from`: spaces and tabs part words.
+    fn find_word { text: []u8, from: usize } -> Span {
+        let mut i = from
+        while i < text.len and (text[i] == ' ' or text[i] == '\t') { i = i + 1 }
+        let start = i
+        while i < text.len and text[i] != ' ' and text[i] != '\t' { i = i + 1 }
+        return Span{ from = start, to = i }
+    }
+
+    // What allowing `command` for this agent allows: a plain command's first two words (as
+    // written, from its first word to its second's end); the whole of any other.
+    fn get_command_start { command: []u8 } -> []u8 from command {
+        if not is_plain{ command } { return command }
+        let first = find_word{ text = command, from = 0 }
+        let second = find_word{ text = command, from = first.to }
+        let end = if second.from == second.to { first.to } else { second.to }
+        return command[first.from..end]
+    }
+
+    // Whether `command` is allowed by a command rule's `pattern`: a plain command whose first
+    // words are the pattern's; any other only by a pattern that is the very command.
+    fn matches_command { pattern: []u8, command: []u8 } -> bool {
+        if pattern.len == 0 { return false }
+        if not is_plain{ command } { return pattern == command }
+        let mut p: usize = 0
+        let mut c: usize = 0
+        let mut any = false
+        while true {
+            let pw = find_word{ text = pattern, from = p }
+            if pw.from == pw.to { return any }
+            let cw = find_word{ text = command, from = c }
+            if pattern[pw.from..pw.to] != command[cw.from..cw.to] { return false }
+            any = true
+            p = pw.to
+            c = cw.to
+        }
+        return false
+    }
+
+    // The pattern of the files like `path` (the header), if the server takes it: inside `cwd`,
+    // no `.`, `..` or empty part, no `:` past `cwd`, `\` a separator only on Windows (`windows`,
+    // where case doesn't tell folders apart: is_same_pattern). Its folder, `/` between parts, then
+    // `*` and its extension, if its name has one past its first byte. False where it isn't taken.
+    fn write_path_pattern(S) { mut b: utf8::Builder(S), path: []u8, cwd: []u8, windows: bool } -> !bool {
+        let mut base = cwd.len
+        while base > 0 and (cwd[base - 1] == '/' or (windows and cwd[base - 1] == '\\')) { base = base - 1 }
+        if base == 0 or path.len <= base + 1 { return false }
+        for c at i in path {
+            if c == '\\' and not windows { return false }
+            let p = if c == '\\' { '/' } else if windows { std::ascii::to_lower{ c } } else { c }
+            if i < base {
+                let d = cwd[i]
+                let q = if d == '\\' { '/' } else if windows { std::ascii::to_lower{ c = d } } else { d }
+                if p != q { return false }
+            } else if i == base {
+                if p != '/' { return false }
+            } else if c == ':' {
+                return false
+            }
+        }
+        // The parts past `cwd`: none empty, `.` or `..`.
+        let mut from = base + 1
+        for i in base + 1..path.len + 1 {
+            if i < path.len and path[i] != '/' and path[i] != '\\' { continue }
+            let part = path[from..i]
+            if part.len == 0 or part == "." or part == ".." { return false }
+            from = i + 1
+        }
+        let mut name: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { name = i + 1 } }
+        let mut dot: usize = path.len
+        for c at i in path[name..] { if c == '.' and i > 0 { dot = name + i } }
+        for c in path[..name] { try list::push{ list = &b.bytes, item = if c == '\\' { '/' } else { c } } }
+        try list::push{ list = &b.bytes, item = '*' }
+        for c in path[dot..] { try list::push{ list = &b.bytes, item = c } }
+        return true
+    }
+
+    // Whether two files' patterns are one: byte for byte, but letters of either case alike on
+    // Windows.
+    fn is_same_pattern { a: []u8, b: []u8, windows: bool } -> bool {
+        if not windows { return a == b }
+        if a.len != b.len { return false }
+        for c at i in a { if std::ascii::to_lower{ c } != std::ascii::to_lower{ c = b[i] } { return false } }
+        return true
+    }
+
+    // What allowing `ask` for this agent allows, in `scratch` (the header), its files in `cwd`: a
+    // command's start, its files' patterns (each once; none if any file isn't taken), or the
+    // tool's name; none for a plan, a command without one, or an ask that may make no rule.
+    fn make_patterns { ask: Ask, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> ![][]u8 from scratch and ask {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
+        if not ask.rule { return try list::take{ list = &out } }
+        match ask.kind {
+            command => {
+                let start = get_command_start{ command = ask.summary }
+                if start.len > 0 { try list::push{ list = &out, item = start } }
+            }
+            file_edit => {
+                for path in ask.paths {
+                    let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+                    if not try write_path_pattern{ &b, path, cwd, windows } {
+                        list::clear{ list = &out }
+                        return try list::take{ list = &out }
+                    }
+                    let pattern = utf8::view{ b }.bytes
+                    let mut seen = false
+                    for p in list::items{ list = out } { if is_same_pattern{ a = p, b = pattern, windows } { seen = true } }
+                    if not seen { try list::push{ list = &out, item = pattern } }
+                }
+            }
+            mcp | other => { try list::push{ list = &out, item = ask.tool } }
+            else => {}
+        }
+        return try list::take{ list = &out }
+    }
+
+    // Whether an earlier allow for this agent (`rules`) allows `ask`, whose patterns are
+    // `patterns` (none for an ask that may make no rule, or whose files aren't all taken).
+    fn is_allowed { rules: []Rule, agent: u32, ask: Ask, patterns: [][]u8, windows: bool } -> bool {
+        if not ask.rule { return false }
+        match ask.kind {
+            command => {
+                for r in rules {
+                    if r.agent == agent and r.kind == ask.kind and list::items{ list = r.tool } == ask.tool and matches_command{ pattern = list::items{ list = r.pattern }, command = ask.summary } { return true }
+                }
+                return false
+            }
+            file_edit => {
+                if patterns.len == 0 { return false }
+                for p in patterns {
+                    let mut found = false
+                    for r in rules { if r.agent == agent and r.kind == ask.kind and is_same_pattern{ a = list::items{ list = r.pattern }, b = p, windows } { found = true } }
+                    if not found { return false }
+                }
+                return true
+            }
+            mcp | other => {
+                for r in rules { if r.agent == agent and r.kind == ask.kind and list::items{ list = r.tool } == ask.tool { return true } }
+                return false
+            }
+            else => { return false }
+        }
+    }
+
+    // ---- the thread's approvals, as its log says (hub::note)
+
+    fn copy_list { heap: *mut heap::Heap, bytes: []u8 } -> !list::List(u8, heap::Heap) {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        try list::reserve{ list = &out, extra = bytes.len }
+        for c in bytes { try list::push{ list = &out, item = c } }
+        return out
+    }
+
+    // An `approval` event: the approval waits, with the rules allowing it for this agent would
+    // make.
+    fn add_pending { t: *mut hub::Thread, agent: u32, approval: u32, kind: proto::ApprovalKind, tool: []u8, patterns: [][]u8 } -> ! {
+        t.last_approval = @max(t.last_approval, approval)
+        let heap = t.approvals.heap
+        let mut p = Pending{
+            id = approval, agent, kind, rules = list::new(Rule){ realloc = heap::alloc, heap },
+            request = list::new(u8){ realloc = heap::alloc, heap }, reply = Reply::unknown, input = list::new(u8){ realloc = heap::alloc, heap },
+        }
+        for pattern in patterns {
+            try list::push{ list = &p.rules, item = Rule{ agent, kind, tool = try copy_list{ heap, bytes = tool }, pattern = try copy_list{ heap, bytes = pattern } } }
+        }
+        try list::push{ list = &t.approvals, item = p }
+    }
+
+    // An `approval_answered` event: the approval waits no more; allowed for this agent, its rules
+    // are the thread's.
+    fn settle_pending { t: *mut hub::Thread, approval: u32, answer: proto::Answer } -> ! {
+        let items = list::items{ list = t.approvals }
+        for p at i in items {
+            if p.id != approval { continue }
+            let mut gone = p
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &t.approvals }
+            if answer == proto::Answer::always {
+                for r in list::items{ list = gone.rules } { try list::push{ list = &t.rules, item = r } }
+                list::clear{ list = &gone.rules }
+            }
+            free_pending{ p = &gone }
+            return
+        }
+    }
+
+    // How permissive a mode is: Plan, Ask, Auto-edit, Full.
+    fn rank_mode { mode: proto::Mode } -> u32 {
+        return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
+    }
+
+    // The thread's agent's mode is `mode` (a `mode` event, a plan approved): a stricter one than
+    // it was drops every rule (the header).
+    fn set_mode { t: *mut hub::Thread, mode: proto::Mode } {
+        if rank_mode{ mode } < rank_mode{ mode = t.mode } {
+            for &r in list::items{ list = t.rules } { free_rule{ r = &r } }
+            list::clear{ list = &t.rules }
+        }
+        t.mode = mode
+    }
+
+    fn free_pending { mut p: Pending } {
+        for &r in list::items{ list = p.rules } { free_rule{ r = &r } }
+        list::free{ list = &p.rules }
+        list::free{ list = &p.request }
+        list::free{ list = &p.input }
+    }
+
+    fn free_rule { mut r: Rule } {
+        list::free{ list = &r.tool }
+        list::free{ list = &r.pattern }
+    }
+
+    fn find_pending { t: *mut hub::Thread, approval: u32 } -> ?*mut Pending from t {
+        for &p in list::items{ list = t.approvals } { if p.id == approval { return &p } }
+        return null
+    }
+
+    // The waiting approval whose agent's request is `request`; 0 for none.
+    fn find_request { t: *mut hub::Thread, request: []u8 } -> u32 {
+        for p in list::items{ list = t.approvals } { if p.request.len > 0 and list::items{ list = p.request } == request { return p.id } }
+        return 0
+    }
+
+    // ---- asking, answering, cancelling
+
+    // An agent's request for approval, under the hub's lock: its `approval` event; then it waits,
+    // unless an allow for this agent takes it, and the server answers it. One that comes while a
+    // Stop waits is refused at once; an approval still waiting with the same request id is
+    // withdrawn first (the agent can't be waiting for it).
+    fn take_ask { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, ask: Ask, mut scratch: arena::Arena } -> ! {
+        try withdraw{ &value, &fs, &mem, thread, time, request = ask.request }
+        let t = hub::find{ value, id = thread } ifnull { return }
+        if t.last_approval == 4294967295 {
+            let mut h = heap::new{ &mem }
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            _ = try write_answer_line{ &writer, reply = ask.reply, request = ask.request, input = ask.input.text, allow = false, message = NO_NUMBERS }
+            try push_line{ &value, thread, line = json::view{ writer } }
+            _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::error{ text = NO_NUMBERS } }
+            return
+        }
+        let patterns = try make_patterns{ ask, cwd = t.cwd, windows = value.windows, &scratch }
+        let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent = 1, ask, patterns, windows = value.windows }
+        let stopping = t.link.stop != hub::Stop::none
+        let id = t.last_approval + 1
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::approval{ approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns } }
+        let u = hub::find{ value, id = thread } ifnull { return }
+        let p = find_pending{ t = u, approval = id } ifnull { return }
+        for c in ask.request { try list::push{ list = &p.request, item = c } }
+        for c in ask.input.text { try list::push{ list = &p.input, item = c } }
+        p.reply = ask.reply
+        if stopping {
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write = true }
+        } else if ruled {
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::rule, message = "", mode = null, time, write = true }
+        }
+    }
+
+    // The agent took back its request `request` (or made another with its id): the approval
+    // waiting for it, if one is, is cancelled, with nothing written to the agent.
+    fn withdraw { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, request: []u8 } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        let id = find_request{ t, request }
+        if id == 0 { return }
+        try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = "", mode = null, time, write = false }
+    }
+
+    // A client's answer to the thread's approval `approval`, under the hub's lock (the header).
+    // `mode`: a plan's approve's mode, which it must name: Ask, Auto-edit or Full.
+    fn answer { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode, time: u64 } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        if answer != proto::Answer::once and answer != proto::Answer::always and answer != proto::Answer::deny { return bad_answer }
+        if approval == 0 or approval > t.last_approval { return no_approval{ approval } }
+        let p = find_pending{ t, approval } ifnull { return already_answered{ approval } }
+        if p.kind == proto::ApprovalKind::plan and answer != proto::Answer::deny {
+            if answer == proto::Answer::always { return bad_answer }
+            let m = mode ifnull { return bad_answer }
+            if m != proto::Mode::ask and m != proto::Mode::auto_edit and m != proto::Mode::full { return bad_answer }
+        }
+        // A loaded approval no agent waits for is cancelled as its log loads: none is left.
+        if p.request.len == 0 { return already_answered{ approval } }
+        try answer_pending{ &value, &fs, &mem, thread, approval, answer, message = message ifnull "", mode, time, write = true }
+    }
+
+    // Answers waiting approval `approval` (`write`: to the agent too, ahead of your messages): its
+    // line made and room for it kept, then its `approval_answered` event (with a plan approved,
+    // the mode it goes on in, then the `mode` event), then the line in the outbox; so a failed
+    // event's write sends nothing. A plan approved asks Claude for the mode and waits for its
+    // answer (hub::Link's `mode_request`).
+    fn answer_pending { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: []u8, mode: ?proto::Mode, time: u64, write: bool } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        let p = find_pending{ t, approval } ifnull { return }
+        let allow = answer == proto::Answer::once or answer == proto::Answer::always or answer == proto::Answer::rule
+        let plan = p.kind == proto::ApprovalKind::plan and allow
+        let now = if plan { mode ifnull proto::Mode::ask } else { t.mode }
+        let send = write and p.request.len > 0
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        let told = try write_answer_line{ &writer, reply = p.reply, request = list::items{ list = p.request }, input = list::items{ list = p.input }, allow, message }
+        let mut ib: [24]u8
+        let request: []u8 = if plan { try claude::write_request_id{ into = ib[..], prefix = "mode-a", n = approval } } else { "" }
+        if plan { try claude::write_mode{ &writer, mode = now, id = request } }
+        let line = if send { try hub::copy{ value, bytes = json::view{ writer } } } else { try hub::copy{ value, bytes = "" } }
+        list::reserve{ list = &t.link.outbox, extra = 1 } iferr err{ error } {
+            hub::free_bytes{ heap = value.heap, bytes = line }
+            return error
+        }
+        let said: ?[]u8 = if answer == proto::Answer::deny and message.len > 0 { message } else { null }
+        let recorded = hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan { now } else { null } } }
+        if recorded is err{ error } {
+            hub::free_bytes{ heap = value.heap, bytes = line }
+            return error
+        }
+        let u = hub::find{ value, id = thread } ifnull { return }
+        if send {
+            try list::push{ list = &u.link.outbox, item = hub::Message{ text = line } }
+        } else {
+            hub::free_bytes{ heap = value.heap, bytes = line }
+        }
+        if plan {
+            list::clear{ list = &u.link.mode_request }
+            for c in request { try list::push{ list = &u.link.mode_request, item = c } }
+            u.link.mode_wanted = now
+            _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::mode{ mode = now } }
+        }
+    }
+
+    // A line for the thread's agent, ahead of your messages.
+    fn push_line { mut value: hub::Hub, thread: u64, line: []u8 } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        let text = try hub::copy{ value, bytes = line }
+        try list::push{ list = &t.link.outbox, item = hub::Message{ text } }
+    }
+
+    // An approval's answer, as its agent reads it (`reply`, its `request` and Claude's tool's
+    // `input`): whether the agent is told `message` (a deny's; Codex takes none).
+    fn write_answer_line(S) { mut writer: json::Writer(S), reply: Reply, request: []u8, input: []u8, allow: bool, message: []u8 } -> !bool {
+        match reply {
+            codex_decision => {
+                try codex::write_decision{ &writer, id = json::Raw{ text = request }, decision = if allow { "accept" } else { "decline" } }
+                return allow or message.len == 0
+            }
+            codex_form => {
+                try codex::write_form{ &writer, id = json::Raw{ text = request }, accept = allow }
+                return allow or message.len == 0
+            }
+            else => {
+                let why = if message.len > 0 { message } else if reply == Reply::claude_plan { KEEP_PLANNING } else { DENIED }
+                try claude::write_permission_answer{ &writer, request, allow, input = json::Raw{ text = input }, message = why }
+                return true
+            }
+        }
+    }
+
+    // Cancels the thread's waiting approvals, each with an `approval_answered` event; `write`:
+    // the agent is answered no first (a Stop's), else it has gone or its turn has ended.
+    fn cancel_all { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, write: bool } -> ! {
+        while true {
+            let t = hub::find{ value, id = thread } ifnull { return }
+            if t.approvals.len == 0 { return }
+            let id = list::items{ list = t.approvals }[0].id
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write }
+        }
+    }
+
+    // Stops the thread's running turn (hub::ask_stop), its waiting approvals cancelled first: the
+    // agent is answered no, then stopped.
+    fn stop { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64 } -> ! {
+        try hub::ask_stop{ &value, thread }
+        try cancel_all{ &value, &fs, &mem, thread, time, write = true }
+    }
+}

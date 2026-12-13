@@ -42,7 +42,7 @@
 // `file_diff` gives one file's unified diff between two states the thread's log or one of its last
 // ALLS_KEPT `changes` answers named, that file alone, cut at DIFF_MOST bytes.
 
-use std::{Clock, Fs, Mem, Proc, Threads, alloc, clock, fs, heap, json, list, sync, task, thread, utf8}
+use std::{Clock, Fs, Mem, Proc, Threads, alloc, fs, heap, json, list, sync, task, thread, utf8}
 
 namespace ckpt {
     // The most bytes of git's lists of changed files read.
@@ -581,7 +581,7 @@ namespace ckpt {
                 event = proto::Event::checkpoint{ turn = job.turn, base = "", commit = "", files = [], count = 0, error = wb[..n] }
             }
         }
-        let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+        let time = agent::read_time{ &clock }
         try sync::with{ guarded = &hub, run = finish_save{ &fs, &mem, thread = job.thread, turn = job.turn, time, event, _ } }
     }
 
@@ -836,7 +836,7 @@ namespace ckpt {
     // log, and keeps its marker.
     fn finish_stopped_revert { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), job: Job } -> ! {
         let mut said: slot::Said
-        let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+        let time = agent::read_time{ &clock }
         let finished = finish_marked{ &proc, &fs, &mem, job, &said }
         match finished {
             ok{ value } => {

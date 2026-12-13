@@ -18,7 +18,9 @@
 //   `{"leave_child": 1}` starts a process that holds its standard output and outlives it
 //   (`fakeagent --sleep`, which waits until it is killed); `{"write": PATH, "text": TEXT}`
 //   writes TEXT (any bytes, as JSON escapes them) to the file PATH, from the folder it runs in,
-//   and `{"remove": PATH}` removes it, as an agent's edits would (checkpoints' tests).
+//   and `{"remove": PATH}` removes it, as an agent's edits would (checkpoints' tests);
+//   `{"echo": 1}` writes every line read from then on to standard error, `< ` before it, so a test
+//   sees what the server wrote (in the thread's stderr.log), answers to approvals among it.
 //
 // It speaks JSON-RPC as `codex app-server` does: an answer it writes to one of the server's
 // requests has that request's id, not the recorded one; and a request of a method the recording
@@ -203,6 +205,7 @@ namespace fakeagent {
     fn replay { mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut heap: arena::Arena, rows: []Row, into: []mut u8 } -> i32 {
         let mut ids = list::new(IdPair){ realloc = arena::alloc, &heap }
         let mut code: i32 = 0
+        let mut echo = false
         for row at n in rows {
             match row.dir {
                 output => {
@@ -219,6 +222,7 @@ namespace fakeagent {
                             io::eprint_fmt{ &io, text = @fmt("fakeagent: the input ended where the recording has a `{}` message (row {})\n", wanted, n + 1) }
                             return 1
                         }
+                        if echo { io::eprint_fmt{ &io, text = @fmt("< {}\n", got.bytes) } }
                         let kind = kind_of{ text = got.bytes }
                         if kind == wanted and not is_same_answer{ recorded = row.line, got = got.bytes } {
                             io::eprint_fmt{ &io, text = @fmt("fakeagent: got an answer with another id than the recording's (row {})\n", n + 1) }
@@ -245,6 +249,7 @@ namespace fakeagent {
                 meta => {
                     if not change_file{ &io, &fs, &heap, line = row.line } { return 1 }
                     if let c = exit_of{ line = row.line } { code = c }
+                    if number_of{ text = row.line, name = "echo" } != null { echo = true }
                     if let c = number_of{ text = row.line, name = "end" } {
                         io::flush{ &io }
                         return c
@@ -267,6 +272,7 @@ namespace fakeagent {
         while true {
             let got = io::read_line{ &io, into } ifnull { break }
             if got.bytes.len == 0 { continue }
+            if echo { io::eprint_fmt{ &io, text = @fmt("< {}\n", got.bytes) } }
             io::eprint_fmt{ &io, text = @fmt("fakeagent: got a `{}` message after the recording's end\n", kind_of{ text = got.bytes }) }
             return 1
         }

@@ -93,6 +93,8 @@ composer-hint = Message { $agent ->
 }
 composer-tooltip = Enter sends it, Shift+Enter starts a new line
 composer-send = Send
+# The agent's mode (PLAN.md §4.9): the composer's picker, and its menu.
+composer-mode-tooltip = What the agent asks before it does something. A change applies from its next turn.
 ## The composer's pictures (attach.ctx): a picture's tooltip (what is sent: its name, its kind,
 ## its size in pixels, its bytes), its remove button, and why one was not added.
 # @arg name: []u8
@@ -222,6 +224,11 @@ status-running = { $count ->
     [one] { $count } agent running
    *[other] { $count } agents running
 }
+# Approvals waiting in the threads of the server.
+status-approvals = { $count ->
+    [one] { $count } approval waiting
+   *[other] { $count } approvals waiting
+}
 # The layout shown; a button that opens the layouts' menu.
 status-layout = Layout: { $name }
 
@@ -332,6 +339,8 @@ project-settings-ready = Slots kept ready
 project-settings-most = Most slots
 project-settings-branch = Base branch
 project-settings-branch-hint = The branch the project's folder has checked out
+project-settings-mode = New threads' mode
+project-settings-mode-tip = The mode a new thread's agent starts in: what it asks before
 project-settings-claude = Claude program
 project-settings-codex = Codex program
 project-settings-program-hint = The server's
@@ -361,3 +370,74 @@ slot-state = { $state ->
 # @arg thread: u64
 slot-busy-with = busy with thread { $thread }
 slot-remove = Remove
+
+## Modes (PLAN.md §4.9): what an agent asks before it does something.
+# A mode's name ($mode: ask, auto_edit, full, plan).
+mode-name = { $mode ->
+    [ask] Ask
+    [auto_edit] Auto-edit
+    [full] Full
+    [plan] Plan
+   *[other] Unknown
+}
+# What a mode asks before.
+mode-tip = { $mode ->
+    [ask] Asks before every edit and command
+    [auto_edit] Asks before commands only
+    [full] Asks before nothing
+    [plan] Only reads, and writes a plan to approve
+   *[other] A mode this app doesn't know
+}
+# A transcript's line where the agent's mode is set: as the thread starts, and when it changes.
+# @arg name: []u8
+# @arg tip: []u8
+entry-mode-text = Mode: { $name }. { $tip }.
+
+## Approvals (PLAN.md §4.9): a card in the transcript while an agent waits, and its answer after.
+# Who asks ($who: the agent, as entry-agent names it) and what for ($kind: command, file_edit,
+# mcp, plan, other), with the tool.
+# @arg who: []u8
+# @arg kind: []u8
+# @arg tool: []u8
+approval-asks = { $kind ->
+    [command] { $who } wants to run a command
+    [file_edit] { $who } wants to edit files
+    [mcp] { $who } wants to use { $tool }
+    [plan] { $who } has a plan
+   *[other] { $who } wants to use { $tool }
+}
+approval-allow-once = Allow once
+approval-allow-always = Allow for this agent
+# What allowing for this agent allows: a command's start, a folder's files, a tool, a line each.
+# @arg patterns: []u8
+approval-allow-always-tip = From now on, for this agent in this thread, without asking:
+    { $patterns }
+approval-deny = Deny…
+approval-deny-tip = Deny, with a message for the agent if you like
+approval-deny-hint = Why, for the agent (optional)
+approval-deny-send = Deny
+approval-close = Cancel
+# A plan's card: approved, the agent goes on in the mode picked from the menu; or not.
+approval-plan-approve = Approve…
+approval-plan-approve-tip = Approve the plan; the agent goes on in the mode you pick
+# @arg name: []u8
+approval-plan-in = Approve, then { $name }
+approval-plan-keep = Keep planning…
+approval-plan-keep-send = Keep planning
+# How it was answered ($answer: once, always, deny, rule, cancelled).
+approval-answered = { $answer ->
+    [once] Allowed once
+    [always] Allowed for this agent
+    [deny] Denied
+    [rule] Allowed without asking: an earlier "Allow for this agent" covers it
+    [cancelled] Cancelled: the turn or the agent ended before an answer
+   *[other] Answered
+}
+# @arg message: []u8
+approval-denied-with = Denied: { $message }
+approval-not-told = (Codex takes no message with a refusal: it wasn't told why.)
+# @arg name: []u8
+approval-plan-approved = Approved; the agent goes on in { $name }
+approval-plan-kept = Kept planning
+# @arg message: []u8
+approval-plan-kept-with = Kept planning: { $message }

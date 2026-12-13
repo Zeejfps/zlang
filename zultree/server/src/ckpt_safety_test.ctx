@@ -318,7 +318,7 @@ namespace ckpt_safety_tests {
         let mut h2 = heap::new{ &mem }
         let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
         defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &loaded, run = store::load{ &fs, &mem, data, _ } }
+        try sync::with{ guarded = &loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
         ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = &loaded }
         @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "two.txt" } })
         @expect(&t, slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "one.txt" } })

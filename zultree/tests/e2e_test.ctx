@@ -1,4 +1,4 @@
-// End to end (PLAN.md §8, M3 step 4, M4 steps 1 to 3): the real zultree-server, as a process,
+// End to end (PLAN.md §8, M3 step 4, M4 steps 1 to 4): the real zultree-server, as a process,
 // with fakeagent as its Claude replaying fixtures/claude_resume.jsonl, or as its Codex replaying
 // fixtures/codex_main.jsonl, and the desktop's client (zultree/core) in this process, over
 // WebSocket. The client adds a project (a git repo made beside this file), starts a thread with
@@ -6,7 +6,9 @@
 // event of the turn as its transcript, the connection's task waking the window (here a count) as
 // messages come. Then it archives the thread, with a file of the thread's in its slot, and
 // unarchives it, the file coming back. A recording that edits files (claude_edits.jsonl, beside
-// this file) shows its turns' checkpoints, their changes and diffs, and a revert.
+// this file) shows its turns' checkpoints, their changes and diffs, and a revert. Codex's MCP
+// tool asks for an approval (PLAN.md §4.9), which a second client answers first, denied with a
+// message; the first client's answer after it is refused, and both see the answer.
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -95,6 +97,23 @@ namespace e2e_tests {
 
     fn text_of { e: client::Entry } -> []u8 from e { return list::items{ list = e.text } }
 
+    // The transcript's approval 1, waiting (`answered` false) or answered.
+    fn has_approval { c: client::Client, answered: bool } -> bool {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } { if e.kind == client::Kind::approval and e.item == 1 and e.whole == answered { return true } }
+        }
+        return false
+    }
+    fn is_asked { c: client::Client } -> bool {
+        let th = list::items{ list = c.threads }
+        return has_approval{ c, answered = false } and th.len == 1 and th[0].approvals == 1
+    }
+    fn is_answered { c: client::Client } -> bool {
+        let th = list::items{ list = c.threads }
+        return has_approval{ c, answered = true } and th.len == 1 and th[0].approvals == 0
+    }
+    fn answer_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::answer }.done }
+
     fn archive_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::archive }.done }
     fn unarchive_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::unarchive }.done }
     fn send_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::send }.done }
@@ -173,7 +192,8 @@ namespace e2e_tests {
     // The server with fakeagent as `agent` replaying fixtures/`recording`, a thread of that agent,
     // and `prompt` sent to it; `check` then looks at the client. `name` names the folders made
     // beside this file.
-    fn run_prompt { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock, name: []u8, agent: proto::Agent, recording: []u8, prompt: []u8, check: Check } -> ! {
+    // `deny`: the turn asks for an approval, which a second client denies first.
+    fn run_prompt { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock, name: []u8, agent: proto::Agent, recording: []u8, prompt: []u8, deny: bool, check: Check } -> ! {
         let server = test::program{ &t, name = "zultree-server" } ifnull {
             test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
             return
@@ -244,6 +264,27 @@ namespace e2e_tests {
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
         try client::ask_send{ client = &c, &mailbox, &mem, thread, text = prompt }
+        if deny {
+            // A second client follows the thread: both see the approval waiting; the second's
+            // answer counts, the first's after it is refused, and both see the answer.
+            let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mut c2 = client::new_client{ heap = &h }
+            let mut link2: task::Task(!)
+            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            defer _ = task::cancel{ &threads, task = &link2 }
+            try client::follow{ client = &c2, mailbox = &mailbox2, &mem, thread }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_asked })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = is_asked })
+            try client::ask_answer{ client = &c2, mailbox = &mailbox2, &mem, thread, approval = 1, answer = proto::Answer::deny, message = "not now", mode = null }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = answer_done })
+            @expect(&t, client::get_answer{ client = c2, asked = client::Asked::answer }.error.len == 0)
+            try client::ask_answer{ client = &c, &mailbox, &mem, thread, approval = 1, answer = proto::Answer::once, message = null, mode = null }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = answer_done })
+            let refused: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::answer }.error }
+            @expect(&t, refused == "approval 1 was already answered")
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_answered })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = is_answered })
+        }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = turn_ended })
         // The thread list knows the thread by its first message, and its agent.
         let th = list::items{ list = c.threads }
@@ -259,42 +300,55 @@ namespace e2e_tests {
 
     #test
     fn a_prompt_comes_back_as_the_threads_transcript { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
-        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e", agent = proto::Agent::claude, recording = "claude_resume.jsonl", prompt = "What is the name of the file you created?", check = check_claude }
+        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e", agent = proto::Agent::claude, recording = "claude_resume.jsonl", prompt = "What is the name of the file you created?", deny = false, check = check_claude }
     }
 
     fn check_claude { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
-        // The transcript: your message, Claude's text whole, and the turn's end.
+        // The transcript: the agent's mode (the project's default), your message, Claude's text
+        // whole, and the turn's end.
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
-        @require(&t, es.len == 3)
-        @expect(&t, es[0].kind == client::Kind::you)
-        @expect(&t, text_of{ e = es[0] } == "What is the name of the file you created?")
-        @expect(&t, es[1].kind == client::Kind::agent)
-        @expect(&t, es[1].whole)
-        @expect(&t, text_of{ e = es[1] } == "notes.txt")
-        @expect(&t, es[2].kind == client::Kind::turn)
-        let ended = es[2].ended ifnull client::TurnEnded{ turn = 0, end = proto::TurnEnd::unknown, input_tokens = 0, output_tokens = 0, cost_usd = null }
+        @require(&t, es.len == 4)
+        @expect(&t, es[0].kind == client::Kind::mode and es[0].mode == proto::Mode::auto_edit)
+        @expect(&t, es[1].kind == client::Kind::you)
+        @expect(&t, text_of{ e = es[1] } == "What is the name of the file you created?")
+        @expect(&t, es[2].kind == client::Kind::agent)
+        @expect(&t, es[2].whole)
+        @expect(&t, text_of{ e = es[2] } == "notes.txt")
+        @expect(&t, es[3].kind == client::Kind::turn)
+        @expect(&t, list::items{ list = c.threads }[0].mode == proto::Mode::auto_edit)
+        let ended = es[3].ended ifnull client::TurnEnded{ turn = 0, end = proto::TurnEnd::unknown, input_tokens = 0, output_tokens = 0, cost_usd = null }
         @expect(&t, ended.turn == 1 and ended.end == proto::TurnEnd::done)
     }
 
-    // Codex: its text, its MCP tool (refused, as recorded), its final text, the turn's end with
-    // its tokens and no cost, and Codex's models.
+    // Codex: its mode, your message, its text, its MCP tool and its approval (denied with a
+    // message, which Codex can't be given), its final text, the turn's end with its tokens and no
+    // cost, and Codex's models.
     #test
     fn a_prompt_to_codex_comes_back_as_the_threads_transcript { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
-        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_codex", agent = proto::Agent::codex, recording = "codex_main.jsonl", prompt = "What is your codename?", check = check_codex }
+        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_codex", agent = proto::Agent::codex, recording = "codex_main.jsonl", prompt = "What is your codename?", deny = true, check = check_codex }
     }
 
     fn check_codex { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
-        @require(&t, es.len == 5)
-        @expect(&t, es[0].kind == client::Kind::you)
-        @expect(&t, es[1].kind == client::Kind::agent and es[1].whole)
-        @expect(&t, text_of{ e = es[1] } == "My codename is OSPREY. I’ll call the zultree `todo_add` tool with “paint the boat.”\n")
-        @expect(&t, es[2].kind == client::Kind::tool and es[2].failed)
-        @expect(&t, es[3].kind == client::Kind::agent and es[3].whole)
-        @expect(&t, es[4].kind == client::Kind::turn)
-        let ended = es[4].ended ifnull client::TurnEnded{ turn = 0, end = proto::TurnEnd::unknown, input_tokens = 0, output_tokens = 0, cost_usd = null }
+        @require(&t, es.len == 7)
+        @expect(&t, es[0].kind == client::Kind::mode)
+        @expect(&t, es[1].kind == client::Kind::you)
+        @expect(&t, es[2].kind == client::Kind::agent and es[2].whole)
+        @expect(&t, text_of{ e = es[2] } == "My codename is OSPREY. I’ll call the zultree `todo_add` tool with “paint the boat.”\n")
+        @expect(&t, es[3].kind == client::Kind::tool and es[3].failed)
+        @expect(&t, es[4].kind == client::Kind::approval and es[4].item == 1 and es[4].whole)
+        @expect(&t, text_of{ e = es[4] } == "Allow the zultree MCP server to run tool \"todo_add\"?")
+        let a = es[4].approval ifnull { return no_ready_line }
+        let tool: []u8 = list::items{ list = a.tool }
+        let message: []u8 = list::items{ list = a.message }
+        let patterns: []u8 = list::items{ list = a.patterns }
+        @expect(&t, a.kind == proto::ApprovalKind::mcp and tool == "mcp__zultree__todo_add" and patterns == "mcp__zultree__todo_add")
+        @expect(&t, a.answer == proto::Answer::deny and message == "not now" and not a.told)
+        @expect(&t, es[5].kind == client::Kind::agent and es[5].whole)
+        @expect(&t, es[6].kind == client::Kind::turn)
+        let ended = es[6].ended ifnull client::TurnEnded{ turn = 0, end = proto::TurnEnd::unknown, input_tokens = 0, output_tokens = 0, cost_usd = null }
         @expect(&t, ended.turn == 1 and ended.end == proto::TurnEnd::done)
         @expect(&t, ended.input_tokens == 61460 and ended.output_tokens == 151 and ended.cost_usd == null)
         @require(&t, c.models.len > 0)
@@ -308,7 +362,7 @@ namespace e2e_tests {
     // 1, asked about and answered yes, puts back notes.txt as turn 1 left it and removes extra.txt.
     #test
     fn a_turns_changes_come_back_and_revert { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
-        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_edits", agent = proto::Agent::claude, recording = "../tests/claude_edits.jsonl", prompt = "Write notes.txt", check = check_edits }
+        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_edits", agent = proto::Agent::claude, recording = "../tests/claude_edits.jsonl", prompt = "Write notes.txt", deny = false, check = check_edits }
     }
 
     fn is_saved { c: client::Client, turn: u32, files: u32 } -> bool {

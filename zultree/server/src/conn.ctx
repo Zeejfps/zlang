@@ -12,7 +12,7 @@
 //   sent. It waits for
 //   either in the hub (sync::when), and sends outside the lock.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, clock, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
 
 namespace conn {
     const SECOND: u64 = 1000000000
@@ -97,13 +97,13 @@ namespace conn {
                 try send{ &net, &threads, &mem, &sender, message = proto::ToClient::welcome{ version = proto::VERSION } }
             }
             pair{ code, name } => {
-                let now = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let now = agent::read_time{ &clock }
                 if not sync::with{ guarded = &hub, run = pair::take_code{ typed = code, now, _ } } {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_code }
                 }
                 let token = pair::make_token{ &random }
-                let device = try sync::with{ guarded = &hub, run = add_device{ &fs, &mem, data = server.data, name, token, added = now, _ } }
+                let device = try sync::with{ guarded = &hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
                 try send{ &net, &threads, &mem, &sender, message = proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
             }
             else => { return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::not_hello } }
@@ -138,9 +138,9 @@ namespace conn {
     }
 
     // Adds a device that paired, and saves the devices: its id.
-    fn add_device { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, name: []u8, token: [64]u8, added: u64 } -> !u32 {
+    fn add_device { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, name: []u8, token: [64]u8, added: u64 } -> !u32 {
         let id = try pair::add_device{ &value, name, token, added }
-        try store::save_devices{ &value, &fs, &mem, data }
+        try store::save_devices{ &threads, &value, &fs, &mem, data }
         return id
     }
 
@@ -149,26 +149,27 @@ namespace conn {
         let mut why: [4096]u8
         match request {
             add_project{ request, path } => {
-                let made = add_project{ &proc, &fs, &mem, &hub, server, path, why = why[..] }
+                let made = add_project{ &threads, &proc, &fs, &mem, &hub, server, path, why = why[..] }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = value, thread = null } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..] } }
                 }
             }
-            new_thread{ request, project, agent, base, more } => {
+            new_thread{ request, project, agent, base, more, mode } => {
                 if agent != proto::Agent::claude and agent != proto::Agent::codex {
                     try reply{ &net, &threads, &mem, &sender, request, error = "this server runs Claude and Codex only", project = null, thread = null }
                     return
                 }
                 let mut said: slot::Said
-                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, &said }
+                let time = agent::read_time{ &clock }
+                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, mode, time, &said }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
             send{ request, thread, text } => {
-                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let time = agent::read_time{ &clock }
                 let sent = sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time, text, _ } }
                 match sent {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
@@ -177,13 +178,28 @@ namespace conn {
             }
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
             stop{ request, thread } => {
-                match sync::with{ guarded = &hub, run = hub::ask_stop{ thread, _ } } {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread, time, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
                 }
             }
+            set_mode{ request, thread, mode } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread, mode, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is hub::bad_mode { "that mode is none of Ask, Auto-edit, Full and Plan" } else { why[..0] } } }
+                }
+            }
+            answer{ request, thread, approval = number, answer, message, mode } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_answer_failure{ error, into = why[..] } } }
+                }
+            }
             archive{ request, thread } => {
-                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let time = agent::read_time{ &clock }
                 let mut said: slot::Said
                 match pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, thread, time, &said } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
@@ -191,7 +207,7 @@ namespace conn {
                 }
             }
             unarchive{ request, thread, more } => {
-                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let time = agent::read_time{ &clock }
                 let mut said: slot::Said
                 match pool::unarchive_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, thread, more, time, &said } {
                     ok{ value } => {
@@ -216,7 +232,7 @@ namespace conn {
                 try send{ &net, &threads, &mem, &sender, message = proto::ToClient::settings{ request, project, settings } }
             }
             set_settings{ request, project, settings } => {
-                match sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data = server.data, project, settings, _ } } {
+                match sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data = server.data, project, settings, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project, thread = null } }
                     err{ error } => {
                         let text: []u8 = if error is pool::bad_settings{ why = w } { w } else { "" }
@@ -226,14 +242,14 @@ namespace conn {
             }
             remove_slot{ request, project, slot = n, discard } => {
                 let mut said: slot::Said
-                match pool::remove_slot{ &proc, &fs, &mem, &hub, data = server.data, project, n, discard, &said } {
+                match pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, n, discard, &said } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project, thread = null } }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
             new_pair_code{ request } => {
                 let code = pair::make_code{ &random }
-                let expires = @as(u64, clock::read_wall{ &clock } / 1000000) + pair::CODE_MS
+                let expires = agent::read_time{ &clock } + pair::CODE_MS
                 try sync::with{ guarded = &hub, run = pair::add_code{ code, expires, _ } }
                 let mut shown: [11]u8
                 pair::show_code{ code, into = &shown }
@@ -260,7 +276,7 @@ namespace conn {
                 }
             }
             revert{ request, thread, turn, sure } => {
-                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let time = agent::read_time{ &clock }
                 let mut said: slot::Said
                 match ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn, sure, time, &said } {
                     ok{ value } => {
@@ -293,6 +309,8 @@ namespace conn {
             utf8::push_fmt{ &b, text = @fmt("the thread's agent is working: stop it first, or wait for its turn to end") } iferr {}
         } else if error is hub::thread_moving {
             utf8::push_fmt{ &b, text = @fmt("the thread's slot is busy: try again in a moment") } iferr {}
+        } else if error is hub::bad_mode {
+            utf8::push_fmt{ &b, text = @fmt("that mode is none of Ask, Auto-edit, Full and Plan") } iferr {}
         } else if error is hub::archived_thread {
             utf8::push_fmt{ &b, text = @fmt("the thread is archived: unarchive it first") } iferr {}
         } else if error is ckpt::no_checkpoint{ turn } {
@@ -305,6 +323,20 @@ namespace conn {
             return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question } }
         }
         try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question } }
+    }
+
+    // Why an answer to an approval was refused, in words, into `into` (empty: the error's name).
+    fn write_answer_failure { error: error, into: []mut u8 } -> []u8 {
+        let mut fixed = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
+        if error is approval::already_answered{ approval } {
+            utf8::push_fmt{ &b, text = @fmt("approval {} was already answered", approval) } iferr {}
+        } else if error is approval::no_approval{ approval } {
+            utf8::push_fmt{ &b, text = @fmt("the thread has no approval {}", approval) } iferr {}
+        } else if error is approval::bad_answer {
+            utf8::push_fmt{ &b, text = @fmt("an approval is allowed once, allowed for this agent or denied; a plan once or denied") } iferr {}
+        }
+        return utf8::view{ b }.bytes
     }
 
     fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
@@ -328,7 +360,7 @@ namespace conn {
 
     // Adds the project of the git repo `path` is in, at the repo's top folder, and saves the
     // projects: its id. On not_a_repo, `why` says what git said.
-    fn add_project { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
+    fn add_project { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
         let mut said: slot::Said
         try slot::git{ &proc, &fs, dir = path, args = ["rev-parse", "--show-toplevel"], &said }
         let top = said.out[..slot::output_len{ said }]
@@ -342,7 +374,7 @@ namespace conn {
         let repo = rb[..top.len]
         slice::copy(u8){ dst = repo, src = top }
         let id = try sync::with{ guarded = &hub, run = hub::add_project{ repo, _ } }
-        try sync::with{ guarded = &hub, run = store::save_projects{ &fs, &mem, data = server.data, _ } }
+        try sync::with{ guarded = &hub, run = store::save_projects{ &threads, &fs, &mem, data = server.data, _ } }
         return id
     }
 
@@ -496,6 +528,8 @@ namespace conn {
                 last_event = log::count{ lines = t.lines },
                 last_time = t.last_time,
                 archived = t.archived,
+                mode = t.mode,
+                approvals = @as(u32, t.approvals.len),
             }
         }
         try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }

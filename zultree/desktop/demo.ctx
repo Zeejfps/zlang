@@ -3,23 +3,25 @@
 // zlang, its threads idle, running, and one an agent started that waits for an approval; and
 // kotor, folded, one of its threads running. With more servers, two more, folded: one connecting,
 // one down. Thread 9 has a short transcript, a question and an answer with code blocks
-// (`--demo 1 --thread 9`: its tab open, the code coloured; ui/PLAN.md §12.15). With
+// (`--demo 1 --thread 9`: its tab open, the code coloured; ui/PLAN.md §12.15). Thread 13, in Ask
+// mode, waits for an approval of a command, after one of an edit answered (`--demo 1 --thread 13`:
+// its cards, PLAN.md §4.9). With
 // `--demo-notice S`, S seconds in, thread 12's turn ends and an agent of thread 3 asks for an
 // approval (end_demo_turn), as the client would hear them from a server: the desktop
 // notifications to try (ui/PLAN.md §12.17). No message goes anywhere: the data is the client's alone.
 
-use std::{heap, list}
+use std::{heap, json, list}
 
 namespace desk {
-    // A made-up thread: its id, project, title, state, the thread that started it, and how long
-    // ago it last did something (milliseconds; 0: never).
-    struct DemoThread { id: u64, project: u32, title: []u8, running: bool = false, approvals: u32 = 0, parent: u64 = 0, ago: u64 = 0, archived: bool = false }
+    // A made-up thread: its id, project, title, state, the thread that started it, how long ago
+    // it last did something (milliseconds; 0: never), and its agent's mode.
+    struct DemoThread { id: u64, project: u32, title: []u8, running: bool = false, approvals: u32 = 0, parent: u64 = 0, ago: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::auto_edit }
 
     const DEMO_THREADS: [10]DemoThread = [
         DemoThread{ id = 3, project = 1, title = "ui: multi-line editor", ago = DAY_MS + HOUR_MS, .. },
         DemoThread{ id = 9, project = 1, title = "std: json reader", ago = 2 * HOUR_MS + 5 * MINUTE_MS, .. },
         DemoThread{ id = 12, project = 1, title = "zultree: connections", running = true, .. },
-        DemoThread{ id = 13, project = 1, title = "review: conn.ctx", approvals = 1, parent = 12, .. },
+        DemoThread{ id = 13, project = 1, title = "review: conn.ctx", approvals = 1, parent = 12, mode = proto::Mode::ask, .. },
         DemoThread{ id = 5, project = 2, title = "parity: combat rolls", ago = 3 * HOUR_MS, .. },
         DemoThread{ id = 7, project = 2, title = "render: shadows", running = true, .. },
         DemoThread{ id = 8, project = 2, title = "audio: streams", ago = 20 * MINUTE_MS, .. },
@@ -51,6 +53,7 @@ namespace desk {
         try list::push{ list = &entries, item = client::Entry{ kind = client::Kind::turn, text = client::new_text{ client = app.client }, item = 0, whole = true, failed = false,
             ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 18240, output_tokens = 412, cost_usd = 0.0213 }, saved = true, files = 2, .. } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+        try add_demo_approvals{ &app }
         app.client.state = client::State::connected
         app.client.listings = 1
         let sh = hash_server{ address = app.server }
@@ -68,6 +71,26 @@ namespace desk {
         try add_demo_project{ c = &build, id = 1, path = "/srv/build" }
         try list::push{ list = &app.others, item = OtherServer{ address = "10.0.0.5:7421", client = build } }
         _ = set_folded{ settings = &app.settings, server = hash_server{ address = "10.0.0.5:7421" }, project = 0, folded = true }
+    }
+
+    // Thread 13's transcript: its mode, your message, the agent's text, an edit allowed for this
+    // agent, and a command waiting for its answer; as the client makes them of the events.
+    fn add_demo_approvals { mut app: App } -> ! {
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        let edit_patterns: [1][]u8 = ["C:/dev/zlang-pool/2/zultree/server/src/*.ctx"]
+        let command_patterns: [1][]u8 = ["ctxc check"]
+        let events: [_]proto::Event = [
+            proto::Event::mode{ mode = proto::Mode::ask },
+            proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find." },
+            proto::Event::text{ item = 1, text = "I'll fix the reply's error text first, then check the server builds." },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/2/zultree/server/src/conn.ctx",
+                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/2/zultree/server/src/conn.ctx\",\"old_string\":\"why = why[..0]\",\"new_string\":\"why = text\"}" }, patterns = edit_patterns[..] },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
+                input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..] },
+        ]
+        for e in events { try client::apply_event{ client = app.client, &entries, event = e } }
+        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
     const DEMO_QUESTION: []u8 = "How does the reader skip whitespace? Show me, and the test."
@@ -134,7 +157,7 @@ namespace desk {
         try client::add_text{ text = &title, bytes = d.title }
         let last_time = if d.ago > 0 and now > d.ago { now - d.ago } else { now }
         try list::push{ list = &c.threads, item = client::Thread{
-            id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, archived = d.archived,
+            id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, archived = d.archived, mode = d.mode,
         } }
     }
 }
