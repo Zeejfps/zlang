@@ -7,8 +7,9 @@
 //    closes; a failure is shown in its status line. Unarchive asks at once.
 //  - An archived thread's tab has a box where the composer was: archived, its branch and where its
 //    work is kept, and Unarchive; Unarchiving… while the server works, and a failure, in the box.
-//  - A reply's question (client::get_question, the first of those waiting) is a dialog: make a slot past the project's most, or
-//    throw away a slot's changes git won't remove it with. Its answer sends the request again.
+//  - A reply's question (client::get_question, the first of those waiting) is a dialog: make a slot past the project's most,
+//    throw away a slot's changes git won't remove it with, or revert a thread's files to a turn. Its answer sends the request
+//    again.
 //  - Project settings… (a project's menu) reads the project's settings from the server, shows them
 //    as fields, its pool's slots each with Remove, and Save sends them back.
 //
@@ -196,22 +197,23 @@ namespace desk {
         let q = client::get_question{ client = app.client }
         if q.ask == client::Ask::none { return }
         let lang = ui.lang
-        let pool_full = q.ask == client::Ask::pool_full
         let mut open = true
-        let title = if pool_full { tr::question_pool_title{ lang } } else { tr::question_discard_title{ lang } }
+        let title = match q.ask { pool_full => tr::question_pool_title{ lang }, revert => tr::question_revert_title{ lang }, else => tr::question_discard_title{ lang } }
         let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id = "question", box = get_dialog_box{ width = 460.0 }, .. } }
         let mut answered: ?bool = null
         if d.open {
-            if pool_full {
-                ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = find_question_project{ c = app.client }, most = @as(i64, q.most), _ } }
-            } else {
-                ui::write_fmt{ &ui, text = tr::question_discard{ lang, why = q.why[..q.why_len], _ } }
+            match q.ask {
+                pool_full => { ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = find_question_project{ c = app.client }, most = @as(i64, q.most), _ } } }
+                revert => { ui::write_fmt{ &ui, text = tr::question_revert{ lang, turn = @as(i64, q.turn), _ } } }
+                else => { ui::write_fmt{ &ui, text = tr::question_discard{ lang, why = q.why[..q.why_len], _ } } }
             }
             let text = ui::take_text{ &ui }
             ui::add_text{ &ui, text, style = ui::TextStyle{ wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.font_size * 6.0 }, .. } }
             let buttons = begin_buttons{ &ui }
-            if add_fixed_button{ &ui, label = if pool_full { tr::question_not_now{ lang } } else { tr::question_keep{ lang } }, id = "no", enabled = true } { answered = false }
-            if add_fixed_button{ &ui, label = if pool_full { tr::question_make_slot{ lang } } else { tr::question_throw{ lang } }, id = "yes", enabled = true } { answered = true }
+            let no = match q.ask { pool_full => tr::question_not_now{ lang }, revert => tr::button_cancel{ lang }, else => tr::question_keep{ lang } }
+            let yes = match q.ask { pool_full => tr::question_make_slot{ lang }, revert => tr::question_revert_yes{ lang }, else => tr::question_throw{ lang } }
+            if add_fixed_button{ &ui, label = no, id = "no", enabled = true } { answered = false }
+            if add_fixed_button{ &ui, label = yes, id = "yes", enabled = true } { answered = true }
             ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }

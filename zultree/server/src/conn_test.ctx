@@ -37,6 +37,8 @@ namespace conn_tests {
             threads => kind == "threads",
             models => kind == "models",
             settings => kind == "settings",
+            changes => kind == "changes",
+            file_diff => kind == "file_diff",
             unknown => false,
         }
     }

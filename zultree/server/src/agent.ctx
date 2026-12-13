@@ -8,7 +8,8 @@
 //   on (Codex couldn't open its thread; its input can't be written).
 // - `feed` writes to its standard input: what opens the agent (Codex's thread), then the lines
 //   its output asked for (answers to its requests), the agent's own stop, and your messages, one
-//   a line, when the agent takes them (Claude at once, Codex when no turn runs).
+//   a line, when the agent takes them (Claude at once, Codex when no turn runs; in a project's
+//   slot both only when no turn runs and the last turn's checkpoint is in, ckpt.ctx).
 // - read_output reads its standard output a line at a time, keeps each line in raw.jsonl, and
 //   records the events it stands for (claude::convert, codex::convert, hub::record), telling the
 //   others what they need through the thread's hub::Link (`Said`). When the output ends, a turn
@@ -102,9 +103,11 @@ namespace agent {
     const ENDED_IN_TURN: []u8 = "the agent's process ended during the turn"
 
     // Runs the threads' agents until it is cancelled, which cancels them: starts a task for each
-    // thread whose messages wait with no agent running.
+    // thread whose messages wait with no agent running, and the task that checkpoints their
+    // turns (ckpt::keep_all), which their next messages wait for.
     fn run_all { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), programs: Programs } -> ! {
         let mut agents = task::Group{ failures = task::Failures::keep, .. }
+        try task::start_concurrent_in{ &threads, group = &agents, run = ckpt::keep_all{ &threads, &proc, &fs, &mem, &clock, &hub, retry_ns = programs.retry_ns, _ } }
         while true {
             let id = try sync::when{ &threads, guarded = &hub, ready = has_wanted{ _ }, run = claim{ _ } }
             try task::start_concurrent_in{ &threads, group = &agents, run = run_one{ &threads, &proc, &fs, &mem, &clock, &hub, programs, thread = id, _ } }
@@ -433,11 +436,14 @@ namespace agent {
         return Next::nothing
     }
 
-    // Whether the thread's agent takes your next message now: Claude whenever it runs (it runs
-    // them in order, a turn each), Codex once its thread is open and no turn runs or was asked.
+    // Whether the thread's agent takes your next message now: never while its slot is worked on
+    // or its last turn's checkpoint is due (ckpt.ctx); in a project's slot only when no turn runs
+    // or was asked, so each turn's checkpoint is the files as that turn left them. Elsewhere
+    // Claude whenever it runs (it runs them in order, a turn each), Codex once its thread is open
+    // and no turn runs or was asked.
     fn takes_message { t: hub::Thread } -> bool {
-        if not t.link.open { return false }
-        if t.kind != proto::Agent::codex { return true }
+        if not t.link.open or t.moving or t.saving { return false }
+        if t.kind != proto::Agent::codex and t.project == 0 { return true }
         return not t.busy and not t.link.asked
     }
 
@@ -478,15 +484,25 @@ namespace agent {
             }
             message => {
                 let first = list::items{ list = t.inbox }[0]
+                // After a revert, the message starts with a note of it, until a turn starts.
+                let mut nb: [160]u8
+                let note: []u8 = if t.reverted { ckpt::write_revert_note{ turn = t.reverted_turn, into = nb[..] } } else { "" }
+                let mut said = list::new(u8){ realloc = heap::alloc, heap = &h }
+                defer list::free{ list = &said }
+                try list::reserve{ list = &said, extra = note.len + first.text.len }
+                for c in note { try list::push{ list = &said, item = c } }
+                for c in first.text { try list::push{ list = &said, item = c } }
+                let text: []u8 = list::items{ list = said }
                 count = count +% 1
                 if codex {
                     let id = try codex::write_id{ into = ib[..], method = "turn/start", n = count }
-                    try codex::write_user_text{ &writer, thread = session, text = first.text, id }
+                    try codex::write_user_text{ &writer, thread = session, text, id }
                     let text = try hub::copy{ value, bytes = id }
                     try list::push{ list = &t.link.requests, item = hub::Message{ text } }
                     t.link.asked = true
                 } else {
-                    try claude::write_user_text{ &writer, text = first.text }
+                    try claude::write_user_text{ &writer, text }
+                    t.link.asked = true
                 }
                 let taken = hub::take_first{ list = &t.inbox }
                 _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = taken, count = 0 }

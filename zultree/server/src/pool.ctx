@@ -318,6 +318,7 @@ namespace pool {
         let mut nb: [64]u8
         let run = try make_run{ claim, data, name = try write_run_name{ claim, into = nb[..] }, &scratch }
         try slot::hand_out{ &proc, &fs, &mem, slot = claim.slot, run, base = base ifnull run.settings.branch, &said }
+        _ = try ckpt::write_base{ &proc, &fs, &mem, slot = claim.slot, thread = claim.thread, &said }
         let mut dir: [4096]u8
         let mut threads_dir: [4096]u8
         let parent = try data::join{ into = threads_dir[..], dir = data, name = "threads" }
@@ -334,9 +335,11 @@ namespace pool {
     // repo's path.
     struct Move { project: u32, n: u32, holds: bool, slot: []mut u8, repo: []mut u8 }
 
-    // Archives `thread`, as the header says: how many files were saved. `time` is the archive
-    // event's (milliseconds since 1970).
+    // Archives `thread`, as the header says, once its last turn's checkpoint is in: how many
+    // files were saved. `time` is the archive event's (milliseconds since 1970).
     fn archive_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64, time: u64, mut said: slot::Said } -> !u32 {
+        // The checkpoint of a turn that just ended goes first (ckpt.ctx).
+        try ckpt::wait_saved{ &threads, &hub, thread }
         let move = try sync::with{ guarded = &hub, run = begin_archive{ &mem, thread, _ } }
         defer {
             let mut h = heap::new{ &mem }
@@ -367,7 +370,7 @@ namespace pool {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
-        if t.busy or t.pending > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
+        if t.busy or t.saving or t.pending > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
         t.archived = true
         t.moving = true
         // Its agent's process, if one runs, is ended (agent.ctx's watch_process).

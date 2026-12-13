@@ -2,7 +2,7 @@
 // its number; the fields it compares and the exit code it ends with. Its replay runs through
 // the server's tests (zultree/server/src/agent_test.ctx).
 
-use std::{Io, Mem, Proc, Test, Threads, alloc, arena, list, mem}
+use std::{Fs, Io, Mem, Proc, Test, Threads, alloc, arena, fs, list, mem, test, utf8}
 
 namespace fakeagent_tests {
     const RECORDING: []u8 = "{\"t\": 1, \"dir\": \"meta\", \"line\": \"{\\\"argv\\\": [\\\"claude\\\"]}\"}\n{\"t\": 2, \"dir\": \"in\", \"line\": \"{\\\"type\\\": \\\"user\\\"}\"}\n\n{\"t\": 3, \"dir\": \"out\", \"line\": \"{\\\"type\\\":\\\"result\\\",\\\"text\\\":\\\"a\\\\nb\\\"}\"}\r\n{\"dir\": \"meta\", \"line\": \"{\\\"exit\\\": 3}\", \"t\": 4}\n"
@@ -36,13 +36,45 @@ namespace fakeagent_tests {
 
     // A test's standard input is empty: the input ends where the recording waits for a message.
     #test
-    fn input_that_ends_early_fails { mut t: Test, mut io: Io, mut threads: Threads, mut proc: Proc, mut mem: Mem } -> ! {
+    fn input_that_ends_early_fails { mut t: Test, mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut mem: Mem } -> ! {
         let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         let mut heap = arena::new{ buf = pages }
         let rows = try fakeagent::read_rows{ text = RECORDING, &heap }
         let mut into: [256]u8
-        @expect(&t, fakeagent::replay{ &io, &threads, &proc, &heap, rows, into = into[..] } == 1)
-        @expect(&t, fakeagent::replay{ &io, &threads, &proc, &heap, rows = rows[2..], into = into[..] } == 3)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, into = into[..] } == 1)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = rows[2..], into = into[..] } == 3)
+    }
+
+    // A meta row writes a file, its text as JSON escapes it (any bytes), and removes one, as an
+    // agent's edits would; one it can't do fails the replay.
+    #test
+    fn meta_rows_change_files { mut t: Test, mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut pb: [4096]u8
+        let mut f = std::fixed::new{ buf = pb[..] }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("{}/made_by_meta.bin", test::dir{ &t }) }
+        let path = utf8::view{ b }.bytes
+        let mut rb: [8192]u8
+        let mut g = std::fixed::new{ buf = rb[..] }
+        let mut r = utf8::builder{ realloc = std::fixed::alloc, heap = &g }
+        try utf8::push_fmt{ b = &r, text = @fmt("{{\"dir\": \"meta\", \"line\": \"{{\\\"write\\\": \\\"{}\\\", \\\"text\\\": \\\"a\\\\u0000b\\\\n\\\"}}\"}}\n{{\"dir\": \"meta\", \"line\": \"{{\\\"exit\\\": 4}}\"}}\n", path) }
+        let rows = try fakeagent::read_rows{ text = utf8::view{ b = r }.bytes, &heap }
+        let mut into: [256]u8
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, into = into[..] } == 4)
+        let bytes = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
+        let got: []u8 = bytes
+        @expect(&t, got == "a\x00b\n")
+        let mut sb: [8192]u8
+        let mut k = std::fixed::new{ buf = sb[..] }
+        let mut s = utf8::builder{ realloc = std::fixed::alloc, heap = &k }
+        try utf8::push_fmt{ b = &s, text = @fmt("{{\"dir\": \"meta\", \"line\": \"{{\\\"remove\\\": \\\"{}\\\"}}\"}}\n", path) }
+        let removing = try fakeagent::read_rows{ text = utf8::view{ b = s }.bytes, &heap }
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = removing, into = into[..] } == 0)
+        @expect(&t, fs::size{ &fs, path } is fs::not_found)
+        // Removed again: it isn't there.
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = removing, into = into[..] } == 1)
     }
 
     // Codex's messages: a request, a notification and an answer are told apart by their method,

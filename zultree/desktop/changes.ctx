@@ -1,0 +1,154 @@
+// The Changes panel (PLAN.md §6.1, §6.5): what the followed thread changed, as the client last
+// asked for it (client::ask_changes: a turn's "Show changes" in its transcript, or the panel's
+// All changes). Its files are tree nodes, each a line of how it changed, its path and its lines
+// added and removed; one opened shows the file's diff, asked of the server the first time
+// (client::ask_file_diff), as monospace text in syntax/'s diff colours: a `diff` code block of
+// ui/markdown, coloured by ui/code. A binary file, or a diff cut at its most, says so. The full
+// diff view (all of a thread's changes or a turn's, paged, with code colouring) is M7 step 5.
+
+use std::{Mem, heap, list, sync}
+
+namespace desk {
+    // A file's diff as markdown (a `diff` code block, ChangeDoc.text), of the changes request
+    // `request`'s file `file`, and its markdown view.
+    struct ChangeDoc { request: u32, file: u32, text: list::List(u8, heap::Heap), doc: ui_md::Doc }
+
+    fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        show_follow_head{ &ui, app, followed }
+        if followed == 0 {
+            ui::end{ &ui, scope = col }
+            return
+        }
+        let c = app.client.changes
+        if app.changes_request != c.request { drop_change_docs{ &app, request = c.request } }
+        let mine = c.thread == followed and c.request != 0
+        let mut ask_all = false
+        let body = ui::begin_scroll{ &ui, id = "changes", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = t.gap * 0.5, .. }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            if mine and c.have {
+                if c.turn == 0 {
+                    ui::write_fmt{ &ui, text = tr::changes_all_title{ lang, count = @as(i64, c.count), _ } }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::changes_turn_title{ lang, turn = @as(i64, c.turn), count = @as(i64, c.count), _ } }
+                }
+                let title = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = title, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            }
+            ui::add_spacer{ &ui }
+            // Asked for once the files are drawn: asking empties them.
+            ask_all = ui::add_button{ &ui, label = tr::changes_all{ lang }, opts = ui::Opts{ id = "all changes", icon = ui::lucide::file_diff, tip = tr::changes_all_tooltip{ lang }, .. } }
+            ui::end{ &ui, scope = row }
+        }
+        if mine and c.stale { ui::add_text{ &ui, text = tr::changes_stale{ lang }, style = ui::TextStyle{ color = t.warning, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        let answer = client::get_answer{ client = app.client, asked = client::Asked::changes }
+        let note: []u8 = if not mine { tr::changes_pick{ lang } } else if c.have and c.count == 0 { tr::changes_none{ lang } } else if c.have { "" } else if answer.done and answer.error.len > 0 { list::items{ list = answer.error } } else { tr::changes_loading{ lang } }
+        if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        if mine and c.have {
+            for i in 0..c.files.len { show_change_file{ &ui, &app, &mailbox, &mem, request = c.request, file = @as(u32, i) } }
+            if @as(usize, c.count) > c.files.len {
+                ui::write_fmt{ &ui, text = tr::changes_more{ lang, shown = @as(i64, c.files.len), count = @as(i64, c.count), _ } }
+                let more = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = more, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            }
+        }
+        ui::end{ &ui, scope = body }
+        ui::end{ &ui, scope = col }
+        if ask_all { client::ask_changes{ client = &app.client, &mailbox, &mem, thread = followed, turn = 0 } iferr {} }
+    }
+
+    // A file of the changes: its line, a node that opens to its diff.
+    fn show_change_file { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, request: u32, file: u32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let f = list::items{ list = app.client.changes.files }[file]
+        let status: []u8 = match f.status { added => "A", modified => "M", deleted => "D", renamed => "R", unknown => "?" }
+        let path: []u8 = list::items{ list = f.path }
+        let old: []u8 = list::items{ list = f.old }
+        let added = @as(i64, f.added)
+        let removed = @as(i64, f.removed)
+        if f.binary {
+            ui::write_fmt{ &ui, text = tr::changes_file_binary{ lang, status, path, _ } }
+        } else if old.len > 0 {
+            ui::write_fmt{ &ui, text = tr::changes_file_renamed{ lang, status, old, path, added, removed, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::changes_file{ lang, status, path, added, removed, _ } }
+        }
+        let label = ui::take_text{ &ui }
+        let key = ui::push_key{ &ui, key = (@as(u64, request) << 32) | @as(u64, file) }
+        let node = ui::begin_tree_node{ &ui, label, leaf = false, opts = ui::Opts{ id = "file", .. } }
+        if node.open {
+            client::ask_file_diff{ client = &app.client, &mailbox, &mem, file } iferr {}
+            if let d = client::find_diff{ changes = app.client.changes, file } {
+                let text: []u8 = list::items{ list = d.text }
+                let size = d.size
+                let binary = d.binary
+                let muted = ui::TextStyle{ color = t.text_muted, wrap = true, .. }
+                let failed = d.failed
+                if not d.have {
+                    ui::add_text{ &ui, text = tr::changes_diff_loading{ lang }, style = muted, box = ui::Box{ width = ui::GROW, .. } }
+                } else if failed {
+                    ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                } else if binary {
+                    ui::add_text{ &ui, text = tr::changes_binary{ lang }, style = muted, box = ui::Box{ width = ui::GROW, .. } }
+                } else if let doc = find_change_doc{ &app, request, file, diff = text } {
+                    _ = ui_md::add_markdown{ &ui, id = "diff", text = list::items{ list = doc.text }, version = 1, doc = &doc.doc, box = ui::Box{ width = ui::GROW, .. } }
+                    if size > @as(u64, text.len) {
+                        ui::write_fmt{ &ui, text = tr::changes_cut{ lang, shown = @as(u64, text.len), size, _ } }
+                        let cut = ui::take_text{ &ui }
+                        ui::add_text{ &ui, text = cut, style = muted, box = ui::Box{ width = ui::GROW, .. } }
+                    }
+                }
+            }
+        }
+        ui::end{ &ui, scope = node.scope }
+        ui::end{ &ui, scope = key }
+    }
+
+    // The file's diff as markdown, made the first time: `diff` as a `diff` code block, its fence
+    // longer than any run of backticks a line of it starts with.
+    fn find_change_doc { mut app: App, request: u32, file: u32, diff: []u8 } -> ?*mut ChangeDoc from app {
+        for &d in list::items{ list = app.change_docs } { if d.request == request and d.file == file { return &d } }
+        let mut fence: usize = 3
+        let mut run: usize = 0
+        let mut start = true
+        for c in diff {
+            if c == '`' and (start or run > 0) {
+                run = run + 1
+                fence = @max(fence, run + 1)
+            } else {
+                run = 0
+            }
+            start = c == '\n'
+        }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        for _ in 0..fence { push_bytes{ list = &text, bytes = "`" } }
+        push_bytes{ list = &text, bytes = "diff\n" }
+        push_bytes{ list = &text, bytes = diff }
+        if diff.len > 0 and diff[diff.len - 1] != '\n' { push_bytes{ list = &text, bytes = "\n" } }
+        for _ in 0..fence { push_bytes{ list = &text, bytes = "`" } }
+        push_bytes{ list = &text, bytes = "\n" }
+        let mut doc = ui_md::make_doc{ heap = app.heap }
+        ui_md::set_colors{ &doc, colors = ui_code::color_code_line }
+        list::push{ list = &app.change_docs, item = ChangeDoc{ request, file, text, doc } } iferr {
+            list::free{ list = &text }
+            ui_md::free_doc{ &doc }
+            return null
+        }
+        let docs = list::items{ list = app.change_docs }
+        return &docs[docs.len - 1]
+    }
+
+    // The diffs' markdown of changes before request `request`'s, gone.
+    fn drop_change_docs { mut app: App, request: u32 } {
+        for &d in list::items{ list = app.change_docs } {
+            list::free{ list = &d.text }
+            ui_md::free_doc{ doc = &d.doc }
+        }
+        list::clear{ list = &app.change_docs }
+        app.changes_request = request
+    }
+}

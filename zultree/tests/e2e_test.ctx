@@ -1,11 +1,12 @@
-// End to end (PLAN.md §8, M3 step 4, M4 steps 1 and 2): the real zultree-server, as a process,
+// End to end (PLAN.md §8, M3 step 4, M4 steps 1 to 3): the real zultree-server, as a process,
 // with fakeagent as its Claude replaying fixtures/claude_resume.jsonl, or as its Codex replaying
 // fixtures/codex_main.jsonl, and the desktop's client (zultree/core) in this process, over
 // WebSocket. The client adds a project (a git repo made beside this file), starts a thread with
 // that agent in a slot of the project's pool, follows it, sends a prompt, and gets back every
 // event of the turn as its transcript, the connection's task waking the window (here a count) as
 // messages come. Then it archives the thread, with a file of the thread's in its slot, and
-// unarchives it, the file coming back.
+// unarchives it, the file coming back. A recording that edits files (claude_edits.jsonl, beside
+// this file) shows its turns' checkpoints, their changes and diffs, and a revert.
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -155,7 +156,8 @@ namespace e2e_tests {
             if e.kind == client::Kind::archived { saved = e.item }
             if e.kind == client::Kind::unarchived { restored = e.item }
         }
-        @expect(&t, saved == 1 and restored == 1)
+        // work.txt saved, with any file the thread's agent left.
+        @expect(&t, saved >= 1 and restored == 1)
         @require(&t, find_slot_of{ c, thread, into = &slot })
         let mut bb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &bb, text = @fmt("{}/work.txt", list::items{ list = slot }) }
@@ -164,8 +166,9 @@ namespace e2e_tests {
         @expect(&t, text == "the thread's\n")
     }
 
-    // What a test checks of the client once the turn has ended: the thread it made.
-    type Check = &fn{ mut t: Test, c: client::Client, thread: u64 } -> !
+    // What a test checks of the client once the turn has ended: the thread it made. It may go on
+    // with the thread.
+    type Check = &fn{ mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox) &into mailbox, thread: u64 } -> !
 
     // The server with fakeagent as `agent` replaying fixtures/`recording`, a thread of that agent,
     // and `prompt` sent to it; `check` then looks at the client. `name` names the folders made
@@ -250,7 +253,7 @@ namespace e2e_tests {
         @expect(&t, th[0].agent == agent)
         // The connection woke the window as what it waited for came.
         @expect(&t, sync::load(u32){ atomic = &wakes } > 0)
-        try check{ &t, c, thread }
+        try check{ &t, &threads, &fs, &mem, &clock, &c, &mailbox, thread }
         try archive_and_back{ &t, &threads, &fs, &mem, &clock, &c, &mailbox, thread }
     }
 
@@ -259,8 +262,7 @@ namespace e2e_tests {
         try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e", agent = proto::Agent::claude, recording = "claude_resume.jsonl", prompt = "What is the name of the file you created?", check = check_claude }
     }
 
-    fn check_claude { mut t: Test, c: client::Client, thread: u64 } -> ! {
-
+    fn check_claude { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
         // The transcript: your message, Claude's text whole, and the turn's end.
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
@@ -282,7 +284,7 @@ namespace e2e_tests {
         try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_codex", agent = proto::Agent::codex, recording = "codex_main.jsonl", prompt = "What is your codename?", check = check_codex }
     }
 
-    fn check_codex { mut t: Test, c: client::Client, thread: u64 } -> ! {
+    fn check_codex { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
         @require(&t, es.len == 5)
@@ -297,5 +299,84 @@ namespace e2e_tests {
         @expect(&t, ended.input_tokens == 61460 and ended.output_tokens == 151 and ended.cost_usd == null)
         @require(&t, c.models.len > 0)
         @expect(&t, list::items{ list = c.models }[0].agent == proto::Agent::codex)
+    }
+
+    // Checkpoints, diffs and revert (M4 step 3) through the client: fakeagent replaying
+    // claude_edits.jsonl (beside this file) writes notes.txt in turn 1, then changes it and writes
+    // extra.txt in turn 2. Each turn's end says how many files it changed; turn 1's changes and
+    // notes.txt's diff come when asked; all the thread's changes are both files; a revert to turn
+    // 1, asked about and answered yes, puts back notes.txt as turn 1 left it and removes extra.txt.
+    #test
+    fn a_turns_changes_come_back_and_revert { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        try run_prompt{ &t, &threads, &proc, &fs, &mem, &net, &random, &clock, name = "e2e_edits", agent = proto::Agent::claude, recording = "../tests/claude_edits.jsonl", prompt = "Write notes.txt", check = check_edits }
+    }
+
+    fn is_saved { c: client::Client, turn: u32, files: u32 } -> bool {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } {
+                if let ended = e.ended { if ended.turn == turn and e.saved and e.files == files { return true } }
+            }
+        }
+        return false
+    }
+
+    fn has_changes { c: client::Client } -> bool { return c.changes.have }
+    fn has_diff { c: client::Client } -> bool {
+        let d = client::find_diff{ changes = c.changes, file = 0 } ifnull { return false }
+        return d.have
+    }
+    fn has_question { c: client::Client } -> bool { return client::get_question{ client = c }.ask == client::Ask::revert }
+    fn revert_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::revert }.done and c.questions.len == 0 }
+    fn is_reverted { c: client::Client } -> bool {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } { if e.kind == client::Kind::reverted and e.item == 1 { return true } }
+        }
+        return false
+    }
+
+    fn read_in_slot { mut fs: Fs, mut mem: Mem, c: client::Client, thread: u64, name: []u8 } -> ![]u8 {
+        let mut h = heap::new{ &mem }
+        let mut slot = list::new(u8){ realloc = heap::alloc, heap = &h }
+        if not find_slot_of{ c, thread, into = &slot } { return no_ready_line }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", list::items{ list = slot }, name) }
+        let text = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b }.bytes } iferr err{ error } {
+            if error is fs::not_found { return "(none)" }
+            return error
+        }
+        return text
+    }
+
+    fn check_edits { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_saved{ turn = 1, files = 1, _ } })
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread, turn = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_changes })
+        @require(&t, c.changes.files.len == 1)
+        let f = list::items{ list = c.changes.files }[0]
+        let path: []u8 = list::items{ list = f.path }
+        @expect(&t, path == "notes.txt" and f.status == proto::FileStatus::added and f.added == 1)
+        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_diff })
+        let d = client::find_diff{ changes = c.changes, file = 0 } ifnull { return no_ready_line }
+        let text: []u8 = list::items{ list = d.text }
+        @expect(&t, text.len > 0 and text[text.len - 7..] == "+first\n")
+
+        // Turn 2, then all the thread's changes.
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, text = "Now extra.txt" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_saved{ turn = 2, files = 2, _ } })
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread, turn = 0 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_changes })
+        @expect(&t, c.changes.count == 2)
+
+        // Revert to turn 1: asked, answered yes.
+        try client::ask_revert{ client = &c, &mailbox, &mem, thread, turn = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_question })
+        @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "x\n")
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = revert_done })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::revert }.error.len == 0)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_reverted })
+        @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "notes.txt" } == "first\n")
+        @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "(none)")
     }
 }

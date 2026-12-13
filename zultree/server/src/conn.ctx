@@ -239,15 +239,48 @@ namespace conn {
                 pair::show_code{ code, into = &shown }
                 try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires } }
             }
+            changes{ request, thread, turn, first } => {
+                let mut h = heap::new{ &mem }
+                let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+                defer json::free{ &writer }
+                let mut said: slot::Said
+                match ckpt::write_changes{ &threads, &proc, &fs, &mem, &hub, request, thread, turn, first, &writer, &said } {
+                    ok => { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                }
+            }
+            file_diff{ request, thread, from, to, path, old } => {
+                let mut h = heap::new{ &mem }
+                let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+                defer json::free{ &writer }
+                let mut said: slot::Said
+                match ckpt::write_file{ &proc, &fs, &mem, &hub, request, thread, from, to, path, old, &writer, &said } {
+                    ok => { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                }
+            }
+            revert{ request, thread, turn, sure } => {
+                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let mut said: slot::Said
+                match ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn, sure, time, &said } {
+                    ok{ value } => {
+                        // Not sure yet: the client asks, and sends it again.
+                        let question: ?proto::Question = if value { null } else { proto::Question::revert{ turn } }
+                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question } }
+                    }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                }
+            }
             hello => {}
             pair => {}
             unknown => {}
         }
     }
 
-    // A reply that a pool's request failed (pool.ctx), with what git or a script said, and the
-    // question its request may be sent again with the answer to: pool_full, where every slot is
-    // busy and the project has its most; discard, where the slot to remove has changes.
+    // A reply that a pool's or a checkpoint's request failed (pool.ctx, ckpt.ctx), with what git
+    // or a script said, and the question its request may be sent again with the answer to:
+    // pool_full, where every slot is busy and the project has its most; discard, where the slot
+    // to remove has changes.
     fn reply_pool_failure { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: error, said: slot::Said } -> ! {
         let mut why: [4096]u8
         let mut fixed = fixed::new{ buf = why[..] }
@@ -258,6 +291,14 @@ namespace conn {
             question = proto::Question::pool_full{ slots, most }
         } else if error is hub::thread_running {
             utf8::push_fmt{ &b, text = @fmt("the thread's agent is working: stop it first, or wait for its turn to end") } iferr {}
+        } else if error is hub::thread_moving {
+            utf8::push_fmt{ &b, text = @fmt("the thread's slot is busy: try again in a moment") } iferr {}
+        } else if error is hub::archived_thread {
+            utf8::push_fmt{ &b, text = @fmt("the thread is archived: unarchive it first") } iferr {}
+        } else if error is ckpt::no_checkpoint{ turn } {
+            utf8::push_fmt{ &b, text = @fmt("the thread has no checkpoint of turn {}", turn) } iferr {}
+        } else if error is ckpt::unknown_state {
+            utf8::push_fmt{ &b, text = @fmt("those changes are no longer the thread's: ask for its changes again") } iferr {}
         } else {
             let n = slot::write_why{ error, said, into = why[..] }
             if error is slot::has_changes { question = proto::Question::discard{ why = why[..n], changes = said.hash } }

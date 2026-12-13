@@ -207,6 +207,7 @@ Everything is built on `main`. Nothing is committed until the owner says so.
     file read, search, web, MCP, sub-agent, zultree tool, other. A file edit carries its diff; a
     command carries its exit code.
   - **Diff:** the turn's diff, once at its end (Codex only).
+  - **Checkpoints:** a turn's checkpoint, with the files it changed; the files reverted.
   - **Approvals:** approval asked, approval answered.
   - **Plan:** an agent's to-do list changed.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
@@ -277,9 +278,29 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - On start, the server puts right what a stop part way left: a busy slot whose thread is archived
   or was never made is free; a slot is held by one live thread at most. Threads that shared the
   one slot of a project from before the pool are archived, without work, but the newest.
-- **Checkpoints:** at the end of every turn, save the slot's state to
-  `refs/agent-ckpt/<thread-name>/<turn>`, with the list of files the turn touched.
-- **Revert to turn N:** save the current state to a hidden ref first, then restore checkpoint N.
+- **Checkpoints:** at the end of every turn (done, interrupted or failed), save the slot's files
+  (tracked and untracked, not the ignored ones) as a commit on the thread's HEAD at
+  `refs/agent-ckpt/<thread-name>/<turn>`, without touching the slot's index, HEAD or stash, and
+  log the files the turn changed since the checkpoint before: path, added, changed, deleted or
+  renamed, lines added and removed (the first 1000 files). The commit's message names the thread,
+  the turn and when it ended; when nothing changed it has the same tree, so no file is stored
+  again. The thread's start is checkpoint 0, saved when it gets its slot. No message goes to the
+  agent until the turn's checkpoint is logged, so a thread in a slot runs one turn at a time. A
+  checkpoint that fails says why and the messages go on; a log entry that can't be written is
+  tried three times, then the turn goes on without it. A link in the slot that git doesn't ignore
+  fails a checkpoint. If the server stops between a checkpoint's ref and its log entry, the ref is
+  used when the log loads, if its message names that turn. Archive and revert wait for a
+  checkpoint that is due.
+- **Revert to turn N:** refused while a turn runs or messages wait; the client asks first. The
+  agent's process is ended and waited for, as for archive. The files to change are worked out from
+  the files now and N's: the files now, and any ignored file N would write over, are saved to
+  `refs/agent-ckpt/<thread-name>/before-revert-<k>`; then N's files are written and the files N
+  hasn't are removed, only among those saved. Ignored files are left alone. A nested repository
+  the revert would change refuses it. The branch stays where it is and nothing is staged. A revert
+  the server's stop left part way is finished when the server starts again. The agent's session is
+  not rewound: its next message starts with a note that the files were reverted.
+- Checkpoints are hidden refs, in no branch list. All of them are kept, through archive and
+  unarchive; zultree deletes none.
 - Removing a slot (a free or broken one, from Project settings) never uses `--force`; if it has
   changes, zultree says what they are and asks before throwing them away (only those: changes that
   came since are asked about again). Its teardown script runs, then every link in it that git
@@ -359,8 +380,11 @@ Every agent has a mode, and the mode can change between turns:
   a Codex process has started).
 - Messages that change things (new thread, add agent, send message, answer approval, stop, archive,
   revert, change mode, edit todo item) get a reply saying whether they worked.
-- A reply can carry a question (a pool that is full, a slot with changes to throw away). The
-  client asks the user, and sends the request again with the answer.
+- A reply can carry a question (a pool that is full, a slot with changes to throw away, a revert).
+  The client asks the user, and sends the request again with the answer.
+- Diffs: `changes{thread, turn, first}` lists the files a turn changed (turn 0: everything the
+  thread changed, its start against its files now), 1000 at a time; `file_diff{thread, from, to,
+  path}` sends one file's diff, at most 256 KiB, and says when a file is binary.
 - Images go as binary WebSocket messages.
 - Unknown fields are ignored. Unknown event kinds are kept as "unknown", not treated as errors.
 
@@ -489,6 +513,9 @@ Every agent has a mode, and the mode can change between turns:
 - Lines coloured as added, removed or unchanged, with code colouring.
 - Handles very long diffs without slowing down.
 - "Revert to this turn" button.
+- M4 step 3 built a first version: a turn's end in the transcript says "Turn 7 changed 4 files",
+  with Show changes and Revert to this turn…; Changes lists the files of a turn or of all
+  changes, and an opened file shows its diff in diff colours.
 
 ### 6.6 Inside the app
 
@@ -624,7 +651,7 @@ test passes.
 
 - [x] 1. Codex.
 - [x] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
-- [ ] 3. Checkpoints and revert.
+- [x] 3. Checkpoints and revert.
 - [ ] 4. Approvals and modes.
 - [ ] 5. Closing idle agents, resume, stopping turns.
 - [ ] 6. `service install`, starting a detached server, devices and revoking.

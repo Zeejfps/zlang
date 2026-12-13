@@ -37,6 +37,8 @@ namespace summary_tests {
             other{ raw } => { try utf8::push_fmt{ &b, text = @fmt("other {}", type_of{ raw }) } }
             archived{ files } => { try utf8::push_fmt{ &b, text = @fmt("archived {}", files) } }
             unarchived{ restored } => { try utf8::push_fmt{ &b, text = @fmt("unarchived {}", restored) } }
+            checkpoint{ turn, count } => { try utf8::push_fmt{ &b, text = @fmt("checkpoint {} {}", turn, count) } }
+            reverted{ turn } => { try utf8::push_fmt{ &b, text = @fmt("reverted {}", turn) } }
             unknown => { try utf8::push_fmt{ &b, text = @fmt("unknown") } }
         }
     }

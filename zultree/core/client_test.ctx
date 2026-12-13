@@ -238,6 +238,95 @@ namespace client_tests {
         @expect(&t, es[1].kind == client::Kind::unarchived and es[1].item == 1 and entry_text{ e = es[1] } == "/p-pool/2")
     }
 
+    // A turn's checkpoint marks its end's entry with the files it changed; a revert is an entry
+    // of its own, asked about before it is sent sure; the changes asked for come with their
+    // files, and a file's diff, asked for once, with its text.
+    #test
+    fn checkpoints_changes_and_revert { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}},{\"n\":2,\"time\":2,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"failed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}},{\"n\":3,\"time\":3,\"event\":{\"type\":\"checkpoint\",\"turn\":1,\"base\":\"a1\",\"commit\":\"b2\",\"files\":[],\"count\":4}},{\"n\":4,\"time\":4,\"event\":{\"type\":\"checkpoint\",\"turn\":2,\"base\":\"\",\"commit\":\"\",\"files\":[],\"count\":0,\"error\":\"no\"}},{\"n\":5,\"time\":5,\"event\":{\"type\":\"reverted\",\"turn\":1,\"commit\":\"b2\",\"saved\":\"c3\",\"ref\":\"refs/agent-ckpt/4/before-revert-1\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return }
+        let es = list::items{ list = tr.entries }
+        @require(&t, es.len == 3)
+        @expect(&t, es[0].saved and es[0].files == 4 and es[0].version == 1)
+        @expect(&t, not es[1].saved and es[1].version == 1)
+        @expect(&t, es[2].kind == client::Kind::reverted and es[2].item == 1 and entry_text{ e = es[2] } == "refs/agent-ckpt/4/before-revert-1")
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+
+        // A revert: asked about, then sent sure.
+        try client::ask_revert{ client = &c, &mailbox, &mem, thread = 4, turn = 1 }
+        let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, asked == "{\"type\":\"revert\",\"request\":1,\"thread\":4,\"turn\":1,\"sure\":false}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"thread\":4,\"question\":{\"type\":\"revert\",\"turn\":1}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let q = client::get_question{ client = c }
+        @expect(&t, q.ask == client::Ask::revert and q.turn == 1 and q.pending.thread == 4)
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        let sure: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sure == "{\"type\":\"revert\",\"request\":2,\"thread\":4,\"turn\":1,\"sure\":true}\n")
+
+        // The changes of turn 1, then a file's diff, once.
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 1 }
+        @expect(&t, client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 } is ok)
+        let wanted: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, wanted == "{\"type\":\"changes\",\"request\":3,\"thread\":4,\"turn\":1,\"first\":0}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":3,\"thread\":4,\"turn\":1,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"b.txt\",\"old\":\"a.txt\",\"status\":\"renamed\",\"added\":1,\"removed\":0,\"binary\":false}],\"first\":0,\"count\":1}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @require(&t, c.changes.have and c.changes.files.len == 1 and c.changes.count == 1)
+        let f = list::items{ list = c.changes.files }[0]
+        let path: []u8 = list::items{ list = f.path }
+        let old: []u8 = list::items{ list = f.old }
+        @expect(&t, path == "b.txt" and old == "a.txt" and f.status == proto::FileStatus::renamed)
+        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 }
+        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 }
+        let diff_asked: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, diff_asked == "{\"type\":\"file_diff\",\"request\":4,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"b.txt\",\"old\":\"a.txt\"}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"file_diff\",\"request\":4,\"thread\":4,\"path\":\"b.txt\",\"text\":\"+x\\n\",\"size\":3,\"binary\":false}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let d = client::find_diff{ changes = c.changes, file = 0 } ifnull { return }
+        let text: []u8 = list::items{ list = d.text }
+        @expect(&t, d.have and text == "+x\n" and d.size == 3)
+        // A failed diff says why, and isn't asked again until the changes are.
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 1 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":5,\"thread\":4,\"turn\":1,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"b.txt\",\"status\":\"added\"}],\"first\":0,\"count\":1}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":6,\"error\":\"those changes are no longer the thread's\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let failed = client::find_diff{ changes = c.changes, file = 0 } ifnull { return }
+        let why: []u8 = list::items{ list = failed.text }
+        @expect(&t, failed.failed and failed.have and why == "those changes are no longer the thread's")
+        // An answer to changes asked before the last takes its request out of those pending.
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 1 }
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 2 }
+        let pending = c.pending.len
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":7,\"thread\":4,\"turn\":1,\"from\":\"a1\",\"to\":\"b2\",\"files\":[],\"first\":0,\"count\":0}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.pending.len == pending - 1 and not c.changes.have and c.changes.turn == 2)
+        // All changes go stale when a checkpoint comes.
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 0 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":9,\"thread\":4,\"turn\":0,\"from\":\"a1\",\"to\":\"b2\",\"files\":[],\"first\":0,\"count\":0}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.changes.have and not c.changes.stale)
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":6,\"time\":6,\"event\":{\"type\":\"turn_ended\",\"turn\":3,\"end\":\"done\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}},{\"n\":7,\"time\":7,\"event\":{\"type\":\"checkpoint\",\"turn\":3,\"base\":\"\",\"commit\":\"\",\"files\":[],\"count\":0,\"error\":\"disk full\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.changes.stale)
+        // The failed checkpoint says why on its turn's end.
+        let tr3 = client::find_transcript{ client = c, thread = 4 } ifnull { return }
+        let last = list::items{ list = tr3.entries }[tr3.entries.len - 1]
+        @expect(&t, not last.saved and entry_text{ e = last } == "disk full")
+        // Asked again: the changes and their diffs start over.
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 0 }
+        @expect(&t, not c.changes.have and c.changes.files.len == 0 and c.changes.diffs.len == 0 and c.changes.turn == 0)
+    }
+
     // An agent's models come in place of those it had; another agent's stay. A thread says its
     // agent.
     #test

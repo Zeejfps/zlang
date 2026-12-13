@@ -47,6 +47,9 @@ namespace desk {
         try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = DEMO_QUESTION }
         try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = DEMO_ANSWER }
         try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "$ ctxc test std/tests json\ntests: 41 run, 41 passed" }
+        // The turn's end, its checkpoint in: it changed two files.
+        try list::push{ list = &entries, item = client::Entry{ kind = client::Kind::turn, text = client::new_text{ client = app.client }, item = 0, whole = true, failed = false,
+            ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 18240, output_tokens = 412, cost_usd = 0.0213 }, saved = true, files = 2, .. } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
         app.client.state = client::State::connected
         app.client.listings = 1

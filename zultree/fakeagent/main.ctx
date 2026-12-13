@@ -16,7 +16,9 @@
 //   real recording has, for tests of how the server copes: `{"end": N}` exits at once with code
 //   N; `{"pause": 1}` stops reading and writing, and waits until it is killed;
 //   `{"leave_child": 1}` starts a process that holds its standard output and outlives it
-//   (`fakeagent --sleep`, which waits until it is killed).
+//   (`fakeagent --sleep`, which waits until it is killed); `{"write": PATH, "text": TEXT}`
+//   writes TEXT (any bytes, as JSON escapes them) to the file PATH, from the folder it runs in,
+//   and `{"remove": PATH}` removes it, as an agent's edits would (checkpoints' tests).
 //
 // It speaks JSON-RPC as `codex app-server` does: an answer it writes to one of the server's
 // requests has that request's id, not the recorded one; and a request of a method the recording
@@ -152,6 +154,33 @@ namespace fakeagent {
         return recorded[r.from..r.to] == got[g.from..g.to]
     }
 
+    // A JSON object's top-level string field `name`, decoded into memory from heap; null if the
+    // text has none.
+    fn decode_field { text: []u8, name: []u8, mut heap: arena::Arena } -> ?[]u8 from heap {
+        let raw = field_of{ text, name } ifnull { return null }
+        let into = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = raw.len } iferr { return null }
+        let decoded = json::decode_string{ text = raw, into } iferr { return null }
+        return decoded.bytes
+    }
+
+    // A meta row's change to a file, if it has one: false where it failed.
+    fn change_file { mut io: Io, mut fs: Fs, mut heap: arena::Arena, line: []u8 } -> bool {
+        if let path = decode_field{ text = line, name = "write", &heap } {
+            let bytes = decode_field{ text = line, name = "text", &heap } ifnull ""
+            _ = fs::write_all{ &fs, path, bytes } iferr err{ error } {
+                io::eprint_fmt{ &io, text = @fmt("fakeagent: can't write {}: {}\n", path, error) }
+                return false
+            }
+        }
+        if let path = decode_field{ text = line, name = "remove", &heap } {
+            fs::remove{ &fs, path } iferr err{ error } {
+                io::eprint_fmt{ &io, text = @fmt("fakeagent: can't remove {}: {}\n", path, error) }
+                return false
+            }
+        }
+        return true
+    }
+
     // Waits until the process is killed.
     fn wait_forever { mut threads: Threads } {
         while true { thread::sleep{ &threads, nanoseconds = 1000000000 } }
@@ -171,7 +200,7 @@ namespace fakeagent {
     }
 
     // Plays the rows: the exit code to end with. `heap` keeps the ids of the server's requests.
-    fn replay { mut io: Io, mut threads: Threads, mut proc: Proc, mut heap: arena::Arena, rows: []Row, into: []mut u8 } -> i32 {
+    fn replay { mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut heap: arena::Arena, rows: []Row, into: []mut u8 } -> i32 {
         let mut ids = list::new(IdPair){ realloc = arena::alloc, &heap }
         let mut code: i32 = 0
         for row at n in rows {
@@ -214,6 +243,7 @@ namespace fakeagent {
                     }
                 }
                 meta => {
+                    if not change_file{ &io, &fs, &heap, line = row.line } { return 1 }
                     if let c = exit_of{ line = row.line } { code = c }
                     if let c = number_of{ text = row.line, name = "end" } {
                         io::flush{ &io }
@@ -315,5 +345,5 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut proc: 
         io::eprint_fmt{ &io, text = @fmt("fakeagent: out of memory\n") }
         return 1
     }
-    return fakeagent::replay{ &io, &threads, &proc, &heap, rows, into }
+    return fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, into }
 }

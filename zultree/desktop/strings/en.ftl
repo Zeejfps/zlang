@@ -148,10 +148,68 @@ entry-turn-cost = Turn { $turn } { $end ->
    *[other] ended
 }: { $input } tokens in, { $output } out, ${ NUMBER($cost, minimumFractionDigits: 4, maximumFractionDigits: 4) }
 
+## A turn's checkpoint, below its end in the transcript: how many files it changed, and what
+## can be done with them.
+# @arg turn: i64
+# @arg files: i64
+entry-turn-changed = Turn { $turn } changed { $files ->
+    [0] no files
+    [one] { $files } file
+   *[other] { $files } files
+}
+# A turn whose checkpoint failed, and why.
+# @arg turn: i64
+entry-turn-unsaved = Turn { $turn }'s files couldn't be saved as a checkpoint: { $why }
+entry-show-changes = Show changes
+entry-revert = Revert to this turn…
+# The transcript's line of a revert: the turn the files went back to (0: the thread's start),
+# and the hidden ref what they were before is kept at.
+entry-reverted = Reverted
+# @arg turn: i64
+entry-reverted-text = { $turn ->
+    [0] The files went back to how they were when the thread started.
+    [one] The files went back to how they were after turn { $turn }.
+   *[other] The files went back to how they were after turn { $turn }.
+} What they were before is kept at { $ref }.
+
 ## Changes and Todos: the thread they follow.
 follow-label = Follows the focused thread tab:
 follow-none = No thread tab focused yet.
-changes-empty = This thread's changes will show here.
+## Changes: what the followed thread changed, a turn's or all of it, file by file.
+changes-pick = Pick "Show changes" on a turn's end, or see everything the thread changed.
+changes-all = All changes
+changes-all-tooltip = Everything the thread changed, as its files are now
+changes-stale = The thread changed since: All changes shows it again.
+# @arg turn: i64
+# @arg count: i64
+changes-turn-title = Turn { $turn }: { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+# @arg count: i64
+changes-all-title = All changes: { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+changes-loading = Reading the changes…
+changes-none = No files changed.
+# @arg shown: i64
+# @arg count: i64
+changes-more = Showing the first { $shown } of { $count } files.
+# A file's line: how it changed ($status: A added, M changed, D deleted, R renamed), its path,
+# and the lines added and removed.
+# @arg added: i64
+# @arg removed: i64
+changes-file = { $status }  { $path }   +{ $added } −{ $removed }
+# @arg added: i64
+# @arg removed: i64
+changes-file-renamed = { $status }  { $old } → { $path }   +{ $added } −{ $removed }
+changes-file-binary = { $status }  { $path }   (binary)
+changes-diff-loading = Reading the diff…
+changes-binary = A binary file: there are no lines to show.
+# @arg shown: u64
+# @arg size: u64
+changes-cut = Only the first { $shown } of its { $size } bytes are shown.
 todos-empty = This project's todo lists will show here.
 
 ## The thread group with no tab open. $keys is the shortcut, as Ctrl+N.
@@ -255,6 +313,14 @@ question-discard-title = The slot has changes
 question-discard = Git won't remove the slot: { $why } Throw its changes away?
 question-keep = Keep them
 question-throw = Throw away
+question-revert-title = Revert the files
+# @arg turn: i64
+question-revert = { $turn ->
+    [0] Put the files back as they were when the thread started?
+    [one] Put the files back as they were after turn { $turn }?
+   *[other] Put the files back as they were after turn { $turn }?
+} What they are now is saved first, at a hidden ref, and the agent is told with your next message.
+question-revert-yes = Revert
 
 ## A project's settings.
 menu-project-settings = Project settings…

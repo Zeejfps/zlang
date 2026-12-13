@@ -1,0 +1,330 @@
+// What a checkpoint, a diff and a revert must never do (ckpt.ctx), over git repos made beside this
+// file: a revert loses no ignored file and leaves a nested repository alone, and finishes after a
+// stop part way; it waits for the agent's process; a checkpoint sees past the slot's index and
+// refuses a link git doesn't ignore; a ref of the turn from another life is taken again; a file's
+// diff is that file alone, binary when git counts it so; the checkpointing task outlives a log it
+// can't write; a live diff holds the thread's slot, and keeps its answers. Needs git on PATH.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, proc, sync, task, thread, utf8}
+
+namespace ckpt_safety_tests {
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 { return try slot_tests::join{ &heap, a, b } }
+
+    fn write { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8, bytes: []u8 } -> ! {
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = dir, b = name }, bytes }
+    }
+
+    fn read { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8 } -> ![]u8 {
+        return slot_tests::read{ &fs, &heap, path = try join{ &heap, a = dir, b = name } }
+    }
+
+    fn ask { mut proc: Proc, mut fs: Fs, mut heap: heap::Heap, dir: []u8, args: [][]u8 } -> ![]u8 {
+        return try slot_tests::ask{ &proc, &fs, &heap, dir, args }
+    }
+
+    fn take { mut proc: Proc, mut fs: Fs, mut mem: Mem, scene: slot_tests::Scene, slot: []u8, turn: u32, last: ckpt::Oid } -> !ckpt::Saved {
+        let mut said: slot::Said
+        return try ckpt::take{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 1, turn, ended = 0, last, &said }
+    }
+
+    // Ignored files stay put: one the revert's old .gitignore no longer ignores isn't removed,
+    // and one it writes over is saved first. A nested repository it would remove refuses it.
+    #test
+    fn a_revert_never_loses_an_ignored_file { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_ignored" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try ckpt_tests::set_slot{ &t, &proc, &fs, &mem, heap = &h, scene }
+        try write{ &fs, heap = &h, dir = slot, name = "out.txt", bytes = "turn one\n" }
+        let one = try take{ &proc, &fs, &mem, scene, slot, turn = 1, last = ckpt::Oid{ .. } }
+        // Turn 2 ignores cache/ and out.txt, makes cache/result and changes out.txt.
+        try write{ &fs, heap = &h, dir = slot, name = ".gitignore", bytes = "made*.txt\nign/\nout/\ncache/\nout.txt\n" }
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = slot, b = "cache" } }
+        try write{ &fs, heap = &h, dir = slot, name = "cache/result", bytes = "costly\n" }
+        try write{ &fs, heap = &h, dir = slot, name = "out.txt", bytes = "turn two\n" }
+        // A nested repository: the revert would remove it, so it refuses.
+        let tool = try join{ heap = &h, a = slot, b = "tool" }
+        try fs::make_dir{ &fs, path = tool }
+        try slot_tests::run{ &t, &proc, &fs, dir = tool, args = ["init", "-q", "-b", "main"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = tool, args = ["config", "user.email", "t@example.com"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = tool, args = ["config", "user.name", "t"] }
+        try write{ &fs, heap = &h, dir = tool, name = "x.txt", bytes = "x\n" }
+        try slot_tests::run{ &t, &proc, &fs, dir = tool, args = ["add", "x.txt"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = tool, args = ["commit", "-q", "-m", "x"] }
+        let mut said: slot::Said
+        @expect(&t, ckpt::revert{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 1, turn = 1, to = one.commit, &said } is ckpt::nested_repo)
+        @expect(&t, slot_tests::has{ text = said.out[..said.len], part = "tool" })
+        @expect(&t, try read{ &fs, heap = &h, dir = tool, name = "x.txt" } == "x\n")
+        slot_tests::remove_tree{ &fs, &mem, dir = tool }
+
+        let done = try ckpt::revert{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 1, turn = 1, to = one.commit, &said }
+        @expect(&t, try read{ &fs, heap = &h, dir = slot, name = "cache/result" } == "costly\n")
+        @expect(&t, try read{ &fs, heap = &h, dir = slot, name = "out.txt" } == "turn one\n")
+        @expect(&t, try read{ &fs, heap = &h, dir = slot, name = ".gitignore" } == "made*.txt\nign/\nout/\n")
+        // What out.txt was, ignored, is in the saved commit.
+        let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}:out.txt", done.ref[..done.ref_len]) }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["show", utf8::view{ b = sb }.bytes] } == "turn two")
+    }
+
+    // A file marked assume-unchanged in the slot's index is seen changed; a slot whose index is
+    // gone still checkpoints; a link git doesn't ignore (Windows) fails a checkpoint.
+    #test
+    fn a_checkpoint_sees_past_the_slots_index { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_index" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try ckpt_tests::set_slot{ &t, &proc, &fs, &mem, heap = &h, scene }
+        try slot_tests::run{ &t, &proc, &fs, dir = slot, args = ["update-index", "--assume-unchanged", "a.txt"] }
+        try write{ &fs, heap = &h, dir = slot, name = "a.txt", bytes = "hidden change\n" }
+        let one = try take{ &proc, &fs, &mem, scene, slot, turn = 1, last = ckpt::Oid{ .. } }
+        let files = try ckpt_tests::list_between{ &proc, &fs, heap = &h, dir = scene.repo, from = one.base, to = one.commit }
+        @expect(&t, files.count == 1 and list::items{ list = files.files }[0].path == "a.txt")
+        let index = try ask{ &proc, &fs, heap = &h, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-path", "index"] }
+        try fs::remove{ &fs, path = index }
+        let two = try take{ &proc, &fs, &mem, scene, slot, turn = 2, last = one.commit }
+        @expect(&t, try ckpt_tests::list_between{ &proc, &fs, heap = &h, dir = scene.repo, from = two.base, to = two.commit }.count == 0)
+        if proc::os{ &proc } != std::Os::windows { return }
+        let target = try join{ heap = &h, a = scene.aside, b = "outside" }
+        try fs::make_dir{ &fs, path = target }
+        try write{ &fs, heap = &h, dir = target, name = "secret.txt", bytes = "not the slot's\n" }
+        let link = try join{ heap = &h, a = slot, b = "linked" }
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        for c in link { if c == '/' { try list::push{ list = &lb.bytes, item = '\\' } } else { try list::push{ list = &lb.bytes, item = c } } }
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        for c in target { if c == '/' { try list::push{ list = &tb.bytes, item = '\\' } } else { try list::push{ list = &tb.bytes, item = c } } }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/d", "/c", "mklink", "/J", utf8::view{ b = lb }.bytes, utf8::view{ b = tb }.bytes], env = [] } == 0)
+        defer _ = fs::remove_dir{ &fs, path = link } iferr {}
+        let mut said: slot::Said
+        @expect(&t, ckpt::take{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 1, turn = 3, ended = 0, last = two.commit, &said } is slot::link_not_ignored)
+        @expect(&t, try read{ &fs, heap = &h, dir = target, name = "secret.txt" } == "not the slot's\n")
+    }
+
+    // A ref of the turn whose commit names another turn's life (a log restored, another data
+    // folder) isn't the checkpoint: it is taken again; one that names this turn is kept.
+    #test
+    fn a_ref_of_another_life_is_taken_again { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_ref" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try ckpt_tests::set_slot{ &t, &proc, &fs, &mem, heap = &h, scene }
+        let head = try ask{ &proc, &fs, heap = &h, dir = slot, args = ["rev-parse", "HEAD"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = slot, args = ["update-ref", "refs/agent-ckpt/1/1", head] }
+        try write{ &fs, heap = &h, dir = slot, name = "new.txt", bytes = "new\n" }
+        let one = try take{ &proc, &fs, &mem, scene, slot, turn = 1, last = ckpt::Oid{ .. } }
+        @expect(&t, try ckpt_tests::hex{ oid = one.commit, heap = &h } != head)
+        @expect(&t, try ckpt_tests::list_between{ &proc, &fs, heap = &h, dir = scene.repo, from = one.base, to = one.commit }.count == 1)
+        try write{ &fs, heap = &h, dir = slot, name = "later.txt", bytes = "after\n" }
+        let again = try take{ &proc, &fs, &mem, scene, slot, turn = 1, last = ckpt::Oid{ .. } }
+        @expect(&t, again.commit == one.commit)
+    }
+
+    // A file's diff is that file's alone (not what a folder of its name holds now), binary when
+    // git counts it so (a rename of a binary file); a file not among the changes is refused; a
+    // list longer than it may read says so.
+    #test
+    fn a_files_diff_is_that_file_alone { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_diff" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try ckpt_tests::set_slot{ &t, &proc, &fs, &mem, heap = &h, scene }
+        try fs::remove{ &fs, path = try join{ heap = &h, a = slot, b = "c.txt" } }
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = slot, b = "c.txt" } }
+        try write{ &fs, heap = &h, dir = slot, name = "c.txt/inner.txt", bytes = "inside\n" }
+        try fs::rename{ &fs, from = try join{ heap = &h, a = slot, b = "logo.bin" }, to = try join{ heap = &h, a = slot, b = "logo2.bin" } }
+        let one = try take{ &proc, &fs, &mem, scene, slot, turn = 1, last = ckpt::Oid{ .. } }
+        let mut said: slot::Said
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        _ = try ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "c.txt", old = "", &text, &said }
+        @expect(&t, slot_tests::has{ text = list::items{ list = text }, part = "deleted file" })
+        @expect(&t, not slot_tests::has{ text = list::items{ list = text }, part = "inner.txt" })
+        list::clear{ list = &text }
+        let logo = try ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "logo2.bin", old = "logo.bin", &text, &said }
+        @expect(&t, logo.binary)
+        @expect(&t, ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "b.txt", old = "", &text, &said } is ckpt::no_such_file)
+        let mut names = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut counts = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut files = list::new(proto::FileChange){ realloc = heap::alloc, heap = &h }
+        @expect(&t, ckpt::list_files{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, first = 0, most = 10, room = 8, &names, &counts, &files, &said } is ckpt::too_many_files)
+        // A diff's lines counted no further than a u32 holds.
+        said.lines = 4294967294
+        slot::add_line{ &said }
+        slot::add_line{ &said }
+        @expect(&t, said.lines == 4294967295)
+    }
+
+    // ---- in the hub
+
+    fn swap_events { mut value: hub::Hub, thread: u64, file: fs::File } -> fs::File {
+        let t = hub::find{ value, id = thread } ifnull { return file }
+        let old = t.events
+        t.events = file
+        return old
+    }
+
+    fn is_settled { value: hub::Hub, a: u64, b: u64 } -> bool {
+        let x = hub::find{ value, id = a } ifnull { return false }
+        let y = hub::find{ value, id = b } ifnull { return false }
+        return not x.saving and y.ckpts.len == 1
+    }
+
+    fn wait_settled { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), a: u64, b: u64 } -> ! {
+        try sync::when{ &threads, guarded = &hub, ready = is_settled{ a, b, _ }, run = pool::nothing{ _ } }
+    }
+
+    fn end_turn { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, turn: u32 } -> ! {
+        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn }, _ } }
+        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+    }
+
+    // A thread whose checkpoint's event can't be written doesn't stop the task: it is tried a few
+    // times, then let go; another thread's checkpoint is taken all the same.
+    #test
+    fn the_checkpoint_task_outlives_a_log_it_cant_write { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_task" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let a = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
+        let b = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
+        @require(&t, a != 0 and b != 0)
+        try end_turn{ &hub, &fs, &mem, thread = a, turn = 1 }
+        try end_turn{ &hub, &fs, &mem, thread = b, turn = 1 }
+        // A's log takes no more lines: its file is one open to read.
+        let blocked = try fs::open{ &fs, path = try join{ heap = &h, a = scene.data, b = "state.json" }, mode = fs::Mode::read }
+        let real = sync::with{ guarded = &hub, run = swap_events{ thread = a, file = blocked, _ } }
+        let mut task: task::Task(!)
+        task::start{ &threads, &task, run = ckpt::keep_all{ &threads, &proc, &fs, &mem, &clock, &hub, retry_ns = 20000000, _ } }
+        let settled = task::run_within{ cancel = &threads, nanoseconds = 30000000000, run = wait_settled{ &threads, &hub, a, b, _ } }
+        _ = task::cancel{ &threads, &task }
+        let back = sync::with{ guarded = &hub, run = swap_events{ thread = a, file = real, _ } }
+        _ = fs::close{ &fs, file = back } iferr {}
+        @expect(&t, settled is ok)
+    }
+
+    fn is_moving { value: hub::Hub, thread: u64 } -> bool {
+        let t = hub::find{ value, id = thread } ifnull { return false }
+        return t.moving
+    }
+
+    fn get_alls { value: hub::Hub, thread: u64 } -> usize {
+        let t = hub::find{ value, id = thread } ifnull { return 0 }
+        return t.alls.len
+    }
+
+    fn get_pair { value: hub::Hub, thread: u64, at: usize } -> ckpt::Pair {
+        let t = hub::find{ value, id = thread } ifnull { return ckpt::Pair{ from = ckpt::Oid{ .. }, to = ckpt::Oid{ .. } } }
+        return list::items{ list = t.alls }[at]
+    }
+
+    fn set_agent { mut value: hub::Hub, thread: u64, agent: hub::Agent } {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        t.agent = agent
+    }
+
+    fn is_closing { value: hub::Hub, thread: u64 } -> bool {
+        let t = hub::find{ value, id = thread } ifnull { return false }
+        return t.link.close
+    }
+
+    fn revert_quietly { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        let mut said: slot::Said
+        _ = try ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn = 0, sure = true, time = 9, &said }
+    }
+
+    // All the thread's changes are its own: its slot is claimed while they are read, so no
+    // archive gives it to another thread meanwhile; two answers in a row both stay usable. A
+    // revert ends the agent's process and waits for it before it changes a file.
+    #test
+    fn a_threads_slot_is_held_while_it_is_read_or_reverted { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_hold" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
+        @require(&t, thread != 0)
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let look = try sync::with{ guarded = &hub, run = ckpt::begin_changes{ &mem, thread, turn = 0, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = is_moving{ thread, _ } })
+        let mut said: slot::Said
+        @expect(&t, pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data = scene.data, thread, time = 1, &said } is hub::thread_moving)
+        sync::with{ guarded = &hub, run = ckpt::release_slot{ thread, _ } }
+        ckpt::free_look{ &mem, look }
+
+        let mut w1 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
+        ckpt::write_changes{ &threads, &proc, &fs, &mem, &hub, request = 1, thread, turn = 0, first = 0, writer = &w1, &said } iferr err{ error } {
+            slot_tests::fail_with{ &t, error }
+            return
+        }
+        try write{ &fs, heap = &h, dir = slot, name = "fresh.txt", bytes = "fresh\n" }
+        let mut w2 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
+        ckpt::write_changes{ &threads, &proc, &fs, &mem, &hub, request = 2, thread, turn = 0, first = 0, writer = &w2, &said } iferr err{ error } {
+            slot_tests::fail_with{ &t, error }
+            return
+        }
+        @expect(&t, sync::with{ guarded = &hub, run = get_alls{ thread, _ } } == 2)
+        @expect(&t, not sync::with{ guarded = &hub, run = is_moving{ thread, _ } })
+        let first = sync::with{ guarded = &hub, run = get_pair{ thread, at = 0, _ } }
+        let second = sync::with{ guarded = &hub, run = get_pair{ thread, at = 1, _ } }
+        let mut w3 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
+        @expect(&t, ckpt::write_file{ &proc, &fs, &mem, &hub, request = 3, thread, from = first.from.hex[..first.from.len], to = second.to.hex[..second.to.len], path = "fresh.txt", old = "", writer = &w3, &said } is ok)
+
+        // The agent's process runs: the revert ends it, and waits.
+        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Agent::running, _ } }
+        let mut reverting: task::Task(!)
+        try task::start_concurrent{ &threads, task = &reverting, run = revert_quietly{ &threads, &proc, &fs, &mem, &hub, thread, _ } }
+        thread::sleep{ &threads, nanoseconds = 500000000 }
+        @expect(&t, sync::with{ guarded = &hub, run = is_closing{ thread, _ } })
+        @expect(&t, slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "fresh.txt" } })
+        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Agent::idle, _ } }
+        task::wait{ &threads, task = &reverting } iferr err{ error } { slot_tests::fail_with{ &t, error } }
+        @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "fresh.txt" } })
+    }
+
+    // A revert the server's stop left part way (its marker there, its event not): loaded again,
+    // the thread finishes it before anything else, and logs it.
+    #test
+    fn a_revert_a_stop_left_is_finished { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_marker" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let data = scene.data
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        @require(&t, thread != 0)
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn = 1 }, _ } }
+        try write{ &fs, heap = &h, dir = slot, name = "one.txt", bytes = "1\n" }
+        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, &hub }
+        let one = try sync::with{ guarded = &hub, run = ckpt_tests::get_last{ thread, _ } }
+        // The stop: the marker written, nothing else.
+        try write{ &fs, heap = &h, dir = slot, name = "two.txt", bytes = "2\n" }
+        let mut said: slot::Said
+        let mut xb: [80]u8
+        let tree = try ckpt::find{ &proc, &fs, dir = slot, spec = try ckpt::write_spec{ oid = one, suffix = "^{tree}", into = xb[..] }, name = "tree", &said }
+        let marker = try ckpt::write_commit{ &proc, &fs, dir = slot, tree, parent = one, message = "zultree: thread 1 reverts to turn 1", &said }
+        try ckpt::write_ref_to{ &proc, &fs, dir = slot, ref = "refs/agent-ckpt/1/reverting", oid = marker, &said }
+
+        let mut h2 = heap::new{ &mem }
+        let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &loaded, run = store::load{ &fs, &mem, data, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = &loaded }
+        @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "two.txt" } })
+        @expect(&t, slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "one.txt" } })
+        let log: []u8 = try sync::with{ guarded = &loaded, run = agent_tests::read_log{ &mem, thread, _ } }
+        @expect(&t, slot_tests::has{ text = log, part = "\"type\":\"reverted\",\"turn\":1," })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/agent-ckpt/1/reverting"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["show", "refs/agent-ckpt/1/before-revert-1:two.txt"] } == "2")
+    }
+}

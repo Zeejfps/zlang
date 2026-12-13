@@ -81,6 +81,10 @@ namespace desk {
         // settings are open, and their fields.
         archiving: bool, archive_thread: u64, archive_asked: bool, archive_request: u32, unarchiving: u64,
         configuring_project: bool, setting: u32, fields: ProjectFields,
+        // The Changes panel (changes.ctx): the changes request its diffs' markdown is of, and the
+        // markdown.
+        changes_request: u32, change_docs: list::List(ChangeDoc, heap::Heap),
+        turn_act: ?TurnAct,                 // what a turn's end in a transcript was asked to do this frame (panels.ctx)
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -107,6 +111,7 @@ namespace desk {
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
             archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
             configuring_project = false, setting = 0, fields = make_project_fields{ heap },
+            changes_request = 0, change_docs = list::new(ChangeDoc){ realloc = heap::alloc, heap }, turn_act = null,
         }
     }
 
@@ -405,7 +410,7 @@ namespace desk {
                     } else if id == TAB_THREADS {
                         show_threads_panel{ &ui, &app, &mailbox, &mem, followed }
                     } else {
-                        show_follow_panel{ &ui, &app, followed, changes = id == TAB_CHANGES }
+                        if id == TAB_CHANGES { show_changes_panel{ &ui, &app, &mailbox, &mem, followed } } else { show_todos_panel{ &ui, &app, followed } }
                     }
                 }
                 empty => { show_empty_group{ &ui, &app, &mailbox, &mem } }

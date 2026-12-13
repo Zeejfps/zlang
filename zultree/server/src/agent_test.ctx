@@ -352,13 +352,14 @@ namespace agent_tests {
         \\{"dir": "meta", "line": "{\"pause\": 1}"}
         \\
 
-    // Claude with two messages, the first stopped: it ends the first turn and starts the second
-    // at once, which runs on: the Stop's time running out doesn't kill it.
+    // Claude with two messages, the first stopped (the second written first): it ends the first
+    // turn and starts the second at once, which runs on: the Stop's time running out doesn't
+    // kill it.
     const NEXT_CLAUDE: []u8 =
         \\{"dir": "in", "line": "{\"type\": \"user\"}"}
         \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
-        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
         \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
         \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"terminal_reason\":\"aborted_streaming\",\"is_error\":false}"}
         \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
         \\{"dir": "meta", "line": "{\"pause\": 1}"}
@@ -374,6 +375,15 @@ namespace agent_tests {
     fn get_running { value: hub::Hub, thread: u64 } -> u32 {
         for t in list::items{ list = value.threads } { if t.id == thread and t.busy { return t.turn } }
         return 0
+    }
+
+    fn is_taken { value: hub::Hub, thread: u64 } -> bool {
+        for t in list::items{ list = value.threads } { if t.id == thread { return t.inbox.len == 0 } }
+        return true
+    }
+
+    fn wait_taken { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        try sync::when{ &threads, guarded = &hub, ready = is_taken{ thread, _ }, run = nothing{ _ } }
     }
 
     fn run_stopped { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, name: []u8, kind: proto::Agent, recording: []u8, stop_ns: u64, then: []u8, after_ns: u64, settle: bool } -> !?Stopped {
@@ -399,7 +409,12 @@ namespace agent_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], stop_ns, .. }, _ } }
         try send{ &hub, &fs, &mem, thread = id, text = "Count to 400." }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turn_running{ &threads, &hub, thread = id, turn = 1, _ } }
-        if then.len > 0 { try send{ &hub, &fs, &mem, thread = id, text = then } }
+        // The second message is written to the agent before the stop is asked: the recording has
+        // them in that order.
+        if then.len > 0 {
+            try send{ &hub, &fs, &mem, thread = id, text = then }
+            try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_taken{ &threads, &hub, thread = id, _ } }
+        }
         let asked = clock::read_monotonic{ &clock }
         try sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }

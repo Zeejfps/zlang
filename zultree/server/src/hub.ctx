@@ -94,7 +94,17 @@ namespace hub {
         archived: bool,                         // archived (PLAN.md §4.8): from its archive's start until it is unarchived
         head: list::List(u8, heap::Heap),       // archived: where its HEAD was, a branch, or a commit where `detached`
         detached: bool,
-        moving: bool,                           // being archived or unarchived
+        moving: bool,                           // its slot is being worked on: archived, unarchived, checkpointed or reverted (pool.ctx, ckpt.ctx)
+        saving: bool,                           // turn `saving_turn` ended (at `saving_time`) and its checkpoint isn't in the log yet (ckpt.ctx): no message goes to its agent
+        saving_turn: u32,
+        saving_time: u64,
+        ckpt_failures: u32,                     // times in a row its checkpoint's event couldn't be written
+        recheck: bool,                          // loaded: a revert a stop left part way, if any, is to be finished (ckpt.ctx)
+        last: ckpt::Oid,                        // what its next checkpoint is compared with: its last one, or the one its files were reverted to (empty: its base)
+        ckpts: list::List(ckpt::Ckpt, heap::Heap),  // its turns' checkpoints, as their events said
+        alls: list::List(ckpt::Pair, heap::Heap),   // the states its last all-changes answers were between, which file_diff may name
+        reverted: bool,                         // its files were reverted to turn `reverted_turn`, and no turn has started since: its agent's next message says so
+        reverted_turn: u32,
         pending: u32,                           // your messages whose turns haven't started
         title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
         last_time: u64,                         // its last event's time
@@ -281,6 +291,16 @@ namespace hub {
             head = list::new(u8){ realloc = heap::alloc, heap = value.heap },
             detached = false,
             moving = false,
+            saving = false,
+            saving_turn = 0,
+            saving_time = 0,
+            ckpt_failures = 0,
+            recheck = false,
+            last = ckpt::Oid{ .. },
+            ckpts = list::new(ckpt::Ckpt){ realloc = heap::alloc, heap = value.heap },
+            alls = list::new(ckpt::Pair){ realloc = heap::alloc, heap = value.heap },
+            reverted = false,
+            reverted_turn = 0,
             pending = 0,
             title = list::new(u8){ realloc = heap::alloc, heap = value.heap },
             last_time = 0,
@@ -311,7 +331,9 @@ namespace hub {
     }
 
     // What the thread keeps of an event besides its line: the session, the last item and turn,
-    // its title and whether a turn runs, and its time. Whether the thread list changed.
+    // its title and whether a turn runs, its checkpoints and a revert its agent isn't told of,
+    // and its time. Whether the thread list changed. A turn that ends in a project's slot is
+    // checkpointed (ckpt.ctx).
     fn note { t: *mut Thread, time: u64, event: proto::Event } -> !bool {
         t.last_time = time
         match event {
@@ -327,6 +349,8 @@ namespace hub {
                 return true
             }
             turn_started{ turn } => {
+                // The message that started it told the agent of a revert (agent.ctx).
+                t.reverted = false
                 t.turn = turn
                 t.busy = true
                 t.link.asked = false
@@ -335,6 +359,7 @@ namespace hub {
             }
             archived{ head, detached } => {
                 t.archived = true
+                t.saving = false
                 list::clear{ list = &t.head }
                 for c in head { try list::push{ list = &t.head, item = c } }
                 t.detached = detached
@@ -344,12 +369,30 @@ namespace hub {
                 t.archived = false
                 return true
             }
-            turn_ended => {
+            turn_ended{ turn } => {
+                if t.project != 0 and not t.archived {
+                    t.saving = true
+                    t.saving_turn = turn
+                    t.saving_time = time
+                }
                 t.ended = t.ended + 1
                 t.busy = false
                 t.link.asked = false
                 t.link.stop = Stop::none
                 return true
+            }
+            checkpoint{ turn, base, commit } => {
+                if turn == t.saving_turn { t.saving = false }
+                if commit.len > 0 {
+                    let c = ckpt::make_oid{ text = commit }
+                    try list::push{ list = &t.ckpts, item = ckpt::Ckpt{ turn, base = ckpt::make_oid{ text = base }, commit = c } }
+                    t.last = c
+                }
+            }
+            reverted{ turn, commit } => {
+                t.last = ckpt::make_oid{ text = commit }
+                t.reverted = true
+                t.reverted_turn = turn
             }
             text_delta{ item } => { t.item = @max(t.item, item) }
             text{ item } => { t.item = @max(t.item, item) }

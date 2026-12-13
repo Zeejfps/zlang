@@ -21,8 +21,10 @@
 //    its edges), copied with Ctrl+C while the transcript has the focus or from its context menu
 //    (Copy, Select all); the entries' text comes from the client's data, so a copy holds the
 //    entries scrolled out of view too, an agent's as the markdown it wrote.
-//  - Changes and Todos: which thread they follow, and nothing else yet: the diff view and the
-//    todo lists are M7 (§6.4, §6.5).
+//  - Changes: which thread it follows, and the changes asked for last, file by file
+//    (changes.ctx); a turn's end in a transcript says how many files the turn changed once its
+//    checkpoint is in, with Show changes and Revert to this turn… (asked about first). Todos:
+//    which thread it follows; the todo lists are M7 (§6.4), as the full diff view is (§6.5).
 //  - The thread group with no tab: "No thread open" and New thread.
 //
 // A transcript is a row list (ui/PLAN.md §12.11): an entry a row, only the rows in view recorded,
@@ -917,6 +919,15 @@ namespace desk {
             ui::end{ &ui, scope = head }
         }
         show_transcript{ &ui, &app, thread }
+        if let act = app.turn_act {
+            app.turn_act = null
+            if act.revert {
+                client::ask_revert{ client = &app.client, &mailbox, &mem, thread, turn = act.turn } iferr {}
+            } else {
+                client::ask_changes{ client = &app.client, &mailbox, &mem, thread, turn = act.turn } iferr {}
+                focus_panel{ &app, tab = TAB_CHANGES }
+            }
+        }
         let archived = if let x = find_thread{ client = app.client, id = thread } { x.archived } else { false }
         if archived { show_archived_box{ &ui, &app, &mailbox, &mem, thread } } else { show_composer{ &ui, &app, &mailbox, &mem, thread } }
         ui::end{ &ui, scope = pane }
@@ -961,7 +972,12 @@ namespace desk {
         ui::end{ &ui, scope = foot }
     }
 
-    // A thread's transcript: an entry a row, each a heading and its text.
+    // What a turn's end in a transcript was asked to do: show the turn's changes, or revert the
+    // files to it.
+    struct TurnAct { turn: u32, revert: bool }
+
+    // A thread's transcript: an entry a row, each a heading and its text; what a turn's end was
+    // asked to do in `app.turn_act`.
     fn show_transcript { mut ui: ui::Ui, mut app: App, thread: u64 } {
         let t = ui.theme
         let lang = ui.lang
@@ -990,7 +1006,7 @@ namespace desk {
             let e = entries[k]
             let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ gap = t.gap * 0.25, padding = ui::Insets{ bottom = 12.0, .. }, .. } }
             let doc = if e.kind == client::Kind::agent and e.ended == null { find_entry_doc{ view, heap, at = k } } else { null }
-            show_entry{ &ui, e, agent, key = @as(u64, k), lines = &texts[k], doc, opened = &app.opened }
+            if let a = show_entry{ &ui, e, agent, key = @as(u64, k), lines = &texts[k], doc, opened = &app.opened } { app.turn_act = a }
             ui::end{ &ui, scope = item.scope }
         }
         let asked = ui::end_selection{ &ui, select = &view.select }
@@ -1029,6 +1045,7 @@ namespace desk {
             error => tr::entry_error{ lang },
             archived => tr::entry_archived{ lang },
             unarchived => tr::entry_unarchived{ lang },
+            reverted => tr::entry_reverted{ lang },
         }
     }
 
@@ -1044,14 +1061,15 @@ namespace desk {
         return list::items{ list = e.text }
     }
 
-    // An archive's or an unarchive's line, in the app's words, into the frame's text; null for
-    // other entries.
+    // An archive's, an unarchive's or a revert's line, in the app's words, into the frame's text;
+    // null for other entries.
     fn write_move_text { mut ui: ui::Ui, e: client::Entry } -> ?[]u8 {
         let lang = ui.lang
         let slot: []u8 = list::items{ list = e.text }
         match e.kind {
             archived => { ui::write_fmt{ &ui, text = tr::entry_archived_text{ lang, files = @as(i64, e.item), slot, _ } } }
             unarchived => { ui::write_fmt{ &ui, text = tr::entry_unarchived_text{ lang, restored = if e.item == 1 { "yes" } else { "no" }, slot, _ } } }
+            reverted => { ui::write_fmt{ &ui, text = tr::entry_reverted_text{ lang, turn = @as(i64, e.item), ref = slot, _ } } }
             else => { return null }
         }
         return ui::take_text{ &ui }
@@ -1089,7 +1107,9 @@ namespace desk {
     // An entry, row `key` of the transcript's selection: its heading (who wrote it, part 0) and
     // its text (part 1): an agent's as markdown in `doc` (a link clicked goes to `opened`, which
     // the host opens), a tool's in the monospace face, the rest plain, their line breaks in `lines`.
-    fn show_entry { mut ui: ui::Ui, e: client::Entry, agent: []u8, key: u64, mut lines: ui::TextLines, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap) } {
+    // A turn's end with its checkpoint in says how many files the turn changed, with Show changes
+    // and Revert to this turn…: what was pressed.
+    fn show_entry { mut ui: ui::Ui, e: client::Entry, agent: []u8, key: u64, mut lines: ui::TextLines, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap) } -> ?TurnAct {
         let t = ui.theme
         let lang = ui.lang
         let head = get_entry_head{ &ui, e, agent }
@@ -1104,11 +1124,29 @@ namespace desk {
             // A turn's end, in the frame's words: short, and wrapped as it is drawn.
             let text = write_turn_ended{ &ui, ended }
             ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            return
+            if not e.saved {
+                // A checkpoint that failed: why.
+                let why: []u8 = list::items{ list = e.text }
+                if why.len > 0 {
+                    ui::write_fmt{ &ui, text = tr::entry_turn_unsaved{ lang, turn = @as(i64, ended.turn), why, _ } }
+                    let unsaved = ui::take_text{ &ui }
+                    ui::add_text{ &ui, text = unsaved, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                }
+                return null
+            }
+            let mut act: ?TurnAct = null
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::write_fmt{ &ui, text = tr::entry_turn_changed{ lang, turn = @as(i64, ended.turn), files = @as(i64, e.files), _ } }
+            let changed = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = changed, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            if ui::add_button{ &ui, label = tr::entry_show_changes{ lang }, opts = ui::Opts{ id = "show changes", icon = ui::lucide::file_diff, .. } } { act = TurnAct{ turn = ended.turn, revert = false } }
+            if ui::add_button{ &ui, label = tr::entry_revert{ lang }, opts = ui::Opts{ id = "revert", icon = ui::lucide::undo_2, .. } } { act = TurnAct{ turn = ended.turn, revert = true } }
+            ui::end{ &ui, scope = row }
+            return act
         }
         if let moved = write_move_text{ &ui, e } {
             ui::add_selectable_text{ &ui, key, part = 1, text = moved, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            return
+            return null
         }
         if let md = doc {
             let shown = ui_md::add_selectable_markdown{ &ui, key, part = 1, text = list::items{ list = e.text }, version = e.version, doc = md, box = ui::Box{ width = ui::GROW, .. } }
@@ -1119,7 +1157,7 @@ namespace desk {
                     for c in link { list::push{ list = &opened, item = c } iferr { break } }
                 }
             }
-            return
+            return null
         }
         let style = if e.kind == client::Kind::tool {
             ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, size = t.font_size * 0.9, color = body_color, .. }
@@ -1127,6 +1165,7 @@ namespace desk {
             ui::TextStyle{ color = body_color, .. }
         }
         ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = e.text }, style, box = ui::Box{ .. }, &lines, version = e.version }
+        return null
     }
 
     // `thread`'s transcript view, made the first time.
@@ -1177,11 +1216,25 @@ namespace desk {
 
     // ---- Changes and Todos
 
-    // Which thread the panel follows, and an empty body: the diff view and the todo lists are M7.
-    fn show_follow_panel { mut ui: ui::Ui, mut app: App, followed: u64, changes: bool } {
+    // Todos: which thread it follows, and an empty body: the todo lists are M7.
+    fn show_todos_panel { mut ui: ui::Ui, mut app: App, followed: u64 } {
         let t = ui.theme
         let lang = ui.lang
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        show_follow_head{ &ui, app, followed }
+        {
+            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
+            let empty = if followed == 0 { "" } else { tr::todos_empty{ lang } }
+            ui::add_text{ &ui, text = empty, style = ui::TextStyle{ color = t.text_disabled, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = body }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    // A follow panel's head (Changes, Todos): the thread it follows, or that it follows none.
+    fn show_follow_head { mut ui: ui::Ui, app: App, followed: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
         {
             let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 10.0, bottom = 10.0 }, gap = 6.0,
                 border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
@@ -1193,13 +1246,6 @@ namespace desk {
             }
             ui::end{ &ui, scope = head }
         }
-        {
-            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
-            let empty = if followed == 0 { "" } else if changes { tr::changes_empty{ lang } } else { tr::todos_empty{ lang } }
-            ui::add_text{ &ui, text = empty, style = ui::TextStyle{ color = t.text_disabled, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = body }
-        }
-        ui::end{ &ui, scope = col }
     }
 
     // ---- the thread group with no tab

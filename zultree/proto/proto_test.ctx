@@ -46,6 +46,9 @@ namespace proto_tests {
             "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}",
             "{\"type\":\"pair\",\"version\":3,\"code\":\"ABCDE-FGHJK\",\"name\":\"phone\"}",
             "{\"type\":\"new_pair_code\",\"request\":5}",
+            "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":0,\"first\":1000}",
+            "{\"type\":\"file_diff\",\"request\":13,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"src/new.ctx\",\"old\":\"src/old.ctx\"}",
+            "{\"type\":\"revert\",\"request\":14,\"thread\":4,\"turn\":2,\"sure\":true}",
         ]
         for text in to_server {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
@@ -61,6 +64,9 @@ namespace proto_tests {
             "{\"type\":\"reply\",\"request\":3,\"error\":\"no such thread\"}",
             "{\"type\":\"reply\",\"request\":3,\"error\":\"all 4 slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}",
             "{\"type\":\"reply\",\"request\":3,\"error\":\"x\",\"question\":{\"type\":\"discard\",\"why\":\"contains modified or untracked files\",\"changes\":1234}}",
+            "{\"type\":\"reply\",\"request\":14,\"question\":{\"type\":\"revert\",\"turn\":2}}",
+            "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":3,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"b.txt\",\"old\":\"a.txt\",\"status\":\"renamed\",\"added\":1,\"removed\":0,\"binary\":false},{\"path\":\"x.png\",\"old\":\"\",\"status\":\"added\",\"added\":0,\"removed\":0,\"binary\":true}],\"first\":0,\"count\":2}",
+            "{\"type\":\"file_diff\",\"request\":13,\"thread\":4,\"path\":\"b.txt\",\"text\":\"diff --git a/b.txt b/b.txt\\n\",\"size\":27,\"binary\":false}",
             "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":1,\"most\":4,\"setup\":\"\",\"teardown\":\"\",\"handout\":\"\",\"env\":[],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\"}}",
             "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\",\"slots\":[{\"n\":1,\"path\":\"/work/proj-pool/1\",\"state\":\"busy\",\"thread\":4,\"why\":\"\"},{\"n\":2,\"path\":\"/work/proj-pool/2\",\"state\":\"broken\",\"thread\":0,\"why\":\"setup failed\"}]}]}",
             "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}]}",
@@ -79,6 +85,9 @@ namespace proto_tests {
             "{\"type\":\"error\",\"text\":\"no such model\"}",
             "{\"type\":\"archived\",\"slot\":\"/work/proj-pool/1\",\"files\":3,\"head\":\"agent/4\",\"detached\":false}",
             "{\"type\":\"unarchived\",\"slot\":\"/work/proj-pool/2\",\"restored\":true}",
+            "{\"type\":\"checkpoint\",\"turn\":2,\"base\":\"a1\",\"commit\":\"b2\",\"files\":[{\"path\":\"gone.txt\",\"old\":\"\",\"status\":\"deleted\",\"added\":0,\"removed\":3,\"binary\":false}],\"count\":1}",
+            "{\"type\":\"checkpoint\",\"turn\":3,\"base\":\"\",\"commit\":\"\",\"files\":[],\"count\":0,\"error\":\"the slot's folder isn't a worktree\"}",
+            "{\"type\":\"reverted\",\"turn\":1,\"commit\":\"a1\",\"saved\":\"c3\",\"ref\":\"refs/agent-ckpt/4/before-revert-1\"}",
         ]
         for text in events {
             try check_same(proto::Event){ &t, &heap, text, read = proto::read_event, write = proto::write_event }
@@ -158,14 +167,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":3,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":4,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":3,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":4,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":4}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":5}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":4,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":5,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

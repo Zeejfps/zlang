@@ -1,0 +1,89 @@
+// A turn's checkpoint in the transcript and the Changes panel (panels.ctx, changes.ctx): the turn's
+// end says how many files it changed, its Show changes and Revert to this turn… say what was
+// pressed; the panel lists the changes' files, and a file opened shows its diff, coloured as a
+// diff, asked of the server once.
+
+use std::{Mem, Test, Threads, heap, list, sync}
+
+// A turn's end whose checkpoint is in, `files` files changed, as thread 9's transcript.
+fn add_saved_turn { mut app: desk::App, files: u32 } -> ! {
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    try list::push{ list = &entries, item = client::Entry{ kind = client::Kind::turn, text = client::new_text{ client = app.client }, item = 0, whole = true, failed = false,
+        ended = client::TurnEnded{ turn = 3, end = proto::TurnEnd::done, input_tokens = 1, output_tokens = 2, cost_usd = null }, saved = true, files, .. } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+}
+
+fn has_drawn { ui: ui::Ui, text: []u8 } -> bool {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ text = span } { if ui::get_text{ ui, span } == text { return true } }
+    }
+    return false
+}
+
+#test
+fn a_turns_end_says_what_it_changed { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try add_saved_turn{ &app, files = 4 }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    @expect(&t, has_drawn{ ui, text = "Turn 3 changed 4 files" })
+    @require(&t, ui_test::click{ &d, &ui, path = "show changes", show = desk::show_transcript{ &app, thread = 9, _ } })
+    @expect(&t, app.turn_act == desk::TurnAct{ turn = 3, revert = false })
+    app.turn_act = null
+    @require(&t, ui_test::click{ &d, &ui, path = "revert", show = desk::show_transcript{ &app, thread = 9, _ } })
+    @expect(&t, app.turn_act == desk::TurnAct{ turn = 3, revert = true })
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}
+
+fn show_changes { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    desk::show_changes_panel{ &ui, &app, &mailbox, &mem, followed = 9 }
+}
+
+fn count_outbox { value: client::Mailbox } -> usize { return value.outbox.len }
+
+#test
+fn the_changes_panel_lists_files_and_opens_a_diff { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    try client::ask_changes{ client = &app.client, &mailbox, &mem, thread = 9, turn = 3 }
+    app.client.changes.have = true
+    app.client.changes.count = 1
+    let mut file = client::File{ path = client::new_text{ client = app.client }, old = client::new_text{ client = app.client }, status = proto::FileStatus::modified, added = 1, removed = 1, binary = false }
+    try client::add_text{ text = &file.path, bytes = "a.txt" }
+    try list::push{ list = &app.client.changes.files, item = file }
+    let asked = sync::with{ guarded = &mailbox, run = count_outbox{ _ } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 600, height = 400, scale = 1.0, dt = 0.125, clipboard = 16 }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } } }
+    @expect(&t, has_drawn{ ui, text = "Turn 3: 1 file" })
+    @expect(&t, has_drawn{ ui, text = "M  a.txt   +1 −1" })
+    // Opened, the file's diff is asked for, once.
+    @require(&t, ui_test::click{ &d, &ui, path = "file", show = show_changes{ &app, &mailbox, &mem, _ } })
+    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } } }
+    @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ _ } } == asked + 1)
+    @expect(&t, has_drawn{ ui, text = "Reading the diff…" })
+    // It comes: its lines, a removed one in the removed colour.
+    let diff = client::find_diff{ changes = app.client.changes, file = 0 } ifnull { return }
+    diff.have = true
+    try client::add_text{ text = &diff.text, bytes = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n" }
+    diff.size = 70
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } } }
+    let removed = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::removed }
+    let mut coloured = false
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ text = span, color } { if ui::get_text{ ui, span } == "-one" and color == removed { coloured = true } }
+    }
+    @expect(&t, coloured)
+    @expect(&t, has_drawn{ ui, text = "+two" })
+    @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ _ } } == asked + 1)
+    // All changes, clicked with the files drawn: asked for after them, its list empty till it comes.
+    @require(&t, ui_test::click{ &d, &ui, path = "all changes", show = show_changes{ &app, &mailbox, &mem, _ } })
+    @expect(&t, app.client.changes.turn == 0 and not app.client.changes.have)
+    @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ _ } } == asked + 2)
+    ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } }
+    @expect(&t, has_drawn{ ui, text = "Reading the changes…" })
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}

@@ -44,8 +44,8 @@ namespace slot {
 
     // What git or a script said: its exit code, its output (git's standard output, then its
     // error) as much of it as fits, how much of that is standard output, how many lines its
-    // standard output had, all of it, and a hash of all of it (FNV-1a).
-    struct Said { code: i32, out: [4096]u8, len: usize, stdout_len: usize = 0, lines: u32 = 0, hash: u64 = 0 }
+    // standard output had, all of it, a hash of all of it (FNV-1a), and its size.
+    struct Said { code: i32, out: [4096]u8, len: usize, stdout_len: usize = 0, lines: u32 = 0, hash: u64 = 0, size: u64 = 0 }
 
     // A git command that failed: which step, and `said` holds what git said.
     error git_failed{ step: []u8 }
@@ -55,6 +55,9 @@ namespace slot {
     error script_timed_out{ script: []u8 }
     // The setup script left files git doesn't ignore: `said` lists them, as git status does.
     error setup_left_files
+    // A link in the slot (a Windows junction) that git doesn't ignore: git would save the files
+    // it points to as the slot's. `said` names it.
+    error link_not_ignored
     // A slot with changes: `said` lists them, as git status does, and `said.hash` is their hash.
     error has_changes
     // The folder isn't a worktree of the project's repo at that folder.
@@ -117,6 +120,23 @@ namespace slot {
 
     // git, with the variables `env` (NAME=VALUE) besides this program's, as the header says.
     fn run_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, env: [][]u8, mut said: Said } -> ! {
+        try spawn_git{ &proc, &fs, dir, args, env, input = null, whole = null, most = 0, &said }
+    }
+
+    // git, its standard output also added to `whole`, at most `most` bytes of it (`said.size`
+    // says how much it wrote): for output too long for `said`, as a diff's.
+    fn read_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut whole: list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
+        try spawn_git{ &proc, &fs, dir, args, env = [], input = null, whole = &whole, most, &said }
+    }
+
+    // The same, failing as `step` does.
+    fn read_step { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut whole: list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        try read_git{ &proc, &fs, dir, args, &whole, most, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    // git as run_git says, its standard input `input` where there is one (else none).
+    fn spawn_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, env: [][]u8, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
         let mut argv: [27][]u8
         argv[0] = "git"
         argv[1] = "-C"
@@ -126,23 +146,27 @@ namespace slot {
         if args.len > argv.len - from { @panic("slot::git: at most 12 arguments") }
         for a at i in args { argv[from + i] = a }
         let mut pb: [4200]u8
-        let err_path = try open_temp{ &proc, &fs, into = pb[..] }
+        let mut err: fs::File
+        let err_path = try open_temp{ &proc, &fs, into = pb[..], file = &err }
         defer _ = fs::remove{ &fs, path = err_path } iferr {}
-        let err = try fs::open{ &fs, path = err_path, mode = fs::Mode::write }
         let mut closed = false
         defer if not closed { _ = fs::close{ &fs, file = err } iferr {} }
-        let options = proc::Options{ env, stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, .. }
+        // Its reading handle, opened now: a file just written may be held a moment (a virus
+        // scanner, under load), and is never opened again once git has written it.
+        let file = try fs::open{ &fs, path = err_path, mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let stdin = if let i = input { proc::Stdio::file{ file = i } } else { proc::Stdio::ignore }
+        let options = proc::Options{ env, stdin, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, .. }
         let mut child = try proc::spawn{ &proc, argv = argv[..from + args.len], options }
         said.len = 0
         said.lines = 0
         said.hash = 14695981039346656037
-        if let out = child.stdout { try read_stdout{ &proc, pipe = out, &said } }
+        said.size = 0
+        if let out = child.stdout { try read_stdout{ &proc, pipe = out, whole, most, &said } }
         said.stdout_len = said.len
         said.code = try proc::wait{ &proc, &child }
         _ = fs::close{ &fs, file = err } iferr {}
         closed = true
-        let file = try fs::open{ &fs, path = err_path, mode = fs::Mode::read }
-        defer _ = fs::close{ &fs, file } iferr {}
         while said.len < said.out.len {
             let n = try fs::read{ &fs, file, into = said.out[said.len..] }
             if n == 0 { break }
@@ -151,35 +175,42 @@ namespace slot {
     }
 
     // A new empty file in the system's temporary folder for git's standard error: its path, in
-    // `into`. Named after a counter, taken where no file has the name.
-    fn open_temp { mut proc: Proc, mut fs: Fs, into: []mut u8 } -> ![]u8 {
+    // `into`, and the file open to write (`file`), which the caller closes. Named after a
+    // counter, taken where no file has the name.
+    fn open_temp { mut proc: Proc, mut fs: Fs, into: []mut u8, mut file: fs::File } -> ![]u8 {
         let windows = proc::os{ &proc } == std::Os::windows
         let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
         let mut k: u32 = 0
         while true {
             let path = try write_fmt{ into, text = @fmt("{}/zultree-git-{}.err", dir[..trim_end{ path = dir }], k) }
-            let file = fs::open{ &fs, path, mode = fs::Mode::create } iferr err{ error } {
+            file = fs::open{ &fs, path, mode = fs::Mode::create } iferr err{ error } {
                 // Taken, or (Windows) still being deleted.
                 if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
                 k = k + 1
                 continue
             }
-            _ = fs::close{ &fs, file } iferr {}
             return path
         }
         return into[..0]
     }
 
-    // What git's standard output gives until it ends: as much as fits into `said`, every line
-    // counted and every byte hashed.
-    fn read_stdout { mut proc: Proc, pipe: proc::Pipe, mut said: Said } -> ! {
+    // What git's standard output gives until it ends: as much as fits into `said` (and into
+    // `whole`, up to `most` bytes, if there is one), every line counted and every byte hashed.
+    fn read_stdout { mut proc: Proc, pipe: proc::Pipe, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
         let mut chunk: [4096]u8
         let mut last: u8 = '\n'
         while true {
             let n = try proc::read{ &proc, pipe, into = chunk[..] }
             if n == 0 { break }
+            said.size = said.size + @as(u64, n)
+            if let w = whole {
+                let room = if w.len < most { most - w.len } else { 0 }
+                let k = @min(n, room)
+                try list::reserve{ list = w, extra = k }
+                for c in chunk[..k] { try list::push{ list = w, item = c } }
+            }
             for c in chunk[..n] {
-                if c == '\n' { said.lines = said.lines + 1 }
+                if c == '\n' { add_line{ &said } }
                 said.hash = (said.hash ^ @as(u64, c)) *% 1099511628211
             }
             last = chunk[n - 1]
@@ -187,7 +218,12 @@ namespace slot {
             slice::copy(u8){ dst = said.out[said.len..said.len + k], src = chunk[..k] }
             said.len = said.len + k
         }
-        if last != '\n' { said.lines = said.lines + 1 }
+        if last != '\n' { add_line{ &said } }
+    }
+
+    // One more line of output counted, at most as many as a u32 holds (a diff can have more).
+    fn add_line { mut said: Said } {
+        if said.lines < 4294967295 { said.lines = said.lines + 1 }
     }
 
     // How much of what git said is text, without the line feeds at its end:
@@ -295,7 +331,10 @@ namespace slot {
         try step{ &proc, &fs, dir = run.repo, args = ["worktree", "add", "--detach", "--end-of-options", slot], name = "make the slot", &said }
         if run.settings.setup.len > 0 { try run_script{ &proc, &fs, &mem, slot, run, script = "setup", text = run.settings.setup, &said } }
         if try count_changes{ &proc, &fs, slot, &said } > 0 { return setup_left_files }
-        try check_links_ignored{ &proc, &fs, &mem, slot, &said }
+        check_links_ignored{ &proc, &fs, &mem, slot, &said } iferr err{ error } {
+            if error is link_not_ignored { return setup_left_files }
+            return error
+        }
     }
 
     // `git reset --hard` and `git clean -fd`: ignored files are kept. Only for a slot whose work
@@ -362,44 +401,152 @@ namespace slot {
         return out
     }
 
-    // Saves the slot's work at refs/agent-stash/THREAD, the ignored files left out, as git's own
-    // stash does but without its list: a commit of the staged files on HEAD, then a commit of
-    // every file as it is (changed, new, deleted) whose parents are HEAD and that one. Built in a
-    // temporary index (a copy of the slot's), so the slot's own is untouched. A ref already there
-    // is moved to refs/agent-stash/THREAD-K first. How many files changed; 0, with no ref made,
-    // when none did.
-    fn save_work { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, thread: u64, mut said: Said } -> !u32 {
-        let files = try count_changes{ &proc, &fs, slot, &said }
-        if files == 0 { return 0 }
+    // A temporary index in the slot's git folder, `zultree-index-K` (make_git_temp), a copy of
+    // the slot's own (an empty one where the slot has none): git's plumbing builds trees and
+    // commits in it, so the slot's own index is untouched, and several at once on one slot don't
+    // meet. Its files marked assume-unchanged are unmarked, so their changes are seen. `var` is
+    // its GIT_INDEX_FILE.
+    struct Index { path: [4096]u8, path_len: usize, var: [4200]u8, var_len: usize }
+
+    // A temporary index for `slot`, made; drop_index removes it.
+    fn make_index { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut index: Index, mut said: Said } -> ! {
         let mut h = heap::new{ &mem }
         try step{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-path", "index"], name = "find the slot's index", &said }
         let mut rb: [4096]u8
         let real = try copy_output{ said, into = rb[..] }
-        try step{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-path", "zultree-stash-index"], name = "find the slot's git folder", &said }
-        let mut ib: [4096]u8
-        let index = try copy_output{ said, into = ib[..] }
-        let bytes = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = real }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
-        _ = try fs::write_all{ &fs, path = index, bytes }
-        defer _ = fs::remove{ &fs, path = index } iferr {}
-        let mut eb: [4200]u8
+        let mut file: fs::File
+        let made = try make_git_temp{ &proc, &fs, slot, name = "index", into = index.path[..], &file, &said }
+        index.path_len = made.len
+        let path = index.path[..index.path_len]
+        let var = write_fmt{ into = index.var[..], text = @fmt("GIT_INDEX_FILE={}", path) } iferr err{ error } {
+            _ = fs::close{ &fs, file } iferr {}
+            _ = fs::remove{ &fs, path } iferr {}
+            return error
+        }
+        index.var_len = var.len
+        let filled = fill_index{ &proc, &fs, heap = &h, slot, real, index, file, &said }
+        if filled is err{ error } {
+            drop_index{ &fs, index }
+            return error
+        }
+    }
+
+    // The temporary index: a copy of the slot's, its assume-unchanged marks cleared; or, where the
+    // slot has none, an empty index (an empty file is no index to git).
+    // `file` is the temporary index's, open to write: the copy goes through it, never a file
+    // opened again just after it was made (a virus scanner may hold that a moment, under load).
+    fn fill_index { mut proc: Proc, mut fs: Fs, mut heap: heap::Heap, slot: []u8, real: []u8, index: Index, file: fs::File, mut said: Said } -> ! {
+        let mut closed = false
+        defer if not closed { _ = fs::close{ &fs, file } iferr {} }
+        if fs::size{ &fs, path = real } is fs::not_found {
+            _ = fs::close{ &fs, file } iferr {}
+            closed = true
+            try step_in{ &proc, &fs, dir = slot, args = ["read-tree", "--empty"], index, name = "make an empty index", &said }
+            return
+        }
+        let bytes = try fs::read_all{ &fs, &heap, realloc = heap::alloc, path = real }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
+        _ = try fs::write{ &fs, file, bytes }
+        _ = fs::close{ &fs, file } iferr {}
+        closed = true
+        // `ls-files -v` tags a file marked assume-unchanged with a lower-case letter.
+        let mut listed = list::new(u8){ realloc = heap::alloc, &heap }
+        defer list::free{ list = &listed }
+        try read_step_in{ &proc, &fs, dir = slot, args = ["ls-files", "-v", "-z"], index, whole = &listed, most = 268435456, name = "list the files marked unchanged", &said }
+        let text: []u8 = list::items{ list = listed }
+        let mut batch: [12][]u8
+        batch[0] = "update-index"
+        batch[1] = "--no-assume-unchanged"
+        batch[2] = "--"
+        let mut n: usize = 3
+        let mut from: usize = 0
+        for c at i in text {
+            if c != 0 { continue }
+            let entry = text[from..i]
+            from = i + 1
+            if entry.len < 3 or not (entry[0] is 'a'..='z') { continue }
+            batch[n] = entry[2..]
+            n = n + 1
+            if n == batch.len {
+                try step_in{ &proc, &fs, dir = slot, args = batch[..n], index, name = "unmark the files marked unchanged", &said }
+                n = 3
+            }
+        }
+        if n > 3 { try step_in{ &proc, &fs, dir = slot, args = batch[..n], index, name = "unmark the files marked unchanged", &said } }
+    }
+
+    // A new empty file in the slot's git folder, `zultree-NAME-K` (the first K free): its path,
+    // into `into`, and the file open to write (`file`), which the caller closes.
+    fn make_git_temp { mut proc: Proc, mut fs: Fs, slot: []u8, name: []u8, into: []mut u8, mut file: fs::File, mut said: Said } -> ![]u8 {
+        try step{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-dir"], name = "find the slot's git folder", &said }
+        let mut gb: [4096]u8
+        let dir = try copy_output{ said, into = gb[..] }
+        let mut k: u32 = 0
+        while true {
+            let path = try write_fmt{ into, text = @fmt("{}/zultree-{}-{}", dir, name, k) }
+            file = fs::open{ &fs, path, mode = fs::Mode::create } iferr err{ error } {
+                // Taken, or (Windows) still being deleted.
+                if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
+                k = k + 1
+                continue
+            }
+            return path
+        }
+        return into[..0]
+    }
+
+    fn drop_index { mut fs: Fs, index: Index } {
+        _ = fs::remove{ &fs, path = index.path[..index.path_len] } iferr {}
+    }
+
+    // A step on the temporary index, as zultree (IDENTITY): `input` its standard input, its output
+    // kept in `whole`, as spawn_git; failing as `step` does.
+    fn run_in { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, index: Index, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
         let mut vars: [5][]u8
-        vars[0] = try write_fmt{ into = eb[..], text = @fmt("GIT_INDEX_FILE={}", index) }
+        vars[0] = index.var[..index.var_len]
         for v at i in IDENTITY { vars[1 + i] = v }
-        let env = vars[..]
+        try spawn_git{ &proc, &fs, dir, args, env = vars[..], input, whole, most, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    fn step_in { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, index: Index, name: []u8, mut said: Said } -> ! {
+        try run_in{ &proc, &fs, dir, args, index, input = null, whole = null, most = 0, name, &said }
+    }
+
+    fn read_step_in { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, index: Index, mut whole: list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        try run_in{ &proc, &fs, dir, args, index, input = null, whole = &whole, most, name, &said }
+    }
+
+    // Every file of the slot as it is (changed, new, deleted; the ignored ones left out) added
+    // to the temporary index, and written as a tree: its id, into `into`.
+    fn write_work_tree { mut proc: Proc, mut fs: Fs, slot: []u8, index: Index, into: []mut u8, mut said: Said } -> ![]u8 {
+        try step_in{ &proc, &fs, dir = slot, args = ["add", "-A"], index, name = "save the work: add the files", &said }
+        try step_in{ &proc, &fs, dir = slot, args = ["write-tree"], index, name = "save the work: write its tree", &said }
+        return try copy_output{ said, into }
+    }
+
+    // Saves the slot's work at refs/agent-stash/THREAD, the ignored files left out, as git's own
+    // stash does but without its list: a commit of the staged files on HEAD, then a commit of
+    // every file as it is (changed, new, deleted) whose parents are HEAD and that one. Built in a
+    // temporary index, so the slot's own is untouched. A ref already there is moved to
+    // refs/agent-stash/THREAD-K first. How many files changed; 0, with no ref made, when none did.
+    fn save_work { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, thread: u64, mut said: Said } -> !u32 {
+        let files = try count_changes{ &proc, &fs, slot, &said }
+        if files == 0 { return 0 }
+        let mut index: Index
+        try make_index{ &proc, &fs, &mem, slot, &index, &said }
+        defer drop_index{ &fs, index }
         let mut mb: [64]u8
         let message = try write_fmt{ into = mb[..], text = @fmt("zultree: thread {}'s uncommitted work", thread) }
-        try step_with{ &proc, &fs, dir = slot, args = ["write-tree"], env, name = "save the work: write the staged tree", &said }
+        try step_in{ &proc, &fs, dir = slot, args = ["write-tree"], index, name = "save the work: write the staged tree", &said }
         let mut tb: [128]u8
         let staged_tree = try copy_output{ said, into = tb[..] }
-        try step_with{ &proc, &fs, dir = slot, args = ["commit-tree", staged_tree, "-p", "HEAD", "-m", "zultree: staged"], env, name = "save the work: write the staged commit", &said }
+        try step_in{ &proc, &fs, dir = slot, args = ["commit-tree", staged_tree, "-p", "HEAD", "-m", "zultree: staged"], index, name = "save the work: write the staged commit", &said }
         let mut sb: [128]u8
         let staged = try copy_output{ said, into = sb[..] }
-        try step_with{ &proc, &fs, dir = slot, args = ["add", "-A"], env, name = "save the work: add the files", &said }
-        try step_with{ &proc, &fs, dir = slot, args = ["write-tree"], env, name = "save the work: write its tree", &said }
         let mut wb: [128]u8
-        let tree = try copy_output{ said, into = wb[..] }
-        try step_with{ &proc, &fs, dir = slot, args = ["commit-tree", tree, "-p", "HEAD", "-p", staged, "-m", message], env, name = "save the work: write its commit", &said }
+        let tree = try write_work_tree{ &proc, &fs, slot, index, into = wb[..], &said }
+        try step_in{ &proc, &fs, dir = slot, args = ["commit-tree", tree, "-p", "HEAD", "-p", staged, "-m", message], index, name = "save the work: write its commit", &said }
         let mut cb: [128]u8
         let commit = try copy_output{ said, into = cb[..] }
         try keep_old_stash{ &proc, &fs, slot, thread, &said }
@@ -695,7 +842,7 @@ namespace slot {
         return into[..rest.len]
     }
 
-    // Each link setup made must be ignored by git: setup_left_files otherwise, `said` naming it.
+    // Each link in the slot must be ignored by git: link_not_ignored otherwise, `said` naming it.
     fn check_links_ignored { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
         let mut h = heap::new{ &mem }
         let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
@@ -712,7 +859,7 @@ namespace slot {
                 slice::copy(u8){ dst = said.out[..n], src = rel[..n] }
                 said.len = n
                 said.stdout_len = n
-                return setup_left_files
+                return link_not_ignored
             }
         }
     }
@@ -793,6 +940,7 @@ namespace slot {
             script_failed{ script, code } => utf8::push_fmt{ &b, text = @fmt("the {} script failed with exit code {}: {}", script, code, text) },
             script_timed_out{ script } => utf8::push_fmt{ &b, text = @fmt("the {} script ran too long and was stopped: {}", script, text) },
             setup_left_files => utf8::push_fmt{ &b, text = @fmt("the setup script left files git doesn't ignore (a slot's junctions must be ignored): {}", text) },
+            link_not_ignored => utf8::push_fmt{ &b, text = @fmt("a link in the slot isn't ignored by git, which would save the files it points to as the slot's: {}", text) },
             has_changes => utf8::push_fmt{ &b, text = @fmt("the slot has changes: {}", text) },
             not_this_slot => utf8::push_fmt{ &b, text = @fmt("the slot's folder isn't a worktree of the project's repo there") },
             bad_base => utf8::push_fmt{ &b, text = @fmt("the branch to start from isn't a commit of the repo") },

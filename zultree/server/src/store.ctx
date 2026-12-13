@@ -7,7 +7,8 @@
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
 // rest: its title, its agent's session (Claude's session or Codex's thread, which a new process
-// resumes), its last item and turn, whether it is archived. A slot being made or removed as the
+// resumes), its last item and turn, whether it is archived, its checkpoints, and a turn whose
+// checkpoint is still due (ckpt.ctx takes it). A slot being made or removed as the
 // server stopped is saved broken. A state.json from before the pool (a project's one `slot`)
 // reads as slot 1, if it was made; then `reconcile` puts right what a stop part way left.
 
@@ -256,6 +257,8 @@ namespace store {
         let u = hub::find{ value, id } ifnull { return }
         u.busy = false
         u.pending = 0
+        // A revert a stop left part way is finished before anything else (ckpt.ctx).
+        u.recheck = u.project != 0 and not u.archived
     }
 
     // What a server that stopped part way left, put right, and saved: a busy slot is held by a

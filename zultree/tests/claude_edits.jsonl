@@ -1,0 +1,11 @@
+{"t": 1, "dir": "in", "line": "{\"type\": \"user\"}"}
+{"t": 2, "dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-edits\"}"}
+{"t": 3, "dir": "meta", "line": "{\"write\": \"notes.txt\", \"text\": \"first\\n\"}"}
+{"t": 4, "dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"I wrote notes.txt.\"}]}}"}
+{"t": 5, "dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-edits\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}"}
+{"t": 6, "dir": "in", "line": "{\"type\": \"user\"}"}
+{"t": 7, "dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-edits\"}"}
+{"t": 8, "dir": "meta", "line": "{\"write\": \"notes.txt\", \"text\": \"second\\n\"}"}
+{"t": 9, "dir": "meta", "line": "{\"write\": \"extra.txt\", \"text\": \"x\\n\"}"}
+{"t": 10, "dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"I changed notes.txt and wrote extra.txt.\"}]}}"}
+{"t": 11, "dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-edits\",\"usage\":{\"input_tokens\":5,\"output_tokens\":6}}"}
