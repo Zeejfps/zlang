@@ -141,6 +141,18 @@ What follows from it, and what a reviewer checks:
   `paste_image`), copied at the push onto the program's heap; a drop goes to the topmost target
   (`accept_file_drop`) of the last frame under its point. SDL2 sends a drop's events only when the
   files are let go, with no place: never write a widget that needs the place during the drag.
+- Desktop notifications (PLAN.md section 12.17): the host shows what it is given and reports a
+  click (`Event::notice_clicked{ tag }`, no window's); when to show one is ui/desk's rule
+  (`ui_desk::notify`: none while any window of the program has the focus), never a program's own
+  check. A program says what a tag names (zultree: a thread) and names itself once
+  (`Options.notices`). An OS callback that runs on a thread of its own (Windows' Activated
+  handler, macOS's delegate) only pushes the click event through `Waking`; the host's table it
+  points into lives on the host's heap, or, for what the OS may call after the host closed, is an
+  object that counts its references and frees itself (Windows' `ComBox`) or holds copies of what
+  it calls (macOS's delegate). An offscreen host shows none (`kept`): a script or a test never
+  puts a notification on the user's screen. A program's own times run on the loop's ticks
+  (`ui_desk::ask_tick`, `ui_desk::get_time`), never on a window's frames: a minimised window
+  draws none.
 - A Ui's per-frame buffers stay small and fixed; what may be large (a copy, a paste) starts at its
   `Capacity` and grows on the heap the program gives (`ui::give_heap`), never as a default the size
   of the largest use: a program makes ten Uis for its floating windows. Input is applied in the
@@ -217,8 +229,8 @@ kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown (
 kotor/tools/ctxc test syntax/tests                     # 12.15: syntax (outside ui/): each language's golden token dump, random edits and growth read as whole, states over lines, names, a megabyte of each
 kotor/tools/ctxc test image/tests                      # 12.16: image (outside ui/): each format's samples (samples/, made for this repository) against reference PNGs and golden checksums, malformed and cut files, the limits, the writers, the scaler
 kotor/tools/ctxc test ui/tests/picture                 # 12.16: pasted pictures (the editor, Ctrl+Shift+V), dropped files' targets, textures by ticket and their lifetime, thumbnails and the view at scales 1 and 1.5
-kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
-kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
+kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); 12.17: notifications by the focus rule, a click to the program; needs an OpenGL window, else skipped
+kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, the pointer's look (12.9: the drawn hands from Lucide through FreeType), and notifications' bytes (12.17: a toast's XML, D-Bus messages against jeepney's, the tags, a click's event) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
 kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: NAME, without running them (also -v, --jobs N, --timeout S)
@@ -239,6 +251,7 @@ kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/sa
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/samples/gallery/editor.txt   # the multi-line editor (PLAN.md section 12.13): ui/out/gallery-Editor-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # markdown and its code (PLAN.md sections 12.14, 12.15): ui/out/gallery-Markdown-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Images --script ui/samples/gallery/images.txt   # pictures dropped and shown (PLAN.md section 12.16): ui/out/gallery-Images-*.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Notices --script ui/samples/gallery/notices.txt   # desktop notifications (PLAN.md section 12.17): ui/out/gallery-Notices-*.png; in a window, press Notify and switch away
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
@@ -263,7 +276,7 @@ ui/tools/check                                         # everything: the shader 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor, Markdown, Images),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor, Markdown, Images, Notices),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -630,6 +643,10 @@ ui/
                                    thumbnails, the view, two made in code; its memory the host gives,
                                    give_images_memory, and the files dropped it reads, read_wanted_pictures;
                                    images.txt photographs it),
+                                   page_notices.ctx (12.17: a notification asked for 3 s ahead, a new
+                                   tag or the last one's, what the host answered, the clicks; the
+                                   program shows it, take_due_notice, and hands it the clicks;
+                                   notices.txt photographs it),
                                    page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
@@ -651,7 +668,10 @@ ui/
                                    close, add_window, open_preview, remove_window, owe_frame, set_zoom, follow_theme, add_icons, add_styles,
                                    write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
                                    Reply: the event-driven loop over a Ui a window, a wake a turn's event,
-                                   ask_tick, scripts, idle), dock.ctx
+                                   ask_tick, get_time (the desk's time: SDL's clock, headless its steps'),
+                                   scripts, idle), notify.ctx (12.17: notify, Notified,
+                                   decide_notice, is_app_focused, a click's main window brought forward;
+                                   Options.notices names the program), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
                                    is_docks_preview, write_dock_shots: floating dock windows matched to the layout's roots, the
                                    drags between windows and the title bar's, the outline preview)
@@ -701,7 +721,15 @@ ui/
                                    keep_image); the drop events routed with the pointer's place (place_drop);
                                    wake.ctx (12.10: Waking, Waker, make_waker, wake: another thread ends the wait,
                                    Event::woken; FOREVER, get_sooner, count_wait_ms are host.ctx's); open_url
-                                   (host.ctx, 12.14: the OS opens a link, SDL_OpenURL)
+                                   (host.ctx, 12.14: the OS opens a link, SDL_OpenURL); notify.ctx (12.17:
+                                   NoticeApp, Notice, Shown, name_app, start_notifications, show_notification,
+                                   stop_notifications, Event::notice_clicked; the table of tags, Notices; the
+                                   click as an SDL event any thread pushes; write_toast_xml, widen_utf8),
+                                   notify_windows.ctx (toasts through WinRT over COM, the AppUserModelID and
+                                   its HKCU key with the activator's CLSID; ComBox, our COM objects), notify_macos.ctx (UNUserNotificationCenter in a bundle,
+                                   osascript without), notify_linux.ctx (org.freedesktop.Notifications over
+                                   theme_linux.ctx's bus, its messages as bytes: write_notify_call,
+                                   read_bus_message); only Windows' has run
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
@@ -737,7 +765,9 @@ ui/
                                    test over layouts, frames, scales and positions, saved places read back),
                                    cursor.ctx (12.9: which window sets the look, the OS's shapes, the drawn hands from
                                    the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts);
-                                   main.ctx has the drop events from raw bytes and the pasted picture too (12.16)
+                                   main.ctx has the drop events from raw bytes and the pasted picture too (12.16);
+                                   notify.ctx (12.17: the toast's XML, UTF-16, the D-Bus messages byte for byte
+                                   against jeepney's, the server's signals read, the table, a click's event)
   tests/rows/                      the row list and the long text (12.11): main.ctx (the scene: a list of boxes of known
                                    heights; rows recorded, the cache, the anchor, the pin, keys, near_top, sync, the bar,
                                    extremes), long.ctx (a megabyte in a row and in a plain region, breaks made again only
@@ -778,7 +808,8 @@ ui/
                                    ui/picture, image/core and png
   tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
                                    no end; many wakes, two windows, one turn; ask_tick), pictures.ctx (12.16: a texture
-                                   freed after the frame that last draws it, each window's paste to it); skipped
+                                   freed after the frame that last draws it, each window's paste to it), notify.ctx
+                                   (12.17: the focus rule, kept and refused, a click through the loop); skipped
                                    without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_ui_with (room by a Capacity), make_driver, make_dump, write_frame, write_nodes, count_text,

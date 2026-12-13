@@ -120,8 +120,8 @@ entry-error = Error
 # How a turn ended: its number, how ($end: done, interrupted, failed, or other), the tokens it
 # took in and gave out.
 # @arg turn: i64
-# @arg input: i64
-# @arg output: i64
+# @arg input: u64
+# @arg output: u64
 entry-turn = Turn { $turn } { $end ->
     [done] done
     [interrupted] interrupted
@@ -130,8 +130,8 @@ entry-turn = Turn { $turn } { $end ->
 }: { $input } tokens in, { $output } out
 # The same, with what it cost in US dollars.
 # @arg turn: i64
-# @arg input: i64
-# @arg output: i64
+# @arg input: u64
+# @arg output: u64
 # @arg cost: f64
 entry-turn-cost = Turn { $turn } { $end ->
     [done] done
@@ -186,6 +186,19 @@ settings-light = Light
 settings-system = System
 settings-language = Language
 settings-language-system = The system's
+settings-notifications = Notifications
+# Desktop notifications of these, on or off; the tooltip says when they are shown.
+settings-notify = Turns done and approvals
+settings-notify-tip = Shown while no window of the app has the focus
 about-title = About zultree
 about-what = zultree runs Claude Code and Codex agents for you, on a server that starts them and keeps their history.
 about-how = This app connects to the server and shows what the agents do.
+
+## Desktop notifications (ui/PLAN.md §12.17). A notification's title is its thread's; a turn's end
+## says what the transcript says of it (entry-turn).
+# Approvals waiting in the thread.
+# @arg count: i64
+notice-approval = { $count ->
+    [one] An agent is waiting for your approval
+   *[other] { $count } approvals are waiting for you
+}

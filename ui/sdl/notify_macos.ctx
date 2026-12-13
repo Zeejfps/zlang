@@ -1,0 +1,373 @@
+// ui_sdl: desktop notifications on macOS (plan section 12.17).
+//
+// UNUserNotificationCenter is the system's way, and it works only for a program in an application
+// bundle: `currentNotificationCenter` raises an exception in a process with no bundle identifier
+// (a program run from its build directory, as `ctxc run` runs it). So the host asks
+// `[[NSBundle mainBundle] bundleIdentifier]` as the notifications start:
+//   - In a bundle: UNUserNotificationCenter. Its delegate is installed then, before anything is
+//     shown, so a click on a notification delivered before this run (the system starts the bundle
+//     for it) is heard: a delegate made at run time (a class of the runtime's,
+//     `UiSdlNoticeDelegate`) hears the click (`didReceiveNotificationResponse:`) and says to show
+//     a notification while the program is active but none of its windows has the focus
+//     (`willPresentNotification:`, banner and list). Permission is asked then too (alerts and
+//     sounds; macOS asks the user the first time); its answer, and the answer to each request
+//     added, come to two blocks of the host's: a refusal of either refuses every notification
+//     after it, until the host is opened again (the first one shown before the answer came is
+//     counted shown). Each notification is a request whose identifier is the tag, so a newer one
+//     of a tag replaces the older. The bundle need not be signed by a developer: the linker's
+//     ad-hoc signature does.
+//   - Without one: `osascript`, run with the title and the body as its arguments after `--` (never
+//     put inside the script, and never read as its options, so no text needs escaping): `display
+//     notification`. That works unbundled and is the best a program without a bundle has; what it
+//     cannot do, the system's own limits: the notification is Script Editor's (its name and icon),
+//     a click opens Script Editor and is not reported, and a newer one does not replace the older.
+//     NSUserNotificationCenter, the deprecated way, is no better: it gives no centre to a process
+//     without a bundle identifier either. Its children are reaped as the host polls (waitpid with
+//     WNOHANG, no SIGCHLD handler: the program's own children stay its own) and waited for when it
+//     closes.
+// Delivered notifications stay in the Notification Centre when the program ends; clicking one then
+// starts the bundle, which is what macOS does for every program.
+//
+// The delegate's methods and the blocks are called on a queue of the system's (any thread), and
+// may be called after the host closed. So none points into the host: the delegate holds copies of
+// what it calls (objc_msgSend and the selectors) and the click's event type; the blocks and the
+// answers they keep are one allocation of the C library's, made once a host and never freed. The
+// delegate reads the identifier, retains it and pushes the click event (code MACOS_CLICK_CODE, the
+// identifier in data1; released again when SDL takes no event), and calls the completion block;
+// the window's thread takes the identifier (`take_macos_click`) and releases it. The host clears
+// the centre's delegate and releases its own when it closes. The Objective-C runtime is
+// theme_macos.ctx's (MacosWatch); UserNotifications and libSystem are opened by SDL_LoadObject. It
+// has not run on a Mac: it was checked by ctxc's front end and C emission only.
+use std::{Os, target}
+
+namespace ui_sdl {
+    // The click event's code when its data1 is the identifier (an NSString, retained).
+    const MACOS_CLICK_CODE: i32 = -1
+    const UN_OPTION_SOUND: u64 = 2
+    const UN_OPTION_ALERT: u64 = 4
+    const UN_PRESENT_LIST: u64 = 8
+    const UN_PRESENT_BANNER: u64 = 16
+    const BLOCK_IS_GLOBAL: i32 = 268435456         // 1 << 28
+    const WNOHANG: i32 = 1
+    const SPAWNED_MOST: usize = 8
+
+    // A block as the runtime lays it out, with what it keeps after (the answer it writes), and its
+    // descriptor.
+    struct Block { isa: ?*mut u8 = null, flags: i32 = 0, reserved: i32 = 0, invoke: ?*mut u8 = null, descriptor: ?*BlockDescriptor = null, state: ?*mut u32 = null }
+    struct BlockDescriptor { reserved: u64 = 0, size: u64 = 0 }
+
+    // The permission's and the requests' blocks and the answer they keep (1: the system refused),
+    // one allocation that outlives the host.
+    struct MacAnswer { asked: Block, added: Block, descriptor: BlockDescriptor, refused: u32 }
+
+    // The delegate object: the runtime's object header, then the extra bytes class_createInstance
+    // gave it, which hold what its methods call.
+    struct MacDelegate {
+        isa: ?*mut u8, kind: u32, pad: u32,
+        send: ?*mut u8, notification_sel: ?*mut u8, request_sel: ?*mut u8, identifier_sel: ?*mut u8, retain_sel: ?*mut u8, release_sel: ?*mut u8,
+    }
+
+    type ClassPair = extern fn{ mut sdl: Sdl, superclass: *mut u8, name: cstr, extra: usize } -> ?*mut u8
+    type AddMethod = extern fn{ mut sdl: Sdl, class: *mut u8, selector: *mut u8, imp: *mut u8, types: cstr } -> i8
+    type RegisterClass = extern fn{ mut sdl: Sdl, class: *mut u8 }
+    type MakeInstance = extern fn{ mut sdl: Sdl, class: *mut u8, extra: usize } -> ?*mut u8
+    type GetProtocol = extern fn{ mut sdl: Sdl, name: cstr } -> ?*mut u8
+    type AddProtocol = extern fn{ mut sdl: Sdl, class: *mut u8, protocol: *mut u8 } -> i8
+    type CMalloc = extern fn{ mut sdl: Sdl, size: usize } -> ?*mut u8
+    type SendTwoObjects = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, a: ?*mut u8, b: ?*mut u8 } -> ?*mut u8
+    type SendObjectBlock = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, a: ?*mut u8, block: *mut Block } -> ?*mut u8
+    type SendThreeObjects = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, a: ?*mut u8, b: ?*mut u8, c: ?*mut u8 } -> ?*mut u8
+    type SendOptionsBlock = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, options: u64, block: *mut Block }
+    type PosixSpawn = extern fn{ mut sdl: Sdl, pid: *mut i32, file: cstr, actions: ?*u8, attrs: ?*u8, argv: *?*u8, env: ?*?*u8 } -> i32
+    type GetEnviron = extern fn{ mut sdl: Sdl } -> ?*?*?*u8
+    type WaitPid = extern fn{ mut sdl: Sdl, pid: i32, status: *mut i32, options: i32 } -> i32
+    // What the delegate's methods and the blocks call, from any thread: they take no capability.
+    type AnySend = extern fn{ receiver: *mut u8, selector: *mut u8 } -> ?*mut u8
+    type BlockInvoke = extern fn{ block: *mut Block }
+    type BlockInvokeOptions = extern fn{ block: *mut Block, options: u64 }
+    // The delegate's two methods and the blocks' functions, as the runtime calls them.
+    type DelegateRespond = extern fn{ this: *mut MacDelegate, selector: ?*mut u8, center: ?*mut u8, response: ?*mut u8, done: ?*mut Block }
+    type DelegatePresent = extern fn{ this: *mut MacDelegate, selector: ?*mut u8, center: ?*mut u8, notification: ?*mut u8, done: ?*mut Block }
+    type PermissionAnswer = extern fn{ block: *mut Block, granted: i8, error: ?*mut u8 }
+    type RequestAnswer = extern fn{ block: *mut Block, error: ?*mut u8 }
+
+    // What the host keeps on macOS.
+    struct MacosNotices {
+        tried: bool = false, bundled: bool = false, ready: bool = false,
+        framework: ?*mut u8 = null, system: ?*mut u8 = null,
+        center: ?*mut u8 = null, delegate: ?*mut u8 = null, answer: ?*mut MacAnswer = null,
+        spawn: ?PosixSpawn = null, environ: ?GetEnviron = null, wait: ?WaitPid = null,
+        spawned: [SPAWNED_MOST]i32 = [0; SPAWNED_MOST],
+    }
+
+    // NUL-terminated `text` in `buf` (cut to fit, at a character) as an NSString, autoreleased.
+    fn make_ns_text { mut sdl: Sdl, watch: MacosWatch, text: []u8, buf: []mut u8 } -> ?*mut u8 {
+        let get_class = watch.get_class ifnull { return null }
+        let send = watch.send ifnull { return null }
+        let class = get_class{ &sdl, name = "NSString" } ifnull { return null }
+        let with_text = get_macos_selector{ &sdl, watch, name = "stringWithUTF8String:" } ifnull { return null }
+        let n = copy_cut{ into = buf[..buf.len - 1], text }
+        buf[n] = 0
+        return @cast(SendWithText, send){ &sdl, receiver = class, selector = with_text, text = @cast(cstr, &buf[0]) }
+    }
+
+    // Opens the way to notifications as they start (above): the bundle asked for; in one, the
+    // centre, the delegate and the permission; without, osascript's calls.
+    fn open_macos_notices { mut sdl: Sdl, watch: MacosWatch, mut notices: Notices } -> bool {
+        let m = &notices.macos
+        if m.tried { return m.ready }
+        m.tried = true
+        let objc = watch.objc ifnull { return false }
+        let get_class = watch.get_class ifnull { return false }
+        let send = watch.send ifnull { return false }
+        let send_object = @cast(SendObject, send)
+        let bundle_class = get_class{ &sdl, name = "NSBundle" } ifnull { return false }
+        let main_bundle = get_macos_selector{ &sdl, watch, name = "mainBundle" } ifnull { return false }
+        let identifier = get_macos_selector{ &sdl, watch, name = "bundleIdentifier" } ifnull { return false }
+        if let b = send_object{ &sdl, receiver = bundle_class, selector = main_bundle } { m.bundled = send_object{ &sdl, receiver = b, selector = identifier } != null }
+        let system = SDL_LoadObject{ &sdl, file = "/usr/lib/libSystem.B.dylib" } ifnull { return false }
+        m.system = system
+        if not m.bundled {
+            if let f = SDL_LoadFunction{ &sdl, handle = system, name = "posix_spawnp" } { m.spawn = @cast(PosixSpawn, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = system, name = "_NSGetEnviron" } { m.environ = @cast(GetEnviron, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = system, name = "waitpid" } { m.wait = @cast(WaitPid, f) }
+            m.ready = m.spawn != null and m.wait != null
+            return m.ready
+        }
+        let malloc_f = SDL_LoadFunction{ &sdl, handle = system, name = "malloc" } ifnull { return false }
+        let lib = SDL_LoadObject{ &sdl, file = "/System/Library/Frameworks/UserNotifications.framework/UserNotifications" } ifnull { return false }
+        m.framework = lib
+        let pair_f = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_allocateClassPair" } ifnull { return false }
+        let add_f = SDL_LoadFunction{ &sdl, handle = objc, name = "class_addMethod" } ifnull { return false }
+        let register_f = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_registerClassPair" } ifnull { return false }
+        let instance_f = SDL_LoadFunction{ &sdl, handle = objc, name = "class_createInstance" } ifnull { return false }
+        let protocol_f = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_getProtocol" } ifnull { return false }
+        let conform_f = SDL_LoadFunction{ &sdl, handle = objc, name = "class_addProtocol" } ifnull { return false }
+        let center_class = get_class{ &sdl, name = "UNUserNotificationCenter" } ifnull { return false }
+        let current = get_macos_selector{ &sdl, watch, name = "currentNotificationCenter" } ifnull { return false }
+        let center = send_object{ &sdl, receiver = center_class, selector = current } ifnull { return false }
+        m.center = center
+        // The delegate's class, made once a process: it may be there from a host before.
+        let mut class = get_class{ &sdl, name = "UiSdlNoticeDelegate" }
+        if class == null {
+            let base = get_class{ &sdl, name = "NSObject" } ifnull { return false }
+            let made = @cast(ClassPair, pair_f){ &sdl, superclass = base, name = "UiSdlNoticeDelegate", extra = 0 } ifnull { return false }
+            let respond = get_macos_selector{ &sdl, watch, name = "userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:" } ifnull { return false }
+            let present = get_macos_selector{ &sdl, watch, name = "userNotificationCenter:willPresentNotification:withCompletionHandler:" } ifnull { return false }
+            let respond_imp: DelegateRespond = take_macos_response
+            let present_imp: DelegatePresent = present_macos_notice
+            _ = @cast(AddMethod, add_f){ &sdl, class = made, selector = respond, imp = @cast(*mut u8, respond_imp), types = "v@:@@@?" }
+            _ = @cast(AddMethod, add_f){ &sdl, class = made, selector = present, imp = @cast(*mut u8, present_imp), types = "v@:@@@?" }
+            if let p = @cast(GetProtocol, protocol_f){ &sdl, name = "UNUserNotificationCenterDelegate" } { _ = @cast(AddProtocol, conform_f){ &sdl, class = made, protocol = p } }
+            @cast(RegisterClass, register_f){ &sdl, class = made }
+            class = made
+        }
+        let c = class ifnull { return false }
+        let delegate = @cast(MakeInstance, instance_f){ &sdl, class = c, extra = @size_of(MacDelegate) - 8 } ifnull { return false }
+        let d = @cast(*mut MacDelegate, delegate)
+        d.kind = notices.kind
+        d.send = send
+        d.notification_sel = get_macos_selector{ &sdl, watch, name = "notification" }
+        d.request_sel = get_macos_selector{ &sdl, watch, name = "request" }
+        d.identifier_sel = get_macos_selector{ &sdl, watch, name = "identifier" }
+        d.retain_sel = get_macos_selector{ &sdl, watch, name = "retain" }
+        d.release_sel = get_macos_selector{ &sdl, watch, name = "release" }
+        m.delegate = delegate
+        let set_delegate = get_macos_selector{ &sdl, watch, name = "setDelegate:" } ifnull { return false }
+        _ = @cast(SendObjectArg, send){ &sdl, receiver = center, selector = set_delegate, arg = delegate }
+        // The blocks and their answer, from the C library, never freed: the system may answer after
+        // the host closed.
+        let memory = @cast(CMalloc, malloc_f){ &sdl, size = @size_of(MacAnswer) } ifnull { return false }
+        let a = @cast(*mut MacAnswer, memory)
+        let global = SDL_LoadFunction{ &sdl, handle = objc, name = "_NSConcreteGlobalBlock" }
+        let asked: PermissionAnswer = note_macos_permission
+        let added: RequestAnswer = note_macos_request
+        a.* = MacAnswer{ asked = Block{ .. }, added = Block{ .. }, descriptor = BlockDescriptor{ reserved = 0, size = @size_of(Block) }, refused = 0 }
+        a.asked = Block{ isa = global, flags = BLOCK_IS_GLOBAL, reserved = 0, invoke = @cast(*mut u8, asked), descriptor = &a.descriptor, state = &a.refused }
+        a.added = Block{ isa = global, flags = BLOCK_IS_GLOBAL, reserved = 0, invoke = @cast(*mut u8, added), descriptor = &a.descriptor, state = &a.refused }
+        m.answer = a
+        let ask = get_macos_selector{ &sdl, watch, name = "requestAuthorizationWithOptions:completionHandler:" } ifnull { return false }
+        @cast(SendOptionsBlock, send){ &sdl, receiver = center, selector = ask, options = UN_OPTION_ALERT | UN_OPTION_SOUND, block = &a.asked }
+        m.ready = true
+        return true
+    }
+
+    fn show_macos_notice { mut sdl: Sdl, watch: MacosWatch, mut notices: Notices, notice: Notice } -> bool {
+        let m = &notices.macos
+        if not m.ready { return false }
+        if not m.bundled { return run_osascript{ &sdl, notices = m, notice } }
+        let a = m.answer ifnull { return false }
+        if @atomic_load(&a.refused) != 0 { return false }
+        let objc = watch.objc ifnull { return false }
+        let push_pool = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_autoreleasePoolPush" } ifnull { return false }
+        let pop_pool = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_autoreleasePoolPop" } ifnull { return false }
+        let pool = @cast(PoolPush, push_pool){ &sdl } ifnull { return false }
+        let ok = add_macos_request{ &sdl, watch, center = m.center, done = &a.added, notice }
+        @cast(PoolPop, pop_pool){ &sdl, pool }
+        return ok
+    }
+
+    // A request of the notification under its tag, added to the centre; `done` hears whether it was.
+    fn add_macos_request { mut sdl: Sdl, watch: MacosWatch, center: ?*mut u8, done: *mut Block, notice: Notice } -> bool {
+        let c = center ifnull { return false }
+        let get_class = watch.get_class ifnull { return false }
+        let send = watch.send ifnull { return false }
+        let send_object = @cast(SendObject, send)
+        let send_arg = @cast(SendObjectArg, send)
+        let content_class = get_class{ &sdl, name = "UNMutableNotificationContent" } ifnull { return false }
+        let request_class = get_class{ &sdl, name = "UNNotificationRequest" } ifnull { return false }
+        let alloc = get_macos_selector{ &sdl, watch, name = "alloc" } ifnull { return false }
+        let init = get_macos_selector{ &sdl, watch, name = "init" } ifnull { return false }
+        let autorelease = get_macos_selector{ &sdl, watch, name = "autorelease" } ifnull { return false }
+        let set_title = get_macos_selector{ &sdl, watch, name = "setTitle:" } ifnull { return false }
+        let set_body = get_macos_selector{ &sdl, watch, name = "setBody:" } ifnull { return false }
+        let make_request = get_macos_selector{ &sdl, watch, name = "requestWithIdentifier:content:trigger:" } ifnull { return false }
+        let add = get_macos_selector{ &sdl, watch, name = "addNotificationRequest:withCompletionHandler:" } ifnull { return false }
+        let mut buf: [1024]u8
+        let blank = send_object{ &sdl, receiver = content_class, selector = alloc } ifnull { return false }
+        let content = send_object{ &sdl, receiver = blank, selector = init } ifnull { return false }
+        _ = send_object{ &sdl, receiver = content, selector = autorelease }
+        _ = send_arg{ &sdl, receiver = content, selector = set_title, arg = make_ns_text{ &sdl, watch, text = notice.title, buf = buf[..] } }
+        _ = send_arg{ &sdl, receiver = content, selector = set_body, arg = make_ns_text{ &sdl, watch, text = notice.body, buf = buf[..] } }
+        let id = make_ns_text{ &sdl, watch, text = notice.tag, buf = buf[..] }
+        let request = @cast(SendThreeObjects, send){ &sdl, receiver = request_class, selector = make_request, a = id, b = content, c = null } ifnull { return false }
+        _ = @cast(SendObjectBlock, send){ &sdl, receiver = c, selector = add, a = request, block = done }
+        return true
+    }
+
+    // osascript's arguments for `notice`: the script in three `-e` lines, `--`, then the title and
+    // the body, which the script reads as its arguments.
+    fn list_osascript_args { title: []u8, body: []u8 } -> [10][]u8 from title and body {
+        return ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title, body]
+    }
+
+    // osascript with `list_osascript_args`, not waited for (`reap_osascript` reaps it); when
+    // SPAWNED_MOST still run none more is started.
+    fn run_osascript { mut sdl: Sdl, mut notices: MacosNotices, notice: Notice } -> bool {
+        let spawn = notices.spawn ifnull { return false }
+        reap_osascript{ &sdl, &notices, waiting = false }
+        let mut free: ?usize = null
+        for i in 0..SPAWNED_MOST { if notices.spawned[i] == 0 and free == null { free = i } }
+        let at = free ifnull { return false }
+        let args = list_osascript_args{ title = notice.title, body = notice.body }
+        // Each argument NUL-terminated in one buffer, the title and the body cut to fit.
+        let mut text: [4096]u8
+        let mut argv: [11]?*u8 = [null; 11]
+        let mut used: usize = 0
+        for arg at k in args {
+            let room = if k >= 8 { 1500 } else { 200 }
+            let n = copy_cut{ into = text[used..used + room], text = arg }
+            text[used + n] = 0
+            argv[k] = &text[used]
+            used = used + n + 1
+        }
+        let env: ?*?*u8 = if let get = notices.environ { if let p = get{ &sdl } { p.* } else { null } } else { null }
+        let mut pid: i32 = 0
+        if spawn{ &sdl, pid = &pid, file = "osascript", actions = null, attrs = null, argv = &argv[0], env } != 0 { return false }
+        notices.spawned[at] = pid
+        return true
+    }
+
+    // osascript's children that ended, reaped (WNOHANG); with `waiting`, each waited for.
+    fn reap_osascript { mut sdl: Sdl, mut notices: MacosNotices, waiting: bool } {
+        let wait = notices.wait ifnull { return }
+        for i in 0..SPAWNED_MOST {
+            if notices.spawned[i] == 0 { continue }
+            let mut status: i32 = 0
+            if wait{ &sdl, pid = notices.spawned[i], status = &status, options = if waiting { 0 } else { WNOHANG } } != 0 { notices.spawned[i] = 0 }
+        }
+    }
+
+    // As the host polls: macOS's children that ended reaped.
+    fn reap_notice_children { mut sdl: Sdl, mut host: Host } {
+        if target::OS != Os::macos { return }
+        reap_osascript{ &sdl, notices = &host.notices.macos, waiting = false }
+    }
+
+    // The tag of a click event's identifier (an NSString the delegate retained), copied into
+    // `into`, and the identifier released; how many bytes.
+    fn take_macos_click { mut sdl: Sdl, watch: MacosWatch, text: ?*mut u8, into: []mut u8 } -> usize {
+        let t = text ifnull { return 0 }
+        let send = watch.send ifnull { return 0 }
+        let mut n: usize = 0
+        if let utf8 = get_macos_selector{ &sdl, watch, name = "UTF8String" } {
+            if let p = @cast(SendText, send){ &sdl, receiver = t, selector = utf8 } {
+                while n < into.len and (p + n).* != 0 {
+                    into[n] = (p + n).*
+                    n = n + 1
+                }
+            }
+        }
+        if let release = get_macos_selector{ &sdl, watch, name = "release" } { _ = @cast(SendObject, send){ &sdl, receiver = t, selector = release } }
+        return fit_utf8{ text = into[..n], room = n }
+    }
+
+    // The centre's delegate cleared and the host's released, osascript's children waited for, the
+    // libraries closed. The blocks' allocation stays (above).
+    fn stop_macos_notices { mut sdl: Sdl, watch: MacosWatch, mut notices: Notices } {
+        let m = &notices.macos
+        if let send = watch.send {
+            if let d = m.delegate {
+                if let c = m.center {
+                    if let set = get_macos_selector{ &sdl, watch, name = "setDelegate:" } { _ = @cast(SendObjectArg, send){ &sdl, receiver = c, selector = set, arg = null } }
+                }
+                if let release = get_macos_selector{ &sdl, watch, name = "release" } { _ = @cast(SendObject, send){ &sdl, receiver = d, selector = release } }
+            }
+        }
+        reap_osascript{ &sdl, notices = m, waiting = true }
+        if let lib = m.framework { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = m.system { SDL_UnloadObject{ &sdl, handle = lib } }
+        m.* = MacosNotices{ .. }
+    }
+
+    // ---- the delegate's methods and the blocks, which the system calls on any thread
+
+    // The user clicked a notification: its request's identifier is retained and handed to the
+    // window's thread in the click event (released here when SDL takes none), and the system is
+    // told it was handled.
+    #c_callback{ any_thread = true }
+    fn take_macos_response { this: *mut MacDelegate, response: ?*mut u8, done: ?*mut Block } {
+        if let r = response {
+            if let send_f = this.send {
+                let send = @cast(AnySend, send_f)
+                let notification = if let s = this.notification_sel { send{ receiver = r, selector = s } } else { null }
+                let request = if let n = notification { if let s = this.request_sel { send{ receiver = n, selector = s } } else { null } } else { null }
+                let id = if let q = request { if let s = this.identifier_sel { send{ receiver = q, selector = s } } else { null } } else { null }
+                if let i = id {
+                    if let s = this.retain_sel { _ = send{ receiver = i, selector = s } }
+                    let none: u8 = 0
+                    let mut waking = @cast(*Waking, &none).*
+                    if not push_notice_click{ &waking, raw = make_click_event{ kind = this.kind, code = MACOS_CLICK_CODE, data = i } } {
+                        if let s = this.release_sel { _ = send{ receiver = i, selector = s } }
+                    }
+                }
+            }
+        }
+        let b = done ifnull { return }
+        let f = b.invoke ifnull { return }
+        @cast(BlockInvoke, f){ block = b }
+    }
+
+    // A notification while the program is active: shown as a banner and kept in the list (ui/desk
+    // asked for it only when none of the program's windows has the focus).
+    #c_callback{ any_thread = true }
+    fn present_macos_notice { done: ?*mut Block } {
+        let b = done ifnull { return }
+        let f = b.invoke ifnull { return }
+        @cast(BlockInvokeOptions, f){ block = b, options = UN_PRESENT_BANNER | UN_PRESENT_LIST }
+    }
+
+    // The permission's answer: a refusal noted.
+    #c_callback{ any_thread = true }
+    fn note_macos_permission { block: *mut Block, granted: i8 } {
+        let state = block.state ifnull { return }
+        if granted == 0 { @atomic_store(state, 1) }
+    }
+
+    // A request's answer: an error (the system refused it) noted.
+    #c_callback{ any_thread = true }
+    fn note_macos_request { block: *mut Block, error: ?*mut u8 } {
+        let state = block.state ifnull { return }
+        if error != null { @atomic_store(state, 1) }
+    }
+}

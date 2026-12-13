@@ -140,7 +140,7 @@ namespace l10n_tests {
         @expect(&t, has_error{ &t, out = out2, line = 2, col = 1, part = "would both name an accessor `a_b`" })
         let arg: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "# @arg n: u32\na = { $n }\n" }]
         let out3 = l10n::gen::compile_strings{ heap = &heap, sources = arg[..], space = "tr", origin = "s" }
-        @expect(&t, has_error{ &t, out = out3, line = 2, col = 1, part = "a variable's type is i64, f64 or []u8" })
+        @expect(&t, has_error{ &t, out = out3, line = 2, col = 1, part = "a variable's type is i64, u64, f64 or []u8" })
         let none: [1]l10n::gen::Source = [l10n::gen::Source{ path = "de.ftl", tag = "de", text = "a = A\n" }]
         let out4 = l10n::gen::compile_strings{ heap = &heap, sources = none[..], space = "tr", origin = "s" }
         @expect(&t, has_error{ &t, out = out4, line = 1, col = 1, part = "has no en.ftl" })

@@ -1,0 +1,14 @@
+# The notices page (ui/PLAN.md section 12.17), photographed: a notification asked for, its time
+# counting down, then shown or not by the desk's rule. Headless, the gallery's window has the
+# focus (an offscreen host's main window keeps it), so the page says it was not shown.
+# Run from the repository's root (the paths are its):
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Notices --script ui/samples/gallery/notices.txt
+frames 3
+shot ui/out/gallery-Notices.png
+click "notify"
+wait 1
+expect "notify" disabled
+shot ui/out/gallery-Notices-waiting.png
+wait 2.5
+expect "notify" enabled
+shot ui/out/gallery-Notices-focused.png

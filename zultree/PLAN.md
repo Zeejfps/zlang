@@ -511,7 +511,7 @@ steps are.
 - [ ] M3: First working version, end to end
 - [ ] M4: Full server
 - [ ] M5: Building blocks
-- [ ] M6: `ui/` pieces
+- [x] M6: `ui/` pieces
 - [ ] M7: Full desktop app
 - [ ] M8: Encryption (TLS)
 - [ ] M9: Android app
@@ -600,7 +600,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 12. `md/` and markdown display (`ui/PLAN.md` §12.14).
 - [x] 13. `syntax/` and coloured code (`ui/PLAN.md` §12.15).
 - [x] 14. Images from the clipboard and dropped files (`ui/PLAN.md` §12.16).
-- [ ] 15. Desktop notifications.
+- [x] 15. Desktop notifications (`ui/PLAN.md` §12.17).
 
 **Done when:** each stage's tests pass and the gallery shows it.
 
@@ -708,7 +708,7 @@ in `zultree/fixtures/`.
 ## 11. Defaults
 
 - A thread's title is the first line of its first message. It can be renamed.
-- Notifications only appear when the app's window is not focused.
+- Notifications only appear when none of the app's windows is focused.
 - Stopping the server stops running turns and marks them interrupted.
 - The server writes its own log file in the data folder.
 - Claude and Codex are found on `PATH` unless a project says otherwise.

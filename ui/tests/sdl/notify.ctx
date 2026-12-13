@@ -1,0 +1,311 @@
+// Desktop notifications (ui/PLAN.md section 12.17), what the host builds and reads from bytes
+// without the OS: a toast's XML, the UTF-16 Windows takes, the D-Bus messages to the notification
+// server and its signals (checked against an independent D-Bus implementation, jeepney 0.9: the
+// calls below are byte for byte what it writes for the same arguments, and the signals and the
+// answer are what it wrote), the host's table of tags, and a click as the SDL event any thread
+// pushes, read back to its tag.
+
+use std::{Test}
+
+// ---- bytes
+
+fn read_hex_digit { c: u8 } -> u8 {
+    if c >= '0' and c <= '9' { return c - '0' }
+    return c - 'a' + 10
+}
+
+// Lowercase hex as bytes, into `into`.
+fn read_hex { hex: []u8, into: []mut u8 } -> []u8 from into {
+    let n = hex.len / 2
+    for i in 0..n { into[i] = read_hex_digit{ c = hex[2 * i] } * 16 + read_hex_digit{ c = hex[2 * i + 1] } }
+    return into[..n]
+}
+
+// jeepney's: Notify("zultree", 7, "/usr/share/icons/z.png", "std: json reader", "Turn 3 done",
+// ["default", ""], {}, -1), serial 0x40000001; CloseNotification(7), serial 0x40000002.
+const NOTIFY_HEX: []u8 = "6c01000174000000010000409b00000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e7300000003017300060000004e6f746966790000060173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000080167000d73757373736173617b73767d69000000000000070000007a756c747265650007000000160000002f7573722f73686172652f69636f6e732f7a2e706e670000100000007374643a206a736f6e20726561646572000000000b0000005475726e203320646f6e6500110000000700000064656661756c7400000000000000000000000000ffffffff"
+const CLOSE_HEX: []u8 = "6c01000104000000020000409f00000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e730000000301730011000000436c6f73654e6f74696669636174696f6e00000000000000060173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000080167000175000007000000"
+// jeepney's: the signal ActionInvoked(7, "default") from ":1.42", serial 9, little-endian;
+// NotificationClosed(7, 2), serial 10, big-endian; the answer to serial 0x40000001, 42, serial 5.
+const INVOKED_HEX: []u8 = "6c04000110000000090000008000000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000030173000d000000416374696f6e496e766f6b656400000007017300050000003a312e34320000000801670002757300070000000700000064656661756c7400"
+const CLOSED_HEX: []u8 = "42040001000000080000000a0000007801016f000000001e2f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173000000001d6f72672e667265656465736b746f702e4e6f74696669636174696f6e7300000003017300000000124e6f74696669636174696f6e436c6f73656400000000000008016700027575000000000700000002"
+const ANSWER_HEX: []u8 = "6c02000104000000050000000f000000050175000100004008016700017500002a000000"
+
+// ---- the toast
+
+#test
+fn writes_a_toasts_xml_with_its_text_escaped { mut t: Test } {
+    let mut b: [1024]u8
+    let notice = ui_sdl::Notice{ tag = "thread-9", title = "a <b> & \"c\"", body = "it's\x01 done\n" }
+    let n = ui_sdl::write_toast_xml{ notice, icon = "C:\\Users\\me\\My Icon.png", into = b[..] } ifnull 0
+    // the five characters escaped, a control character left out, the icon a file URL
+    let xml: []u8 = b[..n]
+    @expect(&t, xml == "<toast launch=\"thread-9\"><visual><binding template=\"ToastGeneric\"><text>a &lt;b&gt; &amp; &quot;c&quot;</text><text>it&apos;s done\n</text><image placement=\"appLogoOverride\" src=\"file:///C:/Users/me/My%20Icon.png\"/></binding></visual></toast>")
+    let plain = ui_sdl::write_toast_xml{ notice = ui_sdl::Notice{ tag = "t", title = "T", body = "B" }, icon = "", into = b[..] } ifnull 0
+    // no icon, no image
+    let short: []u8 = b[..plain]
+    @expect(&t, short == "<toast launch=\"t\"><visual><binding template=\"ToastGeneric\"><text>T</text><text>B</text></binding></visual></toast>")
+    // one byte short of room: none
+    let mut small: [128]u8
+    @expect(&t, ui_sdl::write_toast_xml{ notice = ui_sdl::Notice{ tag = "t", title = "T", body = "B" }, icon = "", into = small[..plain - 1] } == null)
+    @expect(&t, ui_sdl::write_toast_xml{ notice = ui_sdl::Notice{ tag = "t", title = "T", body = "B" }, icon = "", into = small[..plain] } == plain)
+}
+
+#test
+fn widens_utf8_to_nul_terminated_utf16 { mut t: Test } {
+    let mut w: [16]u16
+    let n = ui_sdl::widen_utf8{ text = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80", into = w[..] } ifnull 0
+    // one, two, three and four bytes: the last a surrogate pair; then the NUL
+    @expect(&t, n == 5 and w[0] == 0x61 and w[1] == 0xE9 and w[2] == 0x20AC and w[3] == 0xD83D and w[4] == 0xDE00 and w[5] == 0)
+    let bad = ui_sdl::widen_utf8{ text = "\xFF\xC0\x80\xE2\x82x\xED\xA0\x80", into = w[..] } ifnull 0
+    // a byte no character starts with, an overlong form, a character cut short and a surrogate:
+    // U+FFFD for each byte that is not taken (the cut character's own `x` is)
+    @expect(&t, bad == 9 and w[0] == 0xFFFD and w[1] == 0xFFFD and w[2] == 0xFFFD and w[3] == 0xFFFD and w[4] == 0xFFFD and w[5] == 0x78)
+    @expect(&t, w[6] == 0xFFFD and w[7] == 0xFFFD and w[8] == 0xFFFD and w[9] == 0)
+    // the NUL needs its room: four units fit three characters
+    @expect(&t, ui_sdl::widen_utf8{ text = "abc", into = w[..4] } == 3 and ui_sdl::widen_utf8{ text = "abcd", into = w[..4] } == null)
+    @expect(&t, ui_sdl::widen_utf8{ text = "\xF0\x9F\x98\x80", into = w[..2] } == null and ui_sdl::widen_utf8{ text = "", into = w[..1] } == 0)
+}
+
+// ---- D-Bus
+
+#test
+fn writes_notify_as_an_independent_implementation_does { mut t: Test } {
+    let mut b: [2048]u8
+    let mut want: [2048]u8
+    let n = ui_sdl::write_notify_call{ serial = 0x40000001, app = "zultree", replaces = 7, icon = "/usr/share/icons/z.png", title = "std: json reader", body = "Turn 3 done", into = b[..] } ifnull 0
+    // jeepney's bytes for the same call
+    @expect(&t, b[..n] == read_hex{ hex = NOTIFY_HEX, into = want[..] })
+    let c = ui_sdl::write_close_call{ serial = 0x40000002, id = 7, into = b[..] } ifnull 0
+    @expect(&t, b[..c] == read_hex{ hex = CLOSE_HEX, into = want[..] })
+    // with no room: none, whatever the room short of it
+    for room in 0..n { @expect(&t, ui_sdl::write_notify_call{ serial = 1, app = "zultree", replaces = 7, icon = "/usr/share/icons/z.png", title = "std: json reader", body = "Turn 3 done", into = b[..room] } == null) }
+}
+
+#test
+fn reads_the_servers_signals_and_answer { mut t: Test } {
+    let mut b: [512]u8
+    let invoked = ui_sdl::read_bus_message{ bytes = read_hex{ hex = INVOKED_HEX, into = b[..] } } ifnull ui_sdl::BusMessage{ .. }
+    // a click: ActionInvoked(7, "default"), a sender field among the header's
+    @expect(&t, invoked.kind == ui_sdl::BUS_SIGNAL and invoked.serial == 9 and invoked.interface == "org.freedesktop.Notifications")
+    @expect(&t, invoked.member == "ActionInvoked" and invoked.number == 7 and invoked.text == "default")
+    let mut c: [512]u8
+    let closed = ui_sdl::read_bus_message{ bytes = read_hex{ hex = CLOSED_HEX, into = c[..] } } ifnull ui_sdl::BusMessage{ .. }
+    // big-endian: NotificationClosed(7, 2)
+    @expect(&t, closed.kind == ui_sdl::BUS_SIGNAL and closed.serial == 10 and closed.member == "NotificationClosed" and closed.number == 7)
+    let mut a: [64]u8
+    let answer = ui_sdl::read_bus_message{ bytes = read_hex{ hex = ANSWER_HEX, into = a[..] } } ifnull ui_sdl::BusMessage{ .. }
+    // Notify's answer: the id, to the call's serial
+    @expect(&t, answer.kind == ui_sdl::BUS_METHOD_RETURN and answer.reply_serial == 0x40000001 and answer.number == 42)
+}
+
+#test
+fn reads_cut_and_changed_messages_without_a_panic { mut t: Test } {
+    let mut b: [512]u8
+    let mut work: [512]u8
+    let hexes: [3][]u8 = [INVOKED_HEX, CLOSED_HEX, ANSWER_HEX]
+    let mut seed: u32 = 12345
+    let mut early: u32 = 0
+    for hex in hexes {
+        let whole = read_hex{ hex, into = b[..] }
+        let big = whole[0] == 'B'
+        let fields = if big { @as(usize, whole[15]) | (@as(usize, whole[14]) << 8) } else { @as(usize, whole[12]) | (@as(usize, whole[13]) << 8) }
+        // cut anywhere inside its header (the fixed part and the fields): never read
+        for n in 0..16 + fields {
+            if ui_sdl::read_bus_message{ bytes = whole[..n] } != null { early = early + 1 }
+        }
+        // cut in its body: whatever it reads of it, no panic
+        for n in 16 + fields..whole.len { _ = ui_sdl::read_bus_message{ bytes = whole[..n] } }
+        // bytes changed at random: whatever it makes of them, no panic
+        for _ in 0..2000 {
+            for i in 0..whole.len { work[i] = whole[i] }
+            seed = seed *% 1103515245 +% 12345
+            let at = @as(usize, (seed >> 8) % @as(u32, whole.len))
+            seed = seed *% 1103515245 +% 12345
+            work[at] = @trunc(u8, seed >> 16)
+            _ = ui_sdl::read_bus_message{ bytes = work[..whole.len] }
+        }
+    }
+    @expect(&t, early == 0)
+}
+
+// jeepney's: the answer from ":1.42" to serial 0x40000003, id 9; an error answer to 0x40000004;
+// ActionInvoked(9, "default") from ":1.42", from ":1.99", and from ":1.42" on another path;
+// NameOwnerChanged("org.freedesktop.Notifications", ":1.42", ":1.50") from the bus; Notify("zultree",
+// 0, "", "T", "OK", ["default", ""], {}, -1), serial 0x40000005.
+const RETURN_9_HEX: []u8 = "6c02000104000000140000001f000000050175000300004007017300050000003a312e3432000000080167000175000009000000"
+const ERROR_4_HEX: []u8 = "6c03000107000000150000006700000004017300290000006f72672e667265656465736b746f702e444275732e4572726f722e53657276696365556e6b6e6f776e00000000000000050175000400004007017300140000006f72672e667265656465736b746f702e44427573000000000801670001730000020000006e6f00"
+const INVOKED_42_HEX: []u8 = "6c04000110000000160000008000000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000030173000d000000416374696f6e496e766f6b656400000007017300050000003a312e34320000000801670002757300090000000700000064656661756c7400"
+const INVOKED_99_HEX: []u8 = "6c04000110000000170000008000000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000030173000d000000416374696f6e496e766f6b656400000007017300050000003a312e39390000000801670002757300090000000700000064656661756c7400"
+const INVOKED_PATH_HEX: []u8 = "6c04000110000000180000007000000001016f000e0000002f6f72672f656c736577686572650000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000030173000d000000416374696f6e496e766f6b656400000007017300050000003a312e34320000000801670002757300090000000700000064656661756c7400"
+const OWNER_HEX: []u8 = "6c0400013a000000190000008900000001016f00150000002f6f72672f667265656465736b746f702f4442757300000002017300140000006f72672e667265656465736b746f702e444275730000000003017300100000004e616d654f776e65724368616e676564000000000000000007017300140000006f72672e667265656465736b746f702e4442757300000000080167000373737300000000000000001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000050000003a312e3432000000050000003a312e353000"
+const NOTIFY_OK_HEX: []u8 = "6c0100014c000000050000409b00000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e7300000003017300060000004e6f746966790000060173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000080167000d73757373736173617b73767d69000000000000070000007a756c74726565000000000000000000000000000100000054000000020000004f4b0000110000000700000064656661756c740000000000000000000000000000000000ffffffff"
+
+// A body whose texts end off the 4-byte boundary ("OK"): the actions' length is written at its
+// own aligned place (it once went into the padding before it, leaving the length 0).
+#test
+fn writes_the_actions_length_where_it_is_aligned { mut t: Test } {
+    let mut b: [2048]u8
+    let mut want: [2048]u8
+    let n = ui_sdl::write_notify_call{ serial = 0x40000005, app = "zultree", replaces = 0, icon = "", title = "T", body = "OK", into = b[..] } ifnull 0
+    let got: []u8 = b[..n]
+    @expect(&t, got == read_hex{ hex = NOTIFY_OK_HEX, into = want[..] })
+}
+
+// CloseNotification fits the room the host gives it, whatever its id and serial.
+#test
+fn writes_a_close_call_within_its_room { mut t: Test } {
+    let mut b: [ui_sdl::BUS_CLOSE_MOST]u8
+    @expect(&t, ui_sdl::write_close_call{ serial = 0x7FFFFFFF, id = 0xFFFFFFFF, into = b[..] } != null)
+}
+
+fn take_hex { mut n: ui_sdl::Notices, hex: []u8 } -> ?usize {
+    let mut b: [512]u8
+    let m = ui_sdl::read_bus_message{ bytes = read_hex{ hex, into = b[..] } } ifnull { return null }
+    return ui_sdl::take_bus_notice{ notices = &n, m }
+}
+
+#test
+fn matches_answers_by_serial_and_clicks_by_the_server_that_answered { mut t: Test } {
+    let mut n = ui_sdl::Notices{ kind = 0x8003, .. }
+    let a = ui_sdl::keep_notice{ notices = &n, tag = "thread-9" }
+    let b = ui_sdl::keep_notice{ notices = &n, tag = "thread-12" }
+    n.slots[a].serial = 0x40000003
+    n.slots[b].serial = 0x40000004
+    // a click before any answer: no server known, nothing
+    @expect(&t, take_hex{ &n, hex = INVOKED_42_HEX } == null)
+    // the answer, however late, to its call's serial: the id and the server's name
+    @expect(&t, take_hex{ &n, hex = RETURN_9_HEX } == null and n.slots[a].bus_id == 9 and n.slots[a].serial == 0)
+    let owner: []u8 = n.linux.owner[..n.linux.owner_len]
+    @expect(&t, owner == ":1.42")
+    // an error answer ends the other's wait and gives no id
+    @expect(&t, take_hex{ &n, hex = ERROR_4_HEX } == null and n.slots[b].serial == 0 and n.slots[b].bus_id == 0)
+    // the click from that server is thread-9's; from another sender or path, nothing
+    @expect(&t, take_hex{ &n, hex = INVOKED_99_HEX } == null and take_hex{ &n, hex = INVOKED_PATH_HEX } == null)
+    @expect(&t, take_hex{ &n, hex = INVOKED_42_HEX } == a)
+    // the name's owner changed (a server restarted): every id forgotten, its clicks nothing
+    @expect(&t, take_hex{ &n, hex = OWNER_HEX } == null and n.slots[a].bus_id == 0 and n.linux.owner_len == 0)
+    @expect(&t, take_hex{ &n, hex = INVOKED_42_HEX } == null)
+}
+
+#test
+fn writes_an_icons_file_url_with_its_bytes_encoded { mut t: Test } {
+    let mut b: [512]u8
+    let n = ui_sdl::write_toast_xml{ notice = ui_sdl::Notice{ tag = "t", title = "T", body = "B" }, icon = "C:\\Icons\\build#2 50%?\xC3\xBC&.png", into = b[..] } ifnull 0
+    let xml: []u8 = b[..n]
+    // `#`, a space, `%`, `?`, UTF-8 and `&` encoded; the drive's `:` and the slashes as they are
+    @expect(&t, xml == "<toast launch=\"t\"><visual><binding template=\"ToastGeneric\"><text>T</text><text>B</text><image placement=\"appLogoOverride\" src=\"file:///C:/Icons/build%232%2050%25%3F%C3%BC%26.png\"/></binding></visual></toast>")
+    let unix = ui_sdl::write_toast_xml{ notice = ui_sdl::Notice{ tag = "t", title = "T", body = "B" }, icon = "/usr/share/z.png", into = b[..] } ifnull 0
+    let posix: []u8 = b[..unix]
+    // a path from the root: one slash after `file://`'s two
+    @expect(&t, posix == "<toast launch=\"t\"><visual><binding template=\"ToastGeneric\"><text>T</text><text>B</text><image placement=\"appLogoOverride\" src=\"file:///usr/share/z.png\"/></binding></visual></toast>")
+}
+
+#test
+fn makes_one_activator_clsid_an_id { mut t: Test } {
+    let a = ui_sdl::make_activator_clsid{ id = "zlang.zultree.1" }
+    let b = ui_sdl::make_activator_clsid{ id = "zlang.zultree.2" }
+    // the same each run, another for another id; a version 8 UUID of RFC 9562's variant
+    @expect(&t, a == ui_sdl::make_activator_clsid{ id = "zlang.zultree.1" } and a != b)
+    @expect(&t, (a.c >> 12) == 8 and (a.d[0] & 0xC0) == 0x80)
+    let mut text: [38]u8
+    ui_sdl::write_guid_text{ guid = ui_sdl::Guid{ a = 0x53E31837, b = 0x6600, c = 0x4A81, d = [0x93, 0x95, 0x75, 0xCF, 0xFE, 0x74, 0x6F, 0x94] }, into = &text }
+    let written: []u8 = text[..]
+    @expect(&t, written == "{53E31837-6600-4A81-9395-75CFFE746F94}")
+}
+
+#test
+fn narrows_an_activations_utf16_to_its_tag { mut t: Test } {
+    let w: [9]u16 = [0x74, 0xE9, 0x20AC, 0xD83D, 0xDE00, 0xDC00, 0x39, 0, 0x41]
+    let mut b: [32]u8
+    let n = ui_sdl::narrow_utf16{ text = &w[0], into = b[..] }
+    let got: []u8 = b[..n]
+    // one to four bytes, a lone low surrogate U+FFFD, stopped at the NUL
+    @expect(&t, got == "t\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\xEF\xBF\xBD9")
+    // cut where a character starts
+    @expect(&t, ui_sdl::narrow_utf16{ text = &w[0], into = b[..4] } == 3)
+}
+
+// A banner's click reaches Windows' Activated handler and the program's activator both: the host
+// takes one, and a click of the tag a second on is a click again.
+#test
+fn takes_a_repeated_click_once { mut t: Test } {
+    let mut n = ui_sdl::Notices{ .. }
+    @expect(&t, ui_sdl::note_click{ notices = &n, tag = "thread-9", now = 10.0 } != null)
+    @expect(&t, ui_sdl::note_click{ notices = &n, tag = "thread-9", now = 10.2 } == null)
+    @expect(&t, ui_sdl::note_click{ notices = &n, tag = "thread-12", now = 10.3 } != null)
+    @expect(&t, ui_sdl::note_click{ notices = &n, tag = "thread-9", now = 10.4 } != null and ui_sdl::note_click{ notices = &n, tag = "thread-9", now = 11.5 } != null)
+}
+
+// osascript reads what follows `--` as the script's arguments: a title that looks like an option
+// (`-l`) is the title.
+#test
+fn passes_osascript_its_text_after_the_options { mut t: Test } {
+    let args = ui_sdl::list_osascript_args{ title = "-l", body = "-e x" }
+    @expect(&t, args[7] == "--" and args[8] == "-l" and args[9] == "-e x" and args[0] == "osascript")
+}
+
+// Picking a slot changes nothing: a notification the OS refuses leaves the table as it was.
+#test
+fn picks_a_slot_without_changing_the_table { mut t: Test } {
+    let mut n = ui_sdl::Notices{ .. }
+    for k in 0..ui_sdl::MAX_NOTICES {
+        let tag: [2]u8 = ['x', @trunc(u8, k) + 'A']
+        _ = ui_sdl::keep_notice{ notices = &n, tag = tag[..] }
+    }
+    let before = n
+    let pick = ui_sdl::pick_notice{ notices = n, tag = "new" }
+    @expect(&t, pick.fresh and pick.slot == 0 and n.slots[0].generation == before.slots[0].generation and n.uses == before.uses)
+    @expect(&t, ui_sdl::pick_notice{ notices = n, tag = "xB" } == ui_sdl::NoticePick{ slot = 1, fresh = false })
+}
+
+// ---- the table and the click
+
+#test
+fn keeps_one_slot_a_tag_and_gives_the_oldest_to_a_new_one { mut t: Test } {
+    let mut n = ui_sdl::Notices{ .. }
+    let a = ui_sdl::keep_notice{ notices = &n, tag = "thread-9" }
+    n.slots[a].bus_id = 77
+    let b = ui_sdl::keep_notice{ notices = &n, tag = "thread-12" }
+    // a newer one of a tag takes its slot, and what the platform kept of it
+    @expect(&t, ui_sdl::keep_notice{ notices = &n, tag = "thread-9" } == a and a != b and n.slots[a].bus_id == 77)
+    let first = n.slots[a].generation
+    for k in 0..ui_sdl::MAX_NOTICES - 1 {
+        let mut tag: [16]u8 = [0; 16]
+        tag[0] = 'x'
+        tag[1] = @trunc(u8, k) + 'A'
+        _ = ui_sdl::keep_notice{ notices = &n, tag = tag[..2] }
+    }
+    // the table full, the tag used longest ago (thread-12) gave its slot to the last
+    @expect(&t, ui_sdl::find_notice{ notices = n, tag = "thread-12" } == null and ui_sdl::find_notice{ notices = n, tag = "thread-9" } != null)
+    let c = ui_sdl::keep_notice{ notices = &n, tag = "new" }
+    // the next one takes thread-9's: its generation moves on; the server's id is the platform's to
+    // close and forget once the new one is shown (notify_linux.ctx)
+    @expect(&t, c == a and n.slots[a].generation != first)
+    let long = ui_sdl::keep_notice{ notices = &n, tag = "0123456789012345678901234567890123456789012345678901234567890123456789" }
+    // a tag past NOTICE_TAG_MOST is cut, and found again by its whole
+    @expect(&t, n.slots[long].tag_len == ui_sdl::NOTICE_TAG_MOST and ui_sdl::keep_notice{ notices = &n, tag = "0123456789012345678901234567890123456789012345678901234567890123456789" } == long)
+}
+
+#test
+fn turns_a_click_event_into_its_tag { mut t: Test } {
+    let mut n = ui_sdl::Notices{ kind = 0x8003, .. }
+    let slot = ui_sdl::keep_notice{ notices = &n, tag = "thread-9" }
+    let raw = ui_sdl::make_notice_click{ notices = n, slot }
+    // the event at SDL's offsets: its type at 0, its code at 12, the slot in the code's low byte
+    @expect(&t, raw.padding[0] == 0x03 and raw.padding[1] == 0x80 and raw.padding[12] == @trunc(u8, slot))
+    let code = @as(i32, raw.padding[12]) | (@as(i32, raw.padding[13]) << 8) | (@as(i32, raw.padding[14]) << 16) | (@as(i32, raw.padding[15]) << 24)
+    let tag = if let e = ui_sdl::find_notice_click{ notices = &n, code } { if e is notice_clicked{ tag } { tag } else { "" } } else { "" }
+    @expect(&t, tag == "thread-9")
+    // shown again under its tag: a click of the older one is a click of the tag still
+    _ = ui_sdl::keep_notice{ notices = &n, tag = "thread-9" }
+    @expect(&t, ui_sdl::find_notice_click{ notices = &n, code } != null)
+    // its slot given to another tag since: the old click names nothing
+    for k in 0..ui_sdl::MAX_NOTICES {
+        let mut other: [4]u8 = ['o', @trunc(u8, k) + 'A', 0, 0]
+        _ = ui_sdl::keep_notice{ notices = &n, tag = other[..2] }
+    }
+    @expect(&t, ui_sdl::find_notice_click{ notices = &n, code } == null)
+    // codes that are no slot's
+    @expect(&t, ui_sdl::find_notice_click{ notices = &n, code = -1 } == null and ui_sdl::find_notice_click{ notices = &n, code = 0xFF } == null)
+}

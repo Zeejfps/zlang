@@ -100,7 +100,7 @@ namespace l10n {
                     try! utf8::push_fmt{ &b, text = @fmt(" }} -> E! {{\n{}let args: [{}]l10n::Arg = [", at2, u.vars.len) }
                     for v at j in u.vars {
                         let name = make_snake{ heap, s = v.name }
-                        let made = match v.ty { text => "text{ s", int => "int{ v", float => "float{ v" }
+                        let made = match v.ty { text => "text{ s", int => "int{ v", float => "float{ v", uint => "uint{ v" }
                         try! utf8::push_fmt{ &b, text = @fmt("{}l10n::Arg::{} = {} }}", if j > 0 { ", " } else { "" }, made, name) }
                     }
                     try! utf8::push_fmt{ &b, text = @fmt("]\n{}return l10n::write_message{{ put, lang, strings = get_strings{{}}, spans = SPANS_{}[..], args = args[..] }}\n{}}}\n", at2, i, at) }
@@ -138,7 +138,7 @@ namespace l10n {
         }
 
         fn get_type_name { ty: VarType } -> []u8 {
-            return match ty { text => "[]u8", int => "i64", float => "f64" }
+            return match ty { text => "[]u8", int => "i64", float => "f64", uint => "u64" }
         }
 
         // A unit's pieces in a language. A unit that is not a writer is one text piece.

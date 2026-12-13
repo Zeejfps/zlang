@@ -71,6 +71,9 @@ namespace desk {
         tree_reveal: u64, tree_followed: u64, tree_scroll: u64, tree_focus: u64,
         tree_menu: TreeRow, tree_menu_keyed: bool,
         settings: Settings,
+        // Desktop notifications (notices.ctx): what each thread had waiting at the last thread
+        // list, the list that was (the client's count), and the notifications wanted this turn.
+        asking: list::List(Asking, heap::Heap), asked_listings: u64, wanted: list::List(WantedNotice, heap::Heap),
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
         dirty: bool,                        // the settings or the layout changed: to be written
@@ -93,7 +96,9 @@ namespace desk {
             tree_last = list::new(usize){ realloc = heap::alloc, heap }, tree_next = list::new(usize){ realloc = heap::alloc, heap },
             tree_shown = list::new(bool){ realloc = heap::alloc, heap },
             tree_reveal = 0, tree_followed = 0, tree_scroll = 0, tree_focus = 0, tree_menu = TreeRow{ .. }, tree_menu_keyed = false,
-            settings, now = 0,
+            settings,
+            asking = list::new(Asking){ realloc = heap::alloc, heap }, asked_listings = 0, wanted = list::new(WantedNotice){ realloc = heap::alloc, heap },
+            now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
         }
     }
@@ -717,7 +722,7 @@ namespace desk {
         ui::end{ &ui, scope = d }
     }
 
-    // Settings: the theme and the language, kept with the layouts.
+    // Settings: the theme, the language and desktop notifications, kept with the layouts.
     fn show_settings { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
         let lang = ui.lang
@@ -760,6 +765,14 @@ namespace desk {
                     app.settings.lang_len = n
                     app.dirty = true
                 }
+                ui::end{ &ui, scope = row }
+            }
+            {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+                ui::add_label{ &ui, text = tr::settings_notifications{ lang }, opts = ui::Opts{ box = label_box, .. } }
+                let before = app.settings.notify
+                _ = ui::add_checkbox{ &ui, label = tr::settings_notify{ lang }, value = &app.settings.notify, opts = ui::Opts{ id = "notify", tip = tr::settings_notify_tip{ lang }, .. } }
+                if app.settings.notify != before { app.dirty = true }
                 ui::end{ &ui, scope = row }
             }
             let buttons = begin_buttons{ &ui }

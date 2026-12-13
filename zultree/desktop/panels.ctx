@@ -31,7 +31,7 @@
 // when scrolled up. It starts with the last FIRST_ENTRIES entries and adds older ones above,
 // ENTRIES_STEP at a time, as the view nears its top.
 
-use std::{Mem, ascii, heap, list, sync}
+use std::{Mem, ascii, fmt, heap, list, sync}
 
 namespace desk {
     const FIRST_ENTRIES: usize = 40
@@ -1136,15 +1136,18 @@ namespace desk {
     // How a turn ended, in the app's words, into the frame's text.
     fn write_turn_ended { mut ui: ui::Ui, ended: client::TurnEnded } -> []u8 {
         let lang = ui.lang
+        ui::write_fmt{ &ui, text = write_turn_end{ lang, ended, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // How a turn ended, in the app's words, through `put` (the transcript's line, a notification's
+    // body). The token counts are u64, as the client has them.
+    fn write_turn_end(E: error) { put: fmt::Put(E), lang: l10n::Lang, ended: client::TurnEnded } -> E! {
         let end: []u8 = match ended.end { done => "done", interrupted => "interrupted", failed => "failed", unknown => "other" }
         let turn = @as(i64, ended.turn)
-        let input = @as(i64, ended.input_tokens)
-        let output = @as(i64, ended.output_tokens)
-        if let cost = ended.cost_usd {
-            ui::write_fmt{ &ui, text = tr::entry_turn_cost{ lang, turn, end, input, output, cost, _ } }
-        } else {
-            ui::write_fmt{ &ui, text = tr::entry_turn{ lang, turn, end, input, output, _ } }
-        }
-        return ui::take_text{ &ui }
+        let input = ended.input_tokens
+        let output = ended.output_tokens
+        if let cost = ended.cost_usd { return tr::entry_turn_cost(E){ put, lang, turn, end, input, output, cost } }
+        return tr::entry_turn(E){ put, lang, turn, end, input, output }
     }
 }

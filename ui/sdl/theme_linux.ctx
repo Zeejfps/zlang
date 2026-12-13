@@ -6,7 +6,8 @@
 //
 // libdbus-1 is opened by SDL_LoadObject, so a program links none of it, and this file's calls
 // compile on every platform (host.ctx calls them on Linux only). The connection is the host's own
-// (dbus_bus_get_private), which the host reads without blocking each time it polls; while the
+// (dbus_bus_get_private), which the notifications share (notify_linux.ctx), and which the host
+// reads without blocking each time it polls; while the
 // host waits for an event it looks at it every LINUX_WATCH_MS (host.ctx, wait_event), since SDL
 // cannot wait on the bus's socket. It has not run on Linux: it was checked against std's Linux
 // layer by ctxc's front end and C emission only.
@@ -59,6 +60,9 @@ namespace ui_sdl {
         call: ?DbusCallBlocking = null, iter_init: ?DbusIterInit = null, iter_kind: ?DbusIterKind = null, recurse: ?DbusIterRecurse = null,
         next: ?DbusIterNext = null, get_u32: ?DbusIterGetU32 = null, get_text: ?DbusIterGetText = null,
         read_write: ?DbusReadWrite = null, pop: ?DbusPop = null, is_signal: ?DbusIsSignal = null,
+        // The notifications' (notify_linux.ctx), opened when they start.
+        demarshal: ?DbusDemarshal = null, marshal: ?DbusMarshal = null, send: ?DbusSend = null, flush: ?DbusFlush = null, free: ?DbusFree = null,
+        changed: bool = false,                     // a SettingChanged a read for the notifications took, not reported yet
     }
 
     // Opens libdbus and a private connection to the session bus that hears the portal's
@@ -170,18 +174,27 @@ namespace ui_sdl {
     }
 
     // Reads what came on the connection without waiting. Whether a SettingChanged for the colour
-    // scheme was among it (the rest is dropped: the connection is only the watch's).
-    fn take_linux_change { mut sdl: Sdl, watch: LinuxWatch } -> bool {
-        let c = watch.connection ifnull { return false }
-        let read_write = watch.read_write ifnull { return false }
-        let pop = watch.pop ifnull { return false }
-        let is_signal = watch.is_signal ifnull { return false }
-        let unref = watch.unref ifnull { return false }
-        let iter_init = watch.iter_init ifnull { return false }
-        let next = watch.next ifnull { return false }
-        let get_text = watch.get_text ifnull { return false }
-        _ = read_write{ &sdl, connection = c, timeout = 0 }
-        let mut changed = false
+    // scheme was among it, or among what an earlier read for the notifications took.
+    fn take_linux_change { mut sdl: Sdl, mut watch: LinuxWatch, notices: *mut Notices } -> bool {
+        take_linux_messages{ &sdl, &watch, notices, timeout = 0 }
+        let changed = watch.changed
+        watch.changed = false
+        return changed
+    }
+
+    // Reads the connection, waiting up to `timeout` milliseconds for something to come, and takes
+    // every message: a SettingChanged for the colour scheme is noted (`changed`), the
+    // notifications' messages go to them (notify_linux.ctx), and the rest is dropped.
+    fn take_linux_messages { mut sdl: Sdl, mut watch: LinuxWatch, notices: *mut Notices, timeout: i32 } {
+        let c = watch.connection ifnull { return }
+        let read_write = watch.read_write ifnull { return }
+        let pop = watch.pop ifnull { return }
+        let is_signal = watch.is_signal ifnull { return }
+        let unref = watch.unref ifnull { return }
+        let iter_init = watch.iter_init ifnull { return }
+        let next = watch.next ifnull { return }
+        let get_text = watch.get_text ifnull { return }
+        _ = read_write{ &sdl, connection = c, timeout }
         while true {
             let message = pop{ &sdl, connection = c } ifnull { break }
             if is_signal{ &sdl, message, interface = PORTAL_SETTINGS, name = "SettingChanged" } != 0 {
@@ -192,13 +205,14 @@ namespace ui_sdl {
                     if next{ &sdl, iter = &it } != 0 {
                         let mut key: ?*u8 = null
                         get_text{ &sdl, iter = &it, value = &key }
-                        if is_c_text{ text = space, want = "org.freedesktop.appearance" } and is_c_text{ text = key, want = "color-scheme" } { changed = true }
+                        if is_c_text{ text = space, want = "org.freedesktop.appearance" } and is_c_text{ text = key, want = "color-scheme" } { watch.changed = true }
                     }
                 }
+            } else {
+                take_linux_notice{ &sdl, watch, notices, message }
             }
             unref{ &sdl, object = message }
         }
-        return changed
     }
 
     // Whether the C string at `text` is `want`.

@@ -16,7 +16,7 @@ fn make_transcript_ui { heap: *mut heap::Heap } -> !ui::Ui {
 fn add_transcript { mut app: desk::App, thread: u64, count: usize } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     for _ in 0..count { try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread, received = 0, entries } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread, received = 0, entries, .. } }
 }
 
 fn get_from { mut app: desk::App } -> usize {
@@ -159,7 +159,7 @@ fn shows_an_agent_entry_as_markdown { mut t: Test, mut mem: Mem } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "my **plain** words" }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Some **bold** text\n\n- an item" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
@@ -190,7 +190,7 @@ fn colours_an_agents_code_blocks { mut t: Test, mut mem: Mem } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Run `let x`:\n\n```rust\nlet s = \"hi\";\n```" }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "let t = 1" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     ui::set_theme{ &ui, theme = desk::make_zultree_dark{} }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
@@ -226,7 +226,7 @@ fn stays_pinned_while_an_answer_streams_in { mut t: Test, mut mem: Mem } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     for _ in 0..10 { try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = false, text = "" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
     let answer: []u8 = "# Result\n\nThe change *works*: a paragraph that wraps over a few lines of the transcript as it goes on.\n\n- one\n- two\n\n```\nlet done = true\n```\n\nLast words here.\n"
@@ -272,7 +272,7 @@ fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
     let mut app = try make_test_app{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "[report](file:///C:/report.txt) and [site](https://x.org)" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }

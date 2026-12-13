@@ -23,7 +23,7 @@ namespace l10n {
         // A .ftl file: its path (as errors name it), its language and its text.
         struct Source { path: []u8, tag: []u8, text: []u8 }
 
-        enum VarType: u8 { text, int, float }
+        enum VarType: u8 { text, int, float, uint }
         // A variable of a unit: its name, its type and whether a `# @arg` line says the type.
         struct Var { name: []u8, ty: VarType, declared: bool }
         // How a pattern uses a variable.
@@ -304,7 +304,7 @@ namespace l10n {
             }
             let name = trim_spaces{ s = rest[..colon] }
             let named = if colon < rest.len { trim_spaces{ s = rest[colon + 1..] } } else { "" }
-            let ty: ?VarType = if named == "i64" { VarType::int } else if named == "f64" { VarType::float } else if named == "[]u8" { VarType::text } else { null }
+            let ty: ?VarType = if named == "i64" { VarType::int } else if named == "u64" { VarType::uint } else if named == "f64" { VarType::float } else if named == "[]u8" { VarType::text } else { null }
             return ArgLine{ name = if name.len > 0 and name[0] == '$' { name[1..] } else { name }, ty, type_text = named }
         }
 
@@ -322,7 +322,7 @@ namespace l10n {
             for line in e.comment {
                 let arg = read_arg_line{ line } ifnull { continue }
                 if arg.ty == null {
-                    report{ heap = c.heap, diags = &c.diags, path = en.path, at = e.at, message = @fmt("`# @arg {}: {}`: a variable's type is i64, f64 or []u8", arg.name, arg.type_text) }
+                    report{ heap = c.heap, diags = &c.diags, path = en.path, at = e.at, message = @fmt("`# @arg {}: {}`: a variable's type is i64, u64, f64 or []u8", arg.name, arg.type_text) }
                 }
                 let mut uses = list::new(VarUse){ realloc = arena::alloc, heap = c.heap }
                 let value = e.value

@@ -1,0 +1,128 @@
+// Desktop notifications (PLAN.md §2, §11; ui/PLAN.md §12.17): a turn that ended in a thread and
+// an approval that appeared in one, notified of while no window of the app has the focus (ui/desk's
+// rule, `ui_desk::notify`), unless the settings turned them off.
+//
+//   - A turn's end: the client's turn-done event (`client.finished`), for a thread it follows,
+//     which is every thread whose tab was opened; a thread nobody opened is not followed, so its
+//     events, and its turns' ends, do not come to the client (the server sends a thread's events
+//     to those who follow it, PLAN.md §5.3). The body is the transcript's own line for it ("Turn 3
+//     done: 1200 tokens in, 300 out").
+//   - An approval: a thread whose `approvals` rose since the last thread list (the client's data;
+//     the protocol carries none until M4 step 4, so the field is test data's until then). The
+//     approvals that waited before the app looked (`start_notices`, before its first turn) or when
+//     the first list came are not news: Threads shows them.
+//
+// One notification a thread: its tag is the thread's (`thread-ID`), so a newer one replaces the
+// older on the desktop, and what is wanted in one turn of the loop is one a thread, the last.
+// Its title is the thread's; its text is written into a buffer of the caller's (the app's heap),
+// never a window's frame, whose text a minimised window would not reset. A click on it shows the
+// thread's tab, focused, its window brought forward (the desk has brought the app's main window
+// forward first).
+
+use std::{Mem, heap, list, sync, utf8}
+
+namespace desk {
+    // What a thread had waiting when the last thread list came.
+    struct Asking { thread: u64, approvals: u32 }
+
+    // What a notification is about: a turn that ended, or approvals waiting.
+    union NoticeKind { turn{ ended: client::TurnEnded }, approval{ count: u32 } }
+
+    // A notification wanted for a thread.
+    struct WantedNotice { thread: u64, kind: NoticeKind }
+
+    const NOTICE_TAG_PREFIX: []u8 = "thread-"
+
+    // The approvals as they are before the app's first turn (a demo's, a list already there): what
+    // waits then is not news. A later list's are compared with these.
+    fn start_notices { mut app: App } -> ! {
+        if app.client.listings == 0 { return }
+        let notify = app.settings.notify
+        app.settings.notify = false
+        app.asked_listings = 0
+        try collect_notices{ &app }
+        app.settings.notify = notify
+    }
+
+    // What came since the last look, as the notifications wanted (`app.wanted`, one a thread, the
+    // last), taken from the client: its turns that ended and the approvals that rose. With the
+    // setting off, nothing is wanted (what came is dropped all the same).
+    fn collect_notices { mut app: App } -> ! {
+        for f in list::items{ list = app.client.finished } {
+            if app.settings.notify { try want_notice{ &app, wanted = WantedNotice{ thread = f.thread, kind = NoticeKind::turn{ ended = f.ended } } } }
+        }
+        list::clear{ list = &app.client.finished }
+        if app.client.listings == app.asked_listings { return }
+        let first = app.asked_listings == 0
+        app.asked_listings = app.client.listings
+        let mut seen = list::new(Asking){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &seen }
+        for th in list::items{ list = app.client.threads } {
+            let before = find_asking{ app, thread = th.id }
+            let was: u32 = if let b = before { b } else { if first { th.approvals } else { 0 } }
+            if th.approvals > was and app.settings.notify {
+                try want_notice{ &app, wanted = WantedNotice{ thread = th.id, kind = NoticeKind::approval{ count = th.approvals } } }
+            }
+            try list::push{ list = &seen, item = Asking{ thread = th.id, approvals = th.approvals } }
+        }
+        list::clear{ list = &app.asking }
+        for a in list::items{ list = seen } { try list::push{ list = &app.asking, item = a } }
+    }
+
+    fn find_asking { app: App, thread: u64 } -> ?u32 {
+        for a in list::items{ list = app.asking } { if a.thread == thread { return a.approvals } }
+        return null
+    }
+
+    // A notification wanted, in place of the one wanted for its thread before.
+    fn want_notice { mut app: App, wanted: WantedNotice } -> ! {
+        let items = list::items{ list = app.wanted }
+        for i in 0..items.len {
+            if items[i].thread == wanted.thread {
+                items[i] = wanted
+                return
+            }
+        }
+        try list::push{ list = &app.wanted, item = wanted }
+    }
+
+    // The tag of `thread`'s notifications, into `into`.
+    fn write_notice_tag { thread: u64, mut into: [32]u8 } -> usize {
+        let prefix = NOTICE_TAG_PREFIX
+        for c at i in prefix { into[i] = c }
+        return prefix.len + utf8::fmt_u64{ n = thread, into = into[prefix.len..] }.bytes.len
+    }
+
+    // The thread a notification's tag names, or null for a tag that is no thread's.
+    fn read_notice_tag { tag: []u8 } -> ?u64 {
+        let prefix = NOTICE_TAG_PREFIX
+        if tag.len <= prefix.len or tag[..prefix.len] != prefix { return null }
+        let n = utf8::parse_u64{ s = utf8::of{ chars = tag[prefix.len..] } } ifnull { return null }
+        return if n == 0 { null } else { n }
+    }
+
+    // A wanted notification's text in `lang`: the thread's title, and what happened, written into
+    // `text` (emptied first). Null when the thread is not listed (gone since).
+    struct NoticeText { title: []u8, body: []u8 }
+
+    fn write_notice_text { app: App, wanted: WantedNotice, lang: l10n::Lang, mut text: utf8::Builder(heap::Heap) } -> ?NoticeText from app and text {
+        let th = find_thread{ client = app.client, id = wanted.thread } ifnull { return null }
+        let title = get_thread_title{ th, lang }
+        list::clear{ list = &text.bytes }
+        let written = match wanted.kind {
+            turn{ ended } => utf8::push_fmt{ b = &text, text = write_turn_end{ lang, ended, _ } }
+            approval{ count } => utf8::push_fmt{ b = &text, text = tr::notice_approval{ lang, count = @as(i64, count), _ } }
+        }
+        written iferr { return null }
+        return NoticeText{ title, body = utf8::view{ b = text }.bytes }
+    }
+
+    // A notification's click: the thread its tag names shown, its tab focused and its window
+    // brought forward (show_thread). Whether the tag named a thread the server lists.
+    fn take_notice_click { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tag: []u8 } -> bool {
+        let thread = read_notice_tag{ tag } ifnull { return false }
+        if find_thread{ client = app.client, id = thread } == null { return false }
+        show_thread{ &app, &mailbox, &mem, thread }
+        return true
+    }
+}

@@ -1,0 +1,429 @@
+// ui_sdl: desktop notifications (plan section 12.17). A program names itself once
+// (`NoticeApp`: an id, a name, an icon), shows a notification with a title, a body and a tag
+// (`show_notification`), and gets `Event::notice_clicked{ tag }` when the user clicks one; a newer
+// notification of the same tag replaces the older. Whether to show one (no window of the program
+// has the focus) is the program's and ui/desk's (`ui_desk::notify`): the host shows what it is
+// given.
+//
+// This file is the part every platform shares: the host's table of notifications by tag
+// (`Notices`, on the host's heap, so the platforms' callbacks find it where it was put), the click
+// as an SDL event of a type the host registers (any thread may push one; `route` turns it into
+// `notice_clicked` with the tag), and what is built from bytes without the OS: the toast's XML
+// (Windows), the UTF-16 the Windows calls take, the D-Bus messages (Linux). Each platform's way is
+// its own file: notify_windows.ctx (WinRT's toasts through COM), notify_macos.ctx
+// (UNUserNotificationCenter in a bundle, osascript without one), notify_linux.ctx
+// (org.freedesktop.Notifications over theme_linux.ctx's bus connection). Their libraries are
+// opened by SDL_LoadObject, so a program links nothing new.
+//
+// An offscreen host (a headless run, a test) shows nothing: it keeps each notification in the
+// table as it would show it and answers `kept`, so a scripted run never puts a notification on
+// the user's screen.
+use std::{Os, slice, target}
+
+namespace ui_sdl {
+    const NOTICE_TAG_MOST: usize = 64              // a tag's bytes; Windows' toasts take 64 characters
+    const MAX_NOTICES: usize = 32                  // the tags the host keeps; one more takes the slot used longest ago
+    const NOTICE_ID_MOST: usize = 128
+    const NOTICE_PATH_MOST: usize = 1024
+
+    // The program as the OS's notifications name it: `id`, a stable name of its own (letters,
+    // digits and dots: "zlang.zultree"; Windows' AppUserModelID, the D-Bus app name's fallback),
+    // `name` as the user reads it, and an icon (a PNG file's absolute path) or none.
+    struct NoticeApp { id: []u8, name: []u8, icon: ?[]u8 = null }
+
+    // A notification: what it says, and its tag (a thread's, say), which a newer notification of
+    // the same tag replaces it by and a click hands back. Text past what the table keeps is cut.
+    struct Notice { tag: []u8, title: []u8, body: []u8 }
+
+    // What `show_notification` did: handed it to the OS; kept it without showing (an offscreen
+    // host); or refused it (not started, the OS's library missing, or notifications turned off
+    // for the program in the OS's settings, where the OS says so).
+    enum Shown: u8 { shown, kept, refused }
+
+    // A tag the host showed a notification of: the tag, the slot's generation (a Linux click of a
+    // notification whose slot was given to another tag since names none), when it was used last,
+    // and what each platform keeps of it.
+    struct NoticeSlot {
+        tag: [NOTICE_TAG_MOST]u8 = [0; NOTICE_TAG_MOST], tag_len: usize = 0,
+        generation: u32 = 0, used: u64 = 0,
+        bus_id: u32 = 0, serial: u32 = 0,          // Linux: the server's id of it, and the serial of the Notify not answered yet (0: none)
+        toast: ?*mut u8 = null, token: i64 = 0,    // Windows: the toast (IToastNotification) and its Activated handler's registration
+        handler: ?*mut ComBox = null,              // Windows: that handler, of which the slot holds a reference
+    }
+
+    // Where a notification of a tag goes (`pick_notice`): its slot, and whether the slot is given
+    // to the tag from another (`fresh`: the notification it had is taken back once this one is
+    // shown).
+    struct NoticePick { slot: usize, fresh: bool }
+
+    // The host's notifications: whether they started, the click's event type, the program as it
+    // named itself, the tags, each platform's calls, and the last click handed over. On the host's
+    // heap: the platforms' callbacks are handed pointers into it.
+    struct Notices {
+        started: bool = false, kind: u32 = 0,
+        id: [NOTICE_ID_MOST]u8 = [0; NOTICE_ID_MOST], id_len: usize = 0,
+        name: [NOTICE_ID_MOST]u8 = [0; NOTICE_ID_MOST], name_len: usize = 0,
+        icon: [NOTICE_PATH_MOST]u8 = [0; NOTICE_PATH_MOST], icon_len: usize = 0,
+        slots: [MAX_NOTICES]NoticeSlot = [NoticeSlot{ .. }; MAX_NOTICES],
+        uses: u64 = 0,
+        shown: u32 = 0, kept: u32 = 0, refused: u32 = 0,     // what show_notification answered, counted
+        windows: WindowsNotices = WindowsNotices{ .. },
+        macos: MacosNotices = MacosNotices{ .. },
+        linux: LinuxNotices = LinuxNotices{ .. },
+        // The tag of the click handed over last (the event's), and when (ui_sdl::get_seconds).
+        clicked: [NOTICE_TAG_MOST]u8 = [0; NOTICE_TAG_MOST], clicked_len: usize = 0, clicked_at: f64 = -1000.0,
+    }
+
+    // A click of the same tag this soon after the one handed over is the same click (Windows
+    // reports a banner's click to its Activated handler and to the program's activator both).
+    const NOTICE_REPEAT_SECONDS: f64 = 1.0
+
+    // ---- the program's calls
+
+    // Names the program to the OS before its first window opens (ui_desk::open does), so that
+    // window's taskbar button is the program's: on Windows SetCurrentProcessExplicitAppUserModelID
+    // with `app.id`; nothing elsewhere. Before `init` too.
+    fn name_app { mut sdl: Sdl, app: NoticeApp } {
+        if target::OS == Os::windows { name_windows_app{ &sdl, id = app.id } }
+    }
+
+    // Starts the host's notifications as `app`: the click's event type, the program's names, and
+    // the platform's way. What hears a click is installed now (Windows' activator, macOS's
+    // delegate, Linux's match rules), so a notification shown before the program started is heard
+    // too; Windows' toasts' calls open at the first notification. On an offscreen host nothing of
+    // the OS's is opened. False when SDL has no event type left.
+    fn start_notifications { mut sdl: Sdl, mut host: Host, app: NoticeApp } -> bool {
+        let n = host.notices
+        if n.started { return true }
+        let kind = SDL_RegisterEvents{ &sdl, count = 1 }
+        if kind == 0xFFFFFFFF { return false }
+        n.kind = kind
+        n.id_len = copy_cut{ into = n.id[..], text = app.id }
+        n.name_len = copy_cut{ into = n.name[..], text = app.name }
+        n.icon_len = if let icon = app.icon { copy_whole{ into = n.icon[..], text = icon } } else { 0 }
+        n.started = true
+        if host.offscreen { return true }
+        match target::OS {
+            windows => { start_windows_notices{ &sdl, notices = n } }
+            macos => { _ = open_macos_notices{ &sdl, watch = host.watch.macos, notices = n } }
+            linux => { start_linux_notices{ &sdl, watch = &host.watch.linux } }
+        }
+        return true
+    }
+
+    // Shows `notice`, replacing the one of its tag shown last; what it did. The caller decides
+    // whether to (`ui_desk::notify`: no window of the program has the focus). The table changes
+    // only once the OS took it: one refused leaves every slot, and the notification it would have
+    // taken the place of, as they were.
+    fn show_notification { mut sdl: Sdl, mut host: Host, notice: Notice } -> Shown {
+        let n = host.notices
+        if not n.started {
+            n.refused = n.refused + 1
+            return Shown::refused
+        }
+        let tag = notice.tag[..fit_utf8{ text = notice.tag, room = NOTICE_TAG_MOST }]
+        let pick = pick_notice{ notices = n.*, tag }
+        if host.offscreen {
+            commit_notice{ notices = n, pick, tag }
+            n.kept = n.kept + 1
+            return Shown::kept
+        }
+        let shown = Notice{ tag, title = notice.title, body = notice.body }
+        let ok = match target::OS {
+            windows => { show_windows_notice{ &sdl, notices = n, pick, notice = shown } }
+            macos => { show_macos_notice{ &sdl, watch = host.watch.macos, notices = n, notice = shown } }
+            linux => { show_linux_notice{ &sdl, watch = &host.watch.linux, notices = n, pick, notice = shown } }
+        }
+        if not ok {
+            n.refused = n.refused + 1
+            return Shown::refused
+        }
+        commit_notice{ notices = n, pick, tag }
+        n.shown = n.shown + 1
+        return Shown::shown
+    }
+
+    // Ends the host's notifications (`close_window` does): what is still on show is taken back
+    // where the OS lets a program (Windows, Linux), since nothing would answer its click, what
+    // hears clicks is taken away, and the libraries are closed.
+    fn stop_notifications { mut sdl: Sdl, mut host: Host } {
+        let n = host.notices
+        if not n.started { return }
+        if not host.offscreen {
+            match target::OS {
+                windows => { stop_windows_notices{ &sdl, notices = n } }
+                macos => { stop_macos_notices{ &sdl, watch = host.watch.macos, notices = n } }
+                linux => { stop_linux_notices{ &sdl, watch = &host.watch.linux, notices = n } }
+            }
+        }
+        n.started = false
+    }
+
+    // What the host counted: notifications shown, kept (offscreen) and refused.
+    struct NoticeCounts { shown: u32, kept: u32, refused: u32 }
+
+    fn count_notices { host: Host } -> NoticeCounts {
+        let n = host.notices
+        return NoticeCounts{ shown = n.shown, kept = n.kept, refused = n.refused }
+    }
+
+    // ---- the table
+
+    // Where a notification of `tag` (cut to NOTICE_TAG_MOST already) goes: the slot that has the
+    // tag, else the slot used longest ago, `fresh`. Nothing changes.
+    fn pick_notice { notices: Notices, tag: []u8 } -> NoticePick {
+        if let at = find_notice{ notices, tag } { return NoticePick{ slot = at, fresh = false } }
+        let mut oldest: usize = 0
+        for i in 0..MAX_NOTICES {
+            if notices.slots[i].used < notices.slots[oldest].used { oldest = i }
+        }
+        return NoticePick{ slot = oldest, fresh = true }
+    }
+
+    // A notification of `tag` shown at `pick`: the slot used now, and when it is fresh given to the
+    // tag (its generation moves on, so a Linux click of the notification it had names nothing).
+    // What the platform keeps in the slot it set as it showed it.
+    fn commit_notice { mut notices: Notices, pick: NoticePick, tag: []u8 } {
+        notices.uses = notices.uses + 1
+        let s = &notices.slots[pick.slot]
+        s.used = notices.uses
+        if not pick.fresh { return }
+        s.generation = s.generation +% 1
+        s.tag_len = copy_cut{ into = s.tag[..], text = tag }
+    }
+
+    // The slot of `tag` (pick and commit, as an offscreen host shows one); a tag past
+    // NOTICE_TAG_MOST is cut.
+    fn keep_notice { mut notices: Notices, tag: []u8 } -> usize {
+        let cut = tag[..fit_utf8{ text = tag, room = NOTICE_TAG_MOST }]
+        let pick = pick_notice{ notices, tag = cut }
+        commit_notice{ &notices, pick, tag = cut }
+        return pick.slot
+    }
+
+    // The slot whose tag is `tag`, or null.
+    fn find_notice { notices: Notices, tag: []u8 } -> ?usize {
+        for i in 0..MAX_NOTICES {
+            let s = notices.slots[i]
+            if s.used != 0 and s.tag[..s.tag_len] == tag { return i }
+        }
+        return null
+    }
+
+    // ---- the click as an SDL event
+
+    // The click event's code: Linux's, the slot in its low 8 bits and the slot's generation above;
+    // macOS's and Windows' carry the tag in data1 (MACOS_CLICK_CODE, WINDOWS_CLICK_CODE).
+    fn make_notice_code { slot: usize, generation: u32 } -> i32 {
+        return @as(i32, (generation & 0x7FFFFF) << 8) | @as(i32, slot & 0xFF)
+    }
+
+    // The click event of slot `slot` as it is now (Linux's).
+    fn make_notice_click { notices: Notices, slot: usize } -> RawEvent {
+        return make_click_event{ kind = notices.kind, code = make_notice_code{ slot, generation = notices.slots[slot].generation }, data = null }
+    }
+
+    // A click event of the host's type, from any thread.
+    fn make_click_event { kind: u32, code: i32, data: ?*mut u8 } -> RawEvent {
+        let mut raw: RawEvent
+        raw.padding = [0; 56]
+        raw.user = UserEvent{ kind, timestamp = 0, window_id = 0, code, data1 = data, data2 = null }
+        return raw
+    }
+
+    // Pushes a click event, from any thread: whether SDL took it (when it did not, what data1
+    // holds is the pusher's to let go).
+    fn push_notice_click { mut waking: Waking, raw: RawEvent } -> bool {
+        let mut event = raw
+        return SDL_PushEvent{ &waking, &event } > 0
+    }
+
+    // A click event as `notice_clicked` with its tag: Linux's by its slot, `other` when the slot
+    // went to another tag since; macOS's and Windows' by the tag they carry (a notification of
+    // the program's shown before this host started is heard too). A click of the tag handed over
+    // less than NOTICE_REPEAT_SECONDS ago is `other`. Null for any other raw event. The tag is the
+    // host's, valid until the next click.
+    fn take_notice_event { mut sdl: Sdl, mut host: Host, raw: RawEvent } -> ?Event {
+        let n = host.notices
+        if n.kind == 0 or raw.kind != n.kind { return null }
+        let code = raw.user.code
+        let other = Event::other{ kind = raw.kind }
+        let mut tag: [NOTICE_TAG_MOST]u8
+        let mut len: usize = 0
+        if code == MACOS_CLICK_CODE {
+            len = take_macos_click{ &sdl, watch = host.watch.macos, text = raw.user.data1, into = tag[..] }
+        } else if code == WINDOWS_CLICK_CODE {
+            len = take_windows_click{ box = raw.user.data1, into = tag[..] }
+        } else {
+            let e = find_notice_click{ notices = n, code } ifnull { return other }
+            let notice_clicked{ tag = t } = e else { return other }
+            len = copy_cut{ into = tag[..], text = t }
+        }
+        if len == 0 { return other }
+        return note_click{ notices = n, tag = tag[..len], now = get_seconds{ &sdl } } ifnull other
+    }
+
+    // A click of `tag` at `now`, handed over as `notice_clicked` (its tag kept in the table), or
+    // null when it repeats the one handed over last (NOTICE_REPEAT_SECONDS).
+    fn note_click { mut notices: Notices, tag: []u8, now: f64 } -> ?Event {
+        if notices.clicked[..notices.clicked_len] == tag and now - notices.clicked_at < NOTICE_REPEAT_SECONDS { return null }
+        notices.clicked_len = copy_cut{ into = notices.clicked[..], text = tag }
+        notices.clicked_at = now
+        return Event::notice_clicked{ tag = notices.clicked[..notices.clicked_len] }
+    }
+
+    // `notice_clicked` for a Linux click event's code, when its slot still has the generation the
+    // code says; null when not.
+    fn find_notice_click { mut notices: Notices, code: i32 } -> ?Event {
+        if code < 0 { return null }
+        let slot = @as(usize, code & 0xFF)
+        let generation = @as(u32, code >> 8) & 0x7FFFFF
+        if slot >= MAX_NOTICES { return null }
+        let s = notices.slots[slot]
+        if s.used == 0 or (s.generation & 0x7FFFFF) != generation { return null }
+        return Event::notice_clicked{ tag = notices.slots[slot].tag[..s.tag_len] }
+    }
+
+    // ---- text the OS takes
+
+    // As much of `text` as fits `into`, cut where a UTF-8 character starts; how many bytes.
+    fn copy_cut { into: []mut u8, text: []u8 } -> usize {
+        let n = fit_utf8{ text, room = into.len }
+        slice::copy(u8){ dst = into[..n], src = text[..n] }
+        return n
+    }
+
+    // `text` into `into` when it fits whole (a path cut short would name another file); 0 when not.
+    fn copy_whole { into: []mut u8, text: []u8 } -> usize {
+        if text.len > into.len { return 0 }
+        slice::copy(u8){ dst = into[..text.len], src = text }
+        return text.len
+    }
+
+    // UTF-8 `text` as UTF-16 into `into`, NUL-terminated (Windows' calls take it so): how many
+    // units before the NUL, or null when it does not fit. A byte that starts no character is
+    // U+FFFD.
+    fn widen_utf8 { text: []u8, into: []mut u16 } -> ?usize {
+        let mut n: usize = 0
+        let mut i: usize = 0
+        while i < text.len {
+            let d = decode_char{ text, at = i }
+            i = i + d.size
+            if d.c >= 0x10000 {
+                if n + 2 >= into.len { return null }
+                let v = d.c - 0x10000
+                into[n] = @trunc(u16, 0xD800 + (v >> 10))
+                into[n + 1] = @trunc(u16, 0xDC00 + (v & 0x3FF))
+                n = n + 2
+            } else {
+                if n + 1 >= into.len { return null }
+                into[n] = @trunc(u16, d.c)
+                n = n + 1
+            }
+        }
+        if n >= into.len { return null }
+        into[n] = 0
+        return n
+    }
+
+    struct Char { c: u32, size: usize }
+
+    // The character at `at`: its code point and bytes; a byte that starts none, or a character cut
+    // short, overlong or past U+10FFFF, is U+FFFD of one byte.
+    fn decode_char { text: []u8, at: usize } -> Char {
+        let b0 = @as(u32, text[at])
+        if b0 < 0x80 { return Char{ c = b0, size = 1 } }
+        let bad = Char{ c = 0xFFFD, size = 1 }
+        let size: usize = if b0 >= 0xC2 and b0 < 0xE0 { 2 } else if b0 >= 0xE0 and b0 < 0xF0 { 3 } else if b0 >= 0xF0 and b0 < 0xF5 { 4 } else { 0 }
+        if size == 0 or at + size > text.len { return bad }
+        let mut c = b0 & (if size == 2 { 0x1F } else if size == 3 { 0x0F } else { 0x07 })
+        for k in 1..size {
+            let b = @as(u32, text[at + k])
+            if (b & 0xC0) != 0x80 { return bad }
+            c = (c << 6) | (b & 0x3F)
+        }
+        let least: u32 = if size == 2 { 0x80 } else if size == 3 { 0x800 } else { 0x10000 }
+        if c < least or c > 0x10FFFF or (c >= 0xD800 and c < 0xE000) { return bad }
+        return Char{ c, size }
+    }
+
+    // A toast's XML (Windows' toast schema, the ToastGeneric template): the title and the body as
+    // its two texts, the icon (a file's absolute path; empty for none) as the logo over the app's,
+    // and `launch` the tag. Into `into`; how many bytes, or null when it does not fit.
+    //
+    //   <toast launch="TAG"><visual><binding template="ToastGeneric"><text>TITLE</text>
+    //   <text>BODY</text><image placement="appLogoOverride" src="file:///PATH"/></binding></visual></toast>
+    fn write_toast_xml { notice: Notice, icon: []u8, into: []mut u8 } -> ?usize {
+        let mut w = TextOut{ into, at = 0, full = false }
+        put_text{ &w, text = "<toast launch=\"" }
+        put_xml{ &w, text = notice.tag }
+        put_text{ &w, text = "\"><visual><binding template=\"ToastGeneric\"><text>" }
+        put_xml{ &w, text = notice.title }
+        put_text{ &w, text = "</text><text>" }
+        put_xml{ &w, text = notice.body }
+        put_text{ &w, text = "</text>" }
+        if icon.len > 0 {
+            put_text{ &w, text = "<image placement=\"appLogoOverride\" src=\"" }
+            put_file_url{ &w, path = icon }
+            put_text{ &w, text = "\"/>" }
+        }
+        put_text{ &w, text = "</binding></visual></toast>" }
+        if w.full { return null }
+        return w.at
+    }
+
+    struct TextOut { into: []mut u8, at: usize, full: bool }
+
+    // A file's absolute path as a file URL (RFC 8089): `file:///`, each `\\` a `/`, and every byte
+    // but the path's own (letters, digits, `-._~`, `/` and a drive's `:`) percent-encoded, so a
+    // `#`, a `?`, a `%` or a space is the file's name and UTF-8 is its bytes.
+    fn put_file_url { mut w: TextOut, path: []u8 } {
+        put_text{ &w, text = "file:///" }
+        let digits: []u8 = "0123456789ABCDEF"
+        let mut from: usize = 0
+        while from < path.len and (path[from] == '/' or path[from] == '\\') { from = from + 1 }
+        for c in path[from..] {
+            let plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '.' or c == '_' or c == '~' or c == '/' or c == ':'
+            if c == '\\' {
+                put_text{ &w, text = "/" }
+            } else if plain {
+                let one: [1]u8 = [c]
+                put_text{ &w, text = one[..] }
+            } else {
+                let three: [3]u8 = ['%', digits[@as(usize, c >> 4)], digits[@as(usize, c & 15)]]
+                put_text{ &w, text = three[..] }
+            }
+        }
+    }
+
+    fn put_text { mut w: TextOut, text: []u8 } {
+        if w.full or w.at + text.len > w.into.len {
+            w.full = true
+            return
+        }
+        slice::copy(u8){ dst = w.into[w.at..w.at + text.len], src = text }
+        w.at = w.at + text.len
+    }
+
+    // Text inside XML: the five characters XML gives a meaning escaped, and the control
+    // characters XML 1.0 forbids (all but tab, line feed and carriage return) left out.
+    fn put_xml { mut w: TextOut, text: []u8 } {
+        for c at i in text {
+            if c == '&' {
+                put_text{ &w, text = "&amp;" }
+            } else if c == '<' {
+                put_text{ &w, text = "&lt;" }
+            } else if c == '>' {
+                put_text{ &w, text = "&gt;" }
+            } else if c == '"' {
+                put_text{ &w, text = "&quot;" }
+            } else if c == '\'' {
+                put_text{ &w, text = "&apos;" }
+            } else if c < 0x20 and c != '\t' and c != '\n' and c != '\r' {
+                continue
+            } else {
+                put_text{ &w, text = text[i..i + 1] }
+            }
+        }
+    }
+}

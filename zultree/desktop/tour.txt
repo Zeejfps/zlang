@@ -21,6 +21,16 @@ frames 2
 click "Settings…"
 frames 3
 shot ui/out/zultree-settings.png
+# Desktop notifications' setting, its tooltip held (ui/PLAN.md §12.17).
+move 0 0
+frames 1
+click notify
+frames 2
+expect notify unchecked
+click notify
+expect notify checked
+frames 40
+shot ui/out/zultree-settings-notify.png
 key escape
 frames 2
 

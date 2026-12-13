@@ -49,8 +49,8 @@
 // without variables gives its text, which lives as long as the program. One with variables, or
 // with a number literal (`{ 1.5 }`, which is written as the chain writes numbers), is a writer,
 // as `@fmt` is without a put: bound with `_` it writes into any sink and allocates nothing. A variable's type comes from its use in English: a plural selector's or NUMBER's is
-// `i64`, any other `[]u8`; a `# @arg name: TYPE` line in its comment (i64, f64 or []u8) says
-// otherwise. A number is written as the chain's first language writes it (`{ $count }` as
+// `i64`, any other `[]u8`; a `# @arg name: TYPE` line in its comment (i64, u64, f64 or []u8)
+// says otherwise (u64: a count that may pass i64's most, written whole). A number is written as the chain's first language writes it (`{ $count }` as
 // NUMBER($count) is), text as it is.
 //
 // THE FLUENT. The part of Fluent 1.0 l10n/gen/ftl.ctx reads: messages, attributes, terms, comments,

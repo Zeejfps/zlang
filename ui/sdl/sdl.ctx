@@ -107,10 +107,12 @@ namespace ui_sdl {
     extern fn SDL_ShowWindow { mut sdl: Sdl, window: *mut SdlWindow }
     extern fn SDL_HideWindow { mut sdl: Sdl, window: *mut SdlWindow }
     extern fn SDL_RaiseWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_RestoreWindow { mut sdl: Sdl, window: *mut SdlWindow }
     extern fn SDL_SetWindowOpacity { mut sdl: Sdl, window: *mut SdlWindow, opacity: f32 } -> i32
 
     const WINDOW_BORDERLESS: u32 = 0x10
     const WINDOW_MINIMIZED: u32 = 0x40
+    const WINDOW_INPUT_FOCUS: u32 = 0x200
     const WINDOW_ALWAYS_ON_TOP: u32 = 0x8000
     const WINDOW_SKIP_TASKBAR: u32 = 0x10000
     const WINDOW_TOOLTIP: u32 = 0x40000

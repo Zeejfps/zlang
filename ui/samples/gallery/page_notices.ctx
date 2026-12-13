@@ -1,0 +1,125 @@
+// gallery: the notices page (plan section 12.17): a desktop notification asked for a few seconds
+// ahead, so the user can switch to another window first (a notification appears only while no
+// window of the program has the focus), and the clicks the program received. "Notify" asks for a
+// new one, a tag of its own each; "Replace" asks for one of the last one's tag, which takes its
+// place. The program takes what was asked after the frame (`take_asked_notice`) and keeps the time
+// itself, on its loop's ticks (a window minimised draws no frame, so the page's frames could not
+// keep it): NOTICE_DELAY seconds on it shows it and tells the page what came of it
+// (`note_notice_result`), and hands the page each click (`note_notice_click`): a page has no host.
+// A host that shows no notifications (kotor's renderer, the engine's) leaves the page waiting.
+
+use std::{slice, utf8}
+
+namespace gallery {
+    const NOTICES_PAGE_TITLE: []u8 = "Notices"
+    const NOTICES_PAGE_LISTED: bool = true
+    // Seconds between the button and the notification.
+    const NOTICE_DELAY: f64 = 3.0
+    // The clicks the page lists, the latest last.
+    const CLICKS_KEPT: usize = 6
+    const NOTICE_TAG_KEPT: usize = 32
+
+    // What the program said of the last notification.
+    enum NoticeResult: u8 { none, shown, kept, focused, refused }
+
+    // A notification the program is to show now: its tag, and its number (the body says it), and
+    // whether it replaces the one of that tag.
+    struct DueNotice { tag: [NOTICE_TAG_KEPT]u8, tag_len: usize, number: u32, replacing: bool }
+
+    struct NoticesPage {
+        asked: ?DueNotice = null,                   // asked for, for the program to take
+        waiting: bool = false,                      // the program has it, not shown yet
+        count: u32 = 0,                             // notifications asked
+        last: u32 = 0,                              // the number of the last one's tag (its first's)
+        result: NoticeResult = NoticeResult::none,
+        clicks: [CLICKS_KEPT][NOTICE_TAG_KEPT]u8 = [[0; NOTICE_TAG_KEPT]; CLICKS_KEPT],
+        click_lens: [CLICKS_KEPT]usize = [0; CLICKS_KEPT],
+        click_count: usize = 0,
+    }
+
+    fn make_notices_page {} -> NoticesPage { return NoticesPage{ .. } }
+
+    // The notification asked for, once: the program shows it NOTICE_DELAY seconds on.
+    fn take_asked_notice { mut page: NoticesPage } -> ?DueNotice {
+        let d = page.asked ifnull { return null }
+        page.asked = null
+        return d
+    }
+
+    fn note_notice_result { mut page: NoticesPage, result: NoticeResult } {
+        page.result = result
+        page.waiting = false
+    }
+
+    // A notification asked for: a tag of its own, or the last one's.
+    fn ask_notice { mut page: NoticesPage, replacing: bool } {
+        page.count = page.count + 1
+        let again = replacing and page.last != 0
+        if not again { page.last = page.count }
+        let mut d = DueNotice{ tag = [0; NOTICE_TAG_KEPT], tag_len = 0, number = page.count, replacing = again }
+        d.tag_len = write_notice_tag{ number = page.last, into = &d.tag }
+        page.asked = d
+        page.waiting = true
+        page.result = NoticeResult::none
+    }
+
+    // A click the program received: its tag, kept at the end of the list.
+    fn note_notice_click { mut page: NoticesPage, tag: []u8 } {
+        if page.click_count == CLICKS_KEPT {
+            for i in 0..CLICKS_KEPT - 1 {
+                page.clicks[i] = page.clicks[i + 1]
+                page.click_lens[i] = page.click_lens[i + 1]
+            }
+            page.click_count = CLICKS_KEPT - 1
+        }
+        let n = @min(tag.len, NOTICE_TAG_KEPT)
+        slice::copy(u8){ dst = page.clicks[page.click_count][..n], src = tag[..n] }
+        page.click_lens[page.click_count] = n
+        page.click_count = page.click_count + 1
+    }
+
+    // The tag of notification `number`'s.
+    fn write_notice_tag { number: u32, mut into: [NOTICE_TAG_KEPT]u8 } -> usize {
+        let prefix: []u8 = "gallery-"
+        slice::copy(u8){ dst = into[..prefix.len], src = prefix }
+        return prefix.len + utf8::fmt_u64{ n = @as(u64, number), into = into[prefix.len..] }.bytes.len
+    }
+
+    fn show_notices_page { mut ui: ui::Ui, mut page: NoticesPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 1.5, padding = ui::inset{ by = t.padding }, .. }, .. } }
+        ui::add_text{ &ui, text = tr::notices_hint{ lang }, style = ui::TextStyle{ wrap = true, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+            let waiting = page.waiting
+            if ui::add_button{ &ui, label = tr::notices_new{ lang }, opts = ui::Opts{ id = "notify", icon = ui::lucide::bell, enabled = not waiting, .. } } { ask_notice{ &page, replacing = false } }
+            if ui::add_button{ &ui, label = tr::notices_replace{ lang }, opts = ui::Opts{ id = "replace", icon = ui::lucide::bell_ring, enabled = not waiting and page.last != 0, .. } } { ask_notice{ &page, replacing = true } }
+            ui::end{ &ui, scope = row }
+        }
+        let state: []u8 = if page.waiting { tr::notices_waiting{ lang } } else {
+            match page.result {
+                none => ""
+                shown => tr::notices_shown{ lang }
+                kept => tr::notices_kept{ lang }
+                focused => tr::notices_focused{ lang }
+                refused => tr::notices_refused{ lang }
+            }
+        }
+        if state.len > 0 {
+            let color = if page.result == NoticeResult::shown or page.waiting { t.text } else { t.warning }
+            ui::add_text{ &ui, text = state, style = ui::TextStyle{ wrap = true, color, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        ui::add_separator{ &ui, opts = ui::Opts{ .. } }
+        ui::add_label{ &ui, text = tr::notices_clicks{ lang }, opts = ui::Opts{ .. } }
+        if page.click_count == 0 {
+            ui::add_text{ &ui, text = tr::notices_no_clicks{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        }
+        for i in 0..page.click_count {
+            ui::write_fmt{ &ui, text = tr::notices_click{ lang, tag = page.clicks[i][..page.click_lens[i]], _ } }
+            let text = ui::take_text{ &ui }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = col }
+    }
+}

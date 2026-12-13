@@ -3,8 +3,10 @@
 // zlang, its threads idle, running, and one an agent started that waits for an approval; and
 // kotor, folded, one of its threads running. With more servers, two more, folded: one connecting,
 // one down. Thread 9 has a short transcript, a question and an answer with code blocks
-// (`--demo 1 --thread 9`: its tab open, the code coloured; ui/PLAN.md §12.15). No message goes
-// anywhere: the data is the client's alone.
+// (`--demo 1 --thread 9`: its tab open, the code coloured; ui/PLAN.md §12.15). With
+// `--demo-notice S`, S seconds in, thread 12's turn ends and an agent of thread 3 asks for an
+// approval (end_demo_turn), as the client would hear them from a server: the desktop
+// notifications to try (ui/PLAN.md §12.17). No message goes anywhere: the data is the client's alone.
 
 use std::{heap, list}
 
@@ -32,7 +34,7 @@ namespace desk {
         try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = DEMO_QUESTION }
         try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = DEMO_ANSWER }
         try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "$ ctxc test std/tests json\ntests: 41 run, 41 passed" }
-        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
         app.client.state = client::State::connected
         app.client.listings = 1
         let sh = hash_server{ address = app.server }
@@ -77,6 +79,18 @@ namespace desk {
         \\def test_spaces():
         \\    assert json.loads(" \t[1, 2]\n") == [1, 2]  # tabs too
         \\```
+
+    // Thread 12's turn ends (the turn-done event, as a followed thread's would come) and thread 3's
+    // agent asks for an approval (a new thread list with it): what --demo-notice does.
+    fn end_demo_turn { mut app: App } -> ! {
+        let usage = proto::Usage{ input_tokens = 18234, output_tokens = 2210, cost_usd = 0.0612 }
+        try list::push{ list = &app.client.finished, item = client::Finished{ thread = 12, ended = client::to_turn_ended{ turn = 4, end = proto::TurnEnd::done, usage } } }
+        for &t in list::items{ list = app.client.threads } {
+            if t.id == 12 { t.running = false }
+            if t.id == 3 { t.approvals = 1 }
+        }
+        app.client.listings = app.client.listings + 1
+    }
 
     fn add_demo_project { mut c: client::Client, id: u32, path: []u8 } -> ! {
         let mut text = client::new_text{ client = c }

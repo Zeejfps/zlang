@@ -182,4 +182,22 @@ namespace l10n_tests {
         @expect(&t, select_in{ &heap, tag = "ar", keys = keys[..], arg = l10n::Arg::float{ v = std::math::INF } } == "c")
         @expect(&t, select_in{ &heap, tag = "ar", keys = keys[..], arg = l10n::Arg::float{ v = std::math::NAN } } == "c")
     }
+
+    // A u64 argument (`# @arg n: u64`), past i64's most: written whole and grouped, and selected
+    // by its plural category and by an exact key.
+    #test
+    fn writes_and_selects_a_u64_past_i64s_most { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let rules = l10n::find_plural_rules{ tag = "en" }
+        let langs: [1]l10n::LangTable = [l10n::LangTable{ tag = "en", cardinal = rules.cardinal, ordinal = rules.ordinal }]
+        let pieces: [1]l10n::Piece = [l10n::Piece{ kind = l10n::PieceKind::number, arg = 0, .. }]
+        let variants: [0]l10n::Variant = []
+        let strings = l10n::Strings{ langs = langs[..], pieces = pieces[..], variants = variants[..] }
+        let spans: [1]l10n::Span = [l10n::Span{ first = 0, count = 1, present = true }]
+        let args: [1]l10n::Arg = [l10n::Arg::uint{ v = 18446744073709551615 }]
+        @expect(&t, take{ &heap, text = l10n::write_message{ lang = l10n::pick_tag{ tag = "en" }, strings, spans = spans[..], args = args[..], _ } } == "18,446,744,073,709,551,615")
+        let keys: [3]TestKey = [TestKey{ number = 1.0, category = l10n::Plural::other }, TestKey{ number = null, category = l10n::Plural::one }, TestKey{ number = null, category = l10n::Plural::other }]
+        @expect(&t, select_in{ &heap, tag = "en", keys = keys[..], arg = l10n::Arg::uint{ v = 1 } } == "a")
+        @expect(&t, select_in{ &heap, tag = "en", keys = keys[..], arg = l10n::Arg::uint{ v = 18446744073709551615 } } == "c")
+    }
 }

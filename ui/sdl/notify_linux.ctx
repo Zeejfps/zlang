@@ -1,0 +1,416 @@
+// ui_sdl: desktop notifications on Linux (plan section 12.17): the desktop's notification server,
+// org.freedesktop.Notifications on the session bus (the Desktop Notifications Specification,
+// 1.2), over the connection theme_linux.ctx opened for the portal (LinuxWatch), so the host keeps
+// one connection and reads it as it polls.
+//
+//   - Notify(app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout): the
+//     program's name, the server's id of the tag's last notification (0 for the first; so a newer
+//     one of a tag replaces the older), the icon's path, the title, the body, one action,
+//     "default" (what a click on the notification invokes; its label is shown by no server, so it
+//     is empty), no hints, and the server's own time on screen (-1). It is sent without waiting;
+//     its answer, the id, is matched to the tag by the call's serial whenever it comes. A tag shown
+//     again while its last call has no answer waits for it (at most NOTICE_ANSWER_MS, reading the
+//     bus meanwhile), so it replaces what it should.
+//   - The signals, which the connection hears by match rules: ActionInvoked(id, "default") is a
+//     click, pushed as the click event (notify.ctx); NotificationClosed(id, reason) forgets the
+//     id. Only signals from the server that answered (its unique name, the answers' sender) on
+//     the spec's path count, and when the name's owner changes (NameOwnerChanged: the server
+//     restarted, or another took its place) every id is forgotten, since the new one numbers its
+//     own.
+//   - A tag given a slot used by another tag closes that tag's notification (CloseNotification)
+//     once its own is sent, and when the host closes it closes each one still known: nothing would
+//     answer their clicks.
+//
+// The messages are built from bytes here (D-Bus's wire format, little-endian), which a test checks
+// without a bus, and handed to libdbus as they are (dbus_message_demarshal); what comes in is
+// taken as bytes too (dbus_message_marshal) and read here (`take_bus_notice`, tested from bytes).
+// Bringing the window forward after a click is SDL's (SDL_RaiseWindow); a window manager that
+// keeps focus from being taken may only mark it. It has not run on Linux: it was checked by
+// ctxc's front end and C emission only, and its messages against an independent D-Bus
+// implementation's reading of them (the test's bytes).
+namespace ui_sdl {
+    type DbusDemarshal = extern fn{ mut sdl: Sdl, data: *u8, len: i32, mut error: DbusError } -> ?*mut u8
+    type DbusMarshal = extern fn{ mut sdl: Sdl, message: *mut u8, out: *mut ?*mut u8, len: *mut i32 } -> u32
+    type DbusSend = extern fn{ mut sdl: Sdl, connection: *mut u8, message: *mut u8, serial: ?*mut u32 } -> u32
+    type DbusFlush = extern fn{ mut sdl: Sdl, connection: *mut u8 }
+    type DbusFree = extern fn{ mut sdl: Sdl, memory: ?*mut u8 }
+
+    const NOTIFY_NAME: []u8 = "org.freedesktop.Notifications"
+    const NOTIFY_PATH: []u8 = "/org/freedesktop/Notifications"
+    const NOTIFY_RULE: cstr = "type='signal',interface='org.freedesktop.Notifications',path='/org/freedesktop/Notifications'"
+    const OWNER_RULE: cstr = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Notifications'"
+    const BUS_METHOD_CALL: u8 = 1
+    const BUS_METHOD_RETURN: u8 = 2
+    const BUS_ERROR: u8 = 3
+    const BUS_SIGNAL: u8 = 4
+    // A CloseNotification's room: its header and its id.
+    const BUS_CLOSE_MOST: usize = 256
+    // How long a tag shown again waits for its last call's answer, in milliseconds.
+    const NOTICE_ANSWER_MS: f64 = 500.0
+    const BUS_MESSAGE_MOST: usize = 8192
+    // The serials of the host's own messages start high, so none is one libdbus gives the portal's.
+    const BUS_SERIAL_FIRST: u32 = 0x40000000
+
+    // ---- the wire format
+
+    struct BusOut { into: []mut u8, at: usize, full: bool }
+
+    fn put_bus_byte { mut w: BusOut, b: u8 } {
+        if w.at >= w.into.len {
+            w.full = true
+            return
+        }
+        w.into[w.at] = b
+        w.at = w.at + 1
+    }
+
+    // Zero bytes up to the next multiple of `to` from the start.
+    fn pad_bus { mut w: BusOut, to: usize } {
+        while w.at % to != 0 and not w.full { put_bus_byte{ &w, b = 0 } }
+    }
+
+    fn put_bus_u32 { mut w: BusOut, v: u32 } {
+        pad_bus{ &w, to = 4 }
+        for k in 0..4 { put_bus_byte{ &w, b = @trunc(u8, v >> @as(u32, k * 8)) } }
+    }
+
+    fn set_bus_u32 { mut w: BusOut, at: usize, v: u32 } {
+        if w.full or at + 4 > w.at { return }
+        for k in 0..4 { w.into[at + k] = @trunc(u8, v >> @as(u32, k * 8)) }
+    }
+
+    // A STRING or an OBJECT_PATH: its length, its bytes, a NUL.
+    fn put_bus_text { mut w: BusOut, text: []u8 } {
+        put_bus_u32{ &w, v = @as(u32, text.len) }
+        for c in text { put_bus_byte{ &w, b = c } }
+        put_bus_byte{ &w, b = 0 }
+    }
+
+    // A SIGNATURE: its length in a byte, its characters, a NUL.
+    fn put_bus_signature { mut w: BusOut, text: []u8 } {
+        put_bus_byte{ &w, b = @trunc(u8, text.len) }
+        for c in text { put_bus_byte{ &w, b = c } }
+        put_bus_byte{ &w, b = 0 }
+    }
+
+    // A header field: a STRUCT of its code and a VARIANT of the type `kind` ('o', 's' or 'g').
+    fn put_bus_field { mut w: BusOut, code: u8, kind: u8, text: []u8 } {
+        pad_bus{ &w, to = 8 }
+        put_bus_byte{ &w, b = code }
+        put_bus_byte{ &w, b = 1 }
+        put_bus_byte{ &w, b = kind }
+        put_bus_byte{ &w, b = 0 }
+        if kind == 'g' { put_bus_signature{ &w, text } } else { put_bus_text{ &w, text } }
+    }
+
+    // A method call to the notification server: the header (path, interface, member, destination,
+    // and the body's signature) and `body`, which was written from an offset that is a multiple of
+    // 8 (so its alignment holds here). How many bytes, or null when it does not fit.
+    fn write_bus_call { serial: u32, member: []u8, signature: []u8, body: []u8, into: []mut u8 } -> ?usize {
+        let mut w = BusOut{ into, at = 0, full = false }
+        put_bus_byte{ &w, b = 'l' }
+        put_bus_byte{ &w, b = BUS_METHOD_CALL }
+        put_bus_byte{ &w, b = 0 }
+        put_bus_byte{ &w, b = 1 }
+        put_bus_u32{ &w, v = @as(u32, body.len) }
+        put_bus_u32{ &w, v = serial }
+        let fields_at = w.at
+        put_bus_u32{ &w, v = 0 }
+        pad_bus{ &w, to = 8 }
+        let first = w.at
+        put_bus_field{ &w, code = 1, kind = 'o', text = NOTIFY_PATH }
+        put_bus_field{ &w, code = 2, kind = 's', text = NOTIFY_NAME }
+        put_bus_field{ &w, code = 3, kind = 's', text = member }
+        put_bus_field{ &w, code = 6, kind = 's', text = NOTIFY_NAME }
+        put_bus_field{ &w, code = 8, kind = 'g', text = signature }
+        set_bus_u32{ &w, at = fields_at, v = @as(u32, w.at - first) }
+        pad_bus{ &w, to = 8 }
+        for c in body { put_bus_byte{ &w, b = c } }
+        if w.full { return null }
+        return w.at
+    }
+
+    // Notify's body (signature "susssasa{sv}i", above).
+    fn write_notify_body { app: []u8, replaces: u32, icon: []u8, title: []u8, body: []u8, into: []mut u8 } -> ?usize {
+        let mut w = BusOut{ into, at = 0, full = false }
+        put_bus_text{ &w, text = app }
+        put_bus_u32{ &w, v = replaces }
+        put_bus_text{ &w, text = icon }
+        put_bus_text{ &w, text = title }
+        put_bus_text{ &w, text = body }
+        // actions: an ARRAY of STRING, its length in bytes after the length's own padding (the
+        // length is aligned first, so the place written back is the length's own)
+        pad_bus{ &w, to = 4 }
+        let actions_at = w.at
+        put_bus_u32{ &w, v = 0 }
+        let actions_first = w.at
+        put_bus_text{ &w, text = "default" }
+        put_bus_text{ &w, text = "" }
+        set_bus_u32{ &w, at = actions_at, v = @as(u32, w.at - actions_first) }
+        // hints: an empty ARRAY of DICT_ENTRY, padded to its elements' 8 all the same
+        put_bus_u32{ &w, v = 0 }
+        pad_bus{ &w, to = 8 }
+        put_bus_u32{ &w, v = 0xFFFFFFFF }
+        if w.full { return null }
+        return w.at
+    }
+
+    // Notify, whole: the call to the server with its body.
+    fn write_notify_call { serial: u32, app: []u8, replaces: u32, icon: []u8, title: []u8, body: []u8, into: []mut u8 } -> ?usize {
+        let mut b: [BUS_MESSAGE_MOST]u8
+        let n = write_notify_body{ app, replaces, icon, title, body, into = b[..] } ifnull { return null }
+        return write_bus_call{ serial, member = "Notify", signature = "susssasa{sv}i", body = b[..n], into }
+    }
+
+    // CloseNotification(id), whole.
+    fn write_close_call { serial: u32, id: u32, into: []mut u8 } -> ?usize {
+        let mut b: [4]u8
+        let mut w = BusOut{ into = b[..], at = 0, full = false }
+        put_bus_u32{ &w, v = id }
+        return write_bus_call{ serial, member = "CloseNotification", signature = "u", body = b[..], into }
+    }
+
+    // What the host reads of a message: its kind, serial and the serial it answers, its path,
+    // interface, member and sender, and its body's first UINT32 and first STRING (ActionInvoked's id and action,
+    // NotificationClosed's id, Notify's answer). The slices are `bytes`'.
+    struct BusMessage { kind: u8 = 0, serial: u32 = 0, reply_serial: u32 = 0, path: []u8 = "", interface: []u8 = "", member: []u8 = "", sender: []u8 = "", number: u32 = 0, text: []u8 = "" }
+
+    struct BusIn { bytes: []u8, at: usize, big: bool }
+
+    fn skip_bus_pad { mut r: BusIn, to: usize } -> bool {
+        while r.at % to != 0 {
+            if r.at >= r.bytes.len { return false }
+            r.at = r.at + 1
+        }
+        return true
+    }
+
+    fn take_bus_byte { mut r: BusIn } -> ?u8 {
+        if r.at >= r.bytes.len { return null }
+        r.at = r.at + 1
+        return r.bytes[r.at - 1]
+    }
+
+    fn take_bus_u32 { mut r: BusIn } -> ?u32 {
+        if not skip_bus_pad{ &r, to = 4 } or r.at + 4 > r.bytes.len { return null }
+        let b = r.bytes[r.at..r.at + 4]
+        r.at = r.at + 4
+        if r.big { return (@as(u32, b[0]) << 24) | (@as(u32, b[1]) << 16) | (@as(u32, b[2]) << 8) | @as(u32, b[3]) }
+        return (@as(u32, b[3]) << 24) | (@as(u32, b[2]) << 16) | (@as(u32, b[1]) << 8) | @as(u32, b[0])
+    }
+
+    // A STRING or OBJECT_PATH (`kind` 's' or 'o'), or a SIGNATURE ('g'), without its NUL.
+    fn take_bus_text { mut r: BusIn, kind: u8 } -> ?[]u8 from r {
+        let n = if kind == 'g' { @as(usize, take_bus_byte{ &r } ifnull { return null }) } else { @as(usize, take_bus_u32{ &r } ifnull { return null }) }
+        if n >= r.bytes.len - @min(r.at, r.bytes.len) { return null }
+        let text = r.bytes[r.at..r.at + n]
+        if r.bytes[r.at + n] != 0 { return null }
+        r.at = r.at + n + 1
+        return text
+    }
+
+    // A message in D-Bus's wire format, read; null when it is not one this reads.
+    fn read_bus_message { bytes: []u8 } -> ?BusMessage from bytes {
+        if bytes.len < 16 { return null }
+        if bytes[0] != 'l' and bytes[0] != 'B' { return null }
+        let mut r = BusIn{ bytes, at = 4, big = bytes[0] == 'B' }
+        let mut m = BusMessage{ kind = bytes[1], .. }
+        let body_len = take_bus_u32{ &r } ifnull { return null }
+        m.serial = take_bus_u32{ &r } ifnull { return null }
+        let fields_len = @as(usize, take_bus_u32{ &r } ifnull { return null })
+        let end = r.at + fields_len
+        if end > bytes.len { return null }
+        let mut signature: []u8 = ""
+        while r.at < end {
+            if not skip_bus_pad{ &r, to = 8 } { return null }
+            if r.at >= end { break }
+            let code = take_bus_byte{ &r } ifnull { return null }
+            let sig = take_bus_text{ &r, kind = 'g' } ifnull { return null }
+            if sig.len != 1 { return null }
+            let kind = sig[0]
+            if kind == 'u' {
+                let v = take_bus_u32{ &r } ifnull { return null }
+                if code == 5 { m.reply_serial = v }
+            } else if kind == 's' or kind == 'o' or kind == 'g' {
+                let text = take_bus_text{ &r, kind } ifnull { return null }
+                if code == 1 { m.path = text }
+                if code == 2 { m.interface = text }
+                if code == 3 { m.member = text }
+                if code == 7 { m.sender = text }
+                if code == 8 { signature = text }
+            } else {
+                return null
+            }
+        }
+        r.at = end
+        if not skip_bus_pad{ &r, to = 8 } and body_len > 0 { return null }
+        if r.at + @as(usize, body_len) > bytes.len { return null }
+        let mut body = BusIn{ bytes = bytes[r.at..r.at + @as(usize, body_len)], at = 0, big = r.big }
+        let mut got_number = false
+        let mut got_text = false
+        for c in signature {
+            if c == 'u' {
+                let v = take_bus_u32{ r = &body } ifnull { return m }
+                if not got_number { m.number = v }
+                got_number = true
+            } else if c == 's' {
+                let text = take_bus_text{ r = &body, kind = 's' } ifnull { return m }
+                if not got_text { m.text = text }
+                got_text = true
+            } else {
+                break
+            }
+        }
+        return m
+    }
+
+    // ---- the table's side
+
+    // What the Linux host keeps: the last serial a message of ours took, and the unique name of the
+    // server that answered (its signals' sender; empty before an answer).
+    struct LinuxNotices { serial: u32 = 0, owner: [128]u8 = [0; 128], owner_len: usize = 0 }
+
+    fn take_bus_serial { mut notices: Notices } -> u32 {
+        notices.linux.serial = notices.linux.serial + 1
+        if notices.linux.serial >= 0x3FFFFFFF { notices.linux.serial = 1 }
+        return BUS_SERIAL_FIRST + notices.linux.serial
+    }
+
+    // A message the bus brought, as the notifications take it: an answer to a Notify of ours gives
+    // its tag's id and the server's name (an error answer none); NameOwnerChanged forgets every id
+    // and the name; the server's NotificationClosed forgets its id; its ActionInvoked of "default"
+    // is a click of the tag that has the id, whose slot is the answer. What is not the server's
+    // (another sender, another path) changes nothing.
+    fn take_bus_notice { mut notices: Notices, m: BusMessage } -> ?usize {
+        if m.kind == BUS_METHOD_RETURN or m.kind == BUS_ERROR {
+            if m.reply_serial == 0 { return null }
+            for i in 0..MAX_NOTICES {
+                let s = &notices.slots[i]
+                if s.serial != m.reply_serial { continue }
+                s.serial = 0
+                if m.kind == BUS_METHOD_RETURN and m.number != 0 {
+                    s.bus_id = m.number
+                    notices.linux.owner_len = copy_whole{ into = notices.linux.owner[..], text = m.sender }
+                }
+            }
+            return null
+        }
+        if m.kind != BUS_SIGNAL { return null }
+        if m.interface == "org.freedesktop.DBus" and m.member == "NameOwnerChanged" {
+            if m.text != NOTIFY_NAME { return null }
+            for i in 0..MAX_NOTICES { notices.slots[i].bus_id = 0 }
+            notices.linux.owner_len = 0
+            return null
+        }
+        if m.interface != NOTIFY_NAME or m.path != NOTIFY_PATH or m.number == 0 { return null }
+        if notices.linux.owner_len == 0 or m.sender != notices.linux.owner[..notices.linux.owner_len] { return null }
+        let mut clicked: ?usize = null
+        for i in 0..MAX_NOTICES {
+            if notices.slots[i].bus_id != m.number { continue }
+            if m.member == "NotificationClosed" { notices.slots[i].bus_id = 0 }
+            if m.member == "ActionInvoked" and m.text == "default" { clicked = i }
+        }
+        return clicked
+    }
+
+    // ---- the server
+
+    // The calls the notifications add to the theme's libdbus, and the server's signals heard (and
+    // its name's owner's changes).
+    fn start_linux_notices { mut sdl: Sdl, mut watch: LinuxWatch } {
+        let lib = watch.lib ifnull { return }
+        let c = watch.connection ifnull { return }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_demarshal" } { watch.demarshal = @cast(DbusDemarshal, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_marshal" } { watch.marshal = @cast(DbusMarshal, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_send" } { watch.send = @cast(DbusSend, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_flush" } { watch.flush = @cast(DbusFlush, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_free" } { watch.free = @cast(DbusFree, f) }
+        let match_f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_add_match" } ifnull { return }
+        let error_init = watch.error_init ifnull { return }
+        let error_free = watch.error_free ifnull { return }
+        let rules: [2]cstr = [NOTIFY_RULE, OWNER_RULE]
+        for rule in rules {
+            let mut error = DbusError{ words = [0; 4] }
+            error_init{ &sdl, error = &error }
+            @cast(DbusAddMatch, match_f){ &sdl, connection = c, rule, error = &error }
+            error_free{ &sdl, error = &error }
+        }
+    }
+
+    // A message of ours from its bytes, sent and flushed, not waited for. Whether it went.
+    fn send_bus_bytes { mut sdl: Sdl, watch: LinuxWatch, bytes: []u8 } -> bool {
+        let c = watch.connection ifnull { return false }
+        let demarshal = watch.demarshal ifnull { return false }
+        let unref = watch.unref ifnull { return false }
+        let send = watch.send ifnull { return false }
+        let error_init = watch.error_init ifnull { return false }
+        let error_free = watch.error_free ifnull { return false }
+        let mut error = DbusError{ words = [0; 4] }
+        error_init{ &sdl, error = &error }
+        let message = demarshal{ &sdl, data = &bytes[0], len = @as(i32, bytes.len), error = &error }
+        error_free{ &sdl, error = &error }
+        let m = message ifnull { return false }
+        let sent = send{ &sdl, connection = c, message = m, serial = null } != 0
+        if sent {
+            if let flush = watch.flush { flush{ &sdl, connection = c } }
+        }
+        unref{ &sdl, object = m }
+        return sent
+    }
+
+    // A libdbus message the connection took, through its bytes, given to the notifications
+    // (`take_bus_notice`); a click is pushed as the click event.
+    fn take_linux_notice { mut sdl: Sdl, watch: LinuxWatch, mut notices: Notices, message: *mut u8 } {
+        if not notices.started { return }
+        let marshal = watch.marshal ifnull { return }
+        let free = watch.free ifnull { return }
+        let mut p: ?*mut u8 = null
+        let mut n: i32 = 0
+        if marshal{ &sdl, message, out = &p, len = &n } == 0 { return }
+        let data = p ifnull { return }
+        let mut clicked: ?usize = null
+        if n > 0 {
+            if let m = read_bus_message{ bytes = @slice(data, @as(usize, n)) } { clicked = take_bus_notice{ &notices, m } }
+        }
+        free{ &sdl, memory = data }
+        if let slot = clicked { _ = push_notice_click{ waking = &sdl, raw = make_notice_click{ notices, slot } } }
+    }
+
+    // Shows `notice` (its tag cut already) at `pick`: when the slot's last call has no answer yet,
+    // its answer is waited for first, so the id it replaces is known. Once sent, the slot waits
+    // for this call's answer, and a slot that was another tag's closes that tag's notification.
+    fn show_linux_notice { mut sdl: Sdl, mut watch: LinuxWatch, mut notices: Notices, pick: NoticePick, notice: Notice } -> bool {
+        if watch.connection == null or watch.demarshal == null { return false }
+        let s = &notices.slots[pick.slot]
+        if not pick.fresh and s.serial != 0 {
+            let start = get_seconds{ &sdl }
+            while s.serial != 0 and (get_seconds{ &sdl } - start) * 1000.0 < NOTICE_ANSWER_MS {
+                take_linux_messages{ &sdl, &watch, &notices, timeout = 50 }
+            }
+        }
+        let mut bytes: [BUS_MESSAGE_MOST]u8
+        let serial = take_bus_serial{ &notices }
+        let replaces = if pick.fresh { 0 } else { s.bus_id }
+        let n = write_notify_call{ serial, app = notices.name[..notices.name_len], replaces, icon = notices.icon[..notices.icon_len], title = notice.title, body = notice.body, into = bytes[..] } ifnull { return false }
+        if not send_bus_bytes{ &sdl, watch, bytes = bytes[..n] } { return false }
+        if pick.fresh and s.bus_id != 0 { close_linux_notice{ &sdl, watch, &notices, id = s.bus_id } }
+        s.bus_id = replaces
+        s.serial = serial
+        return true
+    }
+
+    fn close_linux_notice { mut sdl: Sdl, watch: LinuxWatch, mut notices: Notices, id: u32 } {
+        let mut bytes: [BUS_CLOSE_MOST]u8
+        let n = write_close_call{ serial = take_bus_serial{ &notices }, id, into = bytes[..] } ifnull { return }
+        _ = send_bus_bytes{ &sdl, watch, bytes = bytes[..n] }
+    }
+
+    fn stop_linux_notices { mut sdl: Sdl, mut watch: LinuxWatch, mut notices: Notices } {
+        for i in 0..MAX_NOTICES {
+            let id = notices.slots[i].bus_id
+            if id == 0 { continue }
+            close_linux_notice{ &sdl, watch, &notices, id }
+            notices.slots[i].bus_id = 0
+        }
+    }
+}

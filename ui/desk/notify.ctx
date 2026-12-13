@@ -1,0 +1,42 @@
+// ui_desk: desktop notifications on the desk (plan section 12.17). The rule a program on the desk
+// keeps: a notification appears only when none of the program's windows has the keyboard focus
+// (the user is elsewhere); with one focused, the user sees the window, and nothing is shown.
+// `notify` decides and shows; ui_sdl does the showing (ui/sdl/notify.ctx).
+//
+// A click: the loop brings the main window forward with the focus (restored if it was minimised)
+// and hands the program `Turn::event{ window = null, event = notice_clicked{ tag } }`, which takes
+// the user to what the tag names (zultree: the thread's tab, its window brought forward too).
+// A program names itself in `Options.notices` before `open`; without it, it shows none.
+
+namespace ui_desk {
+    // What `notify` did: shown; kept without showing (headless: the host shows none, and keeps
+    // it as it would show it); not shown, a window of the program having the focus; refused by
+    // the host (no `Options.notices`, or the OS's way missing or turned off for the program).
+    enum Notified: u8 { shown, kept, focused, refused }
+
+    // Whether one of the program's windows has the keyboard focus.
+    fn is_app_focused { desk: Desk } -> bool {
+        return ui_sdl::get_focused_window{ host = desk.host } != null
+    }
+
+    // The rule: a notification only while no window of the program has the focus.
+    fn decide_notice { focused: ?ui_sdl::Window } -> bool {
+        return focused == null
+    }
+
+    // Shows `notice` when the rule says so, replacing the one of its tag shown last.
+    fn notify { mut desk: Desk, mut sdl: ui_sdl::Sdl, notice: ui_sdl::Notice } -> Notified {
+        if not decide_notice{ focused = ui_sdl::get_focused_window{ host = desk.host } } { return Notified::focused }
+        return match ui_sdl::show_notification{ &sdl, host = &desk.host, notice } {
+            shown => Notified::shown
+            kept => Notified::kept
+            refused => Notified::refused
+        }
+    }
+
+    // A notification's click, before the program's turn: the main window brought forward with the
+    // focus (the loop owes every window a frame after it, as after any event of no window).
+    fn follow_notice_click { mut desk: Desk, mut sdl: ui_sdl::Sdl } {
+        ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW }
+    }
+}

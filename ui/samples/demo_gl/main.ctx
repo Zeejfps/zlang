@@ -32,7 +32,7 @@
 // dropped, no problem recorded), the backend reported no GL error, the font library refused
 // nothing, and every line of the script held; 1 otherwise, saying why.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fixed, heap, io, mem, slice, utf8}
 
 const PROGRAM: []u8 = "demo_gl"
 
@@ -123,13 +123,19 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
 struct Demo {
     gallery: gallery::Gallery,
     title_dark: ?bool,                      // in a window: the title bar's look, null before the first frame
+    lang: l10n::Lang,
+    notice: ?gallery::DueNotice,            // the notices page's notification asked for, shown at `notice_at` (ui_desk::get_time)
+    notice_at: f64,
 }
 
 fn run {
     mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, titles: ui_fonts::Face, mut heap: arena::Arena,
     rows_heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
-    let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "ui gallery", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
+    // Its notifications (the notices page) name it by its window's title.
+    let mut host_opts = opts.host
+    host_opts.notices = ui_sdl::NoticeApp{ id = "zlang.ui.gallery", name = gallery::tr::gallery_window_title{ lang }, .. }
+    let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "ui gallery", opts = host_opts, least_width = 0.0, least_height = 0.0, log }
     defer ui_desk::close{ &desk, &sdl }
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = gallery::tr::gallery_window_title{ lang } }
     io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::RENDERER }) }
@@ -155,7 +161,7 @@ fn run {
             return 2
         }
     }
-    let mut demo = Demo{ gallery = g, title_dark = null }
+    let mut demo = Demo{ gallery = g, title_dark = null, lang, notice = null, notice_at = 0.0 }
     let mut uis: [1]ui::Ui = [ui]
     let script_failed = ui_desk::run{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &demo, _ } }
 
@@ -169,8 +175,10 @@ fn run {
     return if ok { 0 } else { 1 }
 }
 
-// The gallery's part of each turn of the loop: its frame; after it, the statistics it shows next
-// and the title bar following the palette; the system's theme as it changes.
+// The gallery's part of each turn of the loop: its frame; after it, the statistics it shows next,
+// the notices page's notification asked for (shown at a tick NOTICE_DELAY seconds on, which comes
+// with the window minimised too), and the title bar following the palette; the system's theme as
+// it changes; a notification's click, which the notices page lists.
 fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
         frame => { gallery::show_gallery{ &ui, g = &demo.gallery } }
@@ -180,6 +188,11 @@ fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mu
             if gallery::has_wanted_pictures{ page = demo.gallery.images } {
                 gallery::read_wanted_pictures{ page = &demo.gallery.images, &fs }
                 return ui_desk::Reply{ changed = true, .. }
+            }
+            if let asked = gallery::take_asked_notice{ page = &demo.gallery.notices } {
+                demo.notice = asked
+                demo.notice_at = ui_desk::get_time{ desk, &sdl } + gallery::NOTICE_DELAY
+                ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, gallery::NOTICE_DELAY) }
             }
             if not desk.headless {
                 let dark = gallery::is_gallery_dark{ g = demo.gallery }
@@ -191,10 +204,46 @@ fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mu
         }
         event{ event } => {
             if event is theme_changed{ theme } { demo.gallery.system_dark = theme == ui_sdl::SystemTheme::dark }
+            if event is notice_clicked{ tag } {
+                gallery::note_notice_click{ page = &demo.gallery.notices, tag }
+                return ui_desk::Reply{ changed = true, .. }
+            }
         }
-        tick => {}
+        tick => {
+            let due = demo.notice ifnull { return ui_desk::Reply{ .. } }
+            let left = demo.notice_at - ui_desk::get_time{ desk, &sdl }
+            if left > 0.0 {
+                ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, left) }
+                return ui_desk::Reply{ .. }
+            }
+            demo.notice = null
+            show_due_notice{ &desk, &sdl, lang = demo.lang, page = &demo.gallery.notices, due }
+            return ui_desk::Reply{ changed = true, .. }
+        }
     }
     return ui_desk::Reply{ .. }
+}
+
+// The notices page's notification, shown by the desk's rule (ui_desk::notify) and its answer
+// given to the page; its text in a buffer of its own (no window's frame).
+fn show_due_notice { mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, lang: l10n::Lang, mut page: gallery::NoticesPage, due: gallery::DueNotice } {
+    let number = @as(i64, due.number)
+    let mut buf: [512]u8
+    let mut f = fixed::new{ buf = buf[..] }
+    let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+    if due.replacing {
+        utf8::push_fmt{ &b, text = gallery::tr::notices_body_replace{ lang, number, _ } } iferr {}
+    } else {
+        utf8::push_fmt{ &b, text = gallery::tr::notices_body{ lang, number, _ } } iferr {}
+    }
+    let body = utf8::view{ b }.bytes
+    let shown = ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = due.tag[..due.tag_len], title = gallery::tr::gallery_window_title{ lang }, body } }
+    gallery::note_notice_result{ &page, result = match shown {
+        shown => gallery::NoticeResult::shown
+        kept => gallery::NoticeResult::kept
+        focused => gallery::NoticeResult::focused
+        refused => gallery::NoticeResult::refused
+    } }
 }
 
 // The program's picture for the gallery: 64 by 48 texels drawn in code, a diagonal blend from blue

@@ -1,0 +1,129 @@
+// Desktop notifications on the desk (plan section 12.17), on a headless desk, whose host keeps a
+// notification as it would show it (`kept`) and shows none:
+//
+//  - the rule: none while a window of the program has the focus, kept when none has it, refused
+//    by a host the program named no app to;
+//  - a click, pushed as the SDL event any thread pushes, reaches the program as an event of no
+//    window with its tag, the main window brought forward with the focus first.
+//
+// Skipped, with the reason, where SDL opens no OpenGL window.
+
+use std::{Fs, Io, Mem, Test, arena, c, slice, test, utf8}
+
+// What the program saw of the clicks.
+struct Clicks { count: u32, tag: [32]u8, len: usize, of_window: bool, focused_then: bool }
+
+fn take_click_turn {
+    mut clicks: Clicks,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+} -> ui_desk::Reply {
+    if turn is event{ window, event } {
+        if event is notice_clicked{ tag } {
+            clicks.count = clicks.count + 1
+            clicks.len = @min(tag.len, clicks.tag.len)
+            slice::copy(u8){ dst = clicks.tag[..clicks.len], src = tag[..clicks.len] }
+            clicks.of_window = window != null
+            clicks.focused_then = ui_sdl::get_focused_window{ host = desk.host } == ui_sdl::MAIN_WINDOW
+        }
+    }
+    return ui_desk::Reply{ .. }
+}
+
+// A headless desk 160 by 120 named to the OS's notifications as `named` says, or the test skipped
+// when SDL opens no OpenGL window here.
+fn open_notice_desk { mut t: Test, mut sdl: ui_sdl::Sdl, mut heap: arena::Arena, named: bool } -> ?ui_desk::Desk {
+    let mut log: [4096]u8
+    let mut opts = ui_desk::make_options{ width = 160.0, height = 120.0, theme = ui::ThemeChoice::dark }
+    opts.headless = true
+    if named { opts.notices = ui_sdl::NoticeApp{ id = "zlang.ui.test", name = "ui test", .. } }
+    let desk = ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = "ui_test_desk", title = "ui desk", opts, least_width = 0.0, least_height = 0.0, log = log[..] } iferr {
+        let mut why = utf8::builder{ realloc = arena::alloc, &heap }
+        _ = utf8::push_fmt{ b = &why, text = @fmt("no OpenGL window: {}", c::bytes{ s = ui_sdl::get_last_error{ &sdl } }) }
+        test::skip{ &t, why = utf8::view{ b = why }.bytes }
+        return null
+    }
+    return desk
+}
+
+#test
+fn notifies_only_while_no_window_has_the_focus { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_notice_desk{ &t, &sdl, &heap, named = true } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let notice = ui_sdl::Notice{ tag = "thread-9", title = "std: json reader", body = "Turn 3 done" }
+    // the rule itself
+    @expect(&t, ui_desk::decide_notice{ focused = null } and not ui_desk::decide_notice{ focused = ui_sdl::MAIN_WINDOW })
+    // an offscreen host's main window has the focus: nothing shown
+    @expect(&t, ui_desk::is_app_focused{ desk } and ui_desk::notify{ &desk, &sdl, notice } == ui_desk::Notified::focused)
+    // a second window with the focus: nothing either
+    let second = try ui_desk::add_window{ &desk, &sdl, title = "second", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    desk.host.focused = second
+    @expect(&t, ui_desk::notify{ &desk, &sdl, notice } == ui_desk::Notified::focused)
+    // no window of the program has it: kept as it would be shown, the same tag's slot twice
+    desk.host.focused = null
+    @expect(&t, not ui_desk::is_app_focused{ desk } and ui_desk::notify{ &desk, &sdl, notice } == ui_desk::Notified::kept)
+    @expect(&t, ui_desk::notify{ &desk, &sdl, notice } == ui_desk::Notified::kept)
+    let counts = ui_sdl::count_notices{ host = desk.host }
+    @expect(&t, counts.kept == 2 and counts.shown == 0 and counts.refused == 0)
+    @expect(&t, ui_sdl::find_notice{ notices = desk.host.notices.*, tag = "thread-9" } != null)
+}
+
+#test
+fn refuses_to_notify_for_a_program_that_named_no_app { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_notice_desk{ &t, &sdl, &heap, named = false } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    desk.host.focused = null
+    @expect(&t, ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = "a", title = "b", body = "c" } } == ui_desk::Notified::refused)
+}
+
+#test
+fn a_click_brings_the_main_window_forward_and_reaches_the_program { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_notice_desk{ &t, &sdl, &heap, named = true } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut clicks = Clicks{ count = 0, tag = [0; 32], len = 0, of_window = false, focused_then = false }
+    for _ in 0..4 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_click_turn{ &clicks, _ } } }
+    desk.host.focused = null
+    @require(&t, ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = "thread-12", title = "t", body = "b" } } == ui_desk::Notified::kept)
+    let slot = ui_sdl::find_notice{ notices = desk.host.notices.*, tag = "thread-12" } ifnull 0
+    // the click as the OS's callback pushes it, from SDL's queue through the loop
+    @require(&t, ui_sdl::push_notice_click{ waking = &sdl, raw = ui_sdl::make_notice_click{ notices = desk.host.notices.*, slot } })
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 1000, program = take_click_turn{ &clicks, _ } })
+    // once, no window's, with its tag, the main window given the focus before the program's turn
+    @expect(&t, clicks.count == 1 and not clicks.of_window and clicks.focused_then)
+    let tag: []u8 = clicks.tag[..clicks.len]
+    @expect(&t, tag == "thread-12")
+    @expect(&t, ui_sdl::get_focused_window{ host = desk.host } == ui_sdl::MAIN_WINDOW)
+}
+
+// A floating window that had the focus closed: none of the program's windows has it until the OS
+// says another gained it, so a notification is not held back by a window that is gone.
+#test
+fn a_closed_window_takes_its_focus_with_it { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_notice_desk{ &t, &sdl, &heap, named = true } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let second = try ui_desk::add_window{ &desk, &sdl, title = "second", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    desk.host.focused = second
+    ui_desk::remove_window{ &desk, &sdl, window = second }
+    @expect(&t, not ui_desk::is_app_focused{ desk })
+    @expect(&t, ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = "a", title = "b", body = "c" } } == ui_desk::Notified::kept)
+}
+
+// A program's own time runs on the loop's ticks, not on its windows' frames: headless, an idle
+// second that draws nothing still passes a second of the desk's time (a minimised window draws no
+// frame, and the gallery's notification is due all the same).
+#test
+fn the_desks_time_passes_on_ticks_without_frames { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_notice_desk{ &t, &sdl, &heap, named = true } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut clicks = Clicks{ count = 0, tag = [0; 32], len = 0, of_window = false, focused_then = false }
+    for _ in 0..4 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_click_turn{ &clicks, _ } } }
+    let before = ui_desk::get_time{ desk, &sdl }
+    let drawn = ui_desk::run_idle{ &desk, &sdl, &io, &fs, uis = uis[..], seconds = 1.0, program = take_click_turn{ &clicks, _ } }
+    @expect(&t, drawn == 0 and ui_desk::get_time{ desk, &sdl } - before >= 0.99)
+}

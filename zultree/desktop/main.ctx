@@ -15,6 +15,9 @@
 //   --thread ID          a thread whose tab opens at the start
 //   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 3),
 //                        for pictures of the Threads panel; no settings are written
+//   --demo-notice S      with --demo: S seconds after the start, the demo's running thread ends a
+//                        turn and an agent asks for an approval in another (demo.ctx), as the
+//                        client would hear them: the desktop notifications to try (notices.ctx)
 //   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
 //                        layouts (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree-dock-NAME.png
@@ -36,6 +39,12 @@
 //
 // Each window's title bar follows the palette shown, where the OS lets a program choose it.
 //
+// Desktop notifications (notices.ctx, ui/PLAN.md §12.17): a turn's end in a followed thread and an
+// approval that appeared, shown at the turn they came while no window of the app has the focus
+// and the settings have them on; a click shows the thread's tab. The app names itself to the OS as
+// `zlang.zultree.` and its server's hash (on Windows its AppUserModelID, registered as
+// ui/sdl/notify_windows.ctx says).
+//
 // The connection's task wakes the window (ui_sdl::wake, ui/PLAN.md §12.10) when it puts something
 // in a mailbox that held nothing the window had not taken; the loop's next turn takes the mailbox
 // whole. Idle, the loop waits for an event or a wake with no end, so it costs no time.
@@ -53,6 +62,9 @@ const RETRY_MS: u64 = 2000
 // How long after a thread's age label turns its tick comes, in milliseconds.
 const AGE_SLACK_MS: u64 = 50
 const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
+// The app's name to the OS's notifications (Windows' AppUserModelID), followed by its server's
+// hash: two instances on two servers keep their notifications apart.
+const NOTICE_APP_ID: []u8 = "zlang.zultree."
 // The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
 const DOCK_UIS: usize = 10
 
@@ -60,6 +72,7 @@ struct Options {
     host: ui_desk::Options,
     server: []u8, data: ?[]u8, token: ?[]u8, thread: u64,
     demo: u32,                      // --demo's servers; 0: the real server
+    demo_notice: f32,               // --demo-notice's seconds; 0: none
     app_data: ?[]u8, shots: ?[]u8,
     theme_given: bool,              // --theme was given: it is used over the settings'
     wait: f32,                      // headless: seconds to draw for; 0: two frames
@@ -70,7 +83,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--demo N] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -171,6 +184,8 @@ fn main {
         }
     }
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
+    // What waits before the first turn is no news (notices.ctx).
+    desk::start_notices{ &app } iferr {}
     let mut log: [16384]u8
     let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
@@ -180,6 +195,13 @@ fn main {
     if linked { _ = task::cancel{ &threads, task = &link } }
     io::flush{ &io }
     return code
+}
+
+// The app's id to the OS's notifications: NOTICE_APP_ID and its server's hash in hex.
+fn write_notice_app_id { server: []u8, mut into: [64]u8 } -> usize {
+    for c at i in NOTICE_APP_ID { into[i] = c }
+    let hex = utf8::fmt_hex{ n = desk::hash_server{ address = server }, into = into[NOTICE_APP_ID.len..] }
+    return NOTICE_APP_ID.len + hex.bytes.len
 }
 
 // The language words are in: --lang, else the settings' tag, else the OS's list.
@@ -194,7 +216,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = SERVER_DEFAULT, data = null, token = null, thread = 0, demo = 0, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = SERVER_DEFAULT, data = null, token = null, thread = 0, demo = 0, demo_notice = 0.0, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -228,6 +250,10 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             let n = ui_test::parse_int{ s = v } ifnull { return null }
             if n < 1 or n > 3 { return null }
             o.demo = @as(u32, n)
+        } else if slice::eq_bytes{ a, b = "--demo-notice" } {
+            let s = ui_test::parse_decimal{ s = v } ifnull { return null }
+            if not (s > 0.0) or s > 600.0 { return null }
+            o.demo_notice = s
         } else if slice::eq_bytes{ a, b = "--wait" } {
             let s = ui_test::parse_decimal{ s = v } ifnull { return null }
             if not (s > 0.0) or s > 600.0 { return null }
@@ -240,6 +266,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     // Headless, a frame every tenth of a second for --wait seconds, as the server's messages come;
     // else two frames.
     if o.host.headless and o.host.frames < 0 and o.host.script == null and o.wait > 0.0 { o.host.frames = ui::ceil_pixels{ v = o.wait * 10.0 } }
+    if o.demo_notice > 0.0 and o.demo == 0 { return null }
     ui_desk::finish_options{ opts = &o.host }
     return o
 }
@@ -255,6 +282,7 @@ struct Shell {
     given: [10]?bool,                               // the palette each window was given last, by slot
     titles: [8]u64,                                 // each root's window title as last set (its hash; 0: none)
     titled: [8]?ui_sdl::Window,                     // and the window it was set on
+    notice_at: u64,                                 // --demo-notice: when the demo's turn ends (wall clock, ms; 0: none, or done)
     folder: []u8, fresh: []u8,                      // the app's folder, for settings.json, and this run's file in writing
     frozen: bool,                                   // the settings are a later version's: none are written
     saved: u64,                                     // the hash of what settings.json holds (as this run wrote or read it)
@@ -268,11 +296,16 @@ fn run {
     face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
     folder: []u8, fresh: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
-    let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
+    let lang = pick_lang{ forced, settings = app.settings, system_lang }
+    // The app as its desktop notifications name it.
+    let mut host_opts = opts.host
+    let mut notice_id: [64]u8
+    let id_len = write_notice_app_id{ server = opts.server, into = &notice_id }
+    host_opts.notices = ui_sdl::NoticeApp{ id = notice_id[..id_len], name = tr::window_title{ lang }, .. }
+    let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host_opts, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ desk = &d, &sdl }
     if opts.wait > 0.0 { d.pause = 100 }
     d.provider = ui_fonts::get_provider{ lib = &lib }
-    let lang = pick_lang{ forced, settings = app.settings, system_lang }
     // A frame records only what is in view: a transcript is a row list (panels.ctx), whatever its
     // length, so the frame's buffers are the dock's and the panels' worth.
     let cap = ui::Capacity{ elements = 16384, .. }
@@ -285,7 +318,8 @@ fn run {
     let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }
     let mut shell = Shell{
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
-        given = [null; 10], titles = [0; 8], titled = [null; 8], folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
+        given = [null; 10], titles = [0; 8], titled = [null; 8],
+        notice_at = if opts.demo_notice > 0.0 { app.now + @as(u64, opts.demo_notice * 1000.0) } else { 0 }, folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
@@ -326,6 +360,8 @@ fn take_turn {
                 changed = true
             }
             if follow_ages{ &shell, &desk, &sdl } { changed = true }
+            if follow_demo_notice{ &shell, &desk, &sdl } { changed = true }
+            notify_wanted{ &shell, &desk, &sdl, &mem }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed, quit = shell.app.quit }
         }
@@ -362,6 +398,10 @@ fn take_turn {
         }
         event{ window, event } => {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
+            // A notification clicked: its thread's tab (the desk brought the main window forward).
+            if event is notice_clicked{ tag } {
+                if desk::take_notice_click{ app = &shell.app, &mailbox, &mem, tag } { return ui_desk::Reply{ changed = true, .. } }
+            }
             if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, window, event } {
                 shell.app.dirty = true
                 save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
@@ -371,6 +411,36 @@ fn take_turn {
         else => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// The notifications the turn wanted (notices.ctx), each shown by the desk's rule (none while a
+// window of the app has the focus), its text in the app's language, in a buffer of its own.
+fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut mem: Mem } {
+    desk::collect_notices{ app = &shell.app } iferr {}
+    if shell.app.wanted.len == 0 { return }
+    let lang = pick_lang{ forced = shell.forced, settings = shell.app.settings, system_lang = shell.system_lang }
+    let mut h = heap::new{ &mem }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &b.bytes }
+    for w in std::list::items{ list = shell.app.wanted } {
+        let text = desk::write_notice_text{ app = shell.app, wanted = w, lang, text = &b } ifnull { continue }
+        let mut tag: [32]u8
+        let n = desk::write_notice_tag{ thread = w.thread, into = &tag }
+        _ = ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = tag[..n], title = text.title, body = text.body } }
+    }
+    std::list::clear{ list = &shell.app.wanted }
+}
+
+// --demo-notice: the demo's turn ends when its time comes (a tick asked for then).
+fn follow_demo_notice { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl } -> bool {
+    if shell.notice_at == 0 { return false }
+    if shell.app.now < shell.notice_at {
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, shell.notice_at - shell.app.now) / 1000.0 }
+        return false
+    }
+    shell.notice_at = 0
+    desk::end_demo_turn{ app = &shell.app } iferr {}
+    return true
 }
 
 // The threads' age labels ("5m", "2h"): true when one has changed since the last frame, and a tick

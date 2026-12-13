@@ -140,6 +140,9 @@ namespace ui_sdl {
             if not host.offscreen { _ = SDL_GL_SetSwapInterval{ &sdl, interval = 1 } }
         }
         unwatch_title_bar{ &sdl, &host, window }
+        // The window that had the focus is gone: none of the program's has it until the OS says
+        // another gained it (its focus event names a window that is there).
+        if host.focused == window { host.focused = null }
         if let w = host.windows[slot].sdl { SDL_DestroyWindow{ &sdl, window = w } }
         let generation = host.windows[slot].generation
         host.windows[slot] = WindowSlot{ generation, .. }
@@ -162,15 +165,17 @@ namespace ui_sdl {
         raise_window{ &host, window }
     }
 
-    // Brings a window in front of the others with the focus, as a click on it would: a program
-    // showing what was asked for in a window that may be behind (a dock's tab in a floating window).
-    // An offscreen host's windows stay as they are, but for the host's order.
+    // Brings a window in front of the others with the focus, as a click on it would, restored first
+    // when it is minimised: a program showing what was asked for in a window that may be behind (a
+    // dock's tab in a floating window, a notification's thread). An offscreen host's windows stay as
+    // they are, but for the host's order.
     fn bring_window_forward { mut sdl: Sdl, mut host: Host, window: Window } {
         let slot = find_slot{ host, window } ifnull { return }
         raise_window{ &host, window }
         host.focused = window
         if host.offscreen { return }
         let w = host.windows[slot].sdl ifnull { return }
+        if (SDL_GetWindowFlags{ &sdl, window = w } & WINDOW_MINIMIZED) != 0 { SDL_RestoreWindow{ &sdl, window = w } }
         SDL_RaiseWindow{ &sdl, window = w }
     }
 

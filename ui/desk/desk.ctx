@@ -47,6 +47,7 @@ namespace ui_desk {
         scripted: bool,                             // a script runs: every frame is STEP_DT long, in a window too
         most: i32,                                  // the longest the loop waits for an event, in milliseconds (ui_sdl::FOREVER: no end)
         tick_at: f64,                               // when the program asked for its next tick (`ask_tick`), by ui_sdl::get_seconds; 0: never
+        clock: f64,                                 // headless: the time its steps and idle ticks came to (get_time), STEP_DT each
         pause: u32,                                 // headless with a frame count: milliseconds between frames (0)
         frames: u32, unclean: u32, dropped: u32,
         quit: bool, failed: bool,
@@ -60,6 +61,10 @@ namespace ui_desk {
         mut sdl: ui_sdl::Sdl, realloc: alloc::Fn(S), mut heap: S, program: []u8, title: cstr, opts: Options,
         least_width: f32, least_height: f32, log: []mut u8,
     } -> !Desk {
+        // The program named to the OS before its window opens, so the window is the program's.
+        if let app = opts.notices {
+            if not opts.headless { ui_sdl::name_app{ &sdl, app } }
+        }
         try ui_sdl::init{ &sdl }
         let width = ui::round_pixels{ v = opts.width * (if opts.headless { opts.scale } else { 1.0 }) }
         let height = ui::round_pixels{ v = opts.height * (if opts.headless { opts.scale } else { 1.0 }) }
@@ -73,6 +78,7 @@ namespace ui_desk {
             return error
         }
         if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
+        if let app = opts.notices { _ = ui_sdl::start_notifications{ &sdl, &host, app } }
         let mut dev = ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc, &heap, options = ui_gl::Options{ .. }, log } iferr err{ error } {
             ui_sdl::close_window{ &sdl, &host }
             ui_sdl::quit{ &sdl }
@@ -86,7 +92,7 @@ namespace ui_desk {
         }
         let mut desk = Desk{
             program, host, dev, staged, provider = null, windows = [WindowState{ .. }; 16],
-            staged_slot = null, headless = opts.headless, scripted = opts.script != null, most = ui_sdl::FOREVER, tick_at = 0.0, pause = 0,
+            staged_slot = null, headless = opts.headless, scripted = opts.script != null, most = ui_sdl::FOREVER, tick_at = 0.0, clock = 0.0, pause = 0,
             frames = 0, unclean = 0, dropped = 0, quit = false, failed = false,
         }
         desk.windows[0] = WindowState{ window = ui_sdl::MAIN_WINDOW, open = true, zoom = opts.scale, least_width, least_height, width, height, owed = 2, .. }

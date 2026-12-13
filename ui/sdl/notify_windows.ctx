@@ -1,0 +1,718 @@
+// ui_sdl: desktop notifications on Windows (plan section 12.17): toasts, through WinRT's
+// ToastNotificationManager called over COM.
+//
+// Why toasts and not a tray icon's balloon (Shell_NotifyIconW with NIF_INFO, which Windows 10
+// and 11 show as a toast too): a balloon needs an icon in the notification area for as long as
+// the program runs, shows one at a time with no way to replace a thread's older one, and is
+// shown as the tray icon's, not as the program's; a toast has a tag and a group (a newer toast of
+// a thread replaces the older, on screen and in the notification centre), the program's name and
+// icon, and a click the program hears. WinRT from ctxlang is COM: a function table read through
+// the object's first word, each method cast to its type (the probes' `a2` showed it), and objects
+// of our own (`ComBox`) made of a table of `#c_callback`s.
+//
+// What a toast takes, and what is written to the user's system:
+//   - An AppUserModelID, the program's `NoticeApp.id` (zultree's names its server, so two
+//     instances on two servers keep apart): the process is given it
+//     (SetCurrentProcessExplicitAppUserModelID, `name_app`, before the first window opens), and
+//     the toasts are shown by a notifier made for it (CreateToastNotifierWithId).
+//   - A registration of the id, or Windows keeps an unpackaged program's toasts in the
+//     notification centre without showing them (tried on Windows 11: an id with no registration
+//     was kept in the history and no banner came). Microsoft documents two ways: a Start-menu
+//     shortcut carrying the id (System.AppUserModel.ID), the older one, and the key
+//     HKEY_CURRENT_USER\Software\Classes\AppUserModelId\<id>, which the Windows App SDK's and the
+//     Windows Community Toolkit's notification libraries write for an unpackaged program (Firefox
+//     writes it too). This writes the key as the notifications start, each run: `DisplayName`
+//     (REG_SZ, the `name`, the header's), `IconUri` (REG_SZ, the icon's path; the value is deleted
+//     when the program gives none, so an old path is not left), and `CustomActivator` (REG_SZ, the
+//     CLSID of the program's activator, below, `{...}`, made from the id: the same each run). With
+//     it the banner shows, headed by the name, and no shortcut is made. No COM server is
+//     registered under HKCU\Software\Classes\CLSID: the activator exists while the program runs
+//     (CoRegisterClassObject), so a toast clicked after it ended starts nothing, and the program
+//     takes its toasts back as it closes. Windows keeps its own record of every id that notifies
+//     (HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\<id>). Removing the
+//     key undoes what this writes: `reg delete HKCU\Software\Classes\AppUserModelId\<id> /f`.
+//   - A group of this run's own (`p` and the process's id): a toast is named by its tag and its
+//     group, so two instances of one id never replace each other's, and each takes back only its
+//     own (RemoveGroupWithId).
+//   - The click, two ways, each a COM object of ours handing the tag to the window's thread in
+//     the click event (WINDOWS_CLICK_CODE, data1 a `ComBox` holding the tag, released there):
+//     each toast's Activated event (ITypedEventHandler<ToastNotification, IInspectable>), for a
+//     banner clicked, with a handler that says it is agile (IAgileObject), so Windows calls it on
+//     a thread of its pool; and the activator (INotificationActivationCallback, its class object
+//     registered as the CustomActivator's CLSID), which Windows calls with the toast's `launch`
+//     (the tag) for a click in the notification centre, and for a banner's too, which the host
+//     takes once (notify.ctx, NOTICE_REPEAT_SECONDS). Every object counts its references
+//     atomically and frees itself at none (HeapFree of the process's heap, safe from any thread),
+//     so one in a call when the host revokes it, or a click event still queued, outlives the host.
+//
+// combase (the Windows Runtime's calls and strings, COM's class objects), kernel32, shell32 and
+// advapi32 are opened by SDL_LoadObject, so a program links none of them, and this file's calls
+// compile on every platform (notify.ctx calls them on Windows only).
+use std::slice
+
+namespace ui_sdl {
+    // A COM interface's id.
+    struct Guid { a: u32, b: u16, c: u16, d: [8]u8 }
+
+    const IID_UNKNOWN: Guid = Guid{ a = 0x00000000, b = 0x0000, c = 0x0000, d = [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+    const IID_CLASS_FACTORY: Guid = Guid{ a = 0x00000001, b = 0x0000, c = 0x0000, d = [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46] }
+    const IID_AGILE_OBJECT: Guid = Guid{ a = 0x94EA2B94, b = 0xE9CC, c = 0x49E0, d = [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90] }
+    // INotificationActivationCallback (notificationactivationcallback.h).
+    const IID_ACTIVATION_CALLBACK: Guid = Guid{ a = 0x53E31837, b = 0x6600, c = 0x4A81, d = [0x93, 0x95, 0x75, 0xCF, 0xFE, 0x74, 0x6F, 0x94] }
+    // ITypedEventHandler<ToastNotification, IInspectable>: the Activated event's handler.
+    const IID_TOAST_ACTIVATED: Guid = Guid{ a = 0xAB54DE2D, b = 0x97D9, c = 0x5528, d = [0xB6, 0xAD, 0x10, 0x5A, 0xFE, 0x15, 0x65, 0x30] }
+    const IID_TOAST_MANAGER: Guid = Guid{ a = 0x50AC103F, b = 0xD235, c = 0x4598, d = [0xBB, 0xEF, 0x98, 0xFE, 0x4D, 0x1A, 0x3A, 0xD4] }
+    const IID_TOAST_MANAGER_2: Guid = Guid{ a = 0x7AB93C52, b = 0x0E48, c = 0x4750, d = [0xBA, 0x9D, 0x1A, 0x41, 0x13, 0x98, 0x18, 0x47] }
+    const IID_TOAST_FACTORY: Guid = Guid{ a = 0x04124B20, b = 0x82C6, c = 0x4229, d = [0xB1, 0x09, 0xFD, 0x9E, 0xD4, 0x66, 0x2B, 0x53] }
+    const IID_TOAST_2: Guid = Guid{ a = 0x9DFB9FD1, b = 0x143A, c = 0x490E, d = [0x90, 0xBF, 0xB9, 0xFB, 0xA7, 0x13, 0x2D, 0xE7] }
+    const IID_XML_DOCUMENT: Guid = Guid{ a = 0xF7F3A506, b = 0x1E87, c = 0x42D6, d = [0xBC, 0xFB, 0xB8, 0xC8, 0x09, 0xFA, 0x54, 0x94] }
+    const IID_XML_DOCUMENT_IO: Guid = Guid{ a = 0x6CD0E74E, b = 0xEE65, c = 0x4489, d = [0x9E, 0xBF, 0xCA, 0x43, 0xE8, 0x7B, 0xA6, 0x37] }
+
+    // The methods' places in their tables (the Windows SDK's headers): IUnknown's three, then
+    // IInspectable's three, then the interface's own.
+    const COM_QUERY: usize = 0
+    const COM_RELEASE: usize = 2
+    const MANAGER_NOTIFIER_WITH_ID: usize = 7      // IToastNotificationManagerStatics::CreateToastNotifierWithId
+    const MANAGER_2_HISTORY: usize = 6             // IToastNotificationManagerStatics2::get_History
+    const HISTORY_REMOVE_GROUP_WITH_ID: usize = 7  // IToastNotificationHistory::RemoveGroupWithId
+    const HISTORY_REMOVE_TAG_WITH_ID: usize = 8    // IToastNotificationHistory::RemoveGroupedTagWithId
+    const NOTIFIER_SHOW: usize = 6                 // IToastNotifier::Show
+    const NOTIFIER_SETTING: usize = 8              // IToastNotifier::get_Setting
+    const FACTORY_CREATE: usize = 6                // IToastNotificationFactory::CreateToastNotification
+    const TOAST_ADD_ACTIVATED: usize = 11          // IToastNotification::add_Activated
+    const TOAST_REMOVE_ACTIVATED: usize = 12       // IToastNotification::remove_Activated
+    const TOAST_2_PUT_TAG: usize = 6               // IToastNotification2::put_Tag
+    const TOAST_2_PUT_GROUP: usize = 8             // IToastNotification2::put_Group
+    const XML_IO_LOAD: usize = 6                   // IXmlDocumentIO::LoadXml
+
+    const RO_INIT_SINGLETHREADED: u32 = 0
+    const E_NOINTERFACE: i32 = -2147467262         // 0x80004002
+    const CLASS_E_NOAGGREGATION: i32 = -2147221232 // 0x80040110
+    const CLSCTX_LOCAL_SERVER: u32 = 4
+    const REGCLS_MULTIPLEUSE: u32 = 1
+    const KEY_SET_VALUE: u32 = 0x2
+    const REG_SZ: u32 = 1
+    const HEAP_ZERO_MEMORY: u32 = 8
+    const TOAST_XML_MOST: usize = 8192
+    // The click event's code when data1 is a ComBox holding the tag.
+    const WINDOWS_CLICK_CODE: i32 = -2
+
+    type RoInitialize = extern fn{ mut sdl: Sdl, kind: u32 } -> i32
+    type RoUninitialize = extern fn{ mut sdl: Sdl }
+    type RoGetActivationFactory = extern fn{ mut sdl: Sdl, class: ?*mut u8, iid: *Guid, out: *mut ?*mut u8 } -> i32
+    type RoActivateInstance = extern fn{ mut sdl: Sdl, class: ?*mut u8, out: *mut ?*mut u8 } -> i32
+    type WindowsCreateString = extern fn{ mut sdl: Sdl, text: *u16, length: u32, out: *mut ?*mut u8 } -> i32
+    type WindowsDeleteString = extern fn{ mut sdl: Sdl, text: ?*mut u8 } -> i32
+    type CoRegisterClassObject = extern fn{ mut sdl: Sdl, clsid: *Guid, object: *mut ComBox, context: u32, flags: u32, cookie: *mut u32 } -> i32
+    type CoRevokeClassObject = extern fn{ mut sdl: Sdl, cookie: u32 } -> i32
+    type SetAppUserModelId = extern fn{ mut sdl: Sdl, id: *u16 } -> i32
+    type GetCurrentProcessId = extern fn{ mut sdl: Sdl } -> u32
+    type GetProcessHeap = extern fn{ mut sdl: Sdl } -> ?*mut u8
+    type RegCreateKeyExW = extern fn{ mut sdl: Sdl, key: u64, sub_key: *u16, reserved: u32, class: ?*u16, options: u32, access: u32, security: ?*u8, out: *mut u64, disposition: ?*mut u32 } -> i32
+    type RegSetValueExW = extern fn{ mut sdl: Sdl, key: u64, name: *u16, reserved: u32, kind: u32, data: *u16, size: u32 } -> i32
+    type RegDeleteValueW = extern fn{ mut sdl: Sdl, key: u64, name: *u16 } -> i32
+    type RegCloseKey = extern fn{ mut sdl: Sdl, key: u64 } -> i32
+    // The process's heap, which the objects COM holds are made from and free themselves to, from
+    // any thread: these take no capability.
+    type HeapAllocAny = extern fn{ heap: *mut u8, flags: u32, size: usize } -> ?*mut u8
+    type HeapFreeAny = extern fn{ heap: *mut u8, flags: u32, memory: *mut u8 } -> i32
+
+    // COM methods by their shapes (an HSTRING is a pointer, null the empty string).
+    type ComQuery = extern fn{ mut sdl: Sdl, this: *mut u8, iid: *Guid, out: *mut ?*mut u8 } -> i32
+    type ComRelease = extern fn{ mut sdl: Sdl, this: *mut u8 } -> u32
+    type ComMake = extern fn{ mut sdl: Sdl, this: *mut u8, arg: ?*mut u8, out: *mut ?*mut u8 } -> i32
+    type ComTake = extern fn{ mut sdl: Sdl, this: *mut u8, arg: ?*mut u8 } -> i32
+    type ComTakeTwo = extern fn{ mut sdl: Sdl, this: *mut u8, a: ?*mut u8, b: ?*mut u8 } -> i32
+    type ComTakeThree = extern fn{ mut sdl: Sdl, this: *mut u8, a: ?*mut u8, b: ?*mut u8, c: ?*mut u8 } -> i32
+    type ComGet = extern fn{ mut sdl: Sdl, this: *mut u8, out: *mut ?*mut u8 } -> i32
+    type ComGetNumber = extern fn{ mut sdl: Sdl, this: *mut u8, out: *mut i32 } -> i32
+    type ComAddHandler = extern fn{ mut sdl: Sdl, this: *mut u8, handler: *mut ComBox, token: *mut i64 } -> i32
+    type ComRemoveHandler = extern fn{ mut sdl: Sdl, this: *mut u8, token: i64 } -> i32
+
+    // Our COM objects' methods, as COM calls them (on any thread: they take no capability).
+    type BoxQuery = extern fn{ this: *mut ComBox, iid: *Guid, out: *mut ?*mut ComBox } -> i32
+    type BoxCount = extern fn{ this: *mut ComBox } -> u32
+    type HandlerInvoke = extern fn{ this: *mut ComBox, sender: ?*mut u8, args: ?*mut u8 } -> i32
+    type FactoryCreate = extern fn{ this: *mut ComBox, outer: ?*mut u8, iid: *Guid, out: *mut ?*mut ComBox } -> i32
+    type FactoryLock = extern fn{ this: *mut ComBox, lock: i32 } -> i32
+    type ActivatorActivate = extern fn{ this: *mut ComBox, app: ?*u16, args: ?*u16, data: ?*u8, count: u32 } -> i32
+
+    // A COM object of ours, on the process's heap: its function table (`table` points at
+    // `methods`), its references, counted atomically, and how it frees itself at none; the host's
+    // click event type; a tag (a toast's, or the one a click carries).
+    struct ComBox {
+        table: ?*?*mut u8 = null,
+        methods: [5]?*mut u8 = [null; 5],
+        refs: u32 = 0,
+        kind: u32 = 0,
+        heap: ?*mut u8 = null, alloc: ?HeapAllocAny = null, free: ?HeapFreeAny = null,
+        tag: [NOTICE_TAG_MOST]u8 = [0; NOTICE_TAG_MOST], tag_len: usize = 0,
+    }
+
+    // How the host makes its objects: the process's heap and its calls, the click's event type.
+    struct BoxMaker { heap: ?*mut u8 = null, alloc: ?HeapAllocAny = null, free: ?HeapFreeAny = null, kind: u32 = 0 }
+
+    // What the host keeps on Windows: the libraries and calls, the Runtime's objects, the run's
+    // group, the activator's class object and its registration.
+    struct WindowsNotices {
+        tried: bool = false, ready: bool = false, entered: bool = false,
+        combase: ?*mut u8 = null, kernel: ?*mut u8 = null, advapi: ?*mut u8 = null,
+        ro_init: ?RoInitialize = null, ro_uninit: ?RoUninitialize = null, get_factory: ?RoGetActivationFactory = null,
+        activate: ?RoActivateInstance = null, make_string: ?WindowsCreateString = null, free_string: ?WindowsDeleteString = null,
+        revoke: ?CoRevokeClassObject = null,
+        maker: BoxMaker = BoxMaker{ .. },
+        manager: ?*mut u8 = null, notifier: ?*mut u8 = null, factory: ?*mut u8 = null, history: ?*mut u8 = null,
+        activator: ?*mut ComBox = null, cookie: u32 = 0,
+        group: [16]u8 = [0; 16], group_len: usize = 0,
+    }
+
+    // The process's AppUserModelID (shell32's SetCurrentProcessExplicitAppUserModelID).
+    fn name_windows_app { mut sdl: Sdl, id: []u8 } {
+        let mut wide: [NOTICE_ID_MOST + 1]u16
+        if widen_utf8{ text = id, into = wide[..] } == null { return }
+        let lib = SDL_LoadObject{ &sdl, file = "shell32.dll" } ifnull { return }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetCurrentProcessExplicitAppUserModelID" } {
+            _ = @cast(SetAppUserModelId, f){ &sdl, id = &wide[0] }
+        }
+        SDL_UnloadObject{ &sdl, handle = lib }
+    }
+
+    // ---- the CLSID and other text
+
+    // The activator's CLSID for program id `id`: the same each run, another for another id. Two
+    // FNV-1a hashes of the id make its 128 bits, marked as a version 8 (made by the program) UUID
+    // of RFC 9562's variant.
+    fn make_activator_clsid { id: []u8 } -> Guid {
+        let mut h1: u64 = 14695981039346656037
+        let mut h2: u64 = 14695981039346656037 ^ 0x6E6F74696365      // "notice"
+        for c in id {
+            h1 = (h1 ^ @as(u64, c)) *% 1099511628211
+            h2 = (h2 ^ @as(u64, c)) *% 1099511628211
+            h2 = h2 ^ (h2 >> 29)
+        }
+        let mut d: [8]u8
+        for i in 0..8 { d[i] = @trunc(u8, h2 >> @as(u64, (7 - i) * 8)) }
+        d[0] = (d[0] & 0x3F) | 0x80
+        return Guid{ a = @trunc(u32, h1 >> 32), b = @trunc(u16, h1 >> 16), c = (@trunc(u16, h1) & 0x0FFF) | 0x8000, d }
+    }
+
+    // A GUID as the registry writes it, `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`, into `into`.
+    fn write_guid_text { guid: Guid, mut into: [38]u8 } {
+        let digits: []u8 = "0123456789ABCDEF"
+        let mut at: usize = 0
+        into[at] = '{'
+        at = at + 1
+        let parts: [4]u64 = [@as(u64, guid.a), @as(u64, guid.b), @as(u64, guid.c), (@as(u64, guid.d[0]) << 8) | @as(u64, guid.d[1])]
+        let widths: [4]usize = [8, 4, 4, 4]
+        for k in 0..4 {
+            for i in 0..widths[k] {
+                into[at] = digits[@as(usize, (parts[k] >> @as(u64, (widths[k] - 1 - i) * 4)) & 15)]
+                at = at + 1
+            }
+            into[at] = '-'
+            at = at + 1
+        }
+        for i in 2..8 {
+            into[at] = digits[@as(usize, guid.d[i] >> 4)]
+            into[at + 1] = digits[@as(usize, guid.d[i] & 15)]
+            at = at + 2
+        }
+        into[at] = '}'
+    }
+
+    // NUL-terminated UTF-16 `text` as UTF-8 into `into`, cut where a character starts; how many
+    // bytes. An unpaired surrogate is U+FFFD. At most 4096 units are read.
+    fn narrow_utf16 { text: *u16, into: []mut u8 } -> usize {
+        let mut n: usize = 0
+        let mut i: usize = 0
+        while i < 4096 {
+            let u = @as(u32, (text + i).*)
+            if u == 0 { break }
+            i = i + 1
+            let mut c = u
+            if u >= 0xD800 and u < 0xDC00 {
+                let next = @as(u32, (text + i).*)
+                if next >= 0xDC00 and next < 0xE000 {
+                    c = 0x10000 + ((u - 0xD800) << 10) + (next - 0xDC00)
+                    i = i + 1
+                } else {
+                    c = 0xFFFD
+                }
+            } else if u >= 0xDC00 and u < 0xE000 {
+                c = 0xFFFD
+            }
+            let mut b: [4]u8
+            let size: usize = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+            if size == 1 {
+                b[0] = @trunc(u8, c)
+            } else if size == 2 {
+                b[0] = @trunc(u8, 0xC0 | (c >> 6))
+                b[1] = @trunc(u8, 0x80 | (c & 0x3F))
+            } else if size == 3 {
+                b[0] = @trunc(u8, 0xE0 | (c >> 12))
+                b[1] = @trunc(u8, 0x80 | ((c >> 6) & 0x3F))
+                b[2] = @trunc(u8, 0x80 | (c & 0x3F))
+            } else {
+                b[0] = @trunc(u8, 0xF0 | (c >> 18))
+                b[1] = @trunc(u8, 0x80 | ((c >> 12) & 0x3F))
+                b[2] = @trunc(u8, 0x80 | ((c >> 6) & 0x3F))
+                b[3] = @trunc(u8, 0x80 | (c & 0x3F))
+            }
+            if n + size > into.len { break }
+            for k in 0..size { into[n + k] = b[k] }
+            n = n + size
+        }
+        return n
+    }
+
+    // ---- COM calls
+
+    // A COM object's method `index`, or null.
+    fn get_com_method { object: *mut u8, index: usize } -> ?*mut u8 {
+        let table = @cast(*?*mut u8, object).* ifnull { return null }
+        return (@cast(*?*mut u8, table) + index).*
+    }
+
+    fn release_com { mut sdl: Sdl, object: ?*mut u8 } {
+        let o = object ifnull { return }
+        let f = get_com_method{ object = o, index = COM_RELEASE } ifnull { return }
+        _ = @cast(ComRelease, f){ &sdl, this = o }
+    }
+
+    // The object's interface `iid`, or null.
+    fn query_com { mut sdl: Sdl, object: *mut u8, iid: Guid } -> ?*mut u8 {
+        let f = get_com_method{ object, index = COM_QUERY } ifnull { return null }
+        let mut out: ?*mut u8 = null
+        if @cast(ComQuery, f){ &sdl, this = object, iid = &iid, out = &out } < 0 { return null }
+        return out
+    }
+
+    // `text` as an HSTRING, widened through `wide`; null for the empty string or when it does not
+    // fit. The caller frees it (`free_hstring`).
+    fn make_hstring { mut sdl: Sdl, w: WindowsNotices, text: []u8, wide: []mut u16 } -> ?*mut u8 {
+        let make = w.make_string ifnull { return null }
+        let n = widen_utf8{ text, into = wide } ifnull { return null }
+        let mut out: ?*mut u8 = null
+        if make{ &sdl, text = &wide[0], length = @as(u32, n), out = &out } < 0 { return null }
+        return out
+    }
+
+    fn free_hstring { mut sdl: Sdl, w: WindowsNotices, text: ?*mut u8 } {
+        let t = text ifnull { return }
+        if let free = w.free_string { _ = free{ &sdl, text = t } }
+    }
+
+    // ---- starting and stopping
+
+    // Opens the Runtime's calls, registers the program's id (above), makes the manager, the
+    // notifier, the toasts' factory and the history, and registers the activator's class object:
+    // as the notifications start, so a click in the notification centre is heard from then on.
+    fn start_windows_notices { mut sdl: Sdl, mut notices: Notices } {
+        let w = &notices.windows
+        if w.tried { return }
+        w.tried = true
+        let kernel = SDL_LoadObject{ &sdl, file = "kernel32.dll" } ifnull { return }
+        w.kernel = kernel
+        let heap_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "GetProcessHeap" } ifnull { return }
+        let alloc_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "HeapAlloc" } ifnull { return }
+        let free_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "HeapFree" } ifnull { return }
+        let pid_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "GetCurrentProcessId" } ifnull { return }
+        w.maker = BoxMaker{ heap = @cast(GetProcessHeap, heap_f){ &sdl }, alloc = @cast(HeapAllocAny, alloc_f), free = @cast(HeapFreeAny, free_f), kind = notices.kind }
+        w.group_len = write_group{ pid = @cast(GetCurrentProcessId, pid_f){ &sdl }, into = &w.group }
+        let lib = SDL_LoadObject{ &sdl, file = "combase.dll" } ifnull { return }
+        w.combase = lib
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RoInitialize" } { w.ro_init = @cast(RoInitialize, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RoUninitialize" } { w.ro_uninit = @cast(RoUninitialize, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RoGetActivationFactory" } { w.get_factory = @cast(RoGetActivationFactory, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RoActivateInstance" } { w.activate = @cast(RoActivateInstance, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "WindowsCreateString" } { w.make_string = @cast(WindowsCreateString, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "WindowsDeleteString" } { w.free_string = @cast(WindowsDeleteString, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CoRevokeClassObject" } { w.revoke = @cast(CoRevokeClassObject, f) }
+        let ro_init = w.ro_init ifnull { return }
+        let get_factory = w.get_factory ifnull { return }
+        if w.activate == null or w.make_string == null or w.free_string == null { return }
+        // SDL has made this thread a single-threaded apartment already (for the IME): the Runtime
+        // answers S_FALSE then, and it is entered either way.
+        let entered = ro_init{ &sdl, kind = RO_INIT_SINGLETHREADED }
+        if entered < 0 and entered != -2147417850 { return }      // RPC_E_CHANGED_MODE: COM is on, in the other model
+        w.entered = entered >= 0
+        let clsid = make_activator_clsid{ id = notices.id[..notices.id_len] }
+        register_windows_app{ &sdl, &notices, clsid }
+        // The activator's class object; its calls come on this thread, through the messages SDL pumps.
+        if let register_f = SDL_LoadFunction{ &sdl, handle = lib, name = "CoRegisterClassObject" } {
+            if let factory = make_com_box{ maker = w.maker, methods = list_factory_methods{} } {
+                let mut cookie: u32 = 0
+                if @cast(CoRegisterClassObject, register_f){ &sdl, clsid = &clsid, object = factory, context = CLSCTX_LOCAL_SERVER, flags = REGCLS_MULTIPLEUSE, cookie = &cookie } >= 0 {
+                    w.activator = factory
+                    w.cookie = cookie
+                } else {
+                    _ = release_com_box{ this = factory }
+                }
+            }
+        }
+        let mut wide: [256]u16
+        let manager_class = make_hstring{ &sdl, w = w.*, text = "Windows.UI.Notifications.ToastNotificationManager", wide = wide[..] }
+        let mut manager: ?*mut u8 = null
+        let manager_iid = IID_TOAST_MANAGER
+        _ = get_factory{ &sdl, class = manager_class, iid = &manager_iid, out = &manager }
+        free_hstring{ &sdl, w = w.*, text = manager_class }
+        let m = manager ifnull { return }
+        w.manager = m
+        if let m2 = query_com{ &sdl, object = m, iid = IID_TOAST_MANAGER_2 } {
+            if let get = get_com_method{ object = m2, index = MANAGER_2_HISTORY } { _ = @cast(ComGet, get){ &sdl, this = m2, out = &w.history } }
+            release_com{ &sdl, object = m2 }
+        }
+        let toast_class = make_hstring{ &sdl, w = w.*, text = "Windows.UI.Notifications.ToastNotification", wide = wide[..] }
+        let mut factory: ?*mut u8 = null
+        let factory_iid = IID_TOAST_FACTORY
+        _ = get_factory{ &sdl, class = toast_class, iid = &factory_iid, out = &factory }
+        free_hstring{ &sdl, w = w.*, text = toast_class }
+        w.factory = factory
+        if factory == null { return }
+        let id = make_hstring{ &sdl, w = w.*, text = notices.id[..notices.id_len], wide = wide[..] }
+        let make_notifier = get_com_method{ object = m, index = MANAGER_NOTIFIER_WITH_ID } ifnull { return }
+        let mut notifier: ?*mut u8 = null
+        _ = @cast(ComMake, make_notifier){ &sdl, this = m, arg = id, out = &notifier }
+        free_hstring{ &sdl, w = w.*, text = id }
+        w.notifier = notifier
+        w.ready = notifier != null
+    }
+
+    // The run's group: `p` and the process's id, into `into`.
+    fn write_group { pid: u32, mut into: [16]u8 } -> usize {
+        into[0] = 'p'
+        return 1 + std::utf8::fmt_u64{ n = @as(u64, pid), into = into[1..] }.bytes.len
+    }
+
+    // HKCU\Software\Classes\AppUserModelId\<id>: DisplayName, IconUri (or none), CustomActivator
+    // (above). A key that cannot be written leaves the toasts unregistered.
+    fn register_windows_app { mut sdl: Sdl, mut notices: Notices, clsid: Guid } {
+        let lib = SDL_LoadObject{ &sdl, file = "advapi32.dll" } ifnull { return }
+        notices.windows.advapi = lib
+        let create_f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegCreateKeyExW" } ifnull { return }
+        let set_f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegSetValueExW" } ifnull { return }
+        let delete_f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegDeleteValueW" } ifnull { return }
+        let close_f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegCloseKey" } ifnull { return }
+        let mut path: [256]u8
+        let prefix: []u8 = "Software\\Classes\\AppUserModelId\\"
+        let id = notices.id[..notices.id_len]
+        if id.len == 0 or prefix.len + id.len > path.len { return }
+        slice::copy(u8){ dst = path[..prefix.len], src = prefix }
+        slice::copy(u8){ dst = path[prefix.len..prefix.len + id.len], src = id }
+        let mut wide_path: [257]u16
+        if widen_utf8{ text = path[..prefix.len + id.len], into = wide_path[..] } == null { return }
+        let mut key: u64 = 0
+        if @cast(RegCreateKeyExW, create_f){ &sdl, key = HKEY_CURRENT_USER, sub_key = &wide_path[0], reserved = 0, class = null, options = 0, access = KEY_SET_VALUE, security = null, out = &key, disposition = null } != 0 { return }
+        let set = @cast(RegSetValueExW, set_f)
+        set_registry_text{ &sdl, set, key, name = "DisplayName", text = notices.name[..notices.name_len] }
+        if notices.icon_len > 0 {
+            set_registry_text{ &sdl, set, key, name = "IconUri", text = notices.icon[..notices.icon_len] }
+        } else {
+            let mut wide_name: [16]u16
+            if widen_utf8{ text = "IconUri", into = wide_name[..] } != null { _ = @cast(RegDeleteValueW, delete_f){ &sdl, key, name = &wide_name[0] } }
+        }
+        let mut text: [38]u8
+        write_guid_text{ guid = clsid, into = &text }
+        set_registry_text{ &sdl, set, key, name = "CustomActivator", text = text[..] }
+        _ = @cast(RegCloseKey, close_f){ &sdl, key }
+    }
+
+    fn set_registry_text { mut sdl: Sdl, set: RegSetValueExW, key: u64, name: []u8, text: []u8 } {
+        let mut wide_name: [32]u16
+        let mut wide: [NOTICE_PATH_MOST + 1]u16
+        if widen_utf8{ text = name, into = wide_name[..] } == null { return }
+        let n = widen_utf8{ text, into = wide[..] } ifnull { return }
+        _ = set{ &sdl, key, name = &wide_name[0], reserved = 0, kind = REG_SZ, data = &wide[0], size = @as(u32, (n + 1) * 2) }
+    }
+
+    // Takes the program's toasts back from the notification centre (its group's), revokes the
+    // activator, lets go of every object of the host's (an object COM still holds frees itself
+    // later) and leaves the Runtime.
+    fn stop_windows_notices { mut sdl: Sdl, mut notices: Notices } {
+        for i in 0..MAX_NOTICES { drop_windows_toast{ &sdl, slot = &notices.slots[i] } }
+        let w = &notices.windows
+        if let h = w.history {
+            let mut wide: [NOTICE_ID_MOST + 1]u16
+            let mut wide_group: [17]u16
+            let group = make_hstring{ &sdl, w = w.*, text = w.group[..w.group_len], wide = wide_group[..] }
+            let id = make_hstring{ &sdl, w = w.*, text = notices.id[..notices.id_len], wide = wide[..] }
+            if let remove = get_com_method{ object = h, index = HISTORY_REMOVE_GROUP_WITH_ID } { _ = @cast(ComTakeTwo, remove){ &sdl, this = h, a = group, b = id } }
+            free_hstring{ &sdl, w = w.*, text = group }
+            free_hstring{ &sdl, w = w.*, text = id }
+        }
+        if let factory = w.activator {
+            if let revoke = w.revoke { _ = revoke{ &sdl, cookie = w.cookie } }
+            _ = release_com_box{ this = factory }
+        }
+        release_com{ &sdl, object = w.history }
+        release_com{ &sdl, object = w.notifier }
+        release_com{ &sdl, object = w.factory }
+        release_com{ &sdl, object = w.manager }
+        if w.entered {
+            if let uninit = w.ro_uninit { uninit{ &sdl } }
+        }
+        if let lib = w.combase { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = w.advapi { SDL_UnloadObject{ &sdl, handle = lib } }
+        // kernel32 stays: the objects COM still holds free themselves through it.
+        w.* = WindowsNotices{ .. }
+    }
+
+    // ---- a toast
+
+    // Shows a toast of `notice` (its tag cut already) at `pick`. Only once Windows took it is the
+    // slot's toast before it let go (and, when the slot was another tag's, that tag's toast taken
+    // back from the notification centre, since nothing would name its click any more); a toast
+    // refused leaves the slot as it was.
+    fn show_windows_notice { mut sdl: Sdl, mut notices: Notices, pick: NoticePick, notice: Notice } -> bool {
+        let w = notices.windows
+        if not w.ready { return false }
+        let notifier = w.notifier ifnull { return false }
+        let factory = w.factory ifnull { return false }
+        let activate = w.activate ifnull { return false }
+        // Turned off for the program, or for every program, in the OS's settings: refused.
+        if let f = get_com_method{ object = notifier, index = NOTIFIER_SETTING } {
+            let mut setting: i32 = 0
+            if @cast(ComGetNumber, f){ &sdl, this = notifier, out = &setting } >= 0 and setting != 0 { return false }
+        }
+        let mut xml: [TOAST_XML_MOST]u8
+        let n = write_toast_xml{ notice, icon = notices.icon[..notices.icon_len], into = xml[..] } ifnull { return false }
+        let mut wide: [TOAST_XML_MOST + 1]u16
+        let doc_class = make_hstring{ &sdl, w, text = "Windows.Data.Xml.Dom.XmlDocument", wide = wide[..] }
+        let mut doc: ?*mut u8 = null
+        _ = activate{ &sdl, class = doc_class, out = &doc }
+        free_hstring{ &sdl, w, text = doc_class }
+        let d = doc ifnull { return false }
+        let mut toast: ?*mut u8 = null
+        if let io = query_com{ &sdl, object = d, iid = IID_XML_DOCUMENT_IO } {
+            let text = make_hstring{ &sdl, w, text = xml[..n], wide = wide[..] }
+            let loaded = if let load = get_com_method{ object = io, index = XML_IO_LOAD } { @cast(ComTake, load){ &sdl, this = io, arg = text } >= 0 } else { false }
+            free_hstring{ &sdl, w, text }
+            release_com{ &sdl, object = io }
+            if loaded {
+                if let document = query_com{ &sdl, object = d, iid = IID_XML_DOCUMENT } {
+                    if let create = get_com_method{ object = factory, index = FACTORY_CREATE } { _ = @cast(ComMake, create){ &sdl, this = factory, arg = document, out = &toast } }
+                    release_com{ &sdl, object = document }
+                }
+            }
+        }
+        release_com{ &sdl, object = d }
+        let t = toast ifnull { return false }
+        if let t2 = query_com{ &sdl, object = t, iid = IID_TOAST_2 } {
+            let mut small: [NOTICE_TAG_MOST + 1]u16
+            if let put_tag = get_com_method{ object = t2, index = TOAST_2_PUT_TAG } {
+                let tag = make_hstring{ &sdl, w, text = notice.tag, wide = small[..] }
+                _ = @cast(ComTake, put_tag){ &sdl, this = t2, arg = tag }
+                free_hstring{ &sdl, w, text = tag }
+            }
+            if let put_group = get_com_method{ object = t2, index = TOAST_2_PUT_GROUP } {
+                let group = make_hstring{ &sdl, w, text = w.group[..w.group_len], wide = small[..] }
+                _ = @cast(ComTake, put_group){ &sdl, this = t2, arg = group }
+                free_hstring{ &sdl, w, text = group }
+            }
+            release_com{ &sdl, object = t2 }
+        }
+        // Its Activated handler, of which the slot will hold a reference, and the toast another.
+        let mut handler = make_com_box{ maker = w.maker, methods = list_handler_methods{} }
+        let mut token: i64 = 0
+        if let h = handler {
+            put_box_tag{ box = h, tag = notice.tag }
+            let added = if let add = get_com_method{ object = t, index = TOAST_ADD_ACTIVATED } { @cast(ComAddHandler, add){ &sdl, this = t, handler = h, token = &token } >= 0 } else { false }
+            if not added {
+                _ = release_com_box{ this = h }
+                handler = null
+            }
+        }
+        let show = get_com_method{ object = notifier, index = NOTIFIER_SHOW }
+        let shown = if let f = show { @cast(ComTake, f){ &sdl, this = notifier, arg = t } >= 0 } else { false }
+        let s = &notices.slots[pick.slot]
+        if not shown {
+            let mut refused = NoticeSlot{ toast = t, token, handler, .. }
+            drop_windows_toast{ &sdl, slot = &refused }
+            return false
+        }
+        drop_windows_toast{ &sdl, slot = s }
+        if pick.fresh and s.used != 0 { remove_windows_toast{ &sdl, w, tag = s.tag[..s.tag_len], id = notices.id[..notices.id_len] } }
+        s.toast = t
+        s.token = token
+        s.handler = handler
+        return true
+    }
+
+    // Takes the toast of `tag` (this run's group's) back from the notification centre.
+    fn remove_windows_toast { mut sdl: Sdl, w: WindowsNotices, tag: []u8, id: []u8 } {
+        let h = w.history ifnull { return }
+        let remove = get_com_method{ object = h, index = HISTORY_REMOVE_TAG_WITH_ID } ifnull { return }
+        let mut wide_tag: [NOTICE_TAG_MOST + 1]u16
+        let mut wide_group: [17]u16
+        let mut wide_id: [NOTICE_ID_MOST + 1]u16
+        let t = make_hstring{ &sdl, w, text = tag, wide = wide_tag[..] }
+        let g = make_hstring{ &sdl, w, text = w.group[..w.group_len], wide = wide_group[..] }
+        let i = make_hstring{ &sdl, w, text = id, wide = wide_id[..] }
+        _ = @cast(ComTakeThree, remove){ &sdl, this = h, a = t, b = g, c = i }
+        free_hstring{ &sdl, w, text = t }
+        free_hstring{ &sdl, w, text = g }
+        free_hstring{ &sdl, w, text = i }
+    }
+
+    // Lets go of the toast a slot kept: its handler taken off it first, and the slot's references
+    // to both given back.
+    fn drop_windows_toast { mut sdl: Sdl, mut slot: NoticeSlot } {
+        if let t = slot.toast {
+            if slot.token != 0 {
+                if let remove = get_com_method{ object = t, index = TOAST_REMOVE_ACTIVATED } { _ = @cast(ComRemoveHandler, remove){ &sdl, this = t, token = slot.token } }
+            }
+            release_com{ &sdl, object = t }
+        }
+        if let h = slot.handler { _ = release_com_box{ this = h } }
+        slot.toast = null
+        slot.token = 0
+        slot.handler = null
+    }
+
+    // A click event's tag, copied out of the ComBox it carries, which is let go; how many bytes.
+    fn take_windows_click { box: ?*mut u8, into: []mut u8 } -> usize {
+        let p = box ifnull { return 0 }
+        let b = @cast(*mut ComBox, p)
+        let n = copy_cut{ into, text = b.tag[..b.tag_len] }
+        _ = release_com_box{ this = b }
+        return n
+    }
+
+    // ---- our COM objects, which COM calls on any thread
+
+    // A ComBox of `methods` from the process's heap, one reference held; null without memory.
+    fn make_com_box { maker: BoxMaker, methods: [5]?*mut u8 } -> ?*mut ComBox {
+        let heap = maker.heap ifnull { return null }
+        let alloc = maker.alloc ifnull { return null }
+        let p = alloc{ heap, flags = HEAP_ZERO_MEMORY, size = @size_of(ComBox) } ifnull { return null }
+        let b = @cast(*mut ComBox, p)
+        b.* = ComBox{ methods, refs = 1, kind = maker.kind, heap = maker.heap, alloc = maker.alloc, free = maker.free, .. }
+        b.table = &b.methods[0]
+        return b
+    }
+
+    fn put_box_tag { box: *mut ComBox, tag: []u8 } {
+        box.tag_len = copy_cut{ into = box.tag[..], text = tag }
+    }
+
+    fn list_handler_methods {} -> [5]?*mut u8 {
+        let query: BoxQuery = query_toast_handler
+        let add: BoxCount = add_com_ref
+        let release: BoxCount = release_com_box
+        let invoke: HandlerInvoke = invoke_toast_handler
+        return [@cast(*mut u8, query), @cast(*mut u8, add), @cast(*mut u8, release), @cast(*mut u8, invoke), null]
+    }
+
+    fn list_factory_methods {} -> [5]?*mut u8 {
+        let query: BoxQuery = query_activator_factory
+        let add: BoxCount = add_com_ref
+        let release: BoxCount = release_com_box
+        let create: FactoryCreate = make_activator
+        let lock: FactoryLock = lock_activator_server
+        return [@cast(*mut u8, query), @cast(*mut u8, add), @cast(*mut u8, release), @cast(*mut u8, create), @cast(*mut u8, lock)]
+    }
+
+    fn list_activator_methods {} -> [5]?*mut u8 {
+        let query: BoxQuery = query_activator
+        let add: BoxCount = add_com_ref
+        let release: BoxCount = release_com_box
+        let activate: ActivatorActivate = activate_toast
+        return [@cast(*mut u8, query), @cast(*mut u8, add), @cast(*mut u8, release), @cast(*mut u8, activate), null]
+    }
+
+    // `this` as `out` when `iid` is one of `ids` (a reference added), else E_NOINTERFACE.
+    fn answer_query { this: *mut ComBox, iid: *Guid, out: *mut ?*mut ComBox, ids: [3]Guid } -> i32 {
+        let want = iid.*
+        for id in ids {
+            if want == id {
+                _ = add_com_ref{ this }
+                out.* = this
+                return 0
+            }
+        }
+        out.* = null
+        return E_NOINTERFACE
+    }
+
+    #c_callback{ any_thread = true }
+    fn add_com_ref { this: *mut ComBox } -> u32 {
+        return @atomic_add(&this.refs, 1) + 1
+    }
+
+    // A reference given back; at none the object frees itself.
+    #c_callback{ any_thread = true }
+    fn release_com_box { this: *mut ComBox } -> u32 {
+        let left = @atomic_subtract(&this.refs, 1) - 1
+        if left == 0 {
+            if let free = this.free {
+                if let heap = this.heap { _ = free{ heap, flags = 0, memory = @cast(*mut u8, this) } }
+            }
+        }
+        return left
+    }
+
+    // The Activated handler is IUnknown, agile (called on whatever thread the event comes on,
+    // never marshalled to the window's), and the event's handler.
+    #c_callback{ any_thread = true }
+    fn query_toast_handler { this: *mut ComBox, iid: *Guid, out: *mut ?*mut ComBox } -> i32 {
+        return answer_query{ this, iid, out, ids = [IID_UNKNOWN, IID_AGILE_OBJECT, IID_TOAST_ACTIVATED] }
+    }
+
+    // A banner was clicked: the handler itself, a reference added, goes in the click event (the
+    // window's thread releases it), which is pushed; one SDL did not take is let go here.
+    // A callback any thread calls takes no capability (ctxlang's spec §18, Callbacks, rule 6), so
+    // `Waking`, which has no fields and whose two calls SDL lets any thread make, is made here
+    // from a local's address, as std's own such callbacks make theirs
+    // (ctxlang/docs/todo/friction.md, 41).
+    #c_callback{ any_thread = true }
+    fn invoke_toast_handler { this: *mut ComBox } -> i32 {
+        _ = add_com_ref{ this }
+        send_click_box{ box = this }
+        return 0
+    }
+
+    // Pushes the click event carrying `box`, or gives back its reference when SDL takes none.
+    fn send_click_box { box: *mut ComBox } {
+        let none: u8 = 0
+        let mut waking = @cast(*Waking, &none).*
+        if not push_notice_click{ &waking, raw = make_click_event{ kind = box.kind, code = WINDOWS_CLICK_CODE, data = @cast(*mut u8, box) } } { _ = release_com_box{ this = box } }
+    }
+
+    #c_callback{ any_thread = true }
+    fn query_activator_factory { this: *mut ComBox, iid: *Guid, out: *mut ?*mut ComBox } -> i32 {
+        return answer_query{ this, iid, out, ids = [IID_UNKNOWN, IID_CLASS_FACTORY, IID_AGILE_OBJECT] }
+    }
+
+    // IClassFactory::CreateInstance: an activator made like the factory, asked for `iid`.
+    #c_callback{ any_thread = true }
+    fn make_activator { this: *mut ComBox, outer: ?*mut u8, iid: *Guid, out: *mut ?*mut ComBox } -> i32 {
+        out.* = null
+        if outer != null { return CLASS_E_NOAGGREGATION }
+        let maker = BoxMaker{ heap = this.heap, alloc = this.alloc, free = this.free, kind = this.kind }
+        let a = make_com_box{ maker, methods = list_activator_methods{} } ifnull { return -2147024882 }      // E_OUTOFMEMORY
+        let answer = query_activator{ this = a, iid, out }
+        _ = release_com_box{ this = a }
+        return answer
+    }
+
+    #c_callback{ any_thread = true }
+    fn lock_activator_server { this: *mut ComBox } -> i32 { return 0 }
+
+    #c_callback{ any_thread = true }
+    fn query_activator { this: *mut ComBox, iid: *Guid, out: *mut ?*mut ComBox } -> i32 {
+        return answer_query{ this, iid, out, ids = [IID_UNKNOWN, IID_ACTIVATION_CALLBACK, IID_AGILE_OBJECT] }
+    }
+
+    // INotificationActivationCallback::Activate: a toast of the program's was clicked (in the
+    // notification centre, or its banner); `args` is its `launch`, the tag, which a box of its own
+    // carries in the click event.
+    #c_callback{ any_thread = true }
+    fn activate_toast { this: *mut ComBox, args: ?*u16 } -> i32 {
+        let text = args ifnull { return 0 }
+        let maker = BoxMaker{ heap = this.heap, alloc = this.alloc, free = this.free, kind = this.kind }
+        let b = make_com_box{ maker, methods = [null; 5] } ifnull { return 0 }
+        b.tag_len = narrow_utf16{ text, into = b.tag[..] }
+        send_click_box{ box = b }
+        return 0
+    }
+}

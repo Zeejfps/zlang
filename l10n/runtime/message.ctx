@@ -47,7 +47,7 @@ namespace l10n {
     struct Strings { langs: []LangTable, pieces: []Piece, variants: []Variant }
 
     // A variable's value, as the accessor got it.
-    union Arg { int{ v: i64 }, float{ v: f64 }, text{ s: []u8 } }
+    union Arg { int{ v: i64 }, float{ v: f64 }, text{ s: []u8 }, uint{ v: u64 } }
 
     // The args of a message that writes numbers but has no variables.
     const NO_ARGS: []Arg = slice::empty(Arg){}
@@ -111,6 +111,7 @@ namespace l10n {
         let text = match arg {
             text{ s } => { return put{ bytes = s } }
             int{ v } => format_int{ n = v, opts, into = buf[..] }
+            uint{ v } => format_uint{ n = v, opts, into = buf[..] }
             float{ v } => format_float{ x = v, opts, into = buf[..] }
         }
         return write_localized{ put, format = get_number_format{ lang }, text, grouping = opts.grouping }
@@ -133,6 +134,7 @@ namespace l10n {
         let mut buf: [400]u8
         let category = match arg {
             int{ v } => select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_int{ n = v, opts = piece.opts, into = buf[..] } } }
+            uint{ v } => select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_uint{ n = v, opts = piece.opts, into = buf[..] } } }
             float{ v } => if libm::is_finite{ x = v } { select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_float{ x = v, opts = piece.opts, into = buf[..] } } } } else { Plural::other }
             text => Plural::other
         }
@@ -147,6 +149,7 @@ namespace l10n {
     fn is_exact_key { key: f64, arg: Arg } -> bool {
         return match arg {
             int{ v } => key >= -9223372036854775808.0 and key < 9223372036854775808.0 and @as(f64, @as(i64, key)) == key and @as(i64, key) == v
+            uint{ v } => key >= 0.0 and key < 18446744073709551616.0 and @as(f64, @as(u64, key)) == key and @as(u64, key) == v
             float{ v } => key == v
             text => false
         }

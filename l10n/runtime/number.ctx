@@ -66,8 +66,17 @@ namespace l10n {
     // An integer in ASCII with `min_fraction` zeros after a point, for write_localized and for the
     // plural operands, which must see what is written (`1.0` is not `one` in English).
     fn format_int { n: i64, opts: NumberOpts, into: []mut u8 } -> []u8 {
-        let digits = utf8::fmt_i64{ n, into }.bytes
-        let mut len = digits.len
+        return add_fraction_zeros{ digits = utf8::fmt_i64{ n, into }.bytes.len, opts, into }
+    }
+
+    // A whole number past i64's most, as format_int writes one.
+    fn format_uint { n: u64, opts: NumberOpts, into: []mut u8 } -> []u8 {
+        return add_fraction_zeros{ digits = utf8::fmt_u64{ n, into }.bytes.len, opts, into }
+    }
+
+    // The digits in `into[..digits]` with `min_fraction` zeros after a point.
+    fn add_fraction_zeros { digits: usize, opts: NumberOpts, into: []mut u8 } -> []u8 {
+        let mut len = digits
         let zeros = @as(usize, @min(opts.min_fraction, MAX_FRACTION))
         if zeros > 0 and len + zeros + 1 <= into.len {
             into[len] = '.'

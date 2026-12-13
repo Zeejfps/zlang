@@ -35,6 +35,7 @@ page-list = List
 page-editor = Editor
 page-markdown = Markdown
 page-images = Images
+page-notices = Notices
 
 ## The basic page.
 basic-buttons = Buttons
@@ -406,3 +407,24 @@ images-info = { $kind } · { $width } × { $height } · { $kilobytes } KB
 # @arg height: i64
 images-info-made = Made in code · { $width } × { $height }
 images-no-memory = This page keeps its pictures in memory its program gives it, and this program gave none.
+
+## The notices page: desktop notifications (ui/PLAN.md section 12.17).
+notices-hint = A notification appears only while no window of the program has the focus: press a button, then switch to another window within three seconds. A click on the notification brings the gallery back, and is listed below.
+notices-new = Notify in 3 s
+notices-replace = Replace the last in 3 s
+# The notification is asked for, and shows three seconds after the press.
+notices-waiting = Showing it three seconds after the press…
+notices-shown = Shown.
+notices-kept = Kept, not shown: a run without a window shows none.
+notices-focused = Not shown: a window of the gallery had the focus.
+notices-refused = Refused: this host shows no notifications, or the system's settings turned them off for the gallery.
+# The notification's body (its title is the window's).
+# @arg number: i64
+notices-body = Notification { $number }, from the Notices page.
+# @arg number: i64
+notices-body-replace = Notification { $number }, in place of the last.
+notices-clicks = Clicks received
+notices-no-clicks = None yet.
+# A click on the notification of tag $tag.
+# @arg tag: []u8
+notices-click = Clicked: { $tag }

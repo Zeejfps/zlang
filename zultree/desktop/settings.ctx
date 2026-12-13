@@ -1,15 +1,18 @@
-// What the desktop app keeps on disk (PLAN.md §6.6): the settings (the theme, the language) and
+// What the desktop app keeps on disk (PLAN.md §6.6): the settings (the theme, the language,
+// desktop notifications) and
 // the layouts with their windows, in one file, `settings.json`, in the app's data folder:
 // `desktop` in zultree's folder as the server finds its own (zultree/server/src/data.ctx),
 // %LOCALAPPDATA%\zultree\desktop on Windows and $HOME/.local/share/zultree/desktop elsewhere, or
 // the folder `--app-data` names. It is written whole to `settings.json.new`, then renamed over the
 // old, whenever a setting or the layout changes.
 //
-//   {"version":2,"theme":"system","language":"","current":1,
+//   {"version":2,"theme":"system","language":"","notifications":true,"current":1,
 //    "layouts":[{"name":"","saved":DOCK,"live":DOCK},{"name":"Review","saved":DOCK,"live":DOCK}],
 //    "folds":[{"server":HASH},{"server":HASH,"project":3}]}
 //
-// `language` is a BCP 47 tag, empty for the system's. `folds` are the servers and projects folded
+// `language` is a BCP 47 tag, empty for the system's. `notifications`: whether a turn's end and an
+// agent's approval are notified of (ui/PLAN.md §12.17); a file without it (version 2's first
+// files) has them on. `folds` are the servers and projects folded
 // in Threads: a server by the hash of its address (hash_server), a project by its server's and its
 // id; version 1's files have none. The first layout is Default, whose name is
 // the language's and whose saved form is the app's own (make_default_layout), so neither is read.
@@ -30,10 +33,11 @@ namespace desk {
     // the project's id (0: the server itself; a project's id is never 0).
     struct Fold { server: u64 = 0, project: u32 = 0 }
 
-    // The settings: the theme, the language's tag (empty: the system's), and what is folded in
-    // Threads, the oldest first.
+    // The settings: the theme, the language's tag (empty: the system's), whether desktop
+    // notifications are shown (notices.ctx), and what is folded in Threads, the oldest first.
     struct Settings {
         theme: ui::ThemeChoice = ui::ThemeChoice::system, lang: [16]u8 = [0; 16], lang_len: usize = 0,
+        notify: bool = true,
         folds: [FOLDS_MOST]Fold = [Fold{ .. }; FOLDS_MOST], fold_count: usize = 0,
     }
 
@@ -160,6 +164,8 @@ namespace desk {
         try json::write_string{ &writer, s = get_theme_name{ theme = settings.theme } }
         try json::write_key{ &writer, key = "language" }
         try json::write_string{ &writer, s = settings.lang[..settings.lang_len] }
+        try json::write_key{ &writer, key = "notifications" }
+        try json::write_bool{ &writer, value = settings.notify }
         try json::write_key{ &writer, key = "current" }
         try json::write_u64{ &writer, n = @as(u64, layouts.current) }
         try json::write_key{ &writer, key = "layouts" }
@@ -273,6 +279,9 @@ namespace desk {
                 if let s = try read_string{ &reader, into = settings.lang[..] } {
                     settings.lang_len = if s.len == 0 or l10n::make_tag{ text = s } != null { s.len } else { 0 }
                 }
+            } else if json::match_string{ text = name, s = "notifications" } {
+                let boolean{ value } = try json::read_token{ &reader } else { return bad_settings }
+                settings.notify = value
             } else if json::match_string{ text = name, s = "current" } {
                 let number{ text = digits } = try json::read_token{ &reader } else { return bad_settings }
                 current = json::decode_u64{ text = digits } iferr { 0 }

@@ -89,6 +89,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Growing buffers | Fixed capacities are what make every widget call infallible (section 2.10). Overflow is counted and reported. |
 | Accessibility bridges (UI Automation, NSAccessibility) | The node list (section 2.5) holds what a bridge would need, but nothing consumes one. |
 | Dragging out of a window (files or pictures to another program), and a dropped file's place while it is dragged | Section 12.16 takes files and pictures in. SDL2 tells a window of files only when they are let go (no place while dragged), so drop targets cannot follow the pointer during the drag on any platform the SDL host runs on; going past SDL to each OS's drag protocol (OLE's IDropTarget, NSDraggingDestination, XDND) is a host of its own three times over. Nothing here drags out. |
+| Notifications that act, or that start the program | Section 12.17 shows a notification and reports its click while the program runs. Buttons on one and a reply typed into one are a second input path per OS (Windows' toast actions and their arguments, macOS's categories, the Linux server's actions as buttons) with nothing here to answer them: zultree's approvals are answered in its window (M4). A click after the program ended would need it registered to be started (a COM server on Windows, a .desktop file on Linux); the host takes its notifications back as it closes instead, where the OS lets it. |
 | Animated pictures | A GIF's or a WebP's first frame is shown (section 12.16): nothing here plays them (zultree sends a GIF's file as it is, its frames and all). |
 | Spring and tween animation | `ui::animate` (a rate towards a target) covers tooltips, slides and fades. |
 
@@ -1882,6 +1883,7 @@ binding.
 | 12.14 | core, widgets, fonts, desk, sdl, markdown, gallery | markdown: `ui_md::Doc` (`make_doc`, `free_doc`; `colors`, `line_breaks`), `add_markdown`, `add_selectable_markdown` (`Shown`: `link`, `copied`), `Colors` (the colouring hook); core: `FontStyles`, `FontStyle`, `get_style_font`, `Theme.styles`, `text::Run`, `RunLine`, `Spot`, `Breaker`, `feed_unit`, `wrap_runs`, `LongPlace`, `LongView`, `find_long_place`, `begin_long_view`, `end_long_view`, `DrawnText`, `DrawnPoint`, `DrawnPick`, `begin_drawn_text`, `get_drawn_point`, `pick_drawn_text`, `take_drawn_range`, `add_drawn_part`, `end_drawn_text`; ui_fonts: `StyleFaces`, `add_style_faces`, `make_text_ui`'s `styles`; ui_desk: `add_styles`; ui_sdl: `open_url`; the gallery's markdown page |
 | 12.15 | core, widgets, markdown, code, gallery | coloured code: `ui::CodeRole`, `CodeColors` (`Theme.code`), `CodeSpan`, `CodeState`, `get_code_color`, `get_seen_color`, `find_code_role`, `CODE_ROLES`, the code pairs of `list_contrast_pairs` (field and selection); ui_md: `Colors`, `set_colors`, `Coloring` (kept with the layout: `Line.color`, `Doc.colorings`, `Doc.code_spans`, `Doc.colored`); ui_code: `color_code_line`, `to_code_role`, `get_span_color`, `to_code_state`, `from_code_state`; md: `Doc.grown`; syntax (outside ui/): `Kind`, `Span`, `Lang`, `State`, `Resume`, `Lexed`, `lex_line`, `lex_line_from`, `collect_spans`, `find_lang`, `find_lang_for_path`, `get_kind_name`, `Text(S)` (`make_text`, `set_text`, `grow_text`, `edit_text`, `get_spans`, `get_line_range`, `get_line_state`, `count_lines`, `find_line_of`, `free_text`; `lexed`, `lexed_bytes`, `moved`); the gallery's markdown page's code |
 | 12.16 | core, widgets, sdl, desk, test, picture, gallery | pictures in: `Event::paste_image`, `drop_begin`, `drop_file`, `drop_end`, `Requests.paste_image`; `PastedImage`, `ask_paste_image`, `has_paste_image`, `take_paste_image`, `EditorRules.images`, `Editing.image`; `FileDrop`, `FileTarget`, `accept_file_drop`, `take_file_drop`, `is_dragging_files`, `get_drop_path`, `MAX_DROP_TARGETS`; textures by ticket: `ask_image`, `take_image` (`ImageAnswer`), `cancel_image`, `release_image`, the host's `take_upload` (`Upload`), `finish_upload`, `take_release`, `MAX_UPLOADS`, `MAX_RELEASES`; ui_sdl: the clipboard's pictures (Windows, macOS, X11), the drop events; ui_desk: `make_images`; ui_test: `set_clipboard_image`, `drop_files`, the driver's stand-in textures, the script's `drop`; ui_pic: `Picture`, `Rendition`, `Fit`, `read_picture`, `free_picture`, `fit_picture`, `add_thumbnail`, `add_picture_view`; image (outside ui/): `Pixels`, `Kind`, `Limits`, `decode`, `find_kind`, `fit_size`, `scale_pixels`, `encode_jpeg`; png: `read_size`, `decode_rgba`, `encode_compressed`; the gallery's images page |
+| 12.17 | sdl, desk, gallery | desktop notifications: ui_sdl `NoticeApp`, `Notice`, `Shown`, `name_app`, `start_notifications`, `show_notification`, `stop_notifications`, `count_notices` (`NoticeCounts`), `Event::notice_clicked`, the table (`Notices`, `NoticeSlot`, `NoticePick`, `pick_notice`, `commit_notice`, `keep_notice`, `find_notice`, `MAX_NOTICES`, `NOTICE_TAG_MOST`), the click as an SDL event (`make_notice_click`, `make_click_event`, `push_notice_click`, `find_notice_click`, `note_click`), `write_toast_xml`, `widen_utf8`, `narrow_utf16`, Windows' `ComBox`, `make_activator_clsid`, `write_guid_text`, the D-Bus messages (`write_notify_call`, `write_close_call`, `read_bus_message`, `BusMessage`, `take_bus_notice`), macOS's `list_osascript_args`, Windows' toasts through WinRT (notify_windows.ctx), macOS's (notify_macos.ctx), the Linux server's (notify_linux.ctx), `bring_window_forward` restoring a minimised window; ui_desk: `Options.notices`, `notify` (`Notified`), `decide_notice`, `is_app_focused`, a click's window brought forward, `get_time`; l10n: `# @arg n: u64` (`Arg::uint`); the gallery's notices page |
 | 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
@@ -2858,8 +2860,8 @@ What a desktop program of several panels needs of the library: zultree's desktop
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
 12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
-selectable text, 12.13, the multi-line editor, 12.14, markdown, 12.15, coloured code, and 12.16,
-pictures from the clipboard and dropped files, came after them. Each follows the
+selectable text, 12.13, the multi-line editor, 12.14, markdown, 12.15, coloured code, 12.16,
+pictures from the clipboard and dropped files, and 12.17, desktop notifications, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -4777,6 +4779,185 @@ outside ui/, and showing a program's picture is `ui/picture`.
   which accepts files; the route is tested from SDL's event bytes and in headless scripts), the
   macOS and X11 clipboards (as 12.1's, checked by the front end only).
 
+
+### 12.17 Desktop notifications
+
+zultree tells its user when a turn finishes or an agent needs an approval and the app is not what
+they are looking at (`zultree/PLAN.md` §2, §11 Defaults, M6 step 15): a desktop notification, one
+a thread, which a click on takes them to that thread's tab. What ui gains is neutral: the host
+shows a notification with a title, a body and a tag and reports its click; ui/desk keeps the rule
+of when to; what to say, and what a tag names, is the program's.
+
+- **The calls.** A program names itself in `ui_desk::Options.notices` (a `ui_sdl::NoticeApp`: an
+  id of its own, its name as the user reads it, an icon or none); `ui_desk::open` names the process
+  before its first window opens (`ui_sdl::name_app`) and starts the host's notifications
+  (`start_notifications`: the click's SDL event type, the names, and what hears a click, so a
+  notification shown before this run is heard too). `ui_desk::notify{ &desk, &sdl, notice }` shows
+  a `ui_sdl::Notice{ tag, title, body }` by the rule below and answers `ui_desk::Notified`
+  (`shown`, `kept`, `focused`, `refused`). A click comes as `ui_sdl::Event::notice_clicked{ tag }`,
+  an event of no window. A program without `Options.notices` shows none (`refused`).
+- **The rule.** A notification appears only while no window of the program has the keyboard focus
+  (`ui_desk::decide_notice`, over `ui_sdl::get_focused_window`, which 12.5 and 12.6 keep across
+  every window of the program; a preview never takes the focus). With one focused, the user sees
+  the program, and nothing is shown, nor shown later. The host's idea of the focus starts from the
+  OS's (`SDL_WINDOW_INPUT_FOCUS`), not from the main window: a window opened behind another
+  program's never had it, and no focus event would say so; a window removed takes its focus with
+  it (`remove_window`), since no focus event for it can come any more.
+- **One a tag.** The host keeps the tags it showed (`ui_sdl::Notices`, MAX_NOTICES 32, on its heap):
+  a newer notification of a tag replaces the older on screen and in the OS's list of them; a 33rd
+  tag takes the slot used longest ago, and once its own is shown the old tag's notification is
+  taken back (Windows: from the notification centre; Linux: CloseNotification), since nothing would
+  name its click. The table changes only once the OS took a notification (`pick_notice`, then
+  `commit_notice`): one refused leaves every slot, and what it would have replaced, as they were.
+- **The click** is an SDL user event of the host's type, pushed from whatever thread the OS calls
+  on (`push_notice_click`, through `Waking`; what it carries is let go by the pusher when SDL takes
+  none), which `route` turns into `notice_clicked`: Windows' and macOS's carry the tag itself (an
+  object of the host's, a retained NSString), Linux's the slot and its generation. A click of the
+  tag handed over less than a second before is the same click (Windows reports a banner's twice).
+  ui/desk then brings the main window forward with the focus (`bring_window_forward`, restoring a
+  minimised window first), before the program's turn; the program takes the user to what the tag
+  names, which may be another window.
+- **An offscreen host** (headless runs, tests) shows nothing and opens nothing of the OS's: it keeps
+  the notification in its table as it would show it and answers `kept`.
+- **The desk's time.** A program's own times (the gallery's notification three seconds on) run on
+  the loop's ticks (`ask_tick`) by `ui_desk::get_time`: SDL's clock in a window, and headless the
+  time its steps and idle ticks came to, STEP_DT each, so a script's `wait` passes it. A window's
+  frames would not do: a minimised window draws none.
+- **Windows: toasts, through the Windows Runtime over COM** (notify_windows.ctx). Decided over a
+  tray icon's balloon (Shell_NotifyIconW with NIF_INFO) on the merits: a balloon needs an icon in
+  the notification area while the program runs, shows one at a time with no way to replace a
+  thread's, and is the tray icon's; a toast has a tag and a group, the program's name in its
+  header, and a click the program hears. WinRT from ctxlang is COM: a method is read from the
+  object's function table and cast to its type; the objects of our own (`ComBox`: a table of
+  `#c_callback{ any_thread = true }`s, references counted atomically, freed at none by HeapFree of
+  the process's heap, so one COM still holds, or a click event still queued, outlives the host)
+  are the Activated handler, the activator's class factory and the activator. combase's
+  RoInitialize (SDL has made the thread an apartment already), RoGetActivationFactory for
+  `ToastNotificationManager` and `ToastNotification`, RoActivateInstance of `XmlDocument`
+  (IXmlDocumentIO::LoadXml of `write_toast_xml`'s toast: ToastGeneric, the title and body, `launch`
+  the tag, the icon as `appLogoOverride`, a file URL with every byte not the path's own
+  percent-encoded), `CreateToastNotifierWithId`, `IToastNotification2`'s Tag and Group, `Show`; a
+  notifier the OS's settings turned off refuses. The click is heard two ways: each toast's
+  Activated event (a handler of its own, agile, holding the tag; the slot and the toast hold a
+  reference each), for a banner; and the activator, `INotificationActivationCallback`, whose class
+  object is registered (CoRegisterClassObject, CLSCTX_LOCAL_SERVER) for the run and revoked when it
+  closes: Windows calls it with the toast's `launch` for a click in the notification centre (and a
+  banner's). Every IID and slot is the Windows SDK's headers' (10.0.26100). **What is written to
+  the user's system:** the process's AppUserModelID (SetCurrentProcessExplicitAppUserModelID,
+  before the window opens), and, as the notifications start, each run, the key
+  `HKCU\Software\Classes\AppUserModelId\<id>` with `DisplayName` (the name), `IconUri` (the icon's
+  path; the value deleted when the program gives none) and `CustomActivator` (the activator's CLSID,
+  `{...}`, made from the id by `make_activator_clsid`, the same each run). That is one of the two
+  registrations Microsoft documents for an unpackaged program, the one the Windows App SDK's and
+  the Windows Community Toolkit's notification libraries write. Tried here, an id with no
+  registration was kept in the notification centre and shown in no banner; with the key the banner
+  shows, and no Start-menu shortcut (the older registration) is made. No COM server is registered
+  (no `HKCU\Software\Classes\CLSID\{...}`): Windows reaches the activator while the program runs
+  (tried: CoCreateInstance of the CLSID found the running class object), and a toast clicked after
+  it ended starts nothing; the host takes its toasts back as it closes. Windows keeps its own
+  record of every id that notifies (`HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\<id>`).
+  Each run's toasts are in a group of its own (`p` and the process's id), so two instances of one
+  id neither replace nor take back each other's; zultree's id names its server
+  (`zlang.zultree.<hash>`), so instances on two servers keep apart altogether.
+- **macOS** (notify_macos.ctx). UNUserNotificationCenter needs an application bundle: its centre
+  raises an exception in a process with no bundle identifier. In a bundle the host uses it, set up
+  as the notifications start: the delegate (a class of the Objective-C runtime's, made at run
+  time) installed then, so a click on a notification of an earlier run is heard; permission asked
+  then. Each notification is a request whose identifier is the tag. Nothing the system calls on
+  its queues points into the host: the delegate holds copies of what it calls and the event type;
+  the permission's and the requests' completion blocks and the answer they keep are one allocation
+  of the C library's, never freed; a refusal (permission denied, a request that failed) refuses
+  every notification after it. The click's identifier is retained, pushed and released by the
+  window's thread (or at once when SDL takes no event). At close the centre's delegate is cleared
+  and released. Without a bundle the best working path is `osascript`'s `display notification`,
+  the title and the body after `--` as its arguments (`list_osascript_args`: never inside the
+  script, never read as its options): it shows, as Script Editor's; a click opens Script Editor and
+  is not reported, and a newer one does not replace the older (the system's limits). Its children
+  are reaped as the host polls (waitpid with WNOHANG; no SIGCHLD handler, the program's children
+  stay its own) and waited for when it closes.
+- **Linux** (notify_linux.ctx): org.freedesktop.Notifications on the session bus (the Desktop
+  Notifications Specification 1.2), over 12.1's connection. Notify with `replaces_id` the server's
+  id of the tag's last one, the icon's path, one action, `default`, and the server's own time on
+  screen; it is sent without waiting, and its answer, however late, is matched to the tag by the
+  call's serial (`take_bus_notice`); a tag shown again while its last call has no answer waits up to
+  half a second for it, reading the bus. Signals count only from the server that answered (its
+  unique name) on the spec's path: ActionInvoked(id, "default") is a click, NotificationClosed
+  forgets the id, and NameOwnerChanged of the server's name forgets every id. CloseNotification
+  takes back an evicted tag's and, at close, every one still known. The messages are D-Bus's wire
+  format built from bytes here and handed to libdbus as they are (dbus_message_demarshal); what
+  comes is read from its bytes (dbus_message_marshal, `read_bus_message`), so both are tested
+  without a bus.
+- **ui/desk** (`ui/desk/notify.ctx`): `notify`, `decide_notice`, `is_app_focused`, the click's
+  routing in the loop's pump (`follow_notice_click`); `get_time` (loop.ctx).
+- **zultree** (`zultree/desktop/notices.ctx`). The client's turn-done event: a turn that ended in a
+  thread it follows, past the events the server had listed when it began to follow it
+  (`Transcript.live_after`, `bounded`: from the list it had then, else from the first list after,
+  so history replayed before any list is never announced), into `client.finished`. A thread nobody
+  opened is not followed and its events do not come (`zultree/PLAN.md` §5.3). An approval: a
+  thread whose `approvals` rose since the last thread list (test data's and `--demo-notice`'s until
+  M4 step 4); what waited before the app's first turn (`start_notices`) or when the first list came
+  is not news. One notification a thread a turn, the last, tagged `thread-ID`; its title is the
+  thread's, its body the transcript's own line for the turn ("Turn 4 done: 18,234 tokens in, 2,210
+  out, $0.0612", the counts u64s, written whole) or "An agent is waiting for your approval", written
+  into a buffer of the app's (a window's frame text would not be reset while it is minimised). A
+  click shows the thread's tab, focused, its window brought forward (`show_thread`). Settings:
+  Notifications, on by default, kept in settings.json (`"notifications"`); off, what comes is
+  dropped, never shown late. `--demo-notice S` makes the demo's running thread end a turn and
+  another's agent ask for an approval S seconds in.
+- **l10n** gains `# @arg name: u64` (`l10n::Arg::uint`): a count past i64's most, written whole and
+  selected by its plural category, for the token counts.
+- **The gallery's notices page** (`page_notices.ctx`): Notify in 3 s and Replace the last in 3 s
+  (the same tag); demo_gl keeps the three seconds on the desk's time and shows it at that tick
+  (`ui_desk::notify`), so the gallery may be minimised meanwhile; what the desk answered; the clicks
+  received. A host that shows no notifications (kotor's renderer, the engine's) leaves it waiting.
+- **Taken from ZGF:** nothing.
+- **Files.** `ui/sdl/{notify.ctx, notify_windows.ctx, notify_macos.ctx, notify_linux.ctx}` (new),
+  `ui/sdl/{host.ctx (Event::notice_clicked, the focus from the OS, Host.notices, the children
+  reaped as it polls), sdl.ctx (SDL_RestoreWindow, WINDOW_INPUT_FOCUS), windows.ctx
+  (bring_window_forward restores, remove_window takes the focus), theme_linux.ctx (the bus read
+  for the theme and the notifications both)}`; `ui/desk/notify.ctx` (new), `ui/desk/{options.ctx,
+  desk.ctx, loop.ctx (get_time)}`; the gallery's `page_notices.ctx` and `notices.txt` (new),
+  `gallery.ctx`, `strings/en.ftl`, `strings.ctx`; demo_gl's `main.ctx`; tests
+  `ui/tests/sdl/notify.ctx`, `ui/tests/desk/notify.ctx` (new); outside ui: `l10n/{gen/check.ctx,
+  gen/write.ctx, runtime/message.ctx, runtime/number.ctx, build/generate.ctx, tests/main.ctx,
+  tests/gen.ctx}` (u64), zultree's `core/client.ctx` (`finished`, `live_after`, `bounded`),
+  `core/client_test.ctx`, `desktop/notices.ctx` and `notices_test.ctx` (new), `app.ctx`,
+  `panels.ctx` (`write_turn_end`), `settings.ctx`, `main.ctx`, `demo.ctx`, `strings/en.ftl`,
+  `tour.txt`, `transcript_test.ctx` (a field's default).
+- **Acceptance, as run.** `ui/tests/sdl/notify.ctx` (16): the toast's XML escaped, its icon's file
+  URL percent-encoded (`#`, space, `%`, `?`, UTF-8, `&`), refused one byte short; UTF-8 to UTF-16
+  and back (an activation's argument); Notify and CloseNotification byte for byte what jeepney 0.9
+  writes for the same arguments, a body ending off the 4-byte boundary among them (fails without
+  the alignment fix), CloseNotification within its room; the server's answers matched by serial
+  (late, and an error's), its signals counted only from the server that answered on its path, ids
+  forgotten when the name's owner changes; every cut inside a header read as none and 6,000 random
+  changes without a panic; the table (picking changes nothing, a tag's slot kept, the oldest given
+  away); a click's event back to its tag, a stale one to none, a repeat within a second once; the
+  activator's CLSID the same each run and another for another id, as the registry writes it;
+  osascript's arguments after `--`. `ui/tests/desk/notify.ctx` (5, headless): none while a window
+  has the focus, kept when none has, refused without a name; a click through the loop to the
+  program with the main window focused first; a removed window's focus gone with it; the desk's
+  time passing on idle ticks with no frame. zultree's `notices_test.ctx` (8): wanted turn ends and
+  approvals, one a thread, the last; nothing with the setting off; the baseline before the first
+  turn; the setting saved; the text in English and en-XA in the app's buffer; token counts past
+  i64's most; tags; a click's tab shown and focused in the main window and in a floating one.
+  `client_test.ctx`: a turn's end past the listed events news once; history replayed before any
+  list none. `l10n/tests`: a u64 past i64's most written and selected. Screenshots:
+  `ui/out/gallery-Notices*.png`, `ui/out/zultree-settings-notify.png`. On Windows 11 (build 26300),
+  in a window, started behind another program's and minimised: the gallery's Notify showed its
+  toast at the desk's tick three seconds on (`ui/out/notify-real-gallery-toast.png`); `zultree
+  --demo 1 --demo-notice 3` showed thread 12's turn and thread 3's approval, both in the history in
+  the run's group; then each program's activator was called as Windows calls it for a click in the
+  notification centre (CoCreateInstance of the key's CustomActivator CLSID, then Activate with the
+  toast's launch): the gallery came back from minimised in front and listed "Clicked: gallery-1"
+  (`ui/out/gallery-Notices-real-after.png`), and zultree came back in front with thread 3's tab
+  focused (its window titled by it). Each program's toasts were gone from the history once it
+  closed, and an `IconUri` left from before was deleted. **Not run:** a click with the mouse on a
+  real toast: Windows takes no synthesized click on one (mouse_event at its place reaches the
+  desktop beneath, and UI Automation finds no element of it there); the activator's call above is
+  what that click makes. The Activated handler's call (a banner's) is checked to register, not to
+  be called. macOS and Linux are compile-checked only, as 12.1's and 12.16's; Focus Assist's quiet
+  hours (Windows then keeps a toast in the notification centre, its own rule).
 ---
 
 ## Appendix: the probes

@@ -11,8 +11,10 @@
 //   event{ window, event }   an SDL event, after the loop pushed what the core takes into the
 //                     window's Ui (the main window's Ui for an event of no window): a change of
 //                     the system's theme, a window's close button (the main window's quits by
-//                     itself), a change of the monitors, a wake (`woken`, no window's: another
-//                     task called ui_sdl::wake; at most one a turn, and it owes no frame).
+//                     itself), a change of the monitors, a notification clicked (`notice_clicked`,
+//                     no window's: the main window is brought forward first, notify.ctx), a wake
+//                     (`woken`, no window's: another task called ui_sdl::wake; at most one a turn,
+//                     and it owes no frame).
 //   tick              a turn of the loop before it draws what is due: take what came from
 //                     elsewhere (a connection's mailbox, which a wake says is there).
 //
@@ -76,6 +78,7 @@ namespace ui_desk {
                 continue
             }
             if desk.headless and desk.pause > 0 { ui_sdl::wait_ms{ &sdl, ms = desk.pause } }
+            if desk.headless { desk.clock = desk.clock + @as(f64, STEP_DT) }
             if not desk.headless { _ = pump{ &desk, &sdl, &io, &fs, uis, wait = false, timeout = 0, program } }
             take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
             if not draw_round{ &desk, &sdl, &io, &fs, uis, all = true, program } { break }
@@ -110,6 +113,14 @@ namespace ui_desk {
             wait = ui_sdl::get_wait{ requests = w.requests, since = now - w.drawn_at, most = wait }
         }
         return wait
+    }
+
+    // The desk's time in seconds, for a program's own times (a notification a few seconds on): in a
+    // window SDL's clock; headless the time its steps and idle ticks came to, STEP_DT each, so a
+    // script's `wait` and `idle` pass it as they pass frame time.
+    fn get_time { desk: Desk, mut sdl: ui_sdl::Sdl } -> f64 {
+        if desk.headless { return desk.clock }
+        return ui_sdl::get_seconds{ &sdl }
     }
 
     // Asks for a tick of the loop no later than `after` seconds from now, besides those events and
@@ -175,6 +186,7 @@ namespace ui_desk {
                 take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::event{ window = null, event } } }
                 continue
             }
+            if event is notice_clicked { follow_notice_click{ &desk, &sdl } }
             let mut slot: usize = 0
             if let window = routed.window {
                 slot = find_state{ desk, window } ifnull { continue }
@@ -251,6 +263,7 @@ namespace ui_desk {
     } -> bool {
         match action {
             step => {
+                desk.clock = desk.clock + @as(f64, STEP_DT)
                 _ = pump{ &desk, &sdl, &io, &fs, uis, wait = false, timeout = 0, program }
                 if desk.quit { return false }
                 take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
@@ -294,6 +307,7 @@ namespace ui_desk {
         if desk.headless {
             let ticks = ui::ceil_pixels{ v = seconds / STEP_DT }
             for _ in 0..ticks {
+                desk.clock = desk.clock + @as(f64, STEP_DT)
                 _ = pump{ &desk, &sdl, &io, &fs, uis, wait = false, timeout = 0, program }
                 take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
                 for slot in 0..desk.windows.len {

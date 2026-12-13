@@ -29,7 +29,16 @@ namespace client {
     // How a turn ended: its number, how, and what it used (no cost from Codex).
     struct TurnEnded { turn: u32, end: proto::TurnEnd, input_tokens: u64, output_tokens: u64, cost_usd: ?f64 }
 
-    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap) }
+    // A thread's transcript: its entries, the number of the last event taken, and the last event
+    // the server had listed for the thread when the client began to follow it (`bounded` once it
+    // is known: from the list the client had then, else from the first list after). Its events
+    // past that one happened while it was followed: a turn's end among them is news, `finished`;
+    // none is news before the bound is known, so history replayed first is never announced.
+    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap), live_after: u64 = 0, bounded: bool = false }
+
+    // A turn that ended in a thread while the client followed it (the turn-done event the desktop
+    // app notifies of), in the order they came; the app takes them.
+    struct Finished { thread: u64, ended: TurnEnded }
 
     struct Project { id: u32, path: list::List(u8, heap::Heap) }
 
@@ -55,6 +64,7 @@ namespace client {
         why: list::List(u8, heap::Heap),        // why the connection is down or refused
         note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
         made_thread: u64,                       // a thread the last new_thread made, 0 once taken
+        finished: list::List(Finished, heap::Heap),     // turns that ended in a followed thread since the app last took them
         listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
     }
@@ -72,6 +82,7 @@ namespace client {
             why = list::new(u8){ realloc = heap::alloc, heap },
             note = list::new(u8){ realloc = heap::alloc, heap },
             made_thread = 0,
+            finished = list::new(Finished){ realloc = heap::alloc, heap },
             listings = 0,
             changed = true,
         }
@@ -173,6 +184,13 @@ namespace client {
                     try list::push{ list = &client.threads, item = Thread{
                         id = t.id, project = t.project, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, ..
                     } }
+                    // A thread followed before it was listed: its bound is this list's.
+                    for &tr in list::items{ list = client.transcripts } {
+                        if tr.thread == t.id and not tr.bounded {
+                            tr.live_after = t.last_event
+                            tr.bounded = true
+                        }
+                    }
                 }
             }
             events{ thread, records } => {
@@ -181,6 +199,9 @@ namespace client {
                     if r.n <= tr.received { continue }     // sent before, on another connection
                     tr.received = r.n
                     try apply_event{ client, &tr.entries, event = r.event }
+                    if tr.bounded and r.n > tr.live_after {
+                        if r.event is turn_ended{ turn, end, usage } { try list::push{ list = &client.finished, item = Finished{ thread, ended = to_turn_ended{ turn, end, usage } } } }
+                    }
                 }
             }
             reply{ request, error, thread } => {
@@ -329,11 +350,15 @@ namespace client {
             }
             turn_ended{ turn, end, usage } => {
                 try list::push{ list = &entries, item = Entry{ kind = Kind::turn, text = new_text{ client }, item = 0, whole = true, failed = false,
-                    ended = TurnEnded{ turn, end, input_tokens = usage.input_tokens, output_tokens = usage.output_tokens, cost_usd = usage.cost_usd }, .. } }
+                    ended = to_turn_ended{ turn, end, usage }, .. } }
             }
             error{ text } => { try add_entry{ client, &entries, kind = Kind::error, item = 0, whole = true, text } }
             else => {}
         }
+    }
+
+    fn to_turn_ended { turn: u32, end: proto::TurnEnd, usage: proto::Usage } -> TurnEnded {
+        return TurnEnded{ turn, end, input_tokens = usage.input_tokens, output_tokens = usage.output_tokens, cost_usd = usage.cost_usd }
     }
 
     fn add_piece { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, text: []u8 } -> ! {
@@ -398,10 +423,19 @@ namespace client {
         try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, text } }
     }
 
-    // Follows the thread, if the client doesn't already: its transcript, from its first event.
+    // Follows the thread, if the client doesn't already: its transcript, from its first event; its
+    // events past the last the server listed are news (Transcript.live_after).
     fn follow { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
         if find_transcript{ client, thread } != null { return }
-        try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap } } }
+        let mut live_after: u64 = 0
+        let mut bounded = false
+        for t in list::items{ list = client.threads } {
+            if t.id == thread {
+                live_after = t.last_event
+                bounded = true
+            }
+        }
+        try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap }, live_after, bounded } }
         try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
     }
 

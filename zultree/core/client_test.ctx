@@ -1,7 +1,8 @@
 // The client's data (client.ctx), fed messages as the connection task posts them, with no
 // network: the lists, a transcript built from a thread's events (pieces joined, then the whole;
 // a tool and how it ended; a turn's end), events sent twice taken once, replies, following
-// again after a reconnect, and the window woken only when the mailbox held nothing for it.
+// again after a reconnect, the window woken only when the mailbox held nothing for it, and the
+// turn-done events (`finished`): a turn's end past the events the thread was listed with, once.
 
 use std::{Mem, Test, Threads, alloc, heap, json, list, slice, sync}
 
@@ -89,6 +90,56 @@ namespace client_tests {
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let again: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, again == "{\"type\":\"subscribe\",\"thread\":4,\"after\":8}\n")
+    }
+
+    // The turn-done events the desktop app notifies of: a turn that ended before the client
+    // followed the thread (its history) is none; one past the events the server listed is one,
+    // once, though a reconnect sends it again.
+    #test
+    fn a_turns_end_is_news_only_past_the_events_listed { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":2,\"last_time\":10}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        let ended_1 = "{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}"
+        let ended_2 = "{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":30,\"output_tokens\":5}}}"
+        let started = "{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":2}}"
+        let mut b = std::utf8::builder{ realloc = heap::alloc, heap = &h }
+        try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"events\",\"thread\":4,\"records\":[{},{},{}]}}", ended_1, started, ended_2) }
+        try post{ &mailbox, &mem, text = std::utf8::view{ b }.bytes }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        // turn 1 ended at event 2, which the list had: history; turn 2 is news
+        @require(&t, c.finished.len == 1)
+        let f = list::items{ list = c.finished }[0]
+        @expect(&t, f.thread == 4 and f.ended == client::TurnEnded{ turn = 2, end = proto::TurnEnd::interrupted, input_tokens = 30, output_tokens = 5, cost_usd = null })
+        list::clear{ list = &c.finished }
+        // a reconnect sends event 4 again: taken once, no news
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = std::utf8::view{ b }.bytes }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.finished.len == 0)
+    }
+
+    // Followed before any list came (`--thread 9` at the start): the history the server replays
+    // first is no news, though its turns ended; the list then bounds it, and a turn after is news.
+    #test
+    fn history_replayed_before_the_list_is_no_news { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.finished.len == 0)
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":2,\"last_time\":10}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @require(&t, c.finished.len == 1)
+        @expect(&t, list::items{ list = c.finished }[0].ended.turn == 2)
     }
 
     #test
