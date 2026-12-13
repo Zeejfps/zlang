@@ -28,6 +28,14 @@
 //   ends interrupted after a Stop, failed otherwise. A thread's items and turns are numbered in
 //   the thread, whichever agent's: a conversion takes the thread's last numbers before each line.
 //
+// An agent with a role (PLAN.md §4.3, role.ctx) is given the brief of the version it has, each
+// time a process of it starts: Claude in a file of the thread's folder, brief.md (agent N's
+// brief-N.md), written just before and named by `--append-system-prompt-file`, so the brief
+// never goes on its command line; Codex as `developerInstructions` in its thread/start and
+// thread/resume. One whose role's version isn't in its project's roles (a damaged roles.json)
+// starts without it, with an `error` that says so. An agent added with a new role to research
+// has its first message start with RESEARCH_NOTE, until a turn of its starts.
+//
 // Each process is given the zultree tools (PLAN.md §4.5, mcp.ctx) where the server offers them:
 // their address and a token of the agent's own, made as it starts (read_start) and forgotten once
 // it has ended (run_one, before anything that can fail): Claude's in its environment (its
@@ -104,6 +112,11 @@ namespace agent {
     // the thread so far, follows.
     const LOST_NOTE: []u8 = "(zultree: your earlier session in this thread couldn't be resumed, so this is a new session.)\n\n"
 
+    // What the first message to an agent added with a new role starts with: the role's
+    // description goes between its two parts.
+    const RESEARCH_HEAD: []u8 = "(zultree: you were added to this thread with a new role: \""
+    const RESEARCH_TAIL: []u8 = "\". Before anything else, research the job: what a good approach to it is, which tools exist for it, and what this repo already has for it. Keep it brief. Then save the role with zultree's save_role tool: a short name, and a brief that says how to do the job, what to check and which tools to use, with the program, model, effort and mode you suggest for it where you have a view. Then do the job as your brief says, starting with the message below.)\n\n"
+
     // An agent that is neither Claude nor Codex (a later version's).
     error unknown_agent
 
@@ -118,8 +131,8 @@ namespace agent {
     // for a new one), the thread's last item and turn, its project's variables (each NAME=VALUE and
     // a line feed) and program for the agent (empty for the server's; PLAN.md §4.1), its model and
     // effort (empty: the program's own), the agent's last turn when it started (`begun`), the
-    // role brief when it has one (none yet: M5 step 4), and the zultree tools where the server
-    // offers them.
+    // role brief when it has one (PLAN.md §4.3; `role_lost`: it has a role whose version isn't
+    // there), and the zultree tools where the server offers them.
     struct Start {
         agent: u32 = 1,
         kind: proto::Agent,
@@ -135,6 +148,8 @@ namespace agent {
         effort: []mut u8 = slice::empty(u8){},
         begun: u32 = 0,
         brief: ?[]u8 = null,
+        brief_text: []mut u8 = slice::empty(u8){},
+        role_lost: bool = false,
         tools: ?Tools = null,
         tools_text: []mut u8 = slice::empty(u8){},
         closing: bool = false,
@@ -489,6 +504,19 @@ namespace agent {
         // Changed since its claim (another program, or Claude's model): it doesn't start, and the
         // next starts at once, as the agent is now.
         if is_stale{ a = a.* } { a.link.closing = true }
+        // Its role's brief, of the version it has.
+        let mut brief: ?[]u8 = null
+        let mut brief_text = try copy{ &heap, bytes = "" }
+        let mut role_lost = false
+        if a.role_id != 0 {
+            if let found = role::find_brief{ value, project = t.project, id = a.role_id, version = a.role_version } {
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = brief_text, count = 0 }
+                brief_text = try copy{ &heap, bytes = found }
+                brief = brief_text
+            } else {
+                role_lost = true
+            }
+        }
         let mut tools: ?Tools = null
         let mut tools_text = try copy{ &heap, bytes = "" }
         if url.len > 0 {
@@ -504,7 +532,7 @@ namespace agent {
         }
         return Start{
             agent, kind = a.kind, mode = a.mode, dir, cwd, session, item = t.item, turn = t.turn, env, program,
-            model, effort, begun = a.turn, tools, tools_text,
+            model, effort, begun = a.turn, brief, brief_text, role_lost, tools, tools_text,
             closing = a.link.closing or value.ending or a.removed, ..
         }
     }
@@ -530,6 +558,7 @@ namespace agent {
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.model, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.effort, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.tools_text, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.brief_text, count = 0 }
     }
 
     fn copy { mut heap: heap::Heap, bytes: []u8 } -> ![]mut u8 {
@@ -577,6 +606,24 @@ namespace agent {
         let err = try open_in{ &fs, heap = &h, dir = start.dir, name = name_file{ base = "stderr", ext = "log", agent, into = nb[..] } }
         defer _ = fs::close{ &fs, file = err } iferr {}
 
+        // A role whose version isn't there: the agent starts without its brief, and says so.
+        if start.role_lost { try emit_event{ &fs, &mem, &clock, &hub, thread, agent, event = proto::Event::error{ text = "the agent's role, of the version it has, isn't among the project's roles (see roles.json.bad in the project's folder): it starts without its brief" } } }
+        // Claude's brief, in a file of the thread's folder its command line names (Codex's goes in
+        // its thread/start).
+        // A Claude without a brief has no such file: one an earlier process had goes.
+        let mut bb: [4200]u8
+        let mut brief_file: []u8 = ""
+        if start.kind == proto::Agent::claude {
+            let mut fb: [40]u8
+            let path = try data::join{ into = bb[..], dir = start.dir, name = name_file{ base = "brief", ext = "md", agent, into = fb[..] } }
+            if let brief = start.brief {
+                try store::replace{ &threads, &fs, path, bytes = brief }
+                brief_file = path
+            } else {
+                fs::remove{ &fs, path } iferr err{ error } { if not (error is fs::not_found) { return error } }
+            }
+        }
+
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &argv }
         // The project's program, where it names one, in place of the server's.
@@ -585,7 +632,7 @@ namespace agent {
         let mut config = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ writer = &config }
         if let tools = start.tools { if start.kind == proto::Agent::claude { try claude::write_mcp_config{ writer = &config, tools } } }
-        if start.kind == proto::Agent::codex { try codex::push_args{ &argv, start } } else { try claude::push_args{ &argv, start, mcp = json::view{ writer = config } } }
+        if start.kind == proto::Agent::codex { try codex::push_args{ &argv, start } } else { try claude::push_args{ &argv, start, mcp = json::view{ writer = config }, brief = brief_file } }
         let mut env = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &env }
         let mut from: usize = 0
@@ -648,8 +695,7 @@ namespace agent {
                 reaped = true
                 break
             }
-            let now = clock::read_monotonic{ &clock }
-            sync::with{ guarded = &hub, run = watch_process{ &proc, child, thread, agent, now, programs, input_open = input != null, &watch, _ } }
+            sync::with{ guarded = &hub, run = watch_process{ &proc, &clock, child, thread, agent, programs, input_open = input != null, &watch, _ } }
             // A closed process's input, once its writing task has ended: Claude and Codex end at
             // its end.
             if watch.close_input {
@@ -701,8 +747,10 @@ namespace agent {
     // out, or when the server stops and it runs no turn (a turn then is asked to stop); and kills
     // it when a Stop's turn is still running at its time, when it ought to end and hasn't, or when
     // the server stops and its time is up. The close is decided here, under the hub's lock, as is
-    // everything that could need the process.
-    fn watch_process { mut value: hub::Hub, mut proc: Proc, child: proc::Child, thread: u64, agent: u32, now: u64, programs: Programs, input_open: bool, mut watch: Watch } {
+    // everything that could need the process; the time is read under it too, so a Stop's time
+    // starts no earlier than the Stop.
+    fn watch_process { mut value: hub::Hub, mut proc: Proc, mut clock: Clock, child: proc::Child, thread: u64, agent: u32, programs: Programs, input_open: bool, mut watch: Watch } {
+        let now = clock::read_monotonic{ &clock }
         let stop_ns = programs.stop_ns
         let a = hub::find_agent{ value, thread, agent } ifnull { return }
         if value.ending and not a.link.closing {
@@ -920,12 +968,19 @@ namespace agent {
                 let noting = not a.link.noted
                 let note: []u8 = if a.reverted and noting { ckpt::write_revert_note{ turn = a.reverted_turn, into = nb[..] } } else { "" }
                 let lost: []u8 = if a.lost and noting { LOST_NOTE } else { "" }
-                if note.len > 0 or lost.len > 0 { a.link.noted = true }
+                // An agent added with a new role researches it first.
+                let research: []u8 = if a.researching and noting { list::items{ list = a.new_role } } else { "" }
+                if note.len > 0 or lost.len > 0 or research.len > 0 { a.link.noted = true }
                 let mut said = list::new(u8){ realloc = heap::alloc, heap = &h }
                 defer list::free{ list = &said }
-                try list::reserve{ list = &said, extra = lost.len + note.len + first.text.len }
+                try list::reserve{ list = &said, extra = lost.len + note.len + RESEARCH_HEAD.len + research.len + RESEARCH_TAIL.len + first.text.len }
                 for c in lost { try list::push{ list = &said, item = c } }
                 for c in note { try list::push{ list = &said, item = c } }
+                if research.len > 0 {
+                    for c in RESEARCH_HEAD { try list::push{ list = &said, item = c } }
+                    for c in research { try list::push{ list = &said, item = c } }
+                    for c in RESEARCH_TAIL { try list::push{ list = &said, item = c } }
+                }
                 let from = said.len
                 let caught = try write_catch_up{ value, &mem, t = t.*, a = a.*, out = &said }
                 // What a message of this process carried isn't carried again by its next (Claude

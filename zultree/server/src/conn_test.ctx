@@ -45,6 +45,8 @@ namespace conn_tests {
             devices => kind == "devices",
             todos => kind == "todos",
             todo_changes => kind == "todo_changes",
+            roles => kind == "roles",
+            role => kind == "role",
             unknown => false,
         }
     }
@@ -89,12 +91,12 @@ namespace conn_tests {
         @expect(&t, not (refused is reply{ error == null }))
 
         // An agent the server doesn't run: refused, and no thread is made.
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown, base = null, more = false, mode = null, model = null, effort = null, name = null } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown, base = null, more = false, mode = null, model = null, effort = null, name = null, role = null, new_role = null } }
         let unknown = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, unknown is reply{ request == 9 })
         @expect(&t, unknown is reply{ thread == null })
         @expect(&t, not (unknown is reply{ error == null }))
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex, base = null, more = false, mode = null, model = null, effort = null, name = null } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex, base = null, more = false, mode = null, model = null, effort = null, name = null, role = null, new_role = null } }
         let made = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, made is reply{ thread == 1 })
 
@@ -114,7 +116,7 @@ namespace conn_tests {
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::get_settings{ request = 13, project = 1 } }
         let settings{ settings = changed } = try next_of{ &net, &threads, &socket, &heap, into, kind = "settings" } else { return proto_closed }
         @expect(&t, changed.most == 1 and changed.branch == "main")
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 14, project = 1, agent = proto::Agent::claude, base = null, more = false, mode = null, model = null, effort = null, name = null } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 14, project = 1, agent = proto::Agent::claude, base = null, more = false, mode = null, model = null, effort = null, name = null, role = null, new_role = null } }
         let full = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         let reply{ question } = full else { return proto_closed }
         @expect(&t, question is pool_full{ slots == 1, most == 1 })

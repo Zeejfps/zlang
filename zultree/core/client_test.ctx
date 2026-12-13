@@ -152,7 +152,7 @@ namespace client_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = "/no/such" }
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null, role = null, new_role = null }
         try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, agent = 1, text = "hi" }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"agent\":1,\"text\":\"hi\"}\n")
@@ -176,7 +176,7 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = "dev" }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = "dev", role = null, new_role = null }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 2 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let q = client::get_question{ client = c }
@@ -646,5 +646,42 @@ namespace client_tests {
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, client::take_made_todo{ client = &c, request = fourth } == 3)
         @expect(&t, client::take_made_todo{ client = &c, request = third } == 2)
+    }
+
+    // A project's roles, as the server sends them, in place of those the client had; those of a
+    // project the server no longer lists go with it.
+    #test
+    fn roles_go_with_their_project { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/a\"},{\"id\":2,\"path\":\"/b\"}]}" }
+        for p in ["1", "2"] {
+            let mut b: [400]u8
+            let text = try write_roles{ into = b[..], project = p }
+            try post{ &mailbox, &mem, text }
+        }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @require(&t, c.roles.len == 2)
+        let r = client::find_role{ client = c, project = 2, id = 1 } ifnull { return no_role }
+        let name: []u8 = list::items{ list = r.latest.name }
+        @expect(&t, name == "Reviewer" and r.versions == 2 and r.latest.mode == proto::Mode::plan)
+        // A new connection lists project 1 only: project 2's roles go.
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/a\"}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.roles.len == 1 and client::find_role{ client = c, project = 2, id = 1 } == null)
+        @expect(&t, client::find_role{ client = c, project = 1, id = 1 } != null)
+    }
+
+    error no_role
+
+    // A `roles` message of `project`'s one role, Reviewer, at version 2.
+    fn write_roles { into: []mut u8, project: []u8 } -> ![]u8 {
+        let mut f = std::fixed::new{ buf = into }
+        let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+        try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"roles\",\"project\":{},\"roles\":[{{\"id\":1,\"versions\":2,\"latest\":{{\"n\":2,\"time\":1,\"by\":{{\"type\":\"you\"}},\"name\":\"Reviewer\",\"mode\":\"plan\",\"size\":3}}}}]}}", project) }
+        return std::utf8::view{ b }.bytes
     }
 }

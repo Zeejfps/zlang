@@ -99,7 +99,7 @@ namespace mcp_tests {
     }
 
     fn add_thread { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, dir: []u8, cwd: []u8, kind: proto::Agent, mode: proto::Mode } -> ! {
-        try hub::add_new_thread{ &value, &fs, &mem, id, project, kind, mode, model = "", effort = "", name = "", dir, cwd, time = 0, parent = 0, host = 0 }
+        try hub::add_new_thread{ &value, &fs, &mem, id, project, kind, mode, model = "", effort = "", name = "", dir, cwd, role = hub::RoleChoice{ .. }, time = 0, parent = 0, host = 0 }
         value.next_id = @max(value.next_id, id + 1)
     }
 
@@ -232,7 +232,7 @@ namespace mcp_tests {
         @expect(&t, (try call_tool{ &t, &net, at, token = AGENT, session = aid[..an], name = "list_threads", arguments = "{}", into }).status == 401)
         sync::with{ guarded = &hub, run = set_archived{ thread = 1, archived = false, _ } }
         @expect(&t, not failed{ a = try call_tool{ &t, &net, at, token = AGENT, session = aid[..an], name = "list_threads", arguments = "{}", into } })
-        _ = try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread = 1, kind = proto::Agent::codex, mode = null, model = "", effort = "", name = "", time = 0, _ } }
+        _ = try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread = 1, kind = proto::Agent::codex, mode = null, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, _ } }
         try sync::with{ guarded = &hub, run = hub::remove_agent{ &fs, &mem, thread = 1, agent = 1, time = 0, _ } }
         @expect(&t, (try ask{ &net, at, host = "", method = "POST", token = AGENT, session = "", origin = "", version = "", body = INIT, into }).status == 401)
         // A process that ended: its token is forgotten (agent::settle).
@@ -433,7 +433,7 @@ namespace mcp_tests {
         _ = try sync::with{ guarded = &hub, run = hub::add_project{ repo = data, _ } }
         try sync::with{ guarded = &hub, run = add_thread{ &fs, &mem, id = 1, project = 1, dir = d1, cwd = slot, kind = proto::Agent::claude, mode = proto::Mode::ask, _ } }
         try sync::with{ guarded = &hub, run = add_thread{ &fs, &mem, id = 2, project = 1, dir = d2, cwd = data, kind = proto::Agent::codex, mode = proto::Mode::full, _ } }
-        _ = try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread = 2, kind = proto::Agent::claude, mode = proto::Mode::ask, model = "haiku", effort = "", name = "Reviewer", time = 0, _ } }
+        _ = try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread = 2, kind = proto::Agent::claude, mode = proto::Mode::ask, model = "haiku", effort = "", name = "Reviewer", role = hub::RoleChoice{ .. }, time = 0, _ } }
         try sync::with{ guarded = &hub, run = agents_tests::write_turn{ &fs, &mem, thread = 2, agent = 1, prompt = "one", text = "First answer.", command = "ls", _ } }
         try sync::with{ guarded = &hub, run = agents_tests::write_turn{ &fs, &mem, thread = 2, agent = 2, prompt = "two", text = "Second answer.", command = "", _ } }
         try sync::with{ guarded = &hub, run = agents_tests::write_turn{ &fs, &mem, thread = 2, agent = 1, prompt = "three", text = "Third answer.", command = "", _ } }
@@ -501,7 +501,7 @@ namespace mcp_tests {
         @expect(&t, bad_model.failed and contains{ text = bad_model.text, part = "a model is at most 100 letters" })
         let bad_effort = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"agent\":\"claude\",\"message\":\"x\",\"slot\":\"mine\",\"effort\":\"high|x\"}", &b }
         @expect(&t, bad_effort.failed and contains{ text = bad_effort.text, part = "an effort is at most" })
-        @expect(&t, sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread = 2, kind = proto::Agent::claude, mode = null, model = "a b", effort = "", name = "", time = 0, _ } } is hub::bad_setting)
+        @expect(&t, sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread = 2, kind = proto::Agent::claude, mode = null, model = "a b", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, _ } } is hub::bad_setting)
         @expect(&t, sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = 2, agent = 2, kind = null, model = null, effort = "x^y", name = null, time = 0, _ } } is hub::bad_setting)
         let itself = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "send_message", arguments = "{\"thread\":1,\"text\":\"me\"}", &b }
         @expect(&t, itself.failed and contains{ text = itself.text, part = "send yourself a message" })
@@ -525,7 +525,7 @@ namespace mcp_tests {
         @expect(&t, fs::size{ &fs, path = try join{ heap = &h, a = data, b = "threads/3" } } is fs::not_found)
         let guest = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"agent\":\"codex\",\"message\":\"Review README.md\",\"slot\":\"mine\"}", &b }
         @expect(&t, not guest.failed)
-        @expect(&t, contains{ text = guest.text, part = "Started thread 4 with Codex 1 (ask), in thread 1's slot, " })
+        @expect(&t, contains{ text = guest.text, part = "Started thread 4 with Codex 1 (codex, ask), in thread 1's slot, " })
         @expect(&t, sync::with{ guarded = &hub, run = is_guest{ thread = 4, host = 1, parent = 1, cwd = slot, _ } })
         let by_device = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = you, name = "start_thread", arguments = "{\"agent\":\"claude\",\"message\":\"x\",\"slot\":\"mine\"}", &b }
         @expect(&t, by_device.failed and contains{ text = by_device.text, part = "has no slot" })
@@ -647,7 +647,7 @@ namespace mcp_tests {
         try slot::git{ &proc, &fs, dir = repo, args = ["for-each-ref", "refs/heads/agent/2", "refs/agent-ckpt/2"], &said }
         @expect(&t, slot::output_len{ said } == 0)
         let started = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"agent\":\"codex\",\"message\":\"Look at it.\",\"model\":\"gpt-x\",\"name\":\"Looker\"}", &b }
-        @expect(&t, not started.failed and contains{ text = started.text, part = "Started thread 3 with Looker (auto_edit), in a new slot, " })
+        @expect(&t, not started.failed and contains{ text = started.text, part = "Started thread 3 with Looker (codex, auto_edit, gpt-x), in a new slot, " })
         @expect(&t, try sync::with{ guarded = &hub, run = is_child{ thread = 3, parent = 1, _ } })
         let mut w = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ writer = &w }
@@ -927,5 +927,87 @@ namespace mcp_tests {
         let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return false }
         into = a.token
         return a.has_token
+    }
+
+    // ---- roles
+
+    // The role tools, as an agent (in Ask) and as a device: save_role makes a role, the same again
+    // nothing, another brief a version, a mode freer than the agent's refused; list_roles and
+    // read_role (any version, by a name in any case); start_thread with a role (its program,
+    // model and mode, a mode freer than the caller's held to it unless named, which is refused)
+    // and with a new role to research (which needs a program); with both, or a role that isn't
+    // there, refused.
+    #test
+    fn the_role_tools { mut t: Test, mut threads: Threads, mut mem: Mem, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try join{ heap = &h, a = test::dir{ &t }, b = "mcp_role_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try fs::make_dir{ &fs, path = data }
+        let d1 = try join{ heap = &h, a = data, b = "1" }
+        let slot = try join{ heap = &h, a = data, b = "slot" }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        _ = try sync::with{ guarded = &hub, run = hub::add_project{ repo = data, _ } }
+        try sync::with{ guarded = &hub, run = add_thread{ &fs, &mem, id = 1, project = 1, dir = d1, cwd = slot, kind = proto::Agent::claude, mode = proto::Mode::ask, _ } }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let me = proto::By::agent{ thread = 1, agent = 1 }
+        let you = proto::By::you
+
+        let none = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "list_roles", arguments = "{}", &b }
+        @expect(&t, not none.failed and none.text == "Project 1 has no roles: save_role saves one.")
+        let freer = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "save_role", arguments = "{\"name\":\"Reviewer\",\"brief\":\"x\",\"mode\":\"full\"}", &b }
+        @expect(&t, freer.failed and freer.text == "Mode full lets an agent do more without asking than yours, ask: ask the user.")
+        let saved = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "save_role", arguments = "{\"name\":\"Reviewer\",\"brief\":\"Read it all.\",\"agent\":\"codex\",\"model\":\"gpt-x\",\"mode\":\"plan\"}", &b }
+        @expect(&t, not saved.failed and saved.text == "Saved role \"Reviewer\" (role 1), version 1.")
+        let same = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "save_role", arguments = "{\"name\":\"Reviewer\",\"brief\":\"Read it all.\",\"agent\":\"codex\",\"model\":\"gpt-x\",\"mode\":\"plan\"}", &b }
+        @expect(&t, not same.failed and same.text == "Role \"Reviewer\" (role 1) is so already, at version 1: nothing changed.")
+        let two = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "save_role", arguments = "{\"name\":\"Reviewer\",\"brief\":\"Read it all, twice.\",\"agent\":\"codex\",\"model\":\"gpt-x\",\"mode\":\"plan\"}", &b }
+        @expect(&t, not two.failed and two.text == "Saved role \"Reviewer\" (role 1), version 2.")
+        let bad = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "save_role", arguments = "{\"name\":\"X\",\"brief\":\"x\",\"model\":\"a b\"}", &b }
+        @expect(&t, bad.failed and contains{ text = bad.text, part = "a model is at most 100 letters" })
+        let empty = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "save_role", arguments = "{\"name\":\"X\",\"brief\":\"\"}", &b }
+        @expect(&t, empty.failed and empty.text == "a role's brief can't be empty")
+        let listed = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "list_roles", arguments = "{}", &b }
+        @expect(&t, not listed.failed and listed.text == "The roles of project 1:\n- \"Reviewer\" (role 1): version 2, saved by thread 1's agent 1; suggests codex, model gpt-x, mode plan; its brief 19 bytes\n")
+        let read = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "read_role", arguments = "{\"name\":\"REVIEWER\"}", &b }
+        @expect(&t, not read.failed and read.text == "Role \"Reviewer\" (role 1, project 1): version 2, its latest, saved by thread 1's agent 1. It suggests codex, model gpt-x, mode plan.\n\nRead it all, twice.")
+        let old = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "read_role", arguments = "{\"name\":\"Reviewer\",\"version\":1}", &b }
+        @expect(&t, not old.failed and contains{ text = old.text, part = "version 1 (its latest is 2)" } and contains{ text = old.text, part = "\n\nRead it all." })
+        let missing = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "read_role", arguments = "{\"name\":\"Tester\"}", &b }
+        @expect(&t, missing.failed and missing.text == "The project has no role of that name: list_roles lists them.")
+        let no_version = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "read_role", arguments = "{\"name\":\"Reviewer\",\"version\":5}", &b }
+        @expect(&t, no_version.failed and no_version.text == "role 1 has no version 5")
+        // A device may suggest any mode.
+        let free = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = you, name = "save_role", arguments = "{\"name\":\"Free\",\"brief\":\"Do it all.\",\"agent\":\"claude\",\"mode\":\"full\"}", &b }
+        @expect(&t, not free.failed and free.text == "Saved role \"Free\" (role 2), version 1.")
+
+        // start_thread with a role: its program, model and mode, the agent records it.
+        let started = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"role\":\"reviewer\",\"message\":\"Review README.md\",\"slot\":\"mine\"}", &b }
+        @expect(&t, not started.failed and contains{ text = started.text, part = "Started thread 2 with Codex 1 (codex, plan, gpt-x, role \"Reviewer\" version 2), in thread 1's slot, " })
+        let log: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = 2, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"agent_added\",\"agent\":\"codex\",\"model\":\"gpt-x\",\"effort\":\"\",\"mode\":\"plan\",\"name\":\"\",\"role\":\"Reviewer\",\"role_id\":1,\"role_version\":2}" })
+        // A role that suggests Full: held to the caller's Ask; named Full, refused.
+        let held = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"role\":\"Free\",\"message\":\"Go\",\"slot\":\"mine\"}", &b }
+        @expect(&t, not held.failed and contains{ text = held.text, part = "Started thread 3 with Claude 1 (claude, ask, role \"Free\" version 1)" })
+        let named = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"role\":\"Free\",\"mode\":\"full\",\"message\":\"Go\",\"slot\":\"mine\"}", &b }
+        @expect(&t, named.failed and contains{ text = named.text, part = "Mode full" })
+        // The request's own program and model over the role's.
+        let own = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"role\":\"Reviewer\",\"agent\":\"claude\",\"model\":\"haiku\",\"message\":\"Go\",\"slot\":\"mine\"}", &b }
+        @expect(&t, not own.failed and contains{ text = own.text, part = "with Claude 1 (claude, plan, haiku, role \"Reviewer\" version 2)" })
+        // A new role to research: its program named; its first message waits with the note.
+        let fresh = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"new_role\":\"a reviewer who checks README files for clarity\",\"agent\":\"claude\",\"message\":\"Review README.md\",\"slot\":\"mine\"}", &b }
+        @expect(&t, not fresh.failed and contains{ text = fresh.text, part = "with Claude 1 (claude, ask, to research and save a new role first)" })
+        let fresh_log: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = 5, _ } }
+        @expect(&t, contains{ text = fresh_log, part = "\"role\":\"\",\"new_role\":\"a reviewer who checks README files for clarity\"}" })
+        let unnamed = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"new_role\":\"a tester\",\"message\":\"Go\",\"slot\":\"mine\"}", &b }
+        @expect(&t, unnamed.failed and contains{ text = unnamed.text, part = "say which program the agent runs" })
+        let both = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"role\":\"Reviewer\",\"new_role\":\"a tester\",\"message\":\"Go\",\"slot\":\"mine\"}", &b }
+        @expect(&t, both.failed and contains{ text = both.text, part = "give role or new_role, not both" })
+        let nowhere = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "start_thread", arguments = "{\"role\":\"Tester\",\"message\":\"Go\",\"slot\":\"mine\"}", &b }
+        @expect(&t, nowhere.failed and nowhere.text == "The project has no role of that name: list_roles lists them.")
+        let threads_listed = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "list_threads", arguments = "{}", &b }
+        @expect(&t, contains{ text = threads_listed.text, part = "agents: 1 Codex 1 (codex, plan, gpt-x, role \"Reviewer\", working)" })
     }
 }

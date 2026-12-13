@@ -20,8 +20,10 @@ namespace proto {
     // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2). 8:
     // several agents in a thread, each with its model and effort, catching an agent up, and
     // changing an agent's model or program (§4.2). 9: todo lists (§4.4). 10: the zultree tools
-    // (§4.5): a thread's parent and the thread whose slot it shares, and who sent a message.
-    const VERSION: u32 = 10
+    // (§4.5): a thread's parent and the thread whose slot it shares, and who sent a message. 11:
+    // roles (§4.3): saved, read, restored, deleted and copied, listed live, and an agent added with
+    // one or with a new one to research.
+    const VERSION: u32 = 11
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -46,8 +48,12 @@ namespace proto {
         // branch the project's folder has checked out), in mode `mode` (null: the project's
         // settings' `mode`), with model `model` and effort `effort` (null or empty: the
         // program's own) and the name `name` (null or empty: none). `more`: the answer yes to a
-        // reply's pool_full question, a slot made past the project's most.
-        new_thread{ request: u32, project: u32, agent: Agent, base: ?[]u8, more: bool, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
+        // reply's pool_full question, a slot made past the project's most. `role`: a saved role
+        // of the project (its id), whose latest version the agent gets, and whose suggestions fill
+        // in its program, model, effort and mode where the request leaves them null; or
+        // `new_role`: a sentence that describes a new role, which the agent researches and saves
+        // first (PLAN.md §4.3). `agent` may be null only where the role suggests a program.
+        new_thread{ request: u32, project: u32, agent: ?Agent, base: ?[]u8, more: bool, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 },
         // Archives the thread: its uncommitted work saved, its slot given back to the pool.
         archive{ request: u32, thread: u64 },
         // Unarchives the thread: a slot again (its old one if free), its work put back. `more` as
@@ -63,9 +69,9 @@ namespace proto {
         remove_slot{ request: u32, project: u32, slot: u32, discard: u64 },
         // Your message to the thread's agent `agent` (its number in the thread).
         send{ request: u32, thread: u64, agent: u32, text: []u8 },
-        // Adds an agent to the thread (PLAN.md §4.2), of `agent`, its mode, model, effort and
-        // name as new_thread's: answered with its number (the reply's `agent`).
-        add_agent{ request: u32, thread: u64, agent: Agent, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
+        // Adds an agent to the thread (PLAN.md §4.2), of `agent`, its mode, model, effort, name,
+        // role and new role as new_thread's: answered with its number (the reply's `agent`).
+        add_agent{ request: u32, thread: u64, agent: ?Agent, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 },
         // Takes agent `agent` out of the thread: refused while its turn runs, your messages wait
         // for it or its approvals wait. Its process is closed; its events stay in the log.
         remove_agent{ request: u32, thread: u64, agent: u32 },
@@ -121,6 +127,21 @@ namespace proto {
         // what an add made (a list's, a group's or an item's id). A change that changes nothing
         // (a name or a state as it was) works and makes no record.
         change_todos{ request: u32, project: u32, change: TodoChange },
+        // Saves a version of the project's role `role` (null: a new role), its name, brief and
+        // suggestions (null: none; PLAN.md §4.3): answered with a reply, its `made` the role's id. A version
+        // the same as the role's latest makes none. Renaming is saving with another name.
+        save_role{ request: u32, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?Agent, model: ?[]u8, effort: ?[]u8, mode: ?Mode },
+        // Makes the role's version `version` its latest again, as a new version.
+        restore_role{ request: u32, project: u32, role: u64, version: u64 },
+        // Deletes the role: a new version that says so. Its versions are kept, and restoring one
+        // brings it back.
+        delete_role{ request: u32, project: u32, role: u64 },
+        // Copies the role's version `version` (null: its latest) to project `to`: a new version of
+        // that project's role of the same name, or a new role. The reply's `made`: that role's id.
+        copy_role{ request: u32, project: u32, role: u64, version: ?u64, to: u32 },
+        // Asks for the role's version `version` (null: its latest) with its brief, and every
+        // version's details: answered `role`, or a reply with an error.
+        read_role{ request: u32, project: u32, role: u64, version: ?u64 },
         unknown,
     }
 
@@ -154,7 +175,8 @@ namespace proto {
         // when it worked; `project`, `thread` and `agent` are what it made (add_agent's: the new
         // agent's number). `question`: what to ask before the request is sent again with its
         // answer (new_thread's and unarchive's `more`, remove_slot's `discard`).
-        // `made`: the todo list, group or item a change_todos added.
+        // `made`: the todo list, group or item a change_todos added; the role a save_role or a
+        // copy_role saved.
         reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64, question: ?Question, agent: ?u32, made: ?u64 },
         // The answer to get_settings: the project's settings.
         settings{ request: u32, project: u32, settings: Settings },
@@ -182,8 +204,32 @@ namespace proto {
         todos{ project: u32, version: u64, lists: []TodoList, groups: []TodoGroup, items: []TodoItem, first: bool, last: bool },
         // Changes to a project's todo lists, in order, each numbered by the version it makes.
         todo_changes{ project: u32, records: []TodoRecord },
+        // A project's roles (PLAN.md §4.3), deleted ones too, in the order they were made: on
+        // connecting, and whenever one changes.
+        roles{ project: u32, roles: []Role },
+        // The answer to read_role: the role's version `version` and its brief, and the details of
+        // all its versions, oldest first.
+        role{ request: u32, project: u32, role: u64, version: u64, brief: []u8, versions: []RoleVersion },
         unknown,
     }
+
+    // ---- roles (PLAN.md §4.3)
+
+    // A role of a project: its id (numbered in the project from 1, never used again), how many
+    // versions it has, and its latest, which is what it is now.
+    #json_gen::codec
+    struct Role { id: u64, versions: u64, latest: RoleVersion }
+
+    // A version of a role: its number (1, 2, 3... in the role), when it was saved and by whom, the
+    // role's name then, the program, model, effort and mode it suggests (null and empty: none),
+    // whether it deletes the role, the version it restored (0: none), where it was copied from,
+    // and its brief's size in bytes.
+    #json_gen::codec
+    struct RoleVersion { n: u64, time: u64, by: By, name: []u8, agent: ?Agent, model: []u8 = "", effort: []u8 = "", mode: ?Mode, deleted: bool = false, restored: u64 = 0, copied: ?RoleSource, size: u64 = 0 }
+
+    // Where a copied role version came from: its project, role and version.
+    #json_gen::codec
+    struct RoleSource { project: u32, role: u64, version: u64 }
 
     // ---- todo lists (PLAN.md §4.4)
 
@@ -310,13 +356,14 @@ namespace proto {
 
     // An agent of a thread (PLAN.md §4.2): its number in the thread (what records and requests
     // name it by), its program, model and effort ("": the program's own), its mode, its name
-    // ("": none; a client shows its program and number), its role (none yet: M5 step 4),
+    // ("": none; a client shows its program and number), its role (its name, id and version:
+    // "", 0 and 0 for none; PLAN.md §4.3) and the new role it was added to research ("": none),
     // whether it is working (a turn runs, or your messages wait for it), how many of its
     // approvals wait, whether its process runs (false before its first message, and once it was
     // closed after the server's idle time, PLAN.md §4.1; the next message starts it, resuming
     // its session; working, it runs), and whether it was taken out of the thread.
     #json_gen::codec
-    struct ThreadAgent { number: u32, agent: Agent, model: []u8 = "", effort: []u8 = "", mode: Mode, name: []u8 = "", role: []u8 = "", status: Status, approvals: u32 = 0, process: bool = false, removed: bool = false }
+    struct ThreadAgent { number: u32, agent: Agent, model: []u8 = "", effort: []u8 = "", mode: Mode, name: []u8 = "", role: []u8 = "", role_id: u64 = 0, role_version: u64 = 0, new_role: []u8 = "", status: Status, approvals: u32 = 0, process: bool = false, removed: bool = false }
 
     // Which program an agent is.
     #json_gen::codec
@@ -424,14 +471,19 @@ namespace proto {
         // and for a plan approved, the mode its agent is in now.
         approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode },
         // An agent was added to the thread, its number the record's `agent`: its program, model,
-        // effort, mode, name and role, as add_agent's (PLAN.md §4.2). A thread's first agent's
+        // effort, mode, name and role (its name, id and version: "", null and null for none), or
+        // the new role it researches first (null: none; PLAN.md §4.2, §4.3). A thread's first agent's
         // is its first event; a thread from before several agents has none: its agent 1 is the
         // one its meta.json names.
-        agent_added{ agent: Agent, model: []u8, effort: []u8, mode: Mode, name: []u8, role: []u8 },
+        agent_added{ agent: Agent, model: []u8, effort: []u8, mode: Mode, name: []u8, role: []u8, role_id: ?u64, role_version: ?u64, new_role: ?[]u8 },
+        // The record's agent has role `id`'s version `version` (named `role`) from its next
+        // process on: the first role it saved, when it was added with a new role (PLAN.md §4.3).
+        role_taken{ role: []u8, id: u64, version: u64 },
         // The record's agent changed: its program, model, effort and name now. `fresh`: its
         // session ended (another program): its next message starts a new one, caught up on the
-        // thread.
-        agent_changed{ agent: Agent, model: []u8, effort: []u8, name: []u8, fresh: bool },
+        // thread. `role_id`, `role_version` and `role`: the role version it has from now, where
+        // the change moved it to its role's latest (null: its role stays as it was).
+        agent_changed{ agent: Agent, model: []u8, effort: []u8, name: []u8, fresh: bool, role: ?[]u8, role_id: ?u64, role_version: ?u64 },
         // The record's agent was taken out of the thread.
         agent_removed,
         // The record's agent was caught up (PLAN.md §4.2): the message it was given starts with

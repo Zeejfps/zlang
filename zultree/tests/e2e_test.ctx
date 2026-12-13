@@ -13,7 +13,9 @@
 // interrupted (PLAN.md §4.1, M4 step 5). A thread with a Claude and a Codex agent shows the
 // catch-up Codex was given, and each entry's agent (PLAN.md §4.2, M5 step 1). Two clients edit a
 // project's todo lists at once, each seeing the other's changes, and a third finds them as they
-// were after the server starts again (PLAN.md §4.4, M5 step 2).
+// were after the server starts again (PLAN.md §4.4, M5 step 2). Two clients share a project's
+// roles live: saved, versioned, read, restored, copied to another project and deleted, and a
+// thread and an agent started with one (PLAN.md §4.3, M5 step 4).
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -265,7 +267,7 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         @expect(&t, c.state == client::State::connected)
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent, base = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent, base = null, role = null, new_role = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
@@ -697,11 +699,11 @@ namespace e2e_tests {
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, model = null, effort = null, name = null }
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, model = null, effort = null, name = null, role = null, new_role = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_agent })
         @expect(&t, client::take_made_agent{ client = &c } == 2)
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_agents })
@@ -927,4 +929,158 @@ namespace e2e_tests {
         @expect(&t, utf8::view{ b }.bytes == utf8::view{ b = items }.bytes)
         @expect(&t, utf8::view{ b }.bytes == "one, better,")
     }
+
+    // ---- roles (PLAN.md §4.3, M5 step 4)
+
+    fn has_two_projects { c: client::Client } -> bool { return c.projects.len == 2 }
+    fn has_made_role { c: client::Client, request: u32 } -> bool {
+        for m in list::items{ list = c.made_roles } { if m.request == request { return true } }
+        return false
+    }
+    fn read_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::read_role }.done }
+    fn new_thread_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::new_thread }.done }
+
+    // Whether the client has project `project`'s role `id` at `versions` versions, its latest
+    // named `name`, restoring `restored`, deleted or not.
+    fn has_role { c: client::Client, project: u32, id: u64, versions: u64, name: []u8, restored: u64, deleted: bool } -> bool {
+        let r = client::find_role{ client = c, project, id } ifnull { return false }
+        let n: []u8 = list::items{ list = r.latest.name }
+        return r.versions == versions and n == name and r.latest.restored == restored and r.latest.deleted == deleted
+    }
+
+    // Whether the client lists the thread's agent `number` with role `role` at `version`, or
+    // the new role `new_role`.
+    fn has_agent_role { c: client::Client, thread: u64, number: u32, role: []u8, version: u64, new_role: []u8 } -> bool {
+        for a in list::items{ list = c.agents } {
+            if a.thread != thread or a.number != number { continue }
+            let r: []u8 = list::items{ list = a.role }
+            let n: []u8 = list::items{ list = a.new_role }
+            return r == role and a.role_version == version and n == new_role
+        }
+        return false
+    }
+
+    // Two clients, one server, two projects: a role one saves the other sees, with each new
+    // version; a version read with its brief; restored, as a new version; copied to the other
+    // project, which says where from; a thread started with it gets its suggested program,
+    // model and mode, and an agent added with a new role is listed so; once deleted, a thread
+    // with it is refused, saying so.
+    #test
+    fn two_clients_share_roles { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let has_git = proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { -1 }
+        if has_git != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "e2e_role_data" }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "e2e_role_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try path_in{ &t, b = &pb, name = "e2e_role_repo-pool" }
+        let mut ob = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let other = try path_in{ &t, b = &ob, name = "e2e_role_other" }
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = pool }
+        remove_tree{ &fs, &mem, dir = repo }
+        remove_tree{ &fs, &mem, dir = other }
+        defer remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = pool }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        defer remove_tree{ &fs, &mem, dir = other }
+        for r in [repo, other] {
+            try fs::make_dir{ &fs, path = r }
+            try git{ &t, &proc, repo = r, args = ["init", "-q", "-b", "main"] }
+            try git{ &t, &proc, repo = r, args = ["config", "user.email", "test@example.com"] }
+            try git{ &t, &proc, repo = r, args = ["config", "user.name", "test"] }
+            try git{ &t, &proc, repo = r, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+        }
+
+        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c2 = client::new_client{ heap = &h }
+        let mut link2: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link2 }
+
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = other }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_projects })
+        let one = list::items{ list = c.projects }[0].id
+        let two = list::items{ list = c.projects }[1].id
+
+        // Saved by one, seen by the other; a new version, seen too.
+        let saving = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "Reviewer", brief = "Check it.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_role{ request = saving, _ } })
+        let id = client::take_made_role{ client = &c, request = saving } ifnull { return no_ready_line }
+        @expect(&t, id == 1)
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
+        _ = try client::ask_save_role{ client = &c2, mailbox = &mailbox2, &mem, project = one, role = id, name = "Reviewer", brief = "Check it twice.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_role{ project = one, id, versions = 2, name = "Reviewer", restored = 0, deleted = false, _ } })
+
+        // Version 1 read with its brief; restored as version 3.
+        try client::ask_read_role{ client = &c, &mailbox, &mem, project = one, role = id, version = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = read_done })
+        let brief: []u8 = list::items{ list = c.role_read.brief }
+        @expect(&t, c.role_read.have and c.role_read.version == 1 and brief == "Check it." and c.role_read.versions.len == 2)
+        _ = try client::ask_restore_role{ client = &c, &mailbox, &mem, project = one, role = id, version = 1 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 3, name = "Reviewer", restored = 1, deleted = false, _ } })
+
+        // Copied to the other project.
+        let copying = try client::ask_copy_role{ client = &c, &mailbox, &mem, project = one, role = id, version = null, to = two }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_role{ request = copying, _ } })
+        @expect(&t, client::take_made_role{ client = &c, request = copying } == 1)
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = two, id = 1, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
+        let copied = client::find_role{ client = c2, project = two, id = 1 } ifnull { return no_ready_line }
+        @expect(&t, copied.latest.copied == proto::RoleSource{ project = one, role = id, version = 3 })
+
+        // A thread with the role: its suggested program, model and mode.
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = one, agent = null, base = null, role = id, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_agent_role{ thread, number = 1, role = "Reviewer", version = 3, new_role = "", _ } })
+        let first = list::items{ list = c2.agents }[0]
+        let model: []u8 = list::items{ list = first.model }
+        @expect(&t, first.agent == proto::Agent::codex and model == "gpt-x" and first.mode == proto::Mode::plan and first.role_id == id)
+        // An agent with a new role to research.
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::claude, model = null, effort = null, name = null, role = null, new_role = "a tester of the build" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_agent_role{ thread, number = 2, role = "", version = 0, new_role = "a tester of the build", _ } })
+
+        // Deleted: seen so; a thread with it is refused.
+        _ = try client::ask_delete_role{ client = &c, &mailbox, &mem, project = one, role = id }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 4, name = "Reviewer", restored = 0, deleted = true, _ } })
+        try client::ask_new_thread{ client = &c2, mailbox = &mailbox2, &mem, project = one, agent = null, base = null, role = id, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = new_thread_done })
+        let refused: []u8 = list::items{ list = client::get_answer{ client = c2, asked = client::Asked::new_thread }.error }
+        @expect(&t, refused == "role 1 is deleted: restore a version of it first")
+        // A save with no name: refused, saying why.
+        _ = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "", brief = "x", agent = null, model = null, effort = null, mode = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = save_done })
+        let empty: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::save_role }.error }
+        @expect(&t, empty == "a role's name can't be empty")
+    }
+
+    fn save_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::save_role }.done }
 }

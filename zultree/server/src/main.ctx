@@ -230,6 +230,8 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
     }
     let damaged = sync::with{ guarded = &hub, run = todo::count_damaged{ _ } }
     if damaged > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the todo lists of {} project{} couldn't all be read: each file is kept as todos.json.bad\n", damaged, if damaged == 1 { "" } else { "s" }) } }
+    let lost = sync::with{ guarded = &hub, run = role::count_damaged{ _ } }
+    if lost > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the roles of {} project{} couldn't all be read: each file is kept as roles.json.bad\n", lost, if lost == 1 { "" } else { "s" }) } }
     let address = net::Address{ ip = net::LOOPBACK_V4, port = options.port }
     let listener = net::listen{ &net, address, backlog = 0 } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't listen on {}: {}\n", net::push_address{ address, _ }, error) }

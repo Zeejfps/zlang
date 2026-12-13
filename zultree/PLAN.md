@@ -115,12 +115,12 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   - Claude: `claude -p --input-format stream-json --output-format stream-json --verbose
     --include-partial-messages --permission-prompt-tool stdio --allow-dangerously-skip-permissions
     --permission-mode <mode>`, plus
-    `--model`, `--effort`, `--resume <session>`, `--append-system-prompt <role brief>`,
+    `--model`, `--effort`, `--resume <session>`, `--append-system-prompt-file <role brief's file>`,
     `--mcp-config <zultree tools>` and `--allowedTools mcp__zultree` (§4.5).
   - Codex: `codex app-server`. Each process first sends `initialize`, `initialized`,
     `model/list` and `account/rateLimits/read`. The thread is started with `thread/start` (or
     `thread/resume` of the saved Codex thread, with `excludeTurns`) with `cwd`, `model`,
-    `approvalPolicy`, `sandbox`, `developerInstructions` (the role brief) and
+    `approvalPolicy`, `sandbox`, `developerInstructions` (the role brief, §4.3) and
     `config.mcp_servers.zultree` (`url`, `http_headers`, `default_tools_approval_mode = "approve"`,
     `tool_timeout_sec`; §4.5).
     Each message is a `turn/start`, sent once no turn runs. A request's id is its method, with a
@@ -206,7 +206,7 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
 - A thread has any number of agents. Each has a number in the thread (1, 2, 3... in the order they
   were added, never reused), a program (Claude or Codex), a model and an effort (empty: the
   program's own), a mode (§4.9), a name (empty: none; clients show its program and number,
-  "Codex 2"), and a role (empty until roles, M5 step 4).
+  "Codex 2"), and a role (§4.3: none, a saved role's version, or a new role it researches).
 - A new thread has agent 1, of the program, mode, model, effort and name the request gives. More
   are added at any time (`add_agent`), in the mode the request names, else the project's.
 - All agents in a thread share its slot.
@@ -269,18 +269,69 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
 
 ### 4.3 Roles
 
-- A role has a name, a brief (how to do the job, what to check, which tools to use), and a
-  suggested agent, model and mode.
-- **Adding an agent:** pick a saved role, describe a new one in a sentence, or add a plain agent
-  with no role.
-- **A new role:** the agent's first task is to research the job (what a good approach is, what tools
-  exist, what the repo already has) and save a brief with the `role_save` tool. It then works from
-  that brief.
-- Agents can update a role with `role_save` later. Every version is kept; any old version can be
-  restored.
-- Roles are stored per project in the server's data folder. A role can be copied to another
-  project.
-- zultree has no built-in roles.
+M5 step 4 built this (`server/src/role.ctx`, `core/client.ctx`).
+
+- A role is a brief for agents that do a kind of job: how to do it, what to check, which tools to
+  use. zultree has no built-in roles.
+- **Versions:** a role has versions, numbered from 1, and every version is kept. A version holds
+  the role's name, its brief, and the program, model, effort and mode it suggests (each may be
+  none), who saved it and when. What a role is now is its latest version.
+- Each change adds a version:
+  - **Save:** a new name, brief or suggestion. Saving under another name renames the role. A save
+    that would make a version the same as the latest makes none.
+  - **Restore** an old version: a new version, the same as the old one, that says which it
+    restores.
+  - **Delete:** a new version that says the role is deleted. A deleted role is out of the tools'
+    lists and frees its name. Restoring any of its versions brings it back.
+  - **Copy** to another project: a new version of that project's role of the same name, or a new
+    role there. It says where it came from. Only the version copied goes, not the history.
+- Roles are numbered in their project from 1, and versions in their role from 1; neither number
+  is ever given again, not even after a damaged file. The file keeps the next of each. Among a
+  project's roles that aren't deleted, no two have one name, the case of ASCII letters aside:
+  std has no Unicode case folding, so other letters count as written (`Éditeur` and `éditeur`
+  are two names).
+- Limits: a name is 1 to 100 bytes with no control characters, a brief 1 to 100,000 bytes of
+  anything; a suggested model and effort are held to §4.5's limits. A project has at most 1,000
+  roles, a role at most 10,000 versions, and its roles' file at most 64 MiB.
+- **Stored** in `projects/<id>/roles.json`, every role with every version, written whole to a new
+  file and renamed over the old after each change, before any client is sent it. A change whose
+  file can't be written is undone and fails. One that can't be read, or is over 64 MiB, is kept as
+  `roles.json.bad` (one too large renamed whole), and the project starts with no roles, its next
+  number past every number in the file. A role or a version that doesn't fit (a number given
+  twice, out of order or too large, a name or brief out of bounds, a suggestion the server won't
+  use, a name a role before it has) is left out, its number used up, and the file kept as
+  `roles.json.bad` too. The server says so as it starts, and
+  starts.
+- **Live:** every client is sent each project's roles (the latest version of each, deleted ones
+  too) on connecting, and again after any change (`roles`). `read_role` gives a version's brief
+  and every version's details. `save_role`, `restore_role`, `delete_role` and `copy_role` change
+  them; their reply's `made` is the role. Who made each version is recorded: you, a device, or an
+  agent.
+- **Adding an agent** (`new_thread`, `add_agent`, the tools' `start_thread`):
+  - **With a saved role:** the agent gets the role's latest version, and records the role and the
+    version. What the request leaves out, the role's suggestions fill in: program, model, effort,
+    mode. A request that names no program needs a role that suggests one. A deleted role is
+    refused.
+  - **With a new role,** a sentence of at most 1,000 bytes: the agent's first message starts with
+    a note that tells it to research the job (a good approach, the tools there are, what the repo
+    already has), save a brief with the `save_role` tool, and then do its task from that brief. The
+    note goes until a turn of the agent's starts. The first role the agent saves is then its role,
+    at the version it saved: the save and the taking go together, or the save fails and is undone
+    (its numbers stay used up). A thread in no project has no roles, so a new role there is
+    refused.
+  - A request that names a saved role and a new one is refused.
+  - **Plain:** no role.
+- **The brief reaches the agent** as each of its processes starts, never on a command line:
+  Claude's in a file of the thread's folder (`brief.md`, agent N's `brief-N.md`), written just
+  before and named by `--append-system-prompt-file`; Codex's as `developerInstructions` in
+  `thread/start` and `thread/resume`. An agent whose role's version is gone (a damaged
+  `roles.json`) starts without it, and an error says so.
+- An agent keeps the version it has while roles change: a resumed or new session of the same
+  program gets the same brief. A switch of program (§4.2) starts it on the role's latest version,
+  unless the role is deleted, in the switch's own event. A Claude started without a brief has no
+  brief file: one an earlier process had is removed. A role is picked as an agent is added; `change_agent` doesn't change
+  it.
+- Rename and delete are for clients only: the tools save, read and list.
 
 ### 4.4 Todo lists
 
@@ -440,15 +491,25 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   agent", §4.9): that is the user's trust in that agent, not in another. A device or you may do
   both.
 - A call that fails answers why in words, and changes nothing.
-- Roles (list, read, save, and `start_thread`'s role) are M5 step 4.
+- **Roles** (§4.3): `list_roles` and `read_role` (any version, by name) see the roles that aren't
+  deleted. `save_role` (name, brief, suggestions) saves a version of the role of that name, or a
+  new role, by the caller. Any caller that reaches the project may save. A role an agent saves
+  suggests no mode freer than its own.
+- `start_thread` takes `role` (a saved role's name) or `new_role` (a sentence), as §4.3 says, and
+  its `agent` may be left out where the role suggests a program. A role's suggested mode is held to
+  the caller's, as the project's is; a mode the call names that is freer is refused. As the thread
+  is added the caller's mode is checked again: one the user made stricter meanwhile refuses a
+  freer thread.
 
 ### 4.6 Events
 
 - The server turns everything Claude and Codex say into one shared set of events, so clients
   don't need to know which agent they are looking at. Every event names the agent it came from.
   - **Thread:** turn started, turn ended (with usage and cost), error, status changed, agent
-    added (its program, model, effort, mode, name, role), agent changed (its program, model,
-    effort and name now, and whether its session ended), agent taken out, agent caught up
+    added (its program, model, effort, mode, name, role and version, or new role), role taken
+    (an agent's role and version from its next process), agent changed (its program, model,
+    effort and name now, whether its session ended, and its role's latest version after a switch
+    of program), agent taken out, agent caught up
     (§4.2).
   - **Content:** a message (yours, or one sent with the zultree tools, which names who sent it),
     agent text (streamed in pieces, then whole), reasoning summary.
@@ -477,7 +538,8 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     works, the thread whose agent started it, and the thread whose slot it works in (§4.5). Its agents, and any change of agent 1, are the log's: a thread from before several
     agents loads as one with agent 1, its log unchanged.
 - Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists
-  (`todos.json`, §4.4) and roles.
+  (`todos.json`, §4.4) and roles (`roles.json`, §4.3). A thread's folder holds the brief file each
+  Claude agent with a role is started with.
 - The project list and the slots of each project's pool live in `state.json`.
 - Scripts' output goes to `server.log`; a server started on its own (§5.1) writes its output to
   `start.log`.
@@ -745,9 +807,10 @@ Every agent has a mode, and the mode can change between turns:
 - On connect, the client gets the thread list with title, status, agents, last activity, any
   waiting approval, the thread that started it and the thread whose slot it works in (§4.5,
   protocol 10), and the models each agent offers (Codex's come once a Codex process has
-  started). It follows each project's todo lists (`subscribe_todos`, §4.4).
+  started). It follows each project's todo lists (`subscribe_todos`, §4.4), and is sent each
+  project's roles (§4.3, protocol 11).
 - Messages that change things (new thread, add, change or take out an agent, send message, answer
-  approval, stop, archive, revert, change mode, change a todo list) get a reply saying whether they
+  approval, stop, archive, revert, change mode, change a todo list, change a role) get a reply saying whether they
   worked. A message to an agent, its Stop and its mode name it by its number.
 - A reply can carry a question (a pool that is full, a slot with changes to throw away, a revert).
   The client asks the user, and sends the request again with the answer.
@@ -975,7 +1038,7 @@ steps are.
 - [x] M2: WebSocket
 - [ ] M3: First working version, end to end
 - [x] M4: Full server
-- [ ] M5: Building blocks
+- [x] M5: Building blocks
 - [x] M6: `ui/` pieces
 - [ ] M7: Full desktop app
 - [ ] M8: Encryption (TLS)
@@ -1040,10 +1103,13 @@ The live tests: `kotor/tools/ctxc test zultree/server live_claude -- claude` and
 
 ### M5: Building blocks
 
+Done 2026-12-13. A real Claude (haiku), told to have Codex review a file, started a Codex thread
+with the zultree tools, waited for it and read its answer.
+
 - [x] 1. Several agents in a thread, catching an agent up, switching model or provider.
 - [x] 2. Todo lists.
 - [x] 3. The zultree tools over MCP, with thread tokens and device tokens.
-- [ ] 4. Roles: saving, versions, copying, and the research step for a new role; the role tools
+- [x] 4. Roles: saving, versions, copying, and the research step for a new role; the role tools
   (list, read, save) and `start_thread`'s role (§4.5).
 
 **Done when:** each item has fakeagent tests that pass, and a real Claude, told to "have Codex
@@ -1173,7 +1239,10 @@ in `zultree/fixtures/`.
 ### Both
 
 1. **Role brief:** Claude takes `--append-system-prompt`; Codex takes `developerInstructions` on
-   `thread/start`. Both followed it.
+   `thread/start`. Both followed it. Checked again 2026-12-13 (Claude Code 2.1.346, codex-cli
+   0.177.1), M5 step 4: Claude takes `--append-system-prompt-file PATH`, and followed a brief
+   with `%`, `&`, `<`, `|`, quotes and line breaks read from it; Codex's `thread/resume` takes
+   `developerInstructions` too.
 2. **zultree tools:** both connect to an MCP server over HTTP with a bearer token header (Claude:
    `--mcp-config` with `type: "http"` and `headers`; Codex: `config.mcp_servers.<name>` with `url`
    and `http_headers`). Both use streamable HTTP: `initialize`, `notifications/initialized`, a `GET`

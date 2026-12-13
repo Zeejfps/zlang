@@ -1,0 +1,745 @@
+// A project's roles on the server (PLAN.md §4.3): saved briefs for agents, each with every
+// version it ever had. Changes are made one at a time under the hub's lock.
+//
+// A role has an id, numbered in its project from 1 and never used again, and its versions,
+// numbered in the role from 1. A version holds the role's name then, its brief, and the program,
+// model, effort and mode it suggests (none, each, unless given); what a role is now is its latest
+// version. Every change adds a version and none is ever changed or removed: a save (a new name
+// is a rename), a restore (a copy of an old version, which says which), a delete (a copy of the
+// latest that says the role is deleted; restoring any version brings it back) and a copy from
+// another project (which says where from). A change that would make a version the same as the
+// latest makes none. Among a project's roles that aren't deleted, no two have one name, the case
+// of ASCII letters aside: std has no Unicode case folding (its utf8::to_lower changes ASCII
+// letters only), so other letters count as they are written. Role ids and each role's version
+// numbers are never given again: the file keeps the next of each (`next`), counted past every
+// number it ever held, a damaged one's too.
+//
+// A change is made, then saved, then sent: room is made first, and the version made (its texts
+// copied); then it is added, and the project's roles.json is written whole (a new file, renamed
+// over the old: store::replace). Where that fails the version is taken out again, as if never
+// made, and the change fails. Only then does the roles' count of changes (hub's roles_version)
+// move, which sends every client the project's roles anew (conn.ctx). A save by an agent added
+// with a new role that has none yet also gives it the role (`role_taken`): where that event
+// can't be written, the version is taken out again and the file written without it, its number
+// still used up, and the save fails, so the agent never has half of it.
+//
+// `load` reads roles.json as the server starts, held to a change's limits. One that can't be read,
+// or is past FILE_MOST, is kept as roles.json.bad and the project starts with no roles, its next
+// id past every number in it (a file too large is read a piece at a time for them, and renamed
+// whole). A role, or a version, that doesn't fit (an id or a number given twice, out of order or
+// past NUMBER_MOST, a name or brief out of bounds, a suggestion the server won't use, a name a
+// role before it has) is left out, its id still used up, and the file kept as roles.json.bad
+// too. The server goes on either way, and says which projects' roles were damaged.
+//
+// An agent can be added with a role (`fill`): it records the role's id and the version it got,
+// and the role's suggestions fill in what the request leaves out. An agent added with a new
+// role's description researches it first (agent.ctx's note), and takes the first role it saves.
+
+use std::{Fs, Mem, Threads, alloc, arena, fixed, fs, heap, json, list, slice, utf8}
+
+namespace role {
+    // The longest name, brief and new role's description, in bytes; the most roles a project
+    // has, and versions a role has; the largest roles.json.
+    const NAME_MOST: usize = 100
+    const BRIEF_MOST: usize = 100000
+    const NEW_ROLE_MOST: usize = 1000
+    const ROLES_MOST: usize = 1000
+    const VERSIONS_MOST: usize = 10000
+    const FILE_MOST: usize = 67108864
+    // The largest id or version number (2^53 - 1, which any JSON reader holds exactly).
+    const NUMBER_MOST: u64 = 9007199254740991
+
+    // roles.json: the next role's id, and every role with every version.
+    #json_gen::codec
+    struct SavedRoles { next: u64, roles: []SavedRole }
+
+    // A role: its id, the number its next version takes (0: one past its last, as a file from
+    // before it says), and its versions.
+    #json_gen::codec
+    struct SavedRole { id: u64, next: u64 = 0, versions: []SavedVersion }
+
+    #json_gen::codec
+    struct SavedVersion { n: u64, time: u64, by: proto::By, name: []u8, brief: []u8, agent: ?proto::Agent, model: []u8 = "", effort: []u8 = "", mode: ?proto::Mode, deleted: bool = false, restored: u64 = 0, copied: ?proto::RoleSource }
+
+    // A version, its texts from the hub's heap, never changed once made.
+    struct Version {
+        n: u64, time: u64, by: proto::By, name: []mut u8, brief: []mut u8, agent: ?proto::Agent, model: []mut u8, effort: []mut u8,
+        mode: ?proto::Mode, deleted: bool, restored: u64, copied: ?proto::RoleSource,
+    }
+
+    // A role: its id, its versions, oldest first, and the number its next version takes.
+    struct Role { id: u64, versions: list::List(Version, heap::Heap), next: u64 }
+
+    // A project's roles, in the order they were made, the next role's id, and whether the file
+    // was damaged when it was loaded.
+    struct Roles { heap: *mut heap::Heap, roles: list::List(Role, heap::Heap), next: u64, damaged: bool }
+
+    // What a version holds besides who saved it, when, and where it came from.
+    struct Content { name: []u8, brief: []u8, agent: ?proto::Agent, model: []u8, effort: []u8, mode: ?proto::Mode }
+
+    // What a change came to: the role, its version now, whether the change made that version,
+    // and whether it made the role.
+    struct Saved { id: u64, n: u64, made: bool, fresh: bool = false }
+
+    error no_role{ role: u64 }              // the project has no role of that id
+    error no_role_named                     // the project has no role (not deleted) of that name
+    error no_version{ role: u64, version: u64 }
+    error role_deleted{ role: u64 }         // an agent with a deleted role
+    error name_taken{ role: u64 }           // another role (not deleted) has the name
+    error bad_role{ why: []u8 }             // a name, brief or description out of bounds, or a suggestion the server won't use
+    error no_program                        // an agent whose program neither the request nor its role names
+    error too_many_roles
+    error too_many_versions{ role: u64 }
+    error too_big                           // roles.json would be past FILE_MOST
+    error same_project                      // a copy to the role's own project
+    error out_of_numbers                    // a role's id or a version's number past NUMBER_MOST
+    error no_project_roles                  // a new role for an agent of a thread in no project, which has no roles
+    error both_roles                        // a request that names a saved role and a new one
+
+    fn new_roles { heap: *mut heap::Heap } -> Roles {
+        return Roles{ heap, roles = list::new(Role){ realloc = heap::alloc, heap }, next = 1, damaged = false }
+    }
+
+    fn find_roles { value: hub::Hub, project: u32 } -> ?*mut Roles from value {
+        let p = hub::find_project{ value, id = project } ifnull { return null }
+        return &p.roles
+    }
+
+    fn get_roles { value: hub::Hub, project: u32 } -> !*mut Roles from value {
+        let r = find_roles{ value, project } ifnull { return hub::no_project{ id = project } }
+        return r
+    }
+
+    // Role `id`; no_role where the project has none.
+    fn get_role { r: Roles, id: u64 } -> !*mut Role from r {
+        for &x in list::items{ list = r.roles } { if x.id == id { return &x } }
+        return no_role{ role = id }
+    }
+
+    // The role named `name`, not deleted, the case of ASCII letters aside; null for none.
+    fn find_named { r: Roles, name: []u8 } -> ?*mut Role from r {
+        for &x in list::items{ list = r.roles } {
+            let v = get_latest{ role = x }
+            if not v.deleted and is_same_name{ a = v.name, b = name } { return &x }
+        }
+        return null
+    }
+
+    // What the role is now: its latest version. A role always has one.
+    fn get_latest { role: Role } -> Version {
+        let items = list::items{ list = role.versions }
+        return items[items.len - 1]
+    }
+
+    fn find_version { role: Role, n: u64 } -> ?Version {
+        for v in list::items{ list = role.versions } { if v.n == n { return v } }
+        return null
+    }
+
+    // Whether two names are one, the case of ASCII letters aside.
+    fn is_same_name { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a { if lower{ c } != lower{ c = b[i] } { return false } }
+        return true
+    }
+
+    fn lower { c: u8 } -> u8 {
+        if c is 'A'..='Z' { return c + 32 }
+        return c
+    }
+
+    // A version's content.
+    fn content_of { v: Version } -> Content from v {
+        return Content{ name = v.name, brief = v.brief, agent = v.agent, model = v.model, effort = v.effort, mode = v.mode }
+    }
+
+    // Whether version `v` holds `c`.
+    fn is_same { v: Version, c: Content } -> bool {
+        let name: []u8 = v.name
+        let brief: []u8 = v.brief
+        let model: []u8 = v.model
+        let effort: []u8 = v.effort
+        return name == c.name and brief == c.brief and v.agent == c.agent and model == c.model and effort == c.effort and v.mode == c.mode
+    }
+
+    // `c` held to a version's limits: a name of 1 to NAME_MOST bytes without control characters,
+    // a brief of 1 to BRIEF_MOST bytes, a program, model, effort and mode the server would start
+    // an agent with (hub::check_settings).
+    fn check_content { c: Content } -> ! {
+        if c.name.len == 0 { return bad_role{ why = "a role's name can't be empty" } }
+        if c.name.len > NAME_MOST { return bad_role{ why = "a role's name is at most 100 bytes" } }
+        for ch in c.name { if ch < 32 or ch == 127 { return bad_role{ why = "a role's name has no control characters" } } }
+        if c.brief.len == 0 { return bad_role{ why = "a role's brief can't be empty" } }
+        if c.brief.len > BRIEF_MOST { return bad_role{ why = "a role's brief is at most 100000 bytes" } }
+        if let a = c.agent { if a != proto::Agent::claude and a != proto::Agent::codex { return bad_role{ why = "a role suggests claude or codex" } } }
+        if let m = c.mode { if m == proto::Mode::unknown { return bad_role{ why = "a role suggests a mode of plan, ask, auto_edit or full" } } }
+        try hub::check_settings{ model = c.model, effort = c.effort, name = "" }
+    }
+
+    // ---- changes
+
+    // Saves `c` as a version of role `role` of the project (null: a new role), by `by` at `time`.
+    // An agent added with a new role that has none yet takes the role it saves (`role_taken`).
+    fn save { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: ?u64, c: Content, by: proto::By, time: u64 } -> !Saved {
+        try check_content{ c }
+        let r = try get_roles{ value, project }
+        let mut saved = Saved{ id = 0, n = 0, made = false, .. }
+        if let id = role {
+            let x = try get_role{ r = r.*, id }
+            let v = get_latest{ role = x.* }
+            if not v.deleted and is_same{ v, c } {
+                saved = Saved{ id, n = v.n, made = false, .. }
+            } else {
+                saved = try add_version{ &threads, &value, &fs, &mem, data, project, role = id, c, by, time, deleted = false, restored = 0, copied = null }
+            }
+        } else {
+            saved = try add_version{ &threads, &value, &fs, &mem, data, project, role = null, c, by, time, deleted = false, restored = 0, copied = null }
+        }
+        // The saving agent takes the role, or the version goes again: both, or neither.
+        take_saved{ &value, &fs, &mem, by, time, saved } iferr err{ error } {
+            if saved.made { undo{ &threads, &value, &fs, &mem, data, project, saved } }
+            return error
+        }
+        return saved
+    }
+
+    // The version `saved` made taken out again (the role with it, where the change made it), and
+    // the file written without it, as well as it can be: its number, and the role's id, stay
+    // used up. The clients are sent the roles anew.
+    fn undo { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, saved: Saved } {
+        let r = find_roles{ value, project } ifnull { return }
+        take_back{ r, id = saved.id, made = saved.fresh }
+        save_file{ &threads, &fs, &mem, data, project, r = r.* } iferr {}
+        value.roles_version = value.roles_version + 1
+    }
+
+    // Saves `c` as a version of the project's role of its name, or as a new role where none has
+    // it (the zultree tools' save_role).
+    fn save_named { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, c: Content, by: proto::By, time: u64 } -> !Saved {
+        let r = try get_roles{ value, project }
+        let role: ?u64 = if let x = find_named{ r = r.*, name = c.name } { x.id } else { null }
+        return try save{ &threads, &value, &fs, &mem, data, project, role, c, by, time }
+    }
+
+    // The saving agent, where it was added with a new role and has none yet, takes the role.
+    fn take_saved { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, by: proto::By, time: u64, saved: Saved } -> ! {
+        let agent{ thread, agent = number } = by else { return }
+        let a = hub::find_agent{ value, thread, agent = number } ifnull { return }
+        if a.new_role.len == 0 or a.role_id != 0 { return }
+        let t = hub::find{ value, id = thread } ifnull { return }
+        let r = find_roles{ value, project = t.project } ifnull { return }
+        let x = get_role{ r = r.*, id = saved.id } iferr { return }
+        let v = get_latest{ role = x.* }
+        let mut nb: [100]u8
+        let n = @min(v.name.len, nb.len)
+        slice::copy(u8){ dst = nb[..n], src = v.name[..n] }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = number, time, event = proto::Event::role_taken{ role = nb[..n], id = saved.id, version = saved.n } }
+    }
+
+    // Makes role `role`'s version `version` its latest again, as a new version that says so;
+    // nothing where the latest is that already.
+    fn restore { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: u64, version: u64, by: proto::By, time: u64 } -> !Saved {
+        let r = try get_roles{ value, project }
+        let x = try get_role{ r = r.*, id = role }
+        let old = find_version{ role = x.*, n = version } ifnull { return no_version{ role, version } }
+        let v = get_latest{ role = x.* }
+        let c = content_of{ v = old }
+        if not v.deleted and is_same{ v, c } { return Saved{ id = role, n = v.n, made = false, .. } }
+        return try add_version{ &threads, &value, &fs, &mem, data, project, role, c, by, time, deleted = false, restored = version, copied = null }
+    }
+
+    // Deletes role `role`: a version, the same as its latest, that says so. Nothing where it is
+    // deleted already.
+    fn delete { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: u64, by: proto::By, time: u64 } -> !Saved {
+        let r = try get_roles{ value, project }
+        let x = try get_role{ r = r.*, id = role }
+        let v = get_latest{ role = x.* }
+        if v.deleted { return Saved{ id = role, n = v.n, made = false, .. } }
+        return try add_version{ &threads, &value, &fs, &mem, data, project, role, c = content_of{ v }, by, time, deleted = true, restored = 0, copied = null }
+    }
+
+    // Copies role `role`'s version `version` (null: its latest) to project `to`: a version of
+    // `to`'s role of the same name, or a new role there, that says where it came from.
+    fn copy { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: u64, version: ?u64, to: u32, by: proto::By, time: u64 } -> !Saved {
+        if to == project { return same_project }
+        let r = try get_roles{ value, project }
+        let x = try get_role{ r = r.*, id = role }
+        let v = if let n = version { find_version{ role = x.*, n } ifnull { return no_version{ role, version = n } } } else { get_latest{ role = x.* } }
+        let target = try get_roles{ value, project = to }
+        let c = content_of{ v }
+        let source = proto::RoleSource{ project, role, version = v.n }
+        if let same = find_named{ r = target.*, name = c.name } {
+            let latest = get_latest{ role = same.* }
+            if is_same{ v = latest, c } { return Saved{ id = same.id, n = latest.n, made = false, .. } }
+            return try add_version{ &threads, &value, &fs, &mem, data, project = to, role = same.id, c, by, time, deleted = false, restored = 0, copied = source }
+        }
+        return try add_version{ &threads, &value, &fs, &mem, data, project = to, role = null, c, by, time, deleted = false, restored = 0, copied = source }
+    }
+
+    // Adds a version of `c` to role `role` of the project (null: a new role), and saves the
+    // roles, as the header says. `c` is checked; a name another role has (not deleted) is
+    // refused, but in a version that deletes.
+    fn add_version { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: ?u64, c: Content, by: proto::By, time: u64, deleted: bool, restored: u64, copied: ?proto::RoleSource } -> !Saved {
+        let r = try get_roles{ value, project }
+        let mut n: u64 = 1
+        let mut id: u64 = 0
+        if let given = role {
+            let x = try get_role{ r = r.*, id = given }
+            if x.versions.len >= VERSIONS_MOST { return too_many_versions{ role = given } }
+            if x.next > NUMBER_MOST { return out_of_numbers }
+            n = x.next
+            id = given
+            try list::reserve{ list = &x.versions, extra = 1 }
+        } else {
+            if r.roles.len >= ROLES_MOST { return too_many_roles }
+            if r.next > NUMBER_MOST { return out_of_numbers }
+            id = r.next
+            try list::reserve{ list = &r.roles, extra = 1 }
+        }
+        if not deleted {
+            if let other = find_named{ r = r.*, name = c.name } { if other.id != id { return name_taken{ role = other.id } } }
+        }
+        let mut made = try make_version{ heap = r.heap, n, c, by, time, deleted, restored, copied }
+        // Room is made: adding it can't fail.
+        if role == null {
+            let mut versions = list::new(Version){ realloc = heap::alloc, heap = r.heap }
+            let room = list::reserve{ list = &versions, extra = 1 }
+            if room is err{ error } {
+                free_version{ heap = r.heap, version = &made }
+                return error
+            }
+            try list::push{ list = &versions, item = made }
+            try list::push{ list = &r.roles, item = Role{ id, versions, next = n + 1 } }
+            r.next = id + 1
+        } else {
+            let x = try get_role{ r = r.*, id }
+            try list::push{ list = &x.versions, item = made }
+            x.next = n + 1
+        }
+        // The file holds the counters past what it holds.
+        let saved = save_file{ &threads, &fs, &mem, data, project, r = r.* }
+        if saved is err{ error } {
+            // Never written: the numbers go back, as nobody was told of them.
+            take_back{ r, id, made = role == null }
+            if role == null { r.next = id } else { set_next{ r, id, n } }
+            return error
+        }
+        // Saved: the clients are sent the roles anew.
+        value.roles_version = value.roles_version + 1
+        return Saved{ id, n, made = true, fresh = role == null }
+    }
+
+    // Role `id`'s next version is `n`.
+    fn set_next { r: *mut Roles, id: u64, n: u64 } {
+        let x = get_role{ r = r.*, id } iferr { return }
+        x.next = n
+    }
+
+    // A version of `c`, its texts copied from `heap`.
+    fn make_version { heap: *mut heap::Heap, n: u64, c: Content, by: proto::By, time: u64, deleted: bool, restored: u64, copied: ?proto::RoleSource } -> !Version {
+        let mut v = Version{
+            n, time, by, name = try copy_bytes{ heap, bytes = "" }, brief = try copy_bytes{ heap, bytes = "" }, agent = c.agent,
+            model = try copy_bytes{ heap, bytes = "" }, effort = try copy_bytes{ heap, bytes = "" }, mode = c.mode, deleted, restored, copied,
+        }
+        let all = copy_all{ heap, c, &v }
+        if all is err{ error } {
+            free_version{ heap, version = &v }
+            return error
+        }
+        return v
+    }
+
+    fn copy_all { heap: *mut heap::Heap, c: Content, mut v: Version } -> ! {
+        v.name = try copy_bytes{ heap, bytes = c.name }
+        v.brief = try copy_bytes{ heap, bytes = c.brief }
+        v.model = try copy_bytes{ heap, bytes = c.model }
+        v.effort = try copy_bytes{ heap, bytes = c.effort }
+    }
+
+    fn copy_bytes { heap: *mut heap::Heap, bytes: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    fn free_version { heap: *mut heap::Heap, mut version: Version } {
+        hub::free_bytes{ heap, bytes = version.name }
+        hub::free_bytes{ heap, bytes = version.brief }
+        hub::free_bytes{ heap, bytes = version.model }
+        hub::free_bytes{ heap, bytes = version.effort }
+    }
+
+    // The version just added to role `id` taken out again, and the role with it where it was
+    // `made` by the change.
+    fn take_back { r: *mut Roles, id: u64, made: bool } {
+        if made {
+            let mut gone = list::pop{ list = &r.roles } ifnull { return }
+            for &v in list::items{ list = gone.versions } { free_version{ heap = r.heap, version = &v } }
+            list::free{ list = &gone.versions }
+            return
+        }
+        let x = get_role{ r = r.*, id } iferr { return }
+        let mut v = list::pop{ list = &x.versions } ifnull { return }
+        free_version{ heap = r.heap, version = &v }
+    }
+
+    // ---- the file
+
+    // Writes the project's roles to projects/<id>/roles.json, whole; too_big where it would be
+    // past FILE_MOST.
+    fn save_file { mut threads: Threads, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, r: Roles } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_whole{ r, &writer, &mem }
+        let text = json::view{ writer }
+        if text.len > FILE_MOST { return too_big }
+        let mut db: [4096]u8
+        let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/projects/{}", data, project) }
+        try client::make_dirs{ &fs, dir }
+        let mut buf: [4200]u8
+        try store::replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "roles.json" }, bytes = text }
+    }
+
+    // roles.json's text, with its line feed.
+    fn write_whole { r: Roles, mut writer: json::Writer(heap::Heap), mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let roles = list::items{ list = r.roles }
+        let mut count: usize = 0
+        for x in roles { count = count + x.versions.len }
+        let saved = try alloc::make(SavedRole, heap::Heap){ realloc = heap::alloc, heap = &h, count = roles.len }
+        defer _ = alloc::resize(SavedRole, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
+        let all = try alloc::make(SavedVersion, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        defer _ = alloc::resize(SavedVersion, heap::Heap){ realloc = heap::alloc, heap = &h, mem = all, count = 0 }
+        let mut at: usize = 0
+        for x at i in roles {
+            let from = at
+            for v in list::items{ list = x.versions } {
+                all[at] = SavedVersion{
+                    n = v.n, time = v.time, by = v.by, name = v.name, brief = v.brief, agent = v.agent, model = v.model, effort = v.effort,
+                    mode = v.mode, deleted = v.deleted, restored = v.restored, copied = v.copied,
+                }
+                at = at + 1
+            }
+            saved[i] = SavedRole{ id = x.id, next = x.next, versions = all[from..at] }
+        }
+        try write_saved_roles{ &writer, value = SavedRoles{ next = r.next, roles = saved } }
+        try json::end_line{ &writer }
+    }
+
+    // ---- what clients are sent
+
+    // A version as clients are sent it.
+    fn to_proto { v: Version } -> proto::RoleVersion from v {
+        return proto::RoleVersion{
+            n = v.n, time = v.time, by = v.by, name = v.name, agent = v.agent, model = v.model, effort = v.effort, mode = v.mode,
+            deleted = v.deleted, restored = v.restored, copied = v.copied, size = @as(u64, v.brief.len),
+        }
+    }
+
+    // Every project's roles, a `roles` message each, in memory from std's heap (todo::free_pieces).
+    fn write_lists { value: hub::Hub, mut mem: Mem } -> !todo::Pieces {
+        let mut h = heap::new{ &mem }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut ends = list::new(usize){ realloc = heap::alloc, heap = &h }
+        for p in list::items{ list = value.projects } {
+            let roles = list::items{ list = p.roles.roles }
+            let listed = try alloc::make(proto::Role, heap::Heap){ realloc = heap::alloc, heap = &h, count = roles.len }
+            defer _ = alloc::resize(proto::Role, heap::Heap){ realloc = heap::alloc, heap = &h, mem = listed, count = 0 }
+            for x at i in roles { listed[i] = proto::Role{ id = x.id, versions = @as(u64, x.versions.len), latest = to_proto{ v = get_latest{ role = x } } } }
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            try proto::write_to_client{ &writer, value = proto::ToClient::roles{ project = p.id, roles = listed } }
+            let text = json::view{ writer }
+            try list::reserve{ list = &out, extra = text.len }
+            for b in text { try list::push{ list = &out, item = b } }
+            try list::push{ list = &ends, item = out.len }
+        }
+        return todo::Pieces{ bytes = try list::take{ list = &out }, ends = try list::take{ list = &ends } }
+    }
+
+    // The answer to read_role, written into `writer`: role `role`'s version `version` (null: its
+    // latest) with its brief, and all its versions' details.
+    fn write_read { value: hub::Hub, mut mem: Mem, request: u32, project: u32, role: u64, version: ?u64, mut writer: json::Writer(heap::Heap) } -> ! {
+        let r = try get_roles{ value, project }
+        let x = try get_role{ r = r.*, id = role }
+        let v = if let n = version { find_version{ role = x.*, n } ifnull { return no_version{ role, version = n } } } else { get_latest{ role = x.* } }
+        let mut h = heap::new{ &mem }
+        let all = list::items{ list = x.versions }
+        let listed = try alloc::make(proto::RoleVersion, heap::Heap){ realloc = heap::alloc, heap = &h, count = all.len }
+        defer _ = alloc::resize(proto::RoleVersion, heap::Heap){ realloc = heap::alloc, heap = &h, mem = listed, count = 0 }
+        for w at i in all { listed[i] = to_proto{ v = w } }
+        try proto::write_to_client{ &writer, value = proto::ToClient::role{ request, project, role, version = v.n, brief = v.brief, versions = listed } }
+    }
+
+    // ---- an agent with a role
+
+    // How an agent is given a role: none, a saved one by its id (a client's) or its name (the
+    // zultree tools'), or a new one, described in a sentence, to research.
+    union Pick { none, saved{ id: u64 }, named{ name: []u8 }, new{ text: []u8 } }
+
+    // An agent's program, model, effort and mode, its own or its role's where it names none (a
+    // model and an effort of at most hub::SETTING_MOST bytes; `mode` null: the project's), and
+    // its role.
+    struct Filled { kind: proto::Agent, mode: ?proto::Mode, model: [100]u8, model_len: usize, effort: [100]u8, effort_len: usize, choice: hub::RoleChoice }
+
+    // An agent's settings as a request gives them (each null where it gives none) with role
+    // `pick` of the project: the role's latest version, its suggestions where the request gives
+    // none. no_program where neither names a program.
+    fn fill { value: hub::Hub, project: u32, pick: Pick, kind: ?proto::Agent, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8 } -> !Filled {
+        let mut filled = Filled{ kind = proto::Agent::unknown, mode, model = [0; 100], model_len = 0, effort = [0; 100], effort_len = 0, choice = hub::RoleChoice{ .. } }
+        let mut m: []u8 = model ifnull ""
+        let mut e: []u8 = effort ifnull ""
+        let mut k: ?proto::Agent = kind
+        match pick {
+            none => {}
+            new{ text } => {
+                // Its research ends in save_role, which a thread in no project can't.
+                if project == 0 { return no_project_roles }
+                if text.len == 0 { return bad_role{ why = "a new role's description can't be empty" } }
+                if text.len > NEW_ROLE_MOST { return bad_role{ why = "a new role's description is at most 1000 bytes" } }
+                for c in text { if c < 32 or c == 127 { return bad_role{ why = "a new role's description is a sentence, with no line breaks or control characters" } } }
+                slice::copy(u8){ dst = filled.choice.new_role[..text.len], src = text }
+                filled.choice.new_role_len = text.len
+            }
+            else => {
+                let r = try get_roles{ value, project }
+                let x = match pick {
+                    saved{ id } => try get_role{ r = r.*, id },
+                    named{ name } => find_named{ r = r.*, name } ifnull { return no_role_named },
+                    else => return no_role_named,
+                }
+                let v = get_latest{ role = x.* }
+                if v.deleted { return role_deleted{ role = x.id } }
+                filled.choice.id = x.id
+                filled.choice.version = v.n
+                slice::copy(u8){ dst = filled.choice.name[..v.name.len], src = v.name }
+                filled.choice.name_len = v.name.len
+                if k == null { k = v.agent }
+                if model == null { m = v.model }
+                if effort == null { e = v.effort }
+                if mode == null { filled.mode = v.mode }
+            }
+        }
+        filled.kind = k ifnull { return no_program }
+        if m.len > hub::SETTING_MOST { return hub::bad_setting{ what = hub::Setting::model } }
+        if e.len > hub::SETTING_MOST { return hub::bad_setting{ what = hub::Setting::effort } }
+        slice::copy(u8){ dst = filled.model[..m.len], src = m }
+        filled.model_len = m.len
+        slice::copy(u8){ dst = filled.effort[..e.len], src = e }
+        filled.effort_len = e.len
+        return filled
+    }
+
+    // Adds an agent to the thread as add_agent asks (PLAN.md §4.2, §4.3): its settings filled
+    // from its role (`fill`), then hub::add_agent. Its number.
+    fn add_agent { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: ?proto::Agent, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: []u8, pick: Pick, time: u64 } -> !u32 {
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let f = try fill{ value, project = t.project, pick, kind, mode, model, effort }
+        return try hub::add_agent{ &value, &fs, &mem, thread, kind = f.kind, mode = f.mode, model = f.model[..f.model_len], effort = f.effort[..f.effort_len], name, role = f.choice, time }
+    }
+
+    // How a request names an agent's role: its id or a new role's description, or neither;
+    // both_roles where it names both.
+    fn make_pick { role: ?u64, new_role: ?[]u8 } -> !Pick from new_role {
+        if role != null and new_role != null { return both_roles }
+        if let id = role { return Pick::saved{ id } }
+        if let text = new_role { return Pick::new{ text } }
+        return Pick::none
+    }
+
+    // Role `id`'s version `version`'s brief; null where the project has neither.
+    fn find_brief { value: hub::Hub, project: u32, id: u64, version: u64 } -> ?[]u8 from value {
+        let r = find_roles{ value, project } ifnull { return null }
+        let x = get_role{ r = r.*, id } iferr { return null }
+        let v = find_version{ role = x.*, n = version } ifnull { return null }
+        return v.brief
+    }
+
+    // Role `id`'s latest version that doesn't delete it, and its name; null where it is deleted
+    // or not there.
+    fn find_live { value: hub::Hub, project: u32, id: u64 } -> ?Version from value {
+        let r = find_roles{ value, project } ifnull { return null }
+        let x = get_role{ r = r.*, id } iferr { return null }
+        let v = get_latest{ role = x.* }
+        if v.deleted { return null }
+        return v
+    }
+
+    // ---- loading
+
+    // Reads project `project`'s roles from projects/<id>/roles.json, if it is there, as the
+    // header says.
+    fn load { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut scratch: arena::Arena, data: []u8, project: u32 } -> ! {
+        let r = find_roles{ value, project } ifnull { return }
+        let mut pb: [4200]u8
+        let path = try slot::write_fmt{ into = pb[..], text = @fmt("{}/projects/{}/roles.json", data, project) }
+        let size = fs::size{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        let mut bb: [4210]u8
+        let bad = try slot::write_fmt{ into = bb[..], text = @fmt("{}.bad", path) }
+        if size > @as(u64, FILE_MOST) {
+            // Too large to be a change's: no roles, their next id past every number in it, read
+            // a piece at a time; the file kept whole as roles.json.bad.
+            r.next = try find_past_in{ &fs, path }
+            r.damaged = true
+            try fs::rename{ &fs, from = path, to = bad }
+            return
+        }
+        let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path }
+        let mut whole = false
+        match read_text{ r, text, &scratch } {
+            ok{ value = read } => { whole = read }
+            err{ error } => {
+                if error is alloc::out_of_memory { return error }
+                // Unreadable: no roles, their next id past every number it holds.
+                clear{ r }
+                r.next = todo::find_past{ text }
+            }
+        }
+        if whole { return }
+        r.damaged = true
+        try store::replace{ &threads, &fs, path = bad, bytes = text }
+    }
+
+    // One past the largest number written in the file at `path` that an id may be (at most
+    // NUMBER_MOST; 1 for none), as todo::find_past, read a piece at a time.
+    fn find_past_in { mut fs: Fs, path: []u8 } -> !u64 {
+        let file = try fs::open{ &fs, path, mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let mut chunk: [65536]u8
+        let mut most: u64 = 0
+        let mut n: u64 = 0
+        let mut digits: u32 = 0
+        while true {
+            let got = try fs::read{ &fs, file, into = chunk[..] }
+            for c in chunk[..got] {
+                if c >= '0' and c <= '9' {
+                    // Past 16 digits a number is past NUMBER_MOST: it is no id.
+                    if digits < 17 { n = n * 10 + @as(u64, c - '0') }
+                    digits = digits + 1
+                    continue
+                }
+                if digits > 0 and digits < 17 and n <= NUMBER_MOST { most = @max(most, n) }
+                n = 0
+                digits = 0
+            }
+            if got == 0 { break }
+        }
+        if digits > 0 and digits < 17 and n <= NUMBER_MOST { most = @max(most, n) }
+        return most + 1
+    }
+
+    // Every role gone.
+    fn clear { r: *mut Roles } {
+        for &x in list::items{ list = r.roles } {
+            for &v in list::items{ list = x.versions } { free_version{ heap = r.heap, version = &v } }
+            list::free{ list = &x.versions }
+        }
+        list::clear{ list = &r.roles }
+    }
+
+    // Reads roles.json's `text` into the roles, which are none: whether all of it fitted, held to
+    // a change's limits. The next id is raised past any id it holds, kept or not.
+    fn read_text { r: *mut Roles, text: []u8, mut scratch: arena::Arena } -> !bool {
+        let mut reader = json::Reader{ input = text, .. }
+        let saved = try read_saved_roles{ &reader, heap = &scratch, realloc = arena::alloc }
+        _ = try json::read_token{ &reader }
+        let mut whole = true
+        let mut next = @min(@max(r.next, saved.next), NUMBER_MOST + 1)
+        // Ids go up, as roles are made: one not past the last kept is out of order, or twice.
+        let mut last_id: u64 = 0
+        for s in saved.roles {
+            if s.id <= NUMBER_MOST { next = @max(next, s.id + 1) }
+            if s.id <= last_id or s.id > NUMBER_MOST or r.roles.len >= ROLES_MOST {
+                whole = false
+                continue
+            }
+            last_id = s.id
+            let mut versions = list::new(Version){ realloc = heap::alloc, heap = r.heap }
+            // Its next version past every number written for it, kept or not.
+            let mut next_version = @min(@max(s.next, 1), NUMBER_MOST + 1)
+            for sv in s.versions { if sv.n <= NUMBER_MOST { next_version = @max(next_version, sv.n + 1) } }
+            let mut last: u64 = 0
+            for sv in s.versions {
+                let c = Content{ name = sv.name, brief = sv.brief, agent = sv.agent, model = sv.model, effort = sv.effort, mode = sv.mode }
+                let fits = check_content{ c } is ok
+                if sv.n <= last or sv.n > NUMBER_MOST or not fits or versions.len >= VERSIONS_MOST {
+                    whole = false
+                    continue
+                }
+                last = sv.n
+                let v = try make_version{ heap = r.heap, n = sv.n, c, by = sv.by, time = sv.time, deleted = sv.deleted, restored = sv.restored, copied = sv.copied }
+                try list::push{ list = &versions, item = v }
+            }
+            let x = Role{ id = s.id, versions, next = next_version }
+            // A role with no version left, or named as one before it is (neither deleted).
+            let mut fits = versions.len > 0
+            if fits {
+                let v = get_latest{ role = x }
+                if not v.deleted and find_named{ r = r.*, name = v.name } != null { fits = false }
+            }
+            if not fits {
+                whole = false
+                for &v in list::items{ list = x.versions } { free_version{ heap = r.heap, version = &v } }
+                let mut gone = x.versions
+                list::free{ list = &gone }
+                continue
+            }
+            try list::push{ list = &r.roles, item = x }
+        }
+        r.next = next
+        return whole
+    }
+
+    // How many projects' roles were damaged when they were loaded.
+    fn count_damaged { value: hub::Hub } -> u32 {
+        let mut n: u32 = 0
+        for p in list::items{ list = value.projects } { if p.roles.damaged { n = n + 1 } }
+        return n
+    }
+
+    // ---- in words
+
+    // Why a change to roles was refused, in words, into `into` (empty: none of the roles' errors).
+    fn write_failure { error: error, into: []mut u8 } -> []u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        if error is no_role{ role } {
+            utf8::push_fmt{ &b, text = @fmt("the project has no role {}", role) } iferr {}
+        } else if error is no_role_named {
+            utf8::push_fmt{ &b, text = @fmt("the project has no role of that name") } iferr {}
+        } else if error is no_version{ role, version } {
+            utf8::push_fmt{ &b, text = @fmt("role {} has no version {}", role, version) } iferr {}
+        } else if error is role_deleted{ role } {
+            utf8::push_fmt{ &b, text = @fmt("role {} is deleted: restore a version of it first", role) } iferr {}
+        } else if error is name_taken{ role } {
+            utf8::push_fmt{ &b, text = @fmt("role {} has that name already", role) } iferr {}
+        } else if error is bad_role{ why } {
+            utf8::push_fmt{ &b, text = @fmt("{}", why) } iferr {}
+        } else if error is no_program {
+            utf8::push_fmt{ &b, text = @fmt("say which program the agent runs, claude or codex: its role suggests none") } iferr {}
+        } else if error is too_many_roles {
+            utf8::push_fmt{ &b, text = @fmt("a project has at most {} roles", ROLES_MOST) } iferr {}
+        } else if error is too_many_versions{ role } {
+            utf8::push_fmt{ &b, text = @fmt("role {} has {} versions, its most", role, VERSIONS_MOST) } iferr {}
+        } else if error is too_big {
+            utf8::push_fmt{ &b, text = @fmt("the project's roles would be over 64 MiB, their most") } iferr {}
+        } else if error is same_project {
+            utf8::push_fmt{ &b, text = @fmt("a role is copied to another project") } iferr {}
+        } else if error is out_of_numbers {
+            utf8::push_fmt{ &b, text = @fmt("the project's roles have used every number they may") } iferr {}
+        } else if error is no_project_roles {
+            utf8::push_fmt{ &b, text = @fmt("a thread in no project has no roles, so its agent can't research and save one") } iferr {}
+        } else if error is both_roles {
+            utf8::push_fmt{ &b, text = @fmt("give a saved role or a new role, not both") } iferr {}
+        } else if error is hub::no_project{ id } {
+            utf8::push_fmt{ &b, text = @fmt("there is no project {}", id) } iferr {}
+        } else if error is hub::bad_setting{ what } {
+            utf8::push_fmt{ &b, text = @fmt("{}", hub::write_setting{ what }) } iferr {}
+        }
+        return utf8::view{ b }.bytes
+    }
+}

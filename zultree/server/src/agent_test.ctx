@@ -592,6 +592,8 @@ namespace agent_tests {
         let stop_ns = SECOND / 4
         let got = try run_stopped{ &t, &threads, &proc, &fs, &mem, &clock, name = "stuck_claude", kind = proto::Agent::claude, recording = STUCK_CLAUDE, stop_ns, then = big, after_ns = 0, settle = true } ifnull { return }
         let text: []u8 = got.log
+        // The Stop's time starts no earlier than the Stop: the watching task reads the clock
+        // under the hub's lock (agent::watch_process), so this holds under any load.
         @expect(&t, got.ns >= stop_ns)
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
         @expect(&t, contains{ text, part = "1 of your messages didn't run" })

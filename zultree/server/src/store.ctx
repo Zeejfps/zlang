@@ -1,7 +1,8 @@
 // What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects and the
 // slots of their pools, in state.json in the data folder; each project's settings in
 // projects/<id>/settings.json (none for the defaults); the paired devices in devices.json
-// (pair.ctx); each project's todo lists in projects/<id>/todos.json (todo.ctx); and each
+// (pair.ctx); each project's todo lists in projects/<id>/todos.json (todo.ctx) and roles in
+// projects/<id>/roles.json (role.ctx); and each
 // thread's meta.json in its folder (its project, its agent, Claude or Codex, and where it
 // works), written when the thread is made and when it is unarchived. Each is written whole to a
 // new file, then renamed over the old.
@@ -220,6 +221,8 @@ namespace store {
                 arena::reset{ heap = &scratch }
                 let id = list::items{ list = value.projects }[k].id
                 try todo::load{ &threads, &value, &fs, &scratch, data, project = id }
+                arena::reset{ heap = &scratch }
+                try role::load{ &threads, &value, &fs, &scratch, data, project = id }
             }
         }
         arena::reset{ heap = &scratch }

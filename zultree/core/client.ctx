@@ -15,6 +15,10 @@
 // server lists, gets its lists whole, then each change as it is made (todos.ctx makes it), and
 // on a new connection follows them again from the version it has.
 //
+// Every project's roles (PLAN.md §4.3) are kept live too: the server sends each project's roles
+// whole on connecting and whenever one changes, the latest version of each; `ask_read_role`
+// reads a version's brief and every version's details, and the `ask_*_role` calls change them.
+//
 // Every list and text here is from the client's heap, which outlives it.
 
 use std::{Mem, alloc, arena, heap, json, list, mem, slice, sync, utf8}
@@ -91,8 +95,30 @@ namespace client {
 
     // An agent of a listed thread (proto::ThreadAgent): its thread, its number, program, model and
     // effort (empty: the program's own), mode, name (empty: none), whether it is working, how many
-    // of its approvals wait, whether its process runs, and whether it was taken out.
-    struct Agent { thread: u64, number: u32, agent: proto::Agent, model: list::List(u8, heap::Heap), effort: list::List(u8, heap::Heap), mode: proto::Mode, name: list::List(u8, heap::Heap), running: bool, approvals: u32, process: bool, removed: bool }
+    // of its approvals wait, whether its process runs, and whether it was taken out; its role
+    // (its name, id and version: empty, 0 and 0 for none) and the new role it was added to
+    // research (empty: none).
+    struct Agent {
+        thread: u64, number: u32, agent: proto::Agent, model: list::List(u8, heap::Heap), effort: list::List(u8, heap::Heap), mode: proto::Mode, name: list::List(u8, heap::Heap), running: bool, approvals: u32, process: bool, removed: bool,
+        role: list::List(u8, heap::Heap), role_id: u64 = 0, role_version: u64 = 0, new_role: list::List(u8, heap::Heap),
+    }
+
+    // A role of a project, as the server lists it (proto::Role): its project, its id, how many
+    // versions it has, and its latest, which is what it is now.
+    struct Role { project: u32, id: u64, versions: u64, latest: RoleVersion }
+
+    // A version of a role (proto::RoleVersion): its number, when and by whom it was saved, the
+    // role's name then, what it suggests (null and empty: nothing), whether it deletes the role,
+    // the version it restored (0: none), where it was copied from, and its brief's size.
+    struct RoleVersion {
+        n: u64, time: u64, by: proto::By, name: list::List(u8, heap::Heap), agent: ?proto::Agent, model: list::List(u8, heap::Heap), effort: list::List(u8, heap::Heap),
+        mode: ?proto::Mode, deleted: bool, restored: u64, copied: ?proto::RoleSource, size: u64,
+    }
+
+    // The role the last ask_read_role asked for: whether it came, the project, the role and the
+    // version, its brief, and every version's details, oldest first. `version` counts its
+    // changes.
+    struct RoleRead { request: u32, have: bool, project: u32, role: u64, version: u64, brief: list::List(u8, heap::Heap), versions: list::List(RoleVersion, heap::Heap), changes: u32 = 0 }
 
     // A model an agent offers, as the server lists it (proto::Model): its id, its name, its
     // reasoning efforts (their names one after another, each ending at `ends`), the effort it
@@ -101,10 +127,12 @@ namespace client {
 
     // What a request asked for, to act on its reply, and what it was sent with, to send it again
     // with a question's answer: the project, the thread, the slot, the agent, and a new thread's
-    // base branch (`base`, if `has_base`); the device to revoke.
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos }
-    const ASKED_COUNT: usize = 21
-    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0 }
+    // base branch (`base`, if `has_base`), its agent's program (null: its role's) and role (`role`
+    // its id, 0 for none; `new_role` a new role's description, if `new_role_len` isn't 0); the
+    // device to revoke.
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role }
+    const ASKED_COUNT: usize = 26
+    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0 }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
     // (empty: it worked). A dialog follows its request so.
@@ -193,6 +221,10 @@ namespace client {
         changed: bool,                          // the data changed since the window last looked
         todos: list::List(ProjectTodos, heap::Heap),    // each listed project's todo lists
         made_todos: list::List(Made, heap::Heap),       // what change_todos requests added, each until it is taken
+        roles: list::List(Role, heap::Heap),            // every listed project's roles, each project's in order
+        roles_version: u32,                             // counts the changes to `roles`
+        made_roles: list::List(Made, heap::Heap),       // the roles role requests saved, each until it is taken
+        role_read: RoleRead,                            // the role the last ask_read_role asked for
     }
 
     fn new_client { heap: *mut heap::Heap } -> Client {
@@ -229,6 +261,10 @@ namespace client {
             changed = true,
             todos = list::new(ProjectTodos){ realloc = heap::alloc, heap },
             made_todos = list::new(Made){ realloc = heap::alloc, heap },
+            roles = list::new(Role){ realloc = heap::alloc, heap },
+            roles_version = 0,
+            made_roles = list::new(Made){ realloc = heap::alloc, heap },
+            role_read = RoleRead{ request = 0, have = false, project = 0, role = 0, version = 0, brief = list::new(u8){ realloc = heap::alloc, heap }, versions = list::new(RoleVersion){ realloc = heap::alloc, heap }, .. },
         }
     }
 
@@ -372,6 +408,8 @@ namespace client {
                     }
                     try list::push{ list = &client.projects, item = Project{ id = p.id, path, slots } }
                 }
+                // The roles of a project no longer listed go.
+                drop_unlisted_roles{ &client }
             }
             settings{ request, project, settings } => {
                 // Only the answer to the last get_settings, for the project it asked about.
@@ -394,10 +432,15 @@ namespace client {
                     let mut first: ?proto::ThreadAgent = null
                     for a in t.agents {
                         if first == null and not a.removed { first = a }
-                        let mut agent = Agent{ thread = t.id, number = a.number, agent = a.agent, model = new_text{ client }, effort = new_text{ client }, mode = a.mode, name = new_text{ client }, running = a.status == proto::Status::running, approvals = a.approvals, process = a.process, removed = a.removed }
+                        let mut agent = Agent{
+                            thread = t.id, number = a.number, agent = a.agent, model = new_text{ client }, effort = new_text{ client }, mode = a.mode, name = new_text{ client }, running = a.status == proto::Status::running, approvals = a.approvals, process = a.process, removed = a.removed,
+                            role = new_text{ client }, role_id = a.role_id, role_version = a.role_version, new_role = new_text{ client },
+                        }
                         try add_text{ text = &agent.model, bytes = a.model }
                         try add_text{ text = &agent.effort, bytes = a.effort }
                         try add_text{ text = &agent.name, bytes = a.name }
+                        try add_text{ text = &agent.role, bytes = a.role }
+                        try add_text{ text = &agent.new_role, bytes = a.new_role }
                         try list::push{ list = &client.agents, item = agent }
                     }
                     let one = first ifnull proto::ThreadAgent{ number = 1, agent = proto::Agent::claude, mode = proto::Mode::full, status = proto::Status::idle, .. }
@@ -497,6 +540,25 @@ namespace client {
                     try todos::apply{ model = &p.model, record = r }
                 }
             }
+            roles{ project, roles } => { try set_roles{ &client, project, roles } }
+            role{ request, project, role, version, brief, versions } => {
+                // Only the answer to the last ask_read_role.
+                _ = take_pending{ &client, request } ifnull { return }
+                let answer = &client.answers[@as(u8, Asked::read_role)]
+                let r = &client.role_read
+                if answer.request != request or r.request != request { return }
+                answer.done = true
+                list::clear{ list = &answer.error }
+                r.have = true
+                r.project = project
+                r.role = role
+                r.version = version
+                try set_text{ text = &r.brief, bytes = brief }
+                for &v in list::items{ list = r.versions } { free_role_version{ version = &v } }
+                list::clear{ list = &r.versions }
+                for v in versions { try list::push{ list = &r.versions, item = try copy_role_version{ client, from = v } } }
+                r.changes = r.changes +% 1
+            }
             reply{ request, error, thread, question, agent, made } => {
                 let pending = take_pending{ &client, request } ifnull { return }
                 let asked = pending.asked
@@ -532,7 +594,9 @@ namespace client {
                         devices => " (listing the devices)", revoke => " (revoking a device)",
                         add_agent => " (adding an agent)", remove_agent => " (taking an agent out)", change_agent => " (changing an agent)",
                         change_todos => " (changing a todo list)",
+                        save_role => " (saving a role)", restore_role => " (restoring a role)", delete_role => " (deleting a role)", copy_role => " (copying a role)", read_role => " (reading a role)",
                     } }
+                    if asked == Asked::read_role and client.role_read.request == request { client.role_read.changes = client.role_read.changes +% 1 }
                 } else {
                     list::clear{ list = &client.note }
                     if asked == Asked::revoke { client.devices.stale = true }
@@ -545,10 +609,72 @@ namespace client {
                     if asked == Asked::change_todos {
                         if let id = made { try list::push{ list = &client.made_todos, item = Made{ request, id } } }
                     }
+                    if asked == Asked::save_role or asked == Asked::restore_role or asked == Asked::delete_role or asked == Asked::copy_role {
+                        if let id = made { try list::push{ list = &client.made_roles, item = Made{ request, id } } }
+                    }
                 }
             }
             else => {}
         }
+    }
+
+    // The project's roles the server sent, in place of those the client had.
+    fn set_roles { mut client: Client, project: u32, roles: []proto::Role } -> ! {
+        let items = list::items{ list = client.roles }
+        let mut kept: usize = 0
+        for &r in items {
+            if r.project == project {
+                free_role_version{ version = &r.latest }
+                continue
+            }
+            items[kept] = r
+            kept = kept + 1
+        }
+        while client.roles.len > kept { _ = list::pop{ list = &client.roles } }
+        for r in roles { try list::push{ list = &client.roles, item = Role{ project, id = r.id, versions = r.versions, latest = try copy_role_version{ client, from = r.latest } } } }
+        client.roles_version = client.roles_version +% 1
+    }
+
+    // The roles of projects the server no longer lists, gone.
+    fn drop_unlisted_roles { mut client: Client } {
+        let items = list::items{ list = client.roles }
+        let mut kept: usize = 0
+        for &r in items {
+            let mut listed = false
+            for p in list::items{ list = client.projects } { if p.id == r.project { listed = true } }
+            if not listed {
+                free_role_version{ version = &r.latest }
+                continue
+            }
+            items[kept] = r
+            kept = kept + 1
+        }
+        if kept == items.len { return }
+        while client.roles.len > kept { _ = list::pop{ list = &client.roles } }
+        client.roles_version = client.roles_version +% 1
+    }
+
+    fn copy_role_version { client: Client, from: proto::RoleVersion } -> !RoleVersion {
+        let mut v = RoleVersion{
+            n = from.n, time = from.time, by = from.by, name = new_text{ client }, agent = from.agent, model = new_text{ client }, effort = new_text{ client },
+            mode = from.mode, deleted = from.deleted, restored = from.restored, copied = from.copied, size = from.size,
+        }
+        try add_text{ text = &v.name, bytes = from.name }
+        try add_text{ text = &v.model, bytes = from.model }
+        try add_text{ text = &v.effort, bytes = from.effort }
+        return v
+    }
+
+    fn free_role_version { mut version: RoleVersion } {
+        list::free{ list = &version.name }
+        list::free{ list = &version.model }
+        list::free{ list = &version.effort }
+    }
+
+    // The project's role `id`, as the client has it; null for none.
+    fn find_role { client: Client, project: u32, id: u64 } -> ?*mut Role from client {
+        for &r in list::items{ list = client.roles } { if r.project == project and r.id == id { return &r } }
+        return null
     }
 
     fn free_project { mut project: Project } {
@@ -1034,16 +1160,27 @@ namespace client {
         try queue{ &mailbox, &mem, message = proto::ToServer::add_project{ request, path } }
     }
 
-    // Starts a thread in the project, with an agent of `agent`, on a branch from `base` (null:
-    // the project's); its id comes back in `made_thread`. With every slot busy and the project's
-    // most made, the reply asks first (get_question).
-    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: proto::Agent, base: ?[]u8 } -> ! {
-        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, .. }
+    // A new role's description that is empty or longer than its most.
+    error bad_new_role
+
+    // Starts a thread in the project, with an agent of `agent` (null: its role's), on a branch
+    // from `base` (null: the project's), with saved role `role` (its id) or a new role to research
+    // (`new_role`, its description), or neither; its id comes back in `made_thread`. With every
+    // slot busy and the project's most made, the reply asks first (get_question).
+    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: ?proto::Agent, base: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
+        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, role = role ifnull 0, .. }
         if let b = base {
             if b.len > pending.base.len { return alloc::out_of_memory }
             for c at i in b { pending.base[i] = c }
             pending.base_len = b.len
             pending.has_base = true
+        }
+        if let d = new_role {
+            // One empty or past the most (role::NEW_ROLE_MOST, 1000 bytes) is refused here, as
+            // the server would.
+            if d.len == 0 or d.len > pending.new_role.len { return bad_new_role }
+            for c at i in d { pending.new_role[i] = c }
+            pending.new_role_len = d.len
         }
         try send_pending{ &client, &mailbox, &mem, pending, yes = false, changes = 0 }
     }
@@ -1094,7 +1231,7 @@ namespace client {
         let request = try take_pending_request{ &client, pending }
         let base: ?[]u8 = if pending.has_base { pending.base[..pending.base_len] } else { null }
         let message = match pending.asked {
-            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = null, model = null, effort = null, name = null },
+            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = null, model = null, effort = null, name = null, role = if pending.role != 0 { pending.role } else { null }, new_role = if pending.new_role_len > 0 { pending.new_role[..pending.new_role_len] } else { null } },
             archive => proto::ToServer::archive{ request, thread = pending.thread },
             unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },
             get_settings => proto::ToServer::get_settings{ request, project = pending.project },
@@ -1236,11 +1373,73 @@ namespace client {
         try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, agent, text } }
     }
 
-    // Adds an agent of `agent` to the thread, with `model` and `effort` (null: the program's own)
-    // and `name` (null: none), in the project's mode; its number comes back in `made_agent`.
-    fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
+    // Adds an agent of `agent` (null: its role's) to the thread, with `model` and `effort` (null:
+    // its role's, else the program's own) and `name` (null: none), in its role's mode, else the
+    // project's, with saved role `role` (its id) or a new role to research (`new_role`), or
+    // neither; its number comes back in `made_agent`.
+    fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::add_agent, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::add_agent{ request, thread, agent, mode = null, model, effort, name } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::add_agent{ request, thread, agent, mode = null, model, effort, name, role, new_role } }
+    }
+
+    // ---- roles
+
+    // Saves a version of the project's role `role` (null: a new role): its name, brief and
+    // suggestions (null: none). The request's number; the role's id comes back for
+    // take_made_role, and why it was refused in the reply (get_answer). Renaming is saving with
+    // another name.
+    fn ask_save_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, mode: ?proto::Mode } -> !u32 {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::save_role, project, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::save_role{ request, project, role, name, brief, agent, model, effort, mode } }
+        return request
+    }
+
+    // Makes the role's version `version` its latest again, as a new version.
+    fn ask_restore_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: u64 } -> !u32 {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::restore_role, project, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::restore_role{ request, project, role, version } }
+        return request
+    }
+
+    // Deletes the role; its versions are kept, and restoring one brings it back.
+    fn ask_delete_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64 } -> !u32 {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::delete_role, project, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::delete_role{ request, project, role } }
+        return request
+    }
+
+    // Copies the role's version `version` (null: its latest) to project `to`; the role it made
+    // or added a version to there comes back for take_made_role.
+    fn ask_copy_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: ?u64, to: u32 } -> !u32 {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::copy_role, project, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::copy_role{ request, project, role, version, to } }
+        return request
+    }
+
+    // Asks for the role's version `version` (null: its latest), with its brief, and every
+    // version's details, into Client.role_read in place of what it had.
+    fn ask_read_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: ?u64 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::read_role, project, .. } }
+        let r = &client.role_read
+        r.request = request
+        r.have = false
+        r.project = project
+        r.role = role
+        r.changes = r.changes +% 1
+        try queue{ &mailbox, &mem, message = proto::ToServer::read_role{ request, project, role, version } }
+    }
+
+    // The role a role request `request` saved, once; null before its reply, and for a request
+    // that failed.
+    fn take_made_role { mut client: Client, request: u32 } -> ?u64 {
+        let made = list::items{ list = client.made_roles }
+        for m at i in made {
+            if m.request != request { continue }
+            for k in i + 1..made.len { made[k - 1] = made[k] }
+            _ = list::pop{ list = &client.made_roles }
+            return m.id
+        }
+        return null
     }
 
     // Takes agent `agent` out of the thread.
@@ -1275,6 +1474,8 @@ namespace client {
         list::free{ list = &agent.model }
         list::free{ list = &agent.effort }
         list::free{ list = &agent.name }
+        list::free{ list = &agent.role }
+        list::free{ list = &agent.new_role }
     }
 
     // Follows the thread, if the client doesn't already: its transcript, from its first event; its

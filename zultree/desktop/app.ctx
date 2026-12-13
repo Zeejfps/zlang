@@ -260,7 +260,7 @@ namespace desk {
     // A new thread in `project` of the app's server, with an agent of `agent`, its tab opened and
     // its row shown in Threads when it comes (take_made_thread).
     fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, agent: proto::Agent } {
-        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project, agent, base = null } iferr {}
+        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project, agent, base = null, role = null, new_role = null } iferr {}
     }
 
     // Add project's dialog, opened on the app's own server.

@@ -81,7 +81,7 @@ namespace tools_e2e_tests {
             let text{ text } = message else { return closed_early }
             let mut reader = json::Reader{ input = text.bytes, .. }
             let m = try proto::read_to_client{ &reader, &heap, realloc = arena::alloc }
-            if m is projects or m is threads or m is models or m is todos or m is todo_changes { continue }
+            if m is projects or m is threads or m is models or m is todos or m is todo_changes or m is roles { continue }
             return m
         }
         return closed_early
@@ -120,6 +120,12 @@ namespace tools_e2e_tests {
     fn has_thread { c: client::Client } -> bool { return c.threads.len == 1 }
     fn has_made_todo { c: client::Client, request: u32 } -> bool { return e2e_tests::has_made_todo{ c, request } }
     fn revoke_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::revoke }.done }
+    fn has_role { c: client::Client } -> bool {
+        let r = list::items{ list = c.roles }
+        if r.len != 1 { return false }
+        let name: []u8 = list::items{ list = r[0].latest.name }
+        return name == "Note checker" and r[0].latest.by == proto::By::device{ device = 1 }
+    }
 
     #test
     fn a_device_uses_the_tools_over_http { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
@@ -197,7 +203,7 @@ namespace tools_e2e_tests {
         let none = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
         @expect(&t, contains{ text = none.body, part = "(no threads)" })
         let started = try call{ &net, at = address, token = device, session, name = "start_thread", arguments = "{\"agent\":\"claude\",\"message\":\"What is the name of the file you created?\"}", into }
-        @expect(&t, contains{ text = started.body, part = "Started thread 1 with Claude 1 (auto_edit), in a new slot, " })
+        @expect(&t, contains{ text = started.body, part = "Started thread 1 with Claude 1 (claude, auto_edit), in a new slot, " })
         let waited = try call{ &net, at = address, token = device, session, name = "wait_for_turn", arguments = "{\"thread\":1,\"timeout_seconds\":60}", into }
         @expect(&t, contains{ text = waited.body, part = "Thread 1 is idle. Its last turn, 1, by Claude 1, ended done.\\nIts last text:\\n\\nnotes.txt" })
         let read = try call{ &net, at = address, token = device, session, name = "read_thread", arguments = "{\"thread\":1}", into }
@@ -208,6 +214,14 @@ namespace tools_e2e_tests {
         @expect(&t, contains{ text = added.body, part = "Added item 1 to group 1." })
         let list = try call{ &net, at = address, token = device, session, name = "read_todo_list", arguments = "{\"list\":1}", into }
         @expect(&t, contains{ text = list.body, part = "- item 1 [open] Check notes.txt\\n    last changed by device 1" })
+        // Roles: saved, listed and read over MCP, by the device; the client sees the role live.
+        let saved = try call{ &net, at = address, token = device, session, name = "save_role", arguments = "{\"name\":\"Note checker\",\"brief\":\"Check notes.txt.\",\"agent\":\"claude\"}", into }
+        @expect(&t, contains{ text = saved.body, part = "Saved role \\\"Note checker\\\" (role 1), version 1." })
+        let roles = try call{ &net, at = address, token = device, session, name = "list_roles", arguments = "{}", into }
+        @expect(&t, contains{ text = roles.body, part = "- \\\"Note checker\\\" (role 1): version 1, saved by device 1; suggests claude; its brief 16 bytes" })
+        let brief = try call{ &net, at = address, token = device, session, name = "read_role", arguments = "{\"name\":\"note checker\"}", into }
+        @expect(&t, contains{ text = brief.body, part = "version 1, its latest, saved by device 1. It suggests claude.\\n\\nCheck notes.txt." })
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_role })
         // The client sees the thread, started by no thread, in a slot of its own.
         @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_thread })
         let th = list::items{ list = c.threads }[0]

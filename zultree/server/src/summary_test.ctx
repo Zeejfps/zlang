@@ -43,6 +43,7 @@ namespace summary_tests {
             agent_added{ agent, model, mode } => { try utf8::push_fmt{ &b, text = @fmt("agent_added {:?} {} {:?}", agent, model, mode) } }
             agent_changed{ agent, model, fresh } => { try utf8::push_fmt{ &b, text = @fmt("agent_changed {:?} {} fresh={}", agent, model, fresh) } }
             agent_removed => { try utf8::push_fmt{ &b, text = @fmt("agent_removed") } }
+            role_taken{ id, version } => { try utf8::push_fmt{ &b, text = @fmt("role_taken {} {}", id, version) } }
             caught_up{ after, through, turns, left } => { try utf8::push_fmt{ &b, text = @fmt("caught_up {} {} turns={} left={}", after, through, turns, left) } }
             message_removed{ message } => { try utf8::push_fmt{ &b, text = @fmt("message_removed {}", message) } }
             session_lost{ why } => { try utf8::push_fmt{ &b, text = @fmt("session_lost {}", first_line{ text = why }) } }

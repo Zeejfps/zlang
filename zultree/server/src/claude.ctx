@@ -149,13 +149,15 @@ namespace claude {
     // The arguments after Claude's program: stream-json in and out, its approvals asked on its
     // standard output (`--permission-prompt-tool stdio`), the mode, the zultree tools where it has
     // them (`mcp`, write_mcp_config's text: `--mcp-config` and `--allowedTools mcp__zultree`, so
-    // they never ask, PLAN.md §4.5), the model and effort where the agent names them, and the
-    // session it resumes, if it has one. They point into `start` and `mcp`. Both of those options
+    // they never ask, PLAN.md §4.5), the model and effort where the agent names them, the role's
+    // brief where it has one (`brief`: the path of the file that holds it, empty for none; never
+    // the brief itself, which may be long and hold any character), and the session it resumes,
+    // if it has one. They point into `start`, `mcp` and `brief`. Both of those options
     // take several values, so each is followed by another option, never by a value of its own.
     // `--allow-dangerously-skip-permissions` lets the mode be
     // changed to bypassPermissions (Full) while it runs; without it Claude refuses that change
     // (bypass_not_launched). It starts in no mode but the one given.
-    fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start, mcp: []u8 } -> ! {
+    fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start, mcp: []u8, brief: []u8 } -> ! {
         let fixed: [_][]u8 = [
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-prompt-tool", "stdio", "--allow-dangerously-skip-permissions", "--permission-mode",
@@ -176,8 +178,8 @@ namespace claude {
             try list::push{ list = &argv, item = "--effort" }
             try list::push{ list = &argv, item = start.effort }
         }
-        if let brief = start.brief {
-            try list::push{ list = &argv, item = "--append-system-prompt" }
+        if brief.len > 0 {
+            try list::push{ list = &argv, item = "--append-system-prompt-file" }
             try list::push{ list = &argv, item = brief }
         }
         if start.session.len > 0 {

@@ -8,19 +8,25 @@
 //
 // - Todo lists (todo.ctx): list_todo_lists, read_todo_list, add_todo_item, edit_todo_item,
 //   set_todo_state, add_todo_group. A change is todo::change's, by the caller.
+// - Roles (role.ctx): list_roles and read_role (roles not deleted, by name), and save_role,
+//   which saves a version of the role of its name, or a new role, by the caller.
 // - Threads: start_thread (an agent of Claude or Codex, its first message, in a new slot of the
 //   project's pool or in the caller's own slot: pool::start_thread, pool::start_guest; started by
-//   the caller's thread, its `parent`), send_message, wait_for_turn, read_thread (turns as
-//   transcript::write_turn writes them, a page at a time) and list_threads.
+//   the caller's thread, its `parent`; with a saved role, whose suggestions fill in what it
+//   leaves out, or a new role to research: role::fill), send_message, wait_for_turn,
+//   read_thread (turns as transcript::write_turn writes them, a page at a time) and
+//   list_threads.
 // - Modes (PLAN.md §4.9): the tools never ask the user, in any mode, as they act only through
 //   zultree. So an agent can't use them to do what its own mode would ask about: a thread it
 //   starts runs in a mode no freer than its own (Plan, Ask, Auto-edit, Full, from the strictest),
-//   its own where it names none and the project's is freer; and it sends no message to an agent
+//   its own where it names none and the project's or its role's is freer; a role it saves
+//   suggests no freer mode than its own; and it sends no message to an agent
 //   whose mode is freer than its own, nor to one the user allowed something for it alone (its
 //   "allow for this agent" rules, approval.ctx). A device or you may do both.
 // - A call that changes something, or waits, goes on only while its caller's token is still
 //   the caller's (hub::is_calling): a wait ends, and a thread a start would add isn't added,
-//   once it isn't.
+//   once it isn't. A start's mode is held to the caller's mode again as the thread is added
+//   (check_calling_mode), in case the user changed it meanwhile.
 // - A tool that can't do what it was asked answers why, as a failed call (mcp.ctx's isError),
 //   which the agent reads; it changes nothing then.
 // - A slot past the project's most is never made: start_thread is told the pool is full, and may
@@ -52,10 +58,13 @@ namespace tools {
         \\{"name":"edit_todo_item","title":"Edit a todo item","description":"Changes a todo item's text, its notes, or both; what isn't given stays.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"text":{"type":"string","description":"Its new text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Its new notes (empty: none): at most 100000 bytes."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["item"]}},
         \\{"name":"set_todo_state","title":"Set a todo item's state","description":"Marks a todo item open, done or dropped.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"state":{"type":"string","enum":["open","done","dropped"]},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["item","state"]}},
         \\{"name":"add_todo_group","title":"Add a group to a todo list","description":"Adds a group to a todo list, at a place among its groups (the end unless given). Answers the new group's id.","inputSchema":{"type":"object","properties":{"list":{"type":"integer","description":"The list's id."},"name":{"type":"string","description":"The group's name: 1 to 1000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the list's groups, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["list","name"]}},
-        \\{"name":"start_thread","title":"Start a thread","description":"Starts a zultree thread with one agent, Claude or Codex, and sends it a first message. It works in a new slot (a git worktree of the project, on a new branch) or in your own slot, beside you. Its mode is no freer than yours. Answers the thread's id: wait_for_turn waits for its answer, and read_thread reads it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex"],"description":"The program the thread's agent runs."},"message":{"type":"string","description":"The first message to the agent."},"slot":{"type":"string","enum":["new","mine"],"description":"new: a slot of its own (the default); mine: your slot, where it sees your files as they are and its edits are yours (a session outside zultree has none)."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"What the agent asks the user before: plan reads only; ask, every edit and command; auto_edit, commands only; full, nothing. The project's mode unless given, and never freer than yours."},"model":{"type":"string","description":"The model, as the program names it (haiku, opus...); the program's own unless given."},"effort":{"type":"string","description":"The reasoning effort, as the program names it; the program's own unless given."},"name":{"type":"string","description":"A name for the agent."},"base":{"type":"string","description":"For a new slot: the branch it starts from; the project's unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["agent","message"]}},
+        \\{"name":"start_thread","title":"Start a thread","description":"Starts a zultree thread with one agent, Claude or Codex, and sends it a first message. It works in a new slot (a git worktree of the project, on a new branch) or in your own slot, beside you. Its mode is no freer than yours. It may have a saved role (role: its name), whose brief it gets and whose suggested program, model, effort and mode fill in what you leave out; or a new role (new_role: a sentence that describes it), which it researches and saves with save_role before it starts on your message. Answers the thread's id: wait_for_turn waits for its answer, and read_thread reads it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex"],"description":"The program the thread's agent runs; its role's suggestion unless given, which one of them must name."},"message":{"type":"string","description":"The first message to the agent."},"role":{"type":"string","description":"A saved role's name (list_roles lists them)."},"new_role":{"type":"string","description":"Instead of role: a sentence that describes a new role, at most 1000 bytes."},"slot":{"type":"string","enum":["new","mine"],"description":"new: a slot of its own (the default); mine: your slot, where it sees your files as they are and its edits are yours (a session outside zultree has none)."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"What the agent asks the user before: plan reads only; ask, every edit and command; auto_edit, commands only; full, nothing. Its role's, else the project's, unless given, and never freer than yours."},"model":{"type":"string","description":"The model, as the program names it (haiku, opus...); its role's, else the program's own, unless given."},"effort":{"type":"string","description":"The reasoning effort, as the program names it; its role's, else the program's own, unless given."},"name":{"type":"string","description":"A name for the agent."},"base":{"type":"string","description":"For a new slot: the branch it starts from; the project's unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["message"]}},
         \\{"name":"send_message","title":"Send a message to a thread","description":"Sends a message to an agent of a thread, as the user would: it waits for its turn if the thread is working. The agent's mode must be no freer than yours.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"text":{"type":"string","description":"The message."},"agent":{"type":"integer","description":"The agent's number in the thread; its first agent unless given."}},"required":["thread","text"]}},
         \\{"name":"wait_for_turn","title":"Wait for a thread","description":"Waits until a thread has finished working (its turn has ended and no message waits), and answers how its last turn ended with the agent's last text; it fails where the last message to the thread didn't run. Stops early when an agent of the thread waits for the user's approval, and at the timeout, saying so: call it again to wait on. A wait that would wait for your own turn (through the threads it waits for) is refused.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id; not your own."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"How long to wait: 300 unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"The most of the agent's last text to give: 100000 unless given. read_thread gives the same text up to its own max_bytes."}},"required":["thread"]}},
         \\{"name":"read_thread","title":"Read a thread","description":"Reads a thread's transcript, a turn at a time: each turn's message, the agent's texts, a line for each tool it called, its errors and how it ended. Without from_turn, its last turns; long turns are cut. Says which turns it left out, and the from_turn that reads on.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"from_turn":{"type":"integer","minimum":1,"description":"The first turn to read, then those after it; the last turns that fit unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"About the most text to give: 30000 unless given."}},"required":["thread"]},"annotations":{"readOnlyHint":true}},
+        \\{"name":"list_roles","title":"List roles","description":"Lists the project's roles (saved briefs for agents): each one's name, its latest version, who saved it, what it suggests (program, model, effort, mode) and its brief's size.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"read_role","title":"Read a role","description":"Reads a role's brief and what it suggests: its latest version, or the version given.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The role's name (list_roles lists them; letters' case doesn't count)."},"version":{"type":"integer","minimum":1,"description":"The version to read; the latest unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["name"]},"annotations":{"readOnlyHint":true}},
+        \\{"name":"save_role","title":"Save a role","description":"Saves a role: a brief for agents that do a kind of job (how to do it, what to check, which tools to use), with the program, model, effort and mode it suggests. Saving a role of a name the project has adds a version of it; every version is kept. Answers the role and its version.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The role's name: 1 to 100 bytes, no line breaks; letters' case doesn't count."},"brief":{"type":"string","description":"The brief, which an agent with the role gets with its instructions: 1 to 100000 bytes."},"agent":{"type":"string","enum":["claude","codex"],"description":"The program it suggests; none unless given."},"model":{"type":"string","description":"The model it suggests, as the program names it; none unless given."},"effort":{"type":"string","description":"The reasoning effort it suggests; none unless given."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"The mode it suggests, no freer than yours; none unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["name","brief"]}},
         \\{"name":"list_threads","title":"List threads","description":"Lists the project's threads: each one's id, title, whether it works, its agents (number, program, model, mode), the thread that started it and the thread whose slot it works in.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id; a session outside zultree lists every project's unless given."},"archived":{"type":"boolean","description":"Archived threads too: false unless given."}}},"annotations":{"readOnlyHint":true}}
         \\]}
 
@@ -84,7 +93,13 @@ namespace tools {
     enum SlotChoice: u8 { new, mine, unknown }
 
     #json_gen::codec
-    struct StartArgs { agent: proto::Agent, message: []u8, slot: ?SlotChoice, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, base: ?[]u8, project: ?u32 }
+    struct StartArgs { agent: ?proto::Agent, message: []u8, role: ?[]u8, new_role: ?[]u8, slot: ?SlotChoice, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, base: ?[]u8, project: ?u32 }
+
+    #json_gen::codec
+    struct ReadRoleArgs { name: []u8, version: ?u64, project: ?u32 }
+
+    #json_gen::codec
+    struct SaveRoleArgs { name: []u8, brief: []u8, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, mode: ?proto::Mode, project: ?u32 }
 
     #json_gen::codec
     struct SendArgs { thread: u64, text: []u8, agent: ?u32 }
@@ -169,6 +184,18 @@ namespace tools {
             let change = proto::TodoChange::add_group{ list = a.list, name = a.name, at = a.at, id = null }
             return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
+        if name == "list_roles" {
+            let a = try read_project_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = list_roles{ caller, project = a.project, &b, _ } }
+        }
+        if name == "read_role" {
+            let a = try read_read_role_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = read_role{ caller, args = a, &b, _ } }
+        }
+        if name == "save_role" {
+            let a = try read_save_role_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = save_role{ &threads, &fs, &mem, data, caller, calling, args = a, time, &b, _ } }
+        }
         if name == "start_thread" {
             let a = try read_start_args{ &reader, heap = &scratch, realloc = arena::alloc }
             return try start_thread{ &threads, &proc, &fs, &mem, &hub, data, caller, calling, args = a, time, &said, &b }
@@ -229,6 +256,14 @@ namespace tools {
         let agent{ thread, agent = number } = caller else { return null }
         let a = hub::find_agent{ value, thread, agent = number } ifnull { return proto::Mode::plan }
         return a.mode
+    }
+
+    // freer_mode where `calling` is an agent whose mode now is stricter than `mode`: the last step
+    // of a start, under the hub's lock, as the user may have changed it since the call began.
+    fn check_calling_mode { value: hub::Hub, calling: ?hub::Calling, mode: proto::Mode } -> ! {
+        let c = calling ifnull { return }
+        let most = find_caller_mode{ value, caller = c.by } ifnull { return }
+        if rank{ mode } > rank{ mode = most } { return freer_mode{ mode, most } }
     }
 
     // How freely a mode lets an agent act: Plan, Ask, Auto-edit, Full, from 0 (PLAN.md §4.9).
@@ -346,27 +381,116 @@ namespace tools {
         try utf8::push_fmt{ &b, text = @fmt("{}", text[from..]) }
     }
 
+    // ---- roles
+
+    fn list_roles { value: hub::Hub, caller: proto::By, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let p = try find_project{ value, caller, given = project }
+        let r = try role::get_roles{ value, project = p }
+        let mut listed: u32 = 0
+        for x in list::items{ list = r.roles } {
+            let v = role::get_latest{ role = x }
+            if v.deleted { continue }
+            if listed == 0 { try utf8::push_fmt{ &b, text = @fmt("The roles of project {}:\n", p) } }
+            listed = listed + 1
+            try utf8::push_fmt{ &b, text = @fmt("- \"{}\" (role {}): version {}, saved by ", v.name, x.id, v.n) }
+            try push_by{ &b, by = v.by }
+            try utf8::push_fmt{ &b, text = @fmt("; ") }
+            try push_suggests{ &b, v }
+            try utf8::push_fmt{ &b, text = @fmt("; its brief {} bytes\n", v.brief.len) }
+        }
+        if listed == 0 { try utf8::push_fmt{ &b, text = @fmt("Project {} has no roles: save_role saves one.", p) } }
+    }
+
+    // What a role's version suggests, in words.
+    fn push_suggests { mut b: utf8::Builder(heap::Heap), v: role::Version } -> ! {
+        if v.agent == null and v.model.len == 0 and v.effort.len == 0 and v.mode == null {
+            try utf8::push_fmt{ &b, text = @fmt("suggests nothing") }
+            return
+        }
+        try utf8::push_fmt{ &b, text = @fmt("suggests") }
+        let mut k: u32 = 0
+        if let a = v.agent {
+            try utf8::push_fmt{ &b, text = @fmt(" {}", program_name{ kind = a }) }
+            k = k + 1
+        }
+        if v.model.len > 0 {
+            try utf8::push_fmt{ &b, text = @fmt("{} model {}", if k > 0 { "," } else { "" }, v.model) }
+            k = k + 1
+        }
+        if v.effort.len > 0 {
+            try utf8::push_fmt{ &b, text = @fmt("{} effort {}", if k > 0 { "," } else { "" }, v.effort) }
+            k = k + 1
+        }
+        if let m = v.mode { try utf8::push_fmt{ &b, text = @fmt("{} mode {}", if k > 0 { "," } else { "" }, mode_name{ mode = m }) } }
+    }
+
+    fn read_role { value: hub::Hub, caller: proto::By, args: ReadRoleArgs, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let p = try find_project{ value, caller, given = args.project }
+        let r = try role::get_roles{ value, project = p }
+        let x = role::find_named{ r = r.*, name = args.name } ifnull { return role::no_role_named }
+        let latest = role::get_latest{ role = x.* }
+        let v = if let n = args.version { role::find_version{ role = x.*, n } ifnull { return role::no_version{ role = x.id, version = n } } } else { latest }
+        try utf8::push_fmt{ &b, text = @fmt("Role \"{}\" (role {}, project {}): version {}", v.name, x.id, p, v.n) }
+        if v.n == latest.n { try utf8::push_fmt{ &b, text = @fmt(", its latest") } } else { try utf8::push_fmt{ &b, text = @fmt(" (its latest is {})", latest.n) } }
+        try utf8::push_fmt{ &b, text = @fmt(", saved by ") }
+        try push_by{ &b, by = v.by }
+        try utf8::push_fmt{ &b, text = @fmt(".") }
+        if v.restored != 0 { try utf8::push_fmt{ &b, text = @fmt(" It restores version {}.", v.restored) } }
+        if let c = v.copied { try utf8::push_fmt{ &b, text = @fmt(" It was copied from project {}'s role {}, version {}.", c.project, c.role, c.version) } }
+        if v.deleted { try utf8::push_fmt{ &b, text = @fmt(" It deletes the role.") } }
+        try utf8::push_fmt{ &b, text = @fmt(" It ") }
+        try push_suggests{ &b, v }
+        try utf8::push_fmt{ &b, text = @fmt(".\n\n{}", v.brief) }
+    }
+
+    fn save_role { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, caller: proto::By, calling: ?hub::Calling, args: SaveRoleArgs, time: u64, mut b: utf8::Builder(heap::Heap) } -> ! {
+        if not hub::is_calling{ value, calling } { return hub::caller_gone }
+        let p = try find_project{ value, caller, given = args.project }
+        // A role an agent saves suggests no mode freer than its own.
+        if let m = args.mode {
+            if let most = find_caller_mode{ value, caller } { if rank{ mode = m } > rank{ mode = most } { return freer_mode{ mode = m, most } } }
+        }
+        let c = role::Content{ name = args.name, brief = args.brief, agent = args.agent, model = args.model ifnull "", effort = args.effort ifnull "", mode = args.mode }
+        let saved = try role::save_named{ &threads, &value, &fs, &mem, data, project = p, c, by = caller, time }
+        if saved.made {
+            try utf8::push_fmt{ &b, text = @fmt("Saved role \"{}\" (role {}), version {}.", args.name, saved.id, saved.n) }
+        } else {
+            try utf8::push_fmt{ &b, text = @fmt("Role \"{}\" (role {}) is so already, at version {}: nothing changed.", args.name, saved.id, saved.n) }
+        }
+        // The caller, added with a new role, has this one now.
+        let agent{ thread, agent = number } = caller else { return }
+        let a = hub::find_agent{ value, thread, agent = number } ifnull { return }
+        if a.role_id != saved.id or a.new_role.len == 0 { return }
+        if a.role_version == saved.n {
+            try utf8::push_fmt{ &b, text = @fmt(" It is your role now: work from its brief.") }
+        } else {
+            try utf8::push_fmt{ &b, text = @fmt(" Your role is its version {}, which you keep until your program changes; agents given the role from now get version {}.", a.role_version, saved.n) }
+        }
+    }
+
     // ---- threads
 
-    // What a new thread starts as: its project, its agent's mode, and the thread whose slot it
-    // works in (0: one of its own).
-    struct Begin { project: u32, mode: proto::Mode, host: u64 }
+    // What a new thread starts as: its project, its agent's mode, the thread whose slot it works
+    // in (0: one of its own), and its agent's program, model, effort and role (role::fill).
+    struct Begin { project: u32, mode: proto::Mode, host: u64, filled: role::Filled }
 
     fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, args: StartArgs, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
-        if args.agent != proto::Agent::claude and args.agent != proto::Agent::codex { return bad_arguments{ why = "agent is claude or codex" } }
+        if let k = args.agent { if k != proto::Agent::claude and k != proto::Agent::codex { return bad_arguments{ why = "agent is claude or codex" } } }
+        if args.role != null and args.new_role != null { return bad_arguments{ why = "give role or new_role, not both" } }
         if args.message.len == 0 { return bad_arguments{ why = "the first message can't be empty" } }
         let choice = args.slot ifnull SlotChoice::new
         if choice == SlotChoice::unknown { return bad_arguments{ why = "slot is new or mine" } }
         let begin = try sync::with{ guarded = &hub, run = plan_start{ caller, calling, args, mine = choice == SlotChoice::mine, _ } }
         let parent: u64 = if caller is agent{ thread } { thread } else { 0 }
-        let model = args.model ifnull ""
-        let effort = args.effort ifnull ""
+        let f = begin.filled
+        let model = f.model[..f.model_len]
+        let effort = f.effort[..f.effort_len]
         let name = args.name ifnull ""
         let mut id: u64 = 0
         if begin.host != 0 {
-            id = try pool::start_guest{ &threads, &fs, &mem, &hub, data, host = begin.host, agent = args.agent, mode = begin.mode, model, effort, name, time, parent, first = args.message, by = caller, calling }
+            id = try pool::start_guest{ &threads, &fs, &mem, &hub, data, host = begin.host, agent = f.kind, mode = begin.mode, model, effort, name, role = f.choice, time, parent, first = args.message, by = caller, calling }
         } else {
-            id = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = begin.project, agent = args.agent, base = args.base, more = false, mode = begin.mode, model, effort, name, time, parent, first = args.message, by = caller, calling, &said } iferr err{ error } {
+            id = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = begin.project, agent = f.kind, base = args.base, more = false, mode = begin.mode, model, effort, name, role = f.choice, time, parent, first = args.message, by = caller, calling, &said } iferr err{ error } {
                 if error is hub::pool_full{ slots, most } {
                     try utf8::push_fmt{ &b, text = @fmt("All {} of the project's slots are in use, and {} is its most: start the thread in your own slot (slot mine), or ask the user to make room.", slots, most) }
                     return told
@@ -378,12 +502,14 @@ namespace tools {
         try sync::with{ guarded = &hub, run = write_started{ thread = id, &b, _ } }
     }
 
-    // A new thread's project, mode and slot, checked as the header says. `mine`: in the caller's
-    // own slot.
+    // A new thread's project, mode, slot and agent, checked as the header says. `mine`: in the
+    // caller's own slot.
     fn plan_start { value: hub::Hub, caller: proto::By, calling: ?hub::Calling, args: StartArgs, mine: bool } -> !Begin {
         if not hub::is_calling{ value, calling } { return hub::caller_gone }
         let project = try find_project{ value, caller, given = args.project }
-        let mut mode = try hub::get_start_mode{ value, project, mode = args.mode }
+        let pick = if let n = args.role { role::Pick::named{ name = n } } else if let d = args.new_role { role::Pick::new{ text = d } } else { role::Pick::none }
+        let filled = try role::fill{ value, project, pick, kind = args.agent, mode = args.mode, model = args.model, effort = args.effort }
+        let mut mode = try hub::get_start_mode{ value, project, mode = filled.mode }
         if let most = find_caller_mode{ value, caller } {
             if rank{ mode } > rank{ mode = most } {
                 if args.mode != null { return freer_mode{ mode, most } }
@@ -395,7 +521,7 @@ namespace tools {
             let agent{ thread } = caller else { return no_own_slot }
             host = thread
         }
-        return Begin{ project, mode, host }
+        return Begin{ project, mode, host, filled }
     }
 
     fn write_started { value: hub::Hub, thread: u64, mut b: utf8::Builder(heap::Heap) } -> ! {
@@ -403,7 +529,11 @@ namespace tools {
         let a = hub::get_agent{ t, agent = 1 } ifnull { return hub::no_agent{ agent = 1 } }
         try utf8::push_fmt{ &b, text = @fmt("Started thread {} with ", thread) }
         try push_agent{ &b, a = a.*, kind = a.kind }
-        try utf8::push_fmt{ &b, text = @fmt(" ({}), ", mode_name{ mode = a.mode }) }
+        try utf8::push_fmt{ &b, text = @fmt(" ({}, {}", program_name{ kind = a.kind }, mode_name{ mode = a.mode }) }
+        if a.model.len > 0 { try utf8::push_fmt{ &b, text = @fmt(", {}", list::items{ list = a.model }) } }
+        if a.role_id != 0 { try utf8::push_fmt{ &b, text = @fmt(", role \"{}\" version {}", list::items{ list = a.role }, a.role_version) } }
+        if a.new_role.len > 0 { try utf8::push_fmt{ &b, text = @fmt(", to research and save a new role first") } }
+        try utf8::push_fmt{ &b, text = @fmt("), ") }
         if t.host != 0 {
             try utf8::push_fmt{ &b, text = @fmt("in thread {}'s slot, {}", t.host, t.cwd) }
         } else {
@@ -743,6 +873,7 @@ namespace tools {
                     try push_agent{ &b, a, kind = a.kind }
                     try utf8::push_fmt{ &b, text = @fmt(" ({}, {}", program_name{ kind = a.kind }, mode_name{ mode = a.mode }) }
                     if a.model.len > 0 { try utf8::push_fmt{ &b, text = @fmt(", {}", list::items{ list = a.model }) } }
+                    if a.role_id != 0 { try utf8::push_fmt{ &b, text = @fmt(", role \"{}\"", list::items{ list = a.role }) } }
                     if a.busy or hub::count_waiting{ t, agent = a.number } > 0 { try utf8::push_fmt{ &b, text = @fmt(", working") } }
                     try utf8::push_fmt{ &b, text = @fmt(")") }
                     k = k + 1
@@ -824,6 +955,8 @@ namespace tools {
             utf8::push_fmt{ &b, text = @fmt("Thread {} is being archived or unarchived: try again in a moment.", thread) } iferr {}
         } else if error is hub::archived_thread{ thread } {
             utf8::push_fmt{ &b, text = @fmt("Thread {} is archived: only the user unarchives it.", thread) } iferr {}
+        } else if error is role::no_role_named {
+            utf8::push_fmt{ &b, text = @fmt("The project has no role of that name: list_roles lists them.") } iferr {}
         } else {
             let mut wb: [4096]u8
             let mut words = todo::write_failure{ error, into = wb[..] }

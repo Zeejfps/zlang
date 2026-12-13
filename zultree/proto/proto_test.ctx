@@ -70,6 +70,14 @@ namespace proto_tests {
             "{\"type\":\"change_todos\",\"request\":34,\"project\":1,\"change\":{\"type\":\"set_state\",\"item\":3,\"state\":\"dropped\"}}",
             "{\"type\":\"change_todos\",\"request\":35,\"project\":1,\"change\":{\"type\":\"move_group\",\"group\":2}}",
             "{\"type\":\"change_todos\",\"request\":36,\"project\":1,\"change\":{\"type\":\"move_group\",\"group\":2,\"at\":0}}",
+            "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"more\":false,\"role\":3}",
+            "{\"type\":\"add_agent\",\"request\":22,\"thread\":4,\"agent\":\"claude\",\"new_role\":\"a reviewer of READMEs\"}",
+            "{\"type\":\"save_role\",\"request\":40,\"project\":1,\"name\":\"Reviewer\",\"brief\":\"Check it.\\n\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"mode\":\"plan\"}",
+            "{\"type\":\"save_role\",\"request\":41,\"project\":1,\"role\":3,\"name\":\"Reviewer 2\",\"brief\":\"Check it.\"}",
+            "{\"type\":\"restore_role\",\"request\":42,\"project\":1,\"role\":3,\"version\":1}",
+            "{\"type\":\"delete_role\",\"request\":43,\"project\":1,\"role\":3}",
+            "{\"type\":\"copy_role\",\"request\":44,\"project\":1,\"role\":3,\"to\":2}",
+            "{\"type\":\"read_role\",\"request\":45,\"project\":1,\"role\":3,\"version\":2}",
         ]
         for text in to_server {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
@@ -84,6 +92,8 @@ namespace proto_tests {
             "{\"type\":\"devices\",\"request\":19,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":1764590400000,\"seen\":0,\"you\":false},{\"id\":3,\"name\":\"laptop\",\"added\":1764590400001,\"seen\":1764590500000,\"you\":true}]}",
             "{\"type\":\"reply\",\"request\":20,\"question\":{\"type\":\"revoke_self\",\"device\":3}}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[]}",
+            "{\"type\":\"roles\",\"project\":1,\"roles\":[{\"id\":3,\"versions\":2,\"latest\":{\"n\":2,\"time\":1764590400000,\"by\":{\"type\":\"agent\",\"thread\":4,\"agent\":1},\"name\":\"Reviewer\",\"agent\":\"claude\",\"model\":\"haiku\",\"effort\":\"\",\"mode\":\"ask\",\"deleted\":false,\"restored\":1,\"size\":120}},{\"id\":5,\"versions\":1,\"latest\":{\"n\":1,\"time\":1764590400000,\"by\":{\"type\":\"you\"},\"name\":\"Old\",\"model\":\"\",\"effort\":\"\",\"deleted\":true,\"restored\":0,\"copied\":{\"project\":2,\"role\":1,\"version\":4},\"size\":9}}]}",
+            "{\"type\":\"role\",\"request\":45,\"project\":1,\"role\":3,\"version\":1,\"brief\":\"Check it.\",\"versions\":[{\"n\":1,\"time\":1,\"by\":{\"type\":\"device\",\"device\":2},\"name\":\"Reviewer\",\"model\":\"\",\"effort\":\"\",\"deleted\":false,\"restored\":0,\"size\":9}]}",
             "{\"type\":\"reply\",\"request\":2,\"thread\":4}",
             "{\"type\":\"reply\",\"request\":22,\"thread\":4,\"agent\":2}",
             "{\"type\":\"reply\",\"request\":31,\"made\":7}",
@@ -98,7 +108,7 @@ namespace proto_tests {
             "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":1,\"most\":4,\"setup\":\"\",\"teardown\":\"\",\"handout\":\"\",\"env\":[],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"auto_edit\",\"catch_up\":16000}}",
             "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\",\"slots\":[{\"n\":1,\"path\":\"/work/proj-pool/1\",\"state\":\"busy\",\"thread\":4,\"why\":\"\"},{\"n\":2,\"path\":\"/work/proj-pool/2\",\"state\":\"broken\",\"thread\":0,\"why\":\"setup failed\"}]}]}",
             "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}]}",
-            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000,\"archived\":true,\"approvals\":1,\"process\":true,\"agents\":[{\"number\":1,\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"status\":\"running\",\"approvals\":1,\"process\":true,\"removed\":false},{\"number\":2,\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"mode\":\"plan\",\"name\":\"reviewer\",\"role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":true}],\"parent\":2,\"host\":2}]}",
+            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000,\"archived\":true,\"approvals\":1,\"process\":true,\"agents\":[{\"number\":1,\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"role_id\":0,\"role_version\":0,\"new_role\":\"\",\"status\":\"running\",\"approvals\":1,\"process\":true,\"removed\":false},{\"number\":2,\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"mode\":\"plan\",\"name\":\"reviewer\",\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":2,\"new_role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":true}],\"parent\":2,\"host\":2}]}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
         ]
         let events: [_][]u8 = [
@@ -126,7 +136,11 @@ namespace proto_tests {
             "{\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"}",
             "{\"type\":\"agent_added\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\",\"mode\":\"auto_edit\",\"name\":\"\",\"role\":\"\"}",
             "{\"type\":\"agent_changed\",\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"name\":\"Rev\",\"fresh\":true}",
+            "{\"type\":\"agent_changed\",\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"name\":\"\",\"fresh\":true,\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":4}",
             "{\"type\":\"agent_removed\"}",
+            "{\"type\":\"agent_added\",\"agent\":\"claude\",\"model\":\"haiku\",\"effort\":\"\",\"mode\":\"plan\",\"name\":\"\",\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":2}",
+            "{\"type\":\"agent_added\",\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"new_role\":\"a reviewer of READMEs\"}",
+            "{\"type\":\"role_taken\",\"role\":\"README reviewer\",\"id\":4,\"version\":1}",
             "{\"type\":\"user_text\",\"text\":\"Review it.\",\"by\":{\"type\":\"agent\",\"thread\":3,\"agent\":1}}",
             "{\"type\":\"caught_up\",\"after\":2,\"through\":5,\"fresh\":false,\"turns\":2,\"messages\":4,\"tools\":3,\"left\":1,\"text\":\"<zultree-catch-up>\\n...\"}",
         ]
@@ -208,14 +222,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":10,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":11,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":10,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":11,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":11}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":12}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":11,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":12,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

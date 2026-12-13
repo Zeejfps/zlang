@@ -307,15 +307,15 @@ namespace pool {
 
     // Makes a new thread of `project`, with an agent of `agent`, in a slot of its pool, on its
     // branch from `base` (null: the settings', or the project's folder's), its agent in `mode`
-    // (null: the settings'), with `model`, `effort` and `name` (empty: none), its first event at
-    // `time`: its id. `parent`: the thread whose agent started it with the zultree tools (0: a
+    // (null: the settings'), with `model`, `effort` and `name` (empty: none) and role `role`, its
+    // first event at `time`: its id. `parent`: the thread whose agent started it with the zultree tools (0: a
     // person did); `first`: a first message to its agent (empty: none) from `by`, which goes with
     // it. Its folder is `threads/<id>` in
     // the data folder `data`. On a failure, `said` holds what git or a script
     // said, and the slot is given back (give_back; broken where it couldn't be made): the thread
     // is in neither the hub nor the data folder, and its branch and base ref are deleted where
     // they were made (forget_start).
-    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, mut said: slot::Said } -> !u64 {
+    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, mut said: slot::Said } -> !u64 {
         // A mode none of the four, and a model, effort or name the server won't use, are refused
         // before a slot is touched.
         try hub::check_settings{ model, effort, name }
@@ -324,7 +324,7 @@ namespace pool {
         let claim = try sync::when{ &threads, guarded = &hub, ready = is_claimable{ project, _ }, run = claim_for{ &threads, &fs, &mem, data, project, thread = id, prefer = "", more, _ } }
         defer free_claim{ &mem, claim }
         try ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said }
-        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, model, effort, name, time, parent, first, by, calling, claim, &said }
+        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, model, effort, name, role, time, parent, first, by, calling, claim, &said }
         if made is err{ error } {
             let mut wb: [4096]u8
             let n = slot::write_why{ error, said, into = wb[..] }
@@ -362,10 +362,12 @@ namespace pool {
 
     // A new thread in the hub, with its first message (`first`, empty: none) from `by`, in one
     // hold of the lock: where either fails, the thread is taken out again. Refused where the
-    // zultree tools' caller that asked for it is no longer who it was (`calling`).
-    fn add_started { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, dir: []u8, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
+    // zultree tools' caller that asked for it is no longer who it was (`calling`), or its mode is
+    // now stricter than `mode`.
+    fn add_started { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, dir: []u8, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
         if not hub::is_calling{ value, calling } { return hub::caller_gone }
-        hub::add_new_thread{ &value, &fs, &mem, id, project, kind, mode, model, effort, name, dir, cwd, time, parent, host } iferr err{ error } {
+        try tools::check_calling_mode{ value, calling, mode }
+        hub::add_new_thread{ &value, &fs, &mem, id, project, kind, mode, model, effort, name, role, dir, cwd, time, parent, host } iferr err{ error } {
             hub::drop_thread{ &value, &fs, id }
             return error
         }
@@ -376,7 +378,7 @@ namespace pool {
         }
     }
 
-    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, claim: Claim, mut said: slot::Said } -> ! {
+    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, claim: Claim, mut said: slot::Said } -> ! {
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -393,23 +395,23 @@ namespace pool {
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
         // event says it too (PLAN.md §4.9), as it is added.
         try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode, parent, host = 0 }
-        try sync::with{ guarded = &hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
+        try sync::with{ guarded = &hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, role, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
     }
 
     // ---- a new thread in another's slot
 
     // Makes a new thread of `host`'s project that works in `host`'s slot, as `host`'s agents do
     // (PLAN.md §4.5): its agent of `agent` in `mode` (null: the settings'), with `model`, `effort`
-    // and `name` (empty: none), started by `parent`'s agent, its first event at `time`, its first
+    // and `name` (empty: none) and role `role`, started by `parent`'s agent, its first event at `time`, its first
     // message `first` from `by` (as start_thread's): its id.
     // No slot is claimed, no branch made and no checkpoint taken: the slot is `host`'s. Refused
     // where `host` is archived, or has no slot of a project. A failure leaves nothing of it.
-    fn start_guest { mut threads: Threads, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
-        return try sync::with{ guarded = &hub, run = add_guest{ &threads, &fs, &mem, data, host, agent, mode, model, effort, name, time, parent, first, by, calling, _ } }
+    fn start_guest { mut threads: Threads, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
+        return try sync::with{ guarded = &hub, run = add_guest{ &threads, &fs, &mem, data, host, agent, mode, model, effort, name, role, time, parent, first, by, calling, _ } }
     }
 
     // start_guest's thread, made in one hold of the lock: the host can't be archived meanwhile.
-    fn add_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
+    fn add_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
         try hub::check_settings{ model, effort, name }
         let h = hub::find{ value, id = host } ifnull { return hub::no_thread{ id = host } }
         if h.archived { return hub::archived_thread{ thread = host } }
@@ -431,7 +433,7 @@ namespace pool {
         try client::make_dirs{ &fs, dir = parent_dir }
         let d = try slot::write_fmt{ into = dir[..], text = @fmt("{}/{}", parent_dir, id) }
         try client::make_dirs{ &fs, dir = d }
-        let made = add_made_guest{ &threads, &value, &fs, &mem, dir = d, id, project, agent, mode = start_mode, model, effort, name, cwd, time, parent, host = owner, first, by, calling }
+        let made = add_made_guest{ &threads, &value, &fs, &mem, dir = d, id, project, agent, mode = start_mode, model, effort, name, role, cwd, time, parent, host = owner, first, by, calling }
         if made is err{ error } {
             remove_thread_dir{ &fs, data, thread = id }
             return error
@@ -440,9 +442,9 @@ namespace pool {
     }
 
     // add_guest's thread, its meta.json and its place in the hub.
-    fn add_made_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
+    fn add_made_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
         try store::write_meta{ &threads, &fs, &mem, dir, id, project, agent, cwd, mode, parent, host }
-        try add_started{ &value, &fs, &mem, id, project, kind = agent, mode, model, effort, name, dir, cwd, time, parent, host, first, by, calling }
+        try add_started{ &value, &fs, &mem, id, project, kind = agent, mode, model, effort, name, role, dir, cwd, time, parent, host, first, by, calling }
     }
 
     // ---- archive

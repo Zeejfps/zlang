@@ -24,6 +24,9 @@
 //   sees what the server wrote (in the thread's stderr.log), answers to approvals among it;
 //   `{"args": 1}` writes the agent's arguments to standard error, `args:` and each after a space;
 //   `{"env": NAME}` writes `env: NAME=VALUE` of its environment variable NAME there (empty: unset);
+//   `{"file_of": ARG}` writes `file_of ARG:` and the text of the file the argument after ARG names
+//   there (`file_of ARG: none` where it has no such argument or the file can't be read), as
+//   Claude reads its role's brief from `--append-system-prompt-file`;
 //   `{"if_arg": ARG, "skip": N}` skips the next N rows where ARG is one of the agent's arguments,
 //   `{"unless_arg": ARG, "skip": N}` where it isn't (a recording for a process that resumes and
 //   one that doesn't); `{"wait": MS}` waits MS milliseconds (at most a day); `{"beat": PATH}` starts a process
@@ -301,6 +304,9 @@ namespace fakeagent {
                         for a in args { io::eprint_fmt{ &io, text = @fmt(" {}", a) } }
                         io::eprint_fmt{ &io, text = @fmt("\n") }
                     }
+                    if let arg = decode_field{ text = row.line, name = "file_of", &heap } {
+                        write_file_of{ &io, &fs, &heap, args, arg }
+                    }
                     if let name = decode_field{ text = row.line, name = "env", &heap } {
                         io::eprint_fmt{ &io, text = @fmt("env: {}={}\n", name, proc::env{ &proc, name } ifnull "") }
                     }
@@ -347,6 +353,17 @@ namespace fakeagent {
             return 1
         }
         return code
+    }
+
+    // `file_of ARG:` and the text of the file the argument after `arg` names, on standard error.
+    fn write_file_of { mut io: Io, mut fs: Fs, mut heap: arena::Arena, args: [][]u8, arg: []u8 } {
+        for a at i in args {
+            if a != arg or i + 1 >= args.len { continue }
+            let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = args[i + 1] } iferr { break }
+            io::eprint_fmt{ &io, text = @fmt("file_of {}: {}\n", arg, text) }
+            return
+        }
+        io::eprint_fmt{ &io, text = @fmt("file_of {}: none\n", arg) }
     }
 
     // Whether the recording sends the server a message of `kind`.

@@ -100,7 +100,7 @@ namespace agents_tests {
     }
 
     fn add_agent { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent } -> !u32 {
-        return try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread, kind, mode = proto::Mode::full, model = "", effort = "", name = "", time = 0, _ } }
+        return try sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread, kind, mode = proto::Mode::full, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0, _ } }
     }
 
     fn wait_turns { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
@@ -776,9 +776,9 @@ namespace agents_tests {
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         try conn::write_threads{ value, &writer, &mem }
-        @expect(&t, contains{ text = json::view{ writer }, part = "\"agents\":[{\"number\":1,\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":false}]" })
-        @expect(&t, try hub::add_agent{ &value, &fs, &mem, thread = 3, kind = proto::Agent::codex, mode = null, model = "", effort = "", name = "", time = 9 } == 2)
-        @expect(&t, hub::add_agent{ &value, &fs, &mem, thread = 3, kind = proto::Agent::unknown, mode = null, model = "", effort = "", name = "", time = 9 } is hub::bad_agent)
+        @expect(&t, contains{ text = json::view{ writer }, part = "\"agents\":[{\"number\":1,\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"role_id\":0,\"role_version\":0,\"new_role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":false}]" })
+        @expect(&t, try hub::add_agent{ &value, &fs, &mem, thread = 3, kind = proto::Agent::codex, mode = null, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 9 } == 2)
+        @expect(&t, hub::add_agent{ &value, &fs, &mem, thread = 3, kind = proto::Agent::unknown, mode = null, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 9 } is hub::bad_agent)
     }
 
     // ---- a group that can't be recorded
@@ -1078,8 +1078,8 @@ namespace agents_tests {
         @expect(&t, log::count{ lines = th.lines } == before and th.approvals.len == 0)
         @expect(&t, (hub::find_agent{ value, thread, agent = 2 } ifnull { return }).link.outbox.len == 1)
         @expect(&t, hub::remove_agent{ &value, &fs, &mem, thread, agent = 1, time = 0 } is hub::last_agent)
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 4294967295, time = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "", effort = "", mode = proto::Mode::full, name = "", role = "" } }
-        @expect(&t, hub::add_agent{ &value, &fs, &mem, thread, kind = proto::Agent::claude, mode = null, model = "", effort = "", name = "", time = 0 } is hub::too_many_agents)
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 4294967295, time = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "", effort = "", mode = proto::Mode::full, name = "", role = "", role_id = null, role_version = null, new_role = null } }
+        @expect(&t, hub::add_agent{ &value, &fs, &mem, thread, kind = proto::Agent::claude, mode = null, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0 } is hub::too_many_agents)
         // An approval of agent 7, which the thread hasn't: cancelling ends.
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 7, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ls", input = json::Raw{ text = "{}" }, patterns = [] } }
         @expect(&t, (hub::find{ value, id = thread } ifnull { return }).approvals.len == 1)

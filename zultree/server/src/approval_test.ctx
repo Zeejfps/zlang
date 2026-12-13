@@ -130,7 +130,7 @@ namespace approval_tests {
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &argv }
         let mut none: [0]u8
-        try claude::push_args{ &argv, start = agent::Start{ kind = proto::Agent::claude, mode = proto::Mode::plan, dir = none[..], cwd = none[..], session = none[..], item = 0, turn = 0, .. }, mcp = "" }
+        try claude::push_args{ &argv, start = agent::Start{ kind = proto::Agent::claude, mode = proto::Mode::plan, dir = none[..], cwd = none[..], session = none[..], item = 0, turn = 0, .. }, mcp = "", brief = "" }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ &b }
         for a in list::items{ list = argv } { try utf8::push_fmt{ &b, text = @fmt("{} ", a) } }

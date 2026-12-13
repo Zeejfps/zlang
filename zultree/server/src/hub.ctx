@@ -87,7 +87,10 @@ namespace hub {
     }
 
     // An agent of a thread (PLAN.md §4.2): its number, its program, model and effort (empty: the
-    // program's own), its name (empty: none) and role (none yet: M5 step 4), how many times its
+    // program's own), its name (empty: none), its role (PLAN.md §4.3: its name, id and the version
+    // it has; "", 0 and 0 for none) and the new role it was added to research (empty: none), and
+    // whether its next message is told to research it first (`researching`, until a turn of its
+    // starts: agent.ctx), how many times its
     // model or effort changed (`settings`) and its program (`switches`), its mode (PLAN.md §4.9; full before a `mode` event:
     // a thread from before modes ran so), and whether it was taken out of the thread. Then its
     // process: what it is doing, the messages waiting for it (oldest first), its tasks' link, its
@@ -109,6 +112,10 @@ namespace hub {
         effort: list::List(u8, heap::Heap),
         name: list::List(u8, heap::Heap),
         role: list::List(u8, heap::Heap),
+        role_id: u64,
+        role_version: u64,
+        new_role: list::List(u8, heap::Heap),
+        researching: bool,
         settings: u32,
         switches: u32,
         mode: proto::Mode,
@@ -150,7 +157,7 @@ namespace hub {
     // the pool's folder, the free slots kept ready and the most slots, the variables (each
     // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), the
     // mode a new thread's agent starts in, and the most a catch-up holds, in tokens (§4.2). And
-    // its todo lists (§4.4, todo.ctx).
+    // its todo lists (§4.4, todo.ctx) and roles (§4.3, role.ctx).
     struct Project {
         id: u32,
         repo: []mut u8,
@@ -165,6 +172,7 @@ namespace hub {
         catch_up: u32,
         slots: list::List(Slot, heap::Heap),
         todos: todo::Todos,
+        roles: role::Roles,
     }
 
     struct Thread {
@@ -212,11 +220,11 @@ namespace hub {
     // is to be sent them whole first (`whole`).
     struct TodoSub { project: u32, sent: u64, whole: bool }
 
-    // A client's connection: the versions of the lists and of the models it was sent, the threads
-    // it follows, the projects whose todo lists it follows, the paired device it is (0: the
-    // local token's, this machine's), and whether that device was revoked since (its sending
-    // task then says so and closes it).
-    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false }
+    // A client's connection: the versions of the lists, of the models and of the roles it was
+    // sent, the threads it follows, the projects whose todo lists it follows, the paired device it
+    // is (0: the local token's, this machine's), and whether that device was revoked since (its
+    // sending task then says so and closes it).
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false, seen_roles: u64 = 0 }
 
     // A paired device (pair.ctx): its name, its token, when it paired and when it last said hello
     // (milliseconds since 1970; 0: never since it paired).
@@ -252,6 +260,7 @@ namespace hub {
         sessions: list::List(mcp::Session, heap::Heap),
         waits: list::List(Wait, heap::Heap),    // the zultree tools' waits under way (tools.ctx), a thread's for another's turn
         calls: list::List(Calls, heap::Heap),   // how many requests each zultree tools' caller has under way (mcp.ctx)
+        roles_version: u64,                     // counts the changes to any project's roles (role.ctx)
     }
 
     // A zultree tools' caller's requests under way.
@@ -299,6 +308,11 @@ namespace hub {
 
     // What check_settings refused.
     enum Setting: u8 { model, effort, name }
+
+    // The role an agent is added with (PLAN.md §4.3, role.ctx): a saved role's id, the version
+    // it gets and its name then (id 0: none), or a new role's description to research (empty:
+    // none), in arrays of their most.
+    struct RoleChoice { id: u64 = 0, version: u64 = 0, name: [100]u8 = [0; 100], name_len: usize = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0 }
     error caller_gone                       // the zultree tools' caller's token stopped working during its call (mcp.ctx)
 
     // The longest model or effort, and an agent's name.
@@ -361,6 +375,7 @@ namespace hub {
             sessions = list::new(mcp::Session){ realloc = heap::alloc, heap },
             waits = list::new(Wait){ realloc = heap::alloc, heap },
             calls = list::new(Calls){ realloc = heap::alloc, heap },
+            roles_version = 1,
         }
     }
 
@@ -372,6 +387,7 @@ namespace hub {
             id, repo = r, settings = try copy{ value, bytes = "{}" }, pool = try copy{ value, bytes = "" }, ready = 1, most = 4,
             env = try copy{ value, bytes = "" }, claude = try copy{ value, bytes = "" }, codex = try copy{ value, bytes = "" }, mode = proto::Mode::auto_edit,
             catch_up = 16000, slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap }, todos = todo::new_todos{ heap = value.heap },
+            roles = role::new_roles{ heap = value.heap },
         } }
         value.next_project = id + 1
         try set_settings{ &value, project = id, settings = proto::Settings{ .. }, text = "{}" }
@@ -498,7 +514,7 @@ namespace hub {
     fn new_agent { heap: *mut heap::Heap, number: u32, kind: proto::Agent, mode: proto::Mode } -> Agent {
         return Agent{
             number, kind, model = new_bytes{ heap }, effort = new_bytes{ heap }, name = new_bytes{ heap }, role = new_bytes{ heap },
-            settings = 0, switches = 0, mode, removed = false, run = Run::idle,
+            role_id = 0, role_version = 0, new_role = new_bytes{ heap }, researching = false, settings = 0, switches = 0, mode, removed = false, run = Run::idle,
             inbox = list::new(Message){ realloc = heap::alloc, heap },
             link = new_link{ heap, mode, kind },
             session = new_bytes{ heap },
@@ -589,16 +605,29 @@ namespace hub {
         let number = agent ifnull 0
         if let a = get_agent{ t, agent = number } { a.activity = a.activity +% 1 }
         match event {
-            agent_added{ agent = kind, model, effort, mode, name, role } => {
-                try put_agent{ t, number, kind, model, effort, mode, name, role }
+            agent_added{ agent = kind, model, effort, mode, name, role, role_id, role_version, new_role } => {
+                try put_agent{ t, number, kind, model, effort, mode, name, role, role_id = role_id ifnull 0, role_version = role_version ifnull 0, new_role = new_role ifnull "" }
                 return true
             }
-            agent_changed{ agent = kind, model, effort, name, fresh } => {
+            role_taken{ role, id, version } => {
+                let a = get_agent{ t, agent = number } ifnull { return false }
+                try set_bytes{ list = &a.role, bytes = role }
+                a.role_id = id
+                a.role_version = version
+                a.researching = false
+                return true
+            }
+            agent_changed{ agent = kind, model, effort, name, fresh, role, role_id, role_version } => {
                 let a = get_agent{ t, agent = number } ifnull { return false }
                 a.kind = kind
                 try set_bytes{ list = &a.model, bytes = model }
                 try set_bytes{ list = &a.effort, bytes = effort }
                 try set_bytes{ list = &a.name, bytes = name }
+                if let id = role_id {
+                    try set_bytes{ list = &a.role, bytes = role ifnull "" }
+                    a.role_id = id
+                    a.role_version = role_version ifnull 0
+                }
                 a.settings = a.settings +% 1
                 if fresh {
                     list::clear{ list = &a.session }
@@ -650,6 +679,7 @@ namespace hub {
                     // lost, and caught it up on the thread (agent.ctx).
                     a.reverted = false
                     a.lost = false
+                    a.researching = false
                     a.fresh = false
                     a.seen = turn
                     a.busy = true
@@ -737,8 +767,9 @@ namespace hub {
     }
 
     // An `agent_added` event: agent `number` is as it says; one the thread has (its agent 1, from
-    // meta.json) takes it.
-    fn put_agent { t: *mut Thread, number: u32, kind: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, name: []u8, role: []u8 } -> ! {
+    // meta.json) takes it. One added with a new role has its first message tell it to research
+    // the role, until a turn of its starts.
+    fn put_agent { t: *mut Thread, number: u32, kind: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, name: []u8, role: []u8, role_id: u64, role_version: u64, new_role: []u8 } -> ! {
         if get_agent{ t, agent = number } == null {
             try list::push{ list = &t.agents, item = new_agent{ heap = t.agents.heap, number, kind, mode } }
         }
@@ -751,6 +782,22 @@ namespace hub {
         try set_bytes{ list = &a.effort, bytes = effort }
         try set_bytes{ list = &a.name, bytes = name }
         try set_bytes{ list = &a.role, bytes = role }
+        a.role_id = role_id
+        a.role_version = role_version
+        try set_bytes{ list = &a.new_role, bytes = new_role }
+        a.researching = new_role.len > 0 and role_id == 0
+    }
+
+    // Records the `agent_added` event of agent `agent`, of `kind` in `mode`, with `model`,
+    // `effort`, `name` and role `role`.
+    fn record_added { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, kind: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, name: []u8, role: RoleChoice } -> ! {
+        let given = role.id != 0
+        let new_role: ?[]u8 = if role.new_role_len > 0 { role.new_role[..role.new_role_len] } else { null }
+        let event = proto::Event::agent_added{
+            agent = kind, model, effort, mode, name, role = role.name[..role.name_len],
+            role_id = if given { role.id } else { null }, role_version = if given { role.version } else { null }, new_role,
+        }
+        _ = try record{ &value, &fs, &mem, thread, agent, time, event }
     }
 
     // Your message `message` waits no more.
@@ -957,21 +1004,22 @@ namespace hub {
         return m
     }
 
-    // Adds a new thread (add_thread), its agent 1 a `kind` in `mode`, with `model`, `effort` and
-    // `name`, started by `parent`'s agent (0: a person), working in `host`'s slot (0: its own):
-    // its first event says so.
-    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, dir: []u8, cwd: []u8, time: u64, parent: u64, host: u64 } -> ! {
+    // Adds a new thread (add_thread), its agent 1 a `kind` in `mode`, with `model`, `effort`,
+    // `name` and role `role`, started by `parent`'s agent (0: a person), working in `host`'s slot
+    // (0: its own): its first event says so.
+    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: RoleChoice, dir: []u8, cwd: []u8, time: u64, parent: u64, host: u64 } -> ! {
         try add_thread{ &value, &fs, id, project, kind, mode, dir, cwd }
         if let t = find{ value, id } {
             t.parent = parent
             t.host = host
         }
-        _ = try record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::agent_added{ agent = kind, model, effort, mode, name, role = "" } }
+        try record_added{ &value, &fs, &mem, thread = id, agent = 1, time, kind, model, effort, mode, name, role }
     }
 
     // Adds an agent of `kind` to the thread, in `mode` (null: its project's settings'), with
-    // `model`, `effort` and `name` (PLAN.md §4.2): its number, one past the thread's last.
-    fn add_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64 } -> !u32 {
+    // `model`, `effort`, `name` and role `role` (PLAN.md §4.2, §4.3): its number, one past the
+    // thread's last.
+    fn add_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: RoleChoice, time: u64 } -> !u32 {
         try check_settings{ model, effort, name }
         if kind != proto::Agent::claude and kind != proto::Agent::codex { return bad_agent }
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
@@ -981,7 +1029,7 @@ namespace hub {
         for a in list::items{ list = t.agents } { last = @max(last, a.number) }
         if last == 4294967295 { return too_many_agents }
         let number = last + 1
-        _ = try record{ &value, &fs, &mem, thread, agent = number, time, event = proto::Event::agent_added{ agent = kind, model, effort, mode = m, name, role = "" } }
+        try record_added{ &value, &fs, &mem, thread, agent = number, time, kind, model, effort, mode = m, name, role }
         return number
     }
 
@@ -1010,8 +1058,11 @@ namespace hub {
     // Changes agent `agent` (PLAN.md §4.2): its program `kind`, model, effort and name, each kept
     // where null. Another program ends its session (agent_working while its turn runs or
     // something waits for it, as for remove_agent): its model and effort are then those given,
-    // else the program's own. Nothing that changes is no event. Its process runs on until it has
-    // nothing to do, and is then closed where it can't take the change (agent.ctx's is_stale).
+    // else the program's own, and an agent with a role takes its role's latest version, if it has
+    // a newer one that doesn't delete it, in the same `agent_changed` event, so the switch and the
+    // version go together or not at all. Nothing that changes is no event. Its
+    // process runs on until it has nothing to do, and is then closed where it can't take the
+    // change (agent.ctx's is_stale).
     fn change_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, kind: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8, time: u64 } -> ! {
         try check_settings{ model = model ifnull "", effort = effort ifnull "", name = name ifnull "" }
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
@@ -1026,13 +1077,28 @@ namespace hub {
         let e = effort ifnull old_effort
         let k = name ifnull list::items{ list = a.name }
         if not switch and m == list::items{ list = a.model } and e == list::items{ list = a.effort } and k == list::items{ list = a.name } { return }
+        // Another program: its role's latest version, where that is newer and not deleted.
+        let mut role_id: ?u64 = null
+        let mut role_version: ?u64 = null
+        let mut role_name: []u8 = ""
+        if switch and a.role_id != 0 {
+            if let v = role::find_live{ value, project = t.project, id = a.role_id } {
+                if v.n > a.role_version {
+                    role_id = a.role_id
+                    role_version = v.n
+                    role_name = v.name
+                }
+            }
+        }
         // The record's text is copied before the agent's lists change under it.
         let mut h = heap::new{ &mem }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ &b }
-        try utf8::push_fmt{ &b, text = @fmt("{}{}{}", m, e, k) }
+        try utf8::push_fmt{ &b, text = @fmt("{}{}{}{}", m, e, k, role_name) }
         let all = utf8::view{ b }.bytes
-        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::agent_changed{ agent = program, model = all[..m.len], effort = all[m.len..m.len + e.len], name = all[m.len + e.len..], fresh = switch } }
+        let r = m.len + e.len + k.len
+        let role: ?[]u8 = if role_id != null { all[r..] } else { null }
+        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::agent_changed{ agent = program, model = all[..m.len], effort = all[m.len..m.len + e.len], name = all[m.len + e.len..r], fresh = switch, role, role_id, role_version } }
     }
 
     // Drops the messages waiting for the thread's agent `agent`.
