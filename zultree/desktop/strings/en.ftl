@@ -72,6 +72,10 @@ tree-fold-all = Fold all
 tree-unfold-all = Unfold all
 tree-fold-others = Fold others
 thread-running = running
+# A thread's agent between turns: its process still runs, or it was closed after the server's
+# idle time (the next message starts it again, resuming its session).
+thread-open = agent open
+thread-closed = agent closed
 # A thread whose agent waits for an approval.
 thread-approval = approval
 # A thread's title before it has one.
@@ -127,6 +131,15 @@ entry-thinking = Thinking
 entry-tool = Tool
 entry-tool-failed = Tool (failed)
 entry-error = Error
+# A session the agent couldn't resume (the session gone, or the agent changed).
+entry-session-lost = New session
+# @arg why: []u8
+entry-session-lost-text = The agent's earlier session couldn't be resumed ({ $why }). It started a new one, without this thread's earlier messages, and your next message to it says so.
+# Your message, under it: while it waits for the agent's turn, with the button that takes it
+# out; and once it was taken out (or dropped) without running.
+entry-waiting = Waiting for the agent
+entry-remove = Remove
+entry-removed = Removed: it won't run.
 # How a turn ended: its number, how ($end: done, interrupted, failed, or other), the tokens it
 # took in and gave out.
 # @arg turn: i64

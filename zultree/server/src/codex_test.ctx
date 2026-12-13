@@ -141,6 +141,7 @@ namespace codex_tests {
             }
             open => { try utf8::push_fmt{ b = &told, text = @fmt("told open\n") } }
             close => { try utf8::push_fmt{ b = &told, text = @fmt("told close\n") } }
+            lost{ session, why } => { try utf8::push_fmt{ b = &told, text = @fmt("told lost {} {}\n", session, why) } }
             turn{ id, number } => { try utf8::push_fmt{ b = &told, text = @fmt("told turn {} {}\n", number, id) } }
             answered{ id } => { try utf8::push_fmt{ b = &told, text = @fmt("told answered {}\n", id) } }
             models{ models } => {
@@ -322,7 +323,7 @@ namespace codex_tests {
         defer std::mem::release{ &mem, pages = heap.buf }
         let got = try summarize_codex{ &mem, &heap, start = new_start{ session = session[..], mode = proto::Mode::ask }, lines = lines[..] }
         let want: []u8 =
-            \\error Codex can't resume its thread (no rollou
+            \\session_lost no rollout found for thread id 0a1b
             \\told answered thread/resume
             \\told write {"jsonrpc":"2.0","id":"thread/start","method":"thread/start","params":{"cwd":"","approvalPolicy":"untrusted","sandbox":"workspace-write"}}
             \\told request thread/start

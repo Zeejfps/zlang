@@ -162,9 +162,9 @@ namespace slot {
         said.lines = 0
         said.hash = 14695981039346656037
         said.size = 0
-        if let out = child.stdout { try read_stdout{ &proc, pipe = out, whole, most, &said } }
+        if let out = child.stdout { read_stdout{ &proc, pipe = out, whole, most, &said } iferr err{ error } { return kill_child{ &proc, child, error } } }
         said.stdout_len = said.len
-        said.code = try proc::wait{ &proc, &child }
+        said.code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, child, error } }
         _ = fs::close{ &fs, file = err } iferr {}
         closed = true
         while said.len < said.out.len {
@@ -172,6 +172,13 @@ namespace slot {
             if n == 0 { break }
             said.len = said.len + n
         }
+    }
+
+    // A child whose reading or waiting failed (its task asked to stop: the server stopping) is
+    // killed, with its group where it has one, so nothing of it goes on: `error`, to return.
+    fn kill_child { mut proc: Proc, child: proc::Child, error: error } -> error {
+        _ = proc::kill{ &proc, child } iferr {}
+        return error
     }
 
     // A new empty file in the system's temporary folder for git's standard error: its path, in
@@ -742,7 +749,8 @@ namespace slot {
         let mut code: i32 = 0
         let mut timed_out = false
         while true {
-            if let c = try proc::wait_for{ &proc, &child, nanoseconds = SCRIPT_WATCH_NS } {
+            let got = proc::wait_for{ &proc, &child, nanoseconds = SCRIPT_WATCH_NS } iferr err{ error } { return kill_child{ &proc, child, error } }
+            if let c = got {
                 code = c
                 break
             }
@@ -809,12 +817,12 @@ namespace slot {
         if let out = child.stdout {
             let mut chunk: [4096]u8
             while true {
-                let n = try proc::read{ &proc, pipe = out, into = chunk[..] }
+                let n = proc::read{ &proc, pipe = out, into = chunk[..] } iferr err{ error } { return kill_child{ &proc, child, error } }
                 if n == 0 { break }
                 for c in chunk[..n] { try list::push{ list = &raw, item = c } }
             }
         }
-        let code = try proc::wait{ &proc, &child }
+        let code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, child, error } }
         // 1 with nothing written: no link found.
         if code != 0 and not (code == 1 and raw.len == 0) { return links_unlisted }
         list::clear{ list = &text }

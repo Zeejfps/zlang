@@ -41,8 +41,8 @@ namespace fakeagent_tests {
         let mut heap = arena::new{ buf = pages }
         let rows = try fakeagent::read_rows{ text = RECORDING, &heap }
         let mut into: [256]u8
-        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, into = into[..] } == 1)
-        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = rows[2..], into = into[..] } == 3)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, args = [], into = into[..] } == 1)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = rows[2..], args = [], into = into[..] } == 3)
     }
 
     // A meta row writes a file, its text as JSON escapes it (any bytes), and removes one, as an
@@ -62,7 +62,7 @@ namespace fakeagent_tests {
         try utf8::push_fmt{ b = &r, text = @fmt("{{\"dir\": \"meta\", \"line\": \"{{\\\"write\\\": \\\"{}\\\", \\\"text\\\": \\\"a\\\\u0000b\\\\n\\\"}}\"}}\n{{\"dir\": \"meta\", \"line\": \"{{\\\"exit\\\": 4}}\"}}\n", path) }
         let rows = try fakeagent::read_rows{ text = utf8::view{ b = r }.bytes, &heap }
         let mut into: [256]u8
-        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, into = into[..] } == 4)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, args = [], into = into[..] } == 4)
         let bytes = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
         let got: []u8 = bytes
         @expect(&t, got == "a\x00b\n")
@@ -71,10 +71,33 @@ namespace fakeagent_tests {
         let mut s = utf8::builder{ realloc = std::fixed::alloc, heap = &k }
         try utf8::push_fmt{ b = &s, text = @fmt("{{\"dir\": \"meta\", \"line\": \"{{\\\"remove\\\": \\\"{}\\\"}}\"}}\n", path) }
         let removing = try fakeagent::read_rows{ text = utf8::view{ b = s }.bytes, &heap }
-        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = removing, into = into[..] } == 0)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = removing, args = [], into = into[..] } == 0)
         @expect(&t, fs::size{ &fs, path } is fs::not_found)
         // Removed again: it isn't there.
-        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = removing, into = into[..] } == 1)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = removing, args = [], into = into[..] } == 1)
+    }
+
+    // A row skips the next rows by the agent's arguments: `if_arg` where it has the one named,
+    // `unless_arg` where it hasn't.
+    #test
+    fn rows_skip_by_the_agents_arguments { mut t: Test, mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let text: []u8 =
+            \\{"dir": "meta", "line": "{\"if_arg\": \"--resume\", \"skip\": 1}"}
+            \\{"dir": "meta", "line": "{\"end\": 5}"}
+            \\{"dir": "meta", "line": "{\"unless_arg\": \"--resume\", \"skip\": 2}"}
+            \\{"dir": "meta", "line": "{\"args\": 1}"}
+            \\{"dir": "meta", "line": "{\"end\": 6}"}
+            \\{"dir": "meta", "line": "{\"end\": 7}"}
+            \\
+        let rows = try fakeagent::read_rows{ text, &heap }
+        let mut into: [256]u8
+        let resumed: [2][]u8 = ["--resume", "s-1"]
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, args = resumed[..], into = into[..] } == 6)
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, args = [], into = into[..] } == 5)
+        let later = rows[2..]
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows = later, args = [], into = into[..] } == 7)
     }
 
     // Codex's messages: a request, a notification and an answer are told apart by their method,
@@ -104,5 +127,16 @@ namespace fakeagent_tests {
         // An answer the server sends keeps no id.
         @expect(&t, fakeagent::keep_id{ &heap, &ids, recorded = "{\"id\":0,\"result\":{}}", sent = "{\"id\":0,\"result\":{}}" })
         @expect(&t, ids.len == 1)
+    }
+
+    // A wait too long to count in nanoseconds is refused, not an overflow.
+    #test
+    fn a_wait_too_long_is_refused { mut t: Test, mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let text: []u8 = "{\"dir\": \"meta\", \"line\": \"{\\\"wait\\\": 18446744073710}\"}\n"
+        let rows = try fakeagent::read_rows{ text, &heap }
+        let mut into: [256]u8
+        @expect(&t, fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, args = [], into = into[..] } == 1)
     }
 }

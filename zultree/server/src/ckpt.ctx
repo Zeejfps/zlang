@@ -758,7 +758,7 @@ namespace ckpt {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
-        if t.busy or t.saving or t.pending > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
+        if t.busy or t.saving or t.waiting.len > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
         let mut to = Oid{ .. }
         if turn > 0 {
             let c = find_ckpt{ t, turn } ifnull { return no_checkpoint{ turn } }
@@ -768,8 +768,8 @@ namespace ckpt {
         if sure {
             let u = hub::find{ value, id = thread } ifnull { return look }
             u.moving = true
-            // Its agent's process, and what it started, ended (agent.ctx's watch_process).
-            if u.agent == hub::Agent::running { u.link.close = true }
+            // Its agent's process closed, and what it started ended (agent.ctx's watch_process).
+            if u.agent == hub::Agent::running { u.link.closing = true }
         }
         return look
     }

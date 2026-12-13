@@ -226,7 +226,7 @@ namespace approval_tests {
 
     // The agents' programs: `command`, fakeagent and its recording, for both.
     fn make_programs { command: [][]u8 } -> agent::Programs from command {
-        return agent::Programs{ claude = command, codex = command, stop_ns = SECOND, retry_ns = SECOND / 20 }
+        return agent::Programs{ claude = command, codex = command, stop_ns = SECOND, retry_ns = SECOND / 20, .. }
     }
 
     // What the server wrote to the agent (fakeagent's echo), from the thread's stderr.log.

@@ -161,4 +161,46 @@ namespace approval_cards {
         for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
         @expect(&t, not has_shape{ ui, text = "1 approval waiting" })
     }
+
+    // Whether a text shape drawn starts with `text` (a wrapped text's first line).
+    fn has_shape_starting { ui: ui::Ui, text: []u8 } -> bool {
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span } {
+                let shown = ui::get_text{ ui, span }
+                if shown.len >= text.len and shown[..text.len] == text { return true }
+            }
+        }
+        return false
+    }
+
+    const WAITING: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"session_lost\",\"session\":\"s-1\",\"why\":\"No conversation found\"}}]}"
+
+    // Your message waiting for the agent's turn says so, and Remove takes it out; once removed it
+    // says it won't run. A session lost says why. Between turns the header says whether the
+    // agent's process runs.
+    #test
+    fn a_waiting_message_is_removed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_thread_4{ &app, &mailbox, &mem, events = WAITING }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, has_shape{ ui = p.ui, text = "Waiting for the agent" })
+        @expect(&t, has_shape{ ui = p.ui, text = "New session" })
+        @expect(&t, has_shape_starting{ ui = p.ui, text = "The agent's earlier session couldn't be resumed (No conversation found)." })
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "remove" })
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"remove_message\",\"request\":1,\"thread\":4,\"message\":3}\n")
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"message_removed\",\"message\":3}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Removed: it won't run." })
+        @expect(&t, not has_shape{ ui = p.ui, text = "Waiting for the agent" })
+        @expect(&t, find_labeled{ ui = p.ui, label = "remove" } == null)
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":5,\"last_time\":10,\"mode\":\"ask\",\"process\":false}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "agent closed" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
 }

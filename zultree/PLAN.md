@@ -137,8 +137,23 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - One process per agent in a thread. It starts when the agent gets a message and stays while
   there is work. After 10 minutes with nothing to do it is closed; the next message starts it again
   and resumes the session.
+  - Nothing to do: no turn runs or was asked, no message waits, no approval waits, its slot isn't
+    being worked on and its last checkpoint is in. The time is the server's `--idle SECONDS`.
+  - Closing ends the agent's input, which ends Claude and Codex; one that still runs 5 seconds
+    later is killed, with everything it started. A message that comes meanwhile waits and starts
+    the next process. Clients see whether the process runs (the thread list's `process`).
+  - The new process starts in the thread's mode then (`--permission-mode`, Codex's policy and
+    sandbox on `thread/resume`).
+  - A session that can't be resumed (Claude's `result` that fails before any `system/init`, as for
+    a session that is gone; Codex's error answer to `thread/resume`) is a `session_lost` event with
+    the agent's words. Claude's process is killed and your messages it had wait again; the next
+    process starts a new session. Codex starts a new thread in the same process. The next message
+    starts with a note that the earlier session couldn't be resumed and the new one has none of
+    the thread's messages (catching it up is §4.2's, M5).
 - **Stop:** ask the agent to stop. If the turn has not ended after 5 seconds, kill the agent and
-  everything it started, and mark the turn as interrupted.
+  everything it started, and mark the turn as interrupted. Messages waiting for the agent stay,
+  and none goes to it until the stopped turn has ended; a client can take one out before the
+  agent has it (`remove_message`, a `message_removed` event).
 - Stop's 5 seconds start when the Stop comes, whatever the agent is doing, and only the turn it
   was asked for is killed. Codex's stop is sent once Codex's id of that turn is known.
 - A process that ends during a turn ends it: what streamed is kept whole, a running tool ends
@@ -147,8 +162,25 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   while messages wait is started again after 1 second, then 2; after the third such end the
   messages are dropped with an error. A process whose output has ended is killed 5 seconds later.
 - A thread whose agent is neither Claude nor Codex is refused when it is made.
-- As the server stops nothing is written; loading a log whose turn was left open ends it
-  interrupted, and says which messages didn't run. A log line that can't be read is kept in
+- As the server stops (Ctrl-C, SIGTERM, Windows closing the console or shutting down), it starts
+  no agent, gives none a message, asks each running turn to stop (cancelling its approvals) and
+  closes the other processes; then it closes its connections and its listener. What still runs 5
+  seconds later (2 when the system asks: Windows ends a program 5 seconds after it asks) is
+  killed, with everything it started, and the turns end interrupted in their logs, written by the
+  server itself for an agent that didn't finish within a second more. A second Ctrl-C ends the
+  server at once. On Windows an agent shares the server's console, so a Ctrl-C typed there
+  reaches it too, and a turn whose agent ends of it first ends failed rather than interrupted:
+  std's process group (a Job Object) doesn't start a process in a console group of its own
+  (`CREATE_NEW_PROCESS_GROUP`), as a POSIX process group keeps the terminal's SIGINT away. A server that dies writes
+  nothing: loading a log whose turn was left open ends it interrupted, and says which messages
+  didn't run (a `message_removed` event each). A script or git that runs as the server stops is
+  killed. A message the agent's process took and never started a turn for, or that is dropped
+  after failed starts, gets a `message_removed` event besides the `error`.
+- An agent's process runs in a group of its own (a Job Object on Windows, a process group
+  elsewhere) that is killed with it, and dies with the server. On Windows a server that dies takes
+  the whole group with it. On Linux only the agent dies with it (`PR_SET_PDEATHSIG`); what the agent
+  started is left, and std has no way yet to find or end a group left by an earlier run (no
+  process listing, no kill by id), so the next server can't clean it up. A log line that can't be read is kept in
   `events.jsonl.bad` and replaced by an error event, so the log always loads.
 - Writing to an agent that has closed its input fails, and doesn't end the server.
 
@@ -701,7 +733,7 @@ test passes.
 - [x] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
 - [x] 3. Checkpoints and revert.
 - [x] 4. Approvals and modes.
-- [ ] 5. Closing idle agents, resume, stopping turns.
+- [x] 5. Closing idle agents, resume, stopping turns.
 - [ ] 6. `service install`, starting a detached server, devices and revoking.
 
 **Done when:** each item has fakeagent tests that pass, and both real agents work through it.
@@ -865,7 +897,9 @@ in `zultree/fixtures/`.
 
 - A thread's title is the first line of its first message. It can be renamed.
 - Notifications only appear when none of the app's windows is focused.
-- Stopping the server stops running turns and marks them interrupted.
+- Stopping the server stops running turns and marks them interrupted, within 5 seconds (2 when the
+  system asks) and the time to read what the agents wrote.
+- An agent's process with nothing to do is closed after 10 minutes.
 - The server writes its own log file in the data folder.
 - Claude and Codex are found on `PATH` unless a project says otherwise.
 - A project's pool keeps 1 free slot ready and has at most 4 slots.

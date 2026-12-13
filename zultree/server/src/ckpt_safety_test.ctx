@@ -227,7 +227,7 @@ namespace ckpt_safety_tests {
 
     fn is_closing { value: hub::Hub, thread: u64 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.link.close
+        return t.link.closing
     }
 
     fn revert_quietly { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {

@@ -431,7 +431,7 @@ namespace approval {
         }
         let u = hub::find{ value, id = thread } ifnull { return }
         if send {
-            try list::push{ list = &u.link.outbox, item = hub::Message{ text = line } }
+            try list::push{ list = &u.link.outbox, item = hub::Message{ text = line, .. } }
         } else {
             hub::free_bytes{ heap = value.heap, bytes = line }
         }
@@ -447,7 +447,7 @@ namespace approval {
     fn push_line { mut value: hub::Hub, thread: u64, line: []u8 } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return }
         let text = try hub::copy{ value, bytes = line }
-        try list::push{ list = &t.link.outbox, item = hub::Message{ text } }
+        try list::push{ list = &t.link.outbox, item = hub::Message{ text, .. } }
     }
 
     // An approval's answer, as its agent reads it (`reply`, its `request` and Claude's tool's

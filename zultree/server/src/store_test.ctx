@@ -19,8 +19,8 @@ fn loads_thread_folders_in_the_order_of_their_ids { mut t: Test } {
 
 namespace store_tests {
     // A thread whose turn was running when the server stopped, with a second message its agent
-    // hadn't run: loading it ends the turn interrupted and says the message didn't run, in the
-    // log on disk too, so the next load finds it closed.
+    // hadn't run: loading it ends the turn interrupted and says the message didn't run (that one,
+    // then how many), in the log on disk too, so the next load finds it closed.
     #test
     fn load_ends_a_turn_the_server_left_open { mut t: std::Test, mut threads: std::Threads, mut fs: std::Fs, mut mem: std::Mem } -> ! {
         let mut h = std::heap::new{ &mem }
@@ -44,7 +44,8 @@ namespace store_tests {
         try std::sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
         let text = try std::fs::read_all{ &fs, heap = &h, realloc = std::heap::alloc, path = events }
         @expect(&t, agent_tests::contains{ text, part = "{\"n\":4,\"time\":7,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
-        @expect(&t, agent_tests::contains{ text, part = "{\"n\":5,\"time\":7,\"agent\":1,\"event\":{\"type\":\"error\",\"text\":\"1 of your messages didn't run: the server stopped\"}}" })
+        @expect(&t, agent_tests::contains{ text, part = "{\"n\":5,\"time\":7,\"agent\":1,\"event\":{\"type\":\"message_removed\",\"message\":2}}" })
+        @expect(&t, agent_tests::contains{ text, part = "{\"n\":6,\"time\":7,\"agent\":1,\"event\":{\"type\":\"error\",\"text\":\"1 of your messages didn't run: the server stopped\"}}" })
     }
     // A state.json from before the pool: a project's one slot, where it was made, is slot 1,
     // busy with the newest thread there; an older thread that shared it is archived without

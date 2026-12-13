@@ -66,7 +66,12 @@ namespace claude_tests {
         \\error There's an issue with the selected model
         \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
 
+    // The session it was started to resume is gone: the session is lost, and no turn ran.
     const ERR_RESUME: []u8 =
+        \\told lost 00000000-0000-4000-8000-000000000000 No conversation found with session ID: 00000000-0000-4000-8000-000000000000
+
+    // The same failure in a process that resumed nothing: a failed turn.
+    const ERR_UNRESUMED: []u8 =
         \\turn_started 1
         \\error No conversation found with session ID: 0
         \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
@@ -115,9 +120,15 @@ namespace claude_tests {
 
     // Checks that session `name`'s summary is `want`.
     fn check { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8 } -> ! {
+        try check_resumed{ &t, &io, &fs, &mem, name, want, session = "" }
+    }
+
+    // As `check`, the process started to resume `session` (none if empty).
+    fn check_resumed { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8, session: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
         defer claude::free_state{ &state }
+        try claude::set_session{ &state, id = session }
         let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &told }
         try summary_tests::check{ &t, &io, &fs, &mem, name, want, convert = convert_claude{ &state, &told, _ } }
@@ -145,7 +156,8 @@ namespace claude_tests {
 
     #test
     fn session_err_resume { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
-        try check{ &t, &io, &fs, &mem, name = "claude_err_resume.jsonl", want = ERR_RESUME }
+        try check_resumed{ &t, &io, &fs, &mem, name = "claude_err_resume.jsonl", want = ERR_RESUME, session = "00000000-0000-4000-8000-000000000000" }
+        try check{ &t, &io, &fs, &mem, name = "claude_err_resume.jsonl", want = ERR_UNRESUMED }
     }
 
     #test
@@ -190,5 +202,24 @@ namespace claude_tests {
             \\told withdrawn r1
             \\told control mode-3 bypass_not_launched
         codex_tests::expect_summary{ &t, &io, got, want }
+    }
+
+    // A resumed process's result before any system/init that says it is an error, whatever its
+    // subtype, is the resume that failed.
+    #test
+    fn an_error_before_init_of_a_resume_is_a_lost_session { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let lines: [_]summary_tests::Line = [
+            summary_tests::Line{ input = false, text = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"errors\":[\"session gone\"]}" },
+        ]
+        let mut h = heap::new{ &mem }
+        let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
+        defer claude::free_state{ &state }
+        try claude::set_session{ &state, id = "s-1" }
+        let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &told }
+        let mut heap = try summary_tests::new_arena{ &mem }
+        defer std::mem::release{ &mem, pages = heap.buf }
+        let got = try summary_tests::summarize_lines{ &mem, &heap, lines = lines[..], convert = convert_claude{ &state, &told, _ } }
+        codex_tests::expect_summary{ &t, &io, got, want = "told lost s-1 session gone" }
     }
 }

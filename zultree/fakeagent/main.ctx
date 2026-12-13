@@ -3,8 +3,9 @@
 //
 //   fakeagent RECORDING [THE AGENT'S ARGUMENTS...]
 //
-// The arguments after RECORDING are the ones the server gives the agent, and are ignored. The
-// recording's rows go in order (fixtures/README.md):
+// The arguments after RECORDING are the ones the server gives the agent: rows may write them or
+// skip by them, and are otherwise ignored. The recording's rows go in order
+// (fixtures/README.md):
 //
 // - `out`: the line is written to standard output.
 // - `err`: the line is written to standard error.
@@ -20,7 +21,13 @@
 //   writes TEXT (any bytes, as JSON escapes them) to the file PATH, from the folder it runs in,
 //   and `{"remove": PATH}` removes it, as an agent's edits would (checkpoints' tests);
 //   `{"echo": 1}` writes every line read from then on to standard error, `< ` before it, so a test
-//   sees what the server wrote (in the thread's stderr.log), answers to approvals among it.
+//   sees what the server wrote (in the thread's stderr.log), answers to approvals among it;
+//   `{"args": 1}` writes the agent's arguments to standard error, `args:` and each after a space;
+//   `{"if_arg": ARG, "skip": N}` skips the next N rows where ARG is one of the agent's arguments,
+//   `{"unless_arg": ARG, "skip": N}` where it isn't (a recording for a process that resumes and
+//   one that doesn't); `{"wait": MS}` waits MS milliseconds (at most a day); `{"beat": PATH}` starts a process
+//   that outlives it and adds a byte to the file PATH every BEAT_MS while it runs
+//   (`fakeagent --beat PATH`), so a test sees whether it was ended with the agent.
 //
 // It speaks JSON-RPC as `codex app-server` does: an answer it writes to one of the server's
 // requests has that request's id, not the recorded one; and a request of a method the recording
@@ -36,6 +43,9 @@ use std::{Args, Fs, Io, Mem, Proc, Threads, alloc, arena, fs, io, json, list, me
 namespace fakeagent {
     // The longest line of input read whole.
     const LINE_MOST: usize = 16777216
+    // How often `--beat` adds to its file, and the longest `wait` (a day).
+    const BEAT_MS: u64 = 50
+    const WAIT_MOST_MS: u64 = 86400000
     const SCRATCH_MOST: usize = 1073741824
 
     enum Dir: u8 { input, output, error, meta }
@@ -188,6 +198,35 @@ namespace fakeagent {
         while true { thread::sleep{ &threads, nanoseconds = 1000000000 } }
     }
 
+    // Adds a byte to the file `path` every BEAT_MS until the process is killed.
+    fn beat { mut fs: Fs, mut threads: Threads, path: []u8 } -> ! {
+        let file = try fs::open{ &fs, path, mode = fs::Mode::append }
+        while true {
+            _ = try fs::write{ &fs, file, bytes = "." }
+            thread::sleep{ &threads, nanoseconds = BEAT_MS * 1000000 }
+        }
+    }
+
+    // A meta row's skip: how many rows to skip, as its `if_arg` or `unless_arg` says of `args`.
+    fn count_skip { mut heap: arena::Arena, line: []u8, args: [][]u8 } -> u32 {
+        let n = count_of{ text = line, name = "skip" } ifnull { return 0 }
+        if n > 4294967295 { return 0 }
+        if let arg = decode_field{ text = line, name = "if_arg", &heap } { return if has_arg{ args, arg } { @as(u32, n) } else { 0 } }
+        if let arg = decode_field{ text = line, name = "unless_arg", &heap } { return if has_arg{ args, arg } { 0 } else { @as(u32, n) } }
+        return 0
+    }
+
+    // A meta row's field `name` as a count, if it has one.
+    fn count_of { text: []u8, name: []u8 } -> ?u64 {
+        let digits = field_of{ text, name } ifnull { return null }
+        return utf8::parse_u64{ s = utf8::of{ chars = digits } }
+    }
+
+    fn has_arg { args: [][]u8, arg: []u8 } -> bool {
+        for a in args { if a == arg { return true } }
+        return false
+    }
+
     fn exit_of { line: []u8 } -> ?i32 {
         return number_of{ text = line, name = "exit" }
     }
@@ -202,11 +241,16 @@ namespace fakeagent {
     }
 
     // Plays the rows: the exit code to end with. `heap` keeps the ids of the server's requests.
-    fn replay { mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut heap: arena::Arena, rows: []Row, into: []mut u8 } -> i32 {
+    fn replay { mut io: Io, mut fs: Fs, mut threads: Threads, mut proc: Proc, mut heap: arena::Arena, rows: []Row, args: [][]u8, into: []mut u8 } -> i32 {
         let mut ids = list::new(IdPair){ realloc = arena::alloc, &heap }
         let mut code: i32 = 0
         let mut echo = false
+        let mut skip: u32 = 0
         for row at n in rows {
+            if skip > 0 {
+                skip = skip - 1
+                continue
+            }
             match row.dir {
                 output => {
                     write_output{ &io, line = row.line, ids = list::items{ list = ids } }
@@ -250,6 +294,28 @@ namespace fakeagent {
                     if not change_file{ &io, &fs, &heap, line = row.line } { return 1 }
                     if let c = exit_of{ line = row.line } { code = c }
                     if number_of{ text = row.line, name = "echo" } != null { echo = true }
+                    skip = count_skip{ &heap, line = row.line, args }
+                    if number_of{ text = row.line, name = "args" } != null {
+                        io::eprint_fmt{ &io, text = @fmt("args:") }
+                        for a in args { io::eprint_fmt{ &io, text = @fmt(" {}", a) } }
+                        io::eprint_fmt{ &io, text = @fmt("\n") }
+                    }
+                    if let ms = count_of{ text = row.line, name = "wait" } {
+                        if ms > WAIT_MOST_MS {
+                            io::eprint_fmt{ &io, text = @fmt("fakeagent: a wait is at most {} ms (row {})\n", WAIT_MOST_MS, n + 1) }
+                            return 1
+                        }
+                        io::flush{ &io }
+                        thread::sleep{ &threads, nanoseconds = ms * 1000000 }
+                    }
+                    if let path = decode_field{ text = row.line, name = "beat", &heap } {
+                        let argv: [3][]u8 = [proc::exe_path{ &proc }, "--beat", path]
+                        let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, .. }
+                        _ = proc::spawn{ &proc, argv = argv[..], options } iferr {
+                            io::eprint_fmt{ &io, text = @fmt("fakeagent: can't start a child\n") }
+                            return 1
+                        }
+                    }
                     if let c = number_of{ text = row.line, name = "end" } {
                         io::flush{ &io }
                         return c
@@ -330,6 +396,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut proc: 
         fakeagent::wait_forever{ &threads }
         return 0
     }
+    if args.len == 2 and args[0] == "--beat" {
+        fakeagent::beat{ &fs, &threads, path = args[1] } iferr err{ error } {
+            io::eprint_fmt{ &io, text = @fmt("fakeagent: can't beat into {}: {}\n", args[1], error) }
+            return 1
+        }
+        return 0
+    }
     if args.len < 1 {
         io::eprint_fmt{ &io, text = @fmt("usage: fakeagent RECORDING [THE AGENT'S ARGUMENTS...]\n") }
         return 2
@@ -351,5 +424,5 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut proc: 
         io::eprint_fmt{ &io, text = @fmt("fakeagent: out of memory\n") }
         return 1
     }
-    return fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, into }
+    return fakeagent::replay{ &io, &fs, &threads, &proc, &heap, rows, args = args[1..], into }
 }

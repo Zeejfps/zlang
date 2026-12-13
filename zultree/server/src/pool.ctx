@@ -375,11 +375,11 @@ namespace pool {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
-        if t.busy or t.saving or t.pending > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
+        if t.busy or t.saving or t.waiting.len > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
         t.archived = true
         t.moving = true
-        // Its agent's process, if one runs, is ended (agent.ctx's watch_process).
-        if t.agent == hub::Agent::running { t.link.close = true }
+        // Its agent's process, if one runs, is closed (agent.ctx's watch_process).
+        if t.agent == hub::Agent::running { t.link.closing = true }
         value.threads_version = value.threads_version + 1
         let mut n: u32 = 0
         let mut holds = false

@@ -1,7 +1,7 @@
 // zultree-server (zultree/PLAN.md §4, §5): runs Claude and Codex for zultree's clients.
 //
 //   zultree-server [--data DIR] [--port N] [--claude PROGRAM] [--claude-arg ARG]...
-//                  [--codex PROGRAM] [--codex-arg ARG]...
+//                  [--codex PROGRAM] [--codex-arg ARG]... [--idle SECONDS]
 //   zultree-server pair [--data DIR] [--port N] [--host HOST]
 //
 // DIR is the data folder (§4.7): %LOCALAPPDATA%\zultree on Windows, ~/.local/share/zultree
@@ -11,8 +11,15 @@
 // the server makes the first time; another device pairs first (pair.ctx). --claude is Claude
 // Code's program, `claude` on PATH unless it is given, and --codex Codex's, `codex` on PATH; each
 // --claude-arg or --codex-arg is given to its program before the server's own arguments, in order
-// (at most ARGS_MOST each: a test's fakeagent takes its recording so). Port 0 is one the system picks, which the line saying where it listens names.
-// Ctrl-C stops it.
+// (at most ARGS_MOST each: a test's fakeagent takes its recording so). Port 0 is one the system
+// picks, which the line saying where it listens names. --idle is how long an agent's process with
+// nothing to do stays before it is closed (PLAN.md §4.1): 600 seconds unless it is given.
+//
+// Ctrl-C (or SIGTERM, or Windows closing the console or shutting down) stops it: it stops taking
+// connections, asks each running turn to stop and closes the other agents' processes, kills what
+// still runs 5 seconds later (2 when the system asks: Windows ends the program 5 seconds after
+// it asks), with all they started, and ends once their turns are marked interrupted in their
+// logs (agent::stop_all). A second Ctrl-C ends it at once.
 //
 // `pair` asks the server running on DIR and port N for a code another device pairs with, and
 // shows it, with a link and the link's QR code. HOST is where the device reaches the server,
@@ -20,15 +27,18 @@
 
 use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, fs, heap, io, net, slice, stop, sync, task, utf8}
 
-const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM] [--claude-arg ARG]... [--codex PROGRAM] [--codex-arg ARG]...\n       zultree-server pair [--data DIR] [--port N] [--host HOST]\n"
+const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM] [--claude-arg ARG]... [--codex PROGRAM] [--codex-arg ARG]... [--idle SECONDS]\n       zultree-server pair [--data DIR] [--port N] [--host HOST]\n"
 const PORT: u16 = 7421
+// How long running turns get to stop when the system asks the server to stop: Windows ends a
+// program 5 seconds after it asks.
+const TERMINATE_NS: u64 = 2000000000
 
 const ARGS_MOST: usize = 16
 
 // An agent's command: its program, then the arguments given for it.
 struct Command { argv: [17][]u8, len: usize }
 
-struct Options { pair: bool, data: ?[]u8, port: u16, claude: Command, codex: Command, host: []u8 }
+struct Options { pair: bool, data: ?[]u8, port: u16, claude: Command, codex: Command, host: []u8, idle_ns: u64 }
 
 error bad_usage{ why: []u8 }
 
@@ -42,6 +52,7 @@ fn parse_options { args: Args } -> !Options {
     codex.argv[0] = "codex"
     codex.len = 1
     let mut host: []u8 = "127.0.0.1"
+    let mut idle_ns = agent::IDLE_NS
     let pair = args.len > 0 and slice::eq_bytes{ a = args[0], b = "pair" }
     let mut i: usize = if pair { 1 } else { 0 }
     while i < args.len {
@@ -61,6 +72,10 @@ fn parse_options { args: Args } -> !Options {
             codex.argv[0] = args[i + 1]
         } else if slice::eq_bytes{ a, b = "--codex-arg" } and has_value and not pair {
             try add_arg{ command = &codex, arg = args[i + 1], why = "too many --codex-arg" }
+        } else if slice::eq_bytes{ a, b = "--idle" } and has_value and not pair {
+            let n = utf8::parse_u64{ s = utf8::of{ chars = args[i + 1] } } ifnull { return bad_usage{ why = "--idle takes a number of seconds" } }
+            if n == 0 or n > 31536000 { return bad_usage{ why = "--idle is 1 to 31536000 seconds" } }
+            idle_ns = n * 1000000000
         } else if slice::eq_bytes{ a, b = "--host" } and has_value and pair {
             host = args[i + 1]
         } else {
@@ -68,7 +83,7 @@ fn parse_options { args: Args } -> !Options {
         }
         i = i + 2
     }
-    return Options{ pair, data, port, claude, codex, host }
+    return Options{ pair, data, port, claude, codex, host, idle_ns }
 }
 
 fn add_arg { mut command: Command, arg: []u8, why: []u8 } -> ! {
@@ -121,14 +136,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't listen on {}: {}\n", net::push_address{ address, _ }, error) }
         return 1
     }
-    defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { address }
     io::println_fmt{ &io, text = @fmt("zultree-server: data folder {}, listening on ws://{}/", dir, net::push_address{ address = at, _ }) }
     io::flush{ &io }      // for whoever reads the line from a pipe, as the end-to-end test does
 
     let claude = options.claude
     let codex = options.codex
-    let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], .. }
+    let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], idle_ns = options.idle_ns, .. }
     let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, programs }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
@@ -137,19 +151,27 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     return 0
 }
 
-// Runs the agents, the pools' keeping task (pool.ctx) and the connections until the program is
-// asked to stop.
+// Runs the agents, the pools' keeping task (pool.ctx) and the connections on `listener`, which
+// it closes, until the program is asked to stop; then stops as the header says: the agents'
+// time starts first, then the connections end and the listener closes (no connection waits on
+// it), the pools' task ends, and the agents are waited for.
 fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, programs: agent::Programs } -> ! {
+    let mut listening = true
+    defer if listening { net::close_listener{ &net, listener } }
     let mut agents: task::Task(!)
     try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
     let mut keeping: task::Task(!)
     try task::start_concurrent{ &threads, task = &keeping, run = pool::keep_ready{ &threads, &proc, &fs, &mem, &hub, data = server.data, _ } }
     let mut serving: task::Task(!)
     try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server, _ } }
-    _ = try stop::wait{ &stop }
+    let reason = try stop::wait{ &stop }
+    let wait_ns = if reason is terminate { @min(programs.stop_ns, TERMINATE_NS) } else { programs.stop_ns }
+    let end_at = agent::begin_stopping{ &clock, &fs, &mem, &hub, wait_ns }
     _ = task::cancel{ &threads, task = &serving }
+    net::close_listener{ &net, listener }
+    listening = false
     _ = task::cancel{ &threads, task = &keeping }
-    _ = task::cancel{ &threads, task = &agents }
+    return try agent::finish_stopping{ &threads, &fs, &mem, &clock, &hub, task = &agents, end_at }
 }
 
 // `zultree-server pair`: a code from the server running on `dir`, shown.

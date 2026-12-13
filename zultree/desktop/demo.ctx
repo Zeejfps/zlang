@@ -74,7 +74,8 @@ namespace desk {
     }
 
     // Thread 13's transcript: its mode, your message, the agent's text, an edit allowed for this
-    // agent, and a command waiting for its answer; as the client makes them of the events.
+    // agent, a command waiting for its answer, and your next message, waiting for the turn; as
+    // the client makes them of the events.
     fn add_demo_approvals { mut app: App } -> ! {
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
         let edit_patterns: [1][]u8 = ["C:/dev/zlang-pool/2/zultree/server/src/*.ctx"]
@@ -82,14 +83,16 @@ namespace desk {
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::ask },
             proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find." },
+            proto::Event::turn_started{ turn = 1 },
             proto::Event::text{ item = 1, text = "I'll fix the reply's error text first, then check the server builds." },
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/2/zultree/server/src/conn.ctx",
                 input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/2/zultree/server/src/conn.ctx\",\"old_string\":\"why = why[..0]\",\"new_string\":\"why = text\"}" }, patterns = edit_patterns[..] },
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
             proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
                 input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..] },
+            proto::Event::user_text{ text = "Then run the end-to-end tests." },
         ]
-        for e in events { try client::apply_event{ client = app.client, &entries, event = e } }
+        for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, event = e } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
@@ -158,6 +161,7 @@ namespace desk {
         let last_time = if d.ago > 0 and now > d.ago { now - d.ago } else { now }
         try list::push{ list = &c.threads, item = client::Thread{
             id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, archived = d.archived, mode = d.mode,
+            process = d.running or d.approvals > 0,
         } }
     }
 }

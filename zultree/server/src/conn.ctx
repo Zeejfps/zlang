@@ -184,6 +184,13 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
                 }
             }
+            remove_message{ request, thread, message } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread, message, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is hub::not_waiting { "that message isn't waiting: the agent has it, it ran, or it was removed" } else { why[..0] } } }
+                }
+            }
             set_mode{ request, thread, mode } => {
                 let time = agent::read_time{ &clock }
                 match sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread, mode, time, _ } } {
@@ -524,12 +531,13 @@ namespace conn {
                 project = t.project,
                 agent = t.kind,
                 title = list::items{ list = t.title },
-                status = if t.busy or t.pending > 0 { proto::Status::running } else { proto::Status::idle },
+                status = if t.busy or t.waiting.len > 0 { proto::Status::running } else { proto::Status::idle },
                 last_event = log::count{ lines = t.lines },
                 last_time = t.last_time,
                 archived = t.archived,
                 mode = t.mode,
                 approvals = @as(u32, t.approvals.len),
+                process = t.process,
             }
         }
         try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }

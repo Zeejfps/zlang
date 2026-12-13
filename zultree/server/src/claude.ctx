@@ -18,7 +18,11 @@
 // - user, a tool's result: `tool_ended` for the tool's item. Its text (`[Request interrupted
 //   by user]`) is Claude's own echo: nothing.
 // - result, at the end of every turn: `error` when the turn failed, then `turn_ended`, with
-//   `turn_started` first if no turn was open (a resume that failed at once). A turn is
+//   `turn_started` first if no turn was open. A result that failed before any system/init of a
+//   process that resumes a session is the resume that failed (an unknown session gives
+//   `error_during_execution`, `No conversation found with session ID: ...`), and no turn: told
+//   (agent::Said's `lost`, with Claude's first error as why), which agent.ctx makes the thread's
+//   `session_lost` event. A turn is
 //   interrupted when Claude says `aborted_streaming`, failed when it says it is an error, and
 //   done otherwise. Its input tokens are what the model read, cached or not; its cost is
 //   model_usage_since_last_result's, since total_cost_usd counts the whole session.
@@ -226,10 +230,14 @@ namespace claude {
 
     // What the conversion remembers between lines. `item` and `turn` are the thread's last item
     // and turn numbers, which a new thread starts at 0 and a loaded one takes from its log.
+    // `resumed`: the process was started with --resume of the session (set_session), which no
+    // turn has shown yet that it has (`began`: a system/init came).
     struct State {
         item: u32,
         turn: u32,
         in_turn: bool,
+        resumed: bool,
+        began: bool,
         open: ?Open,
         tools: list::List(Tool, heap::Heap),
         session: list::List(u8, heap::Heap),
@@ -238,7 +246,7 @@ namespace claude {
 
     fn new_state { heap: *mut heap::Heap, item: u32, turn: u32 } -> State {
         return State{
-            item, turn, in_turn = false, open = null,
+            item, turn, in_turn = false, resumed = false, began = false, open = null,
             tools = list::new(Tool){ realloc = heap::alloc, heap },
             session = list::new(u8){ realloc = heap::alloc, heap },
             text = list::new(u8){ realloc = heap::alloc, heap },
@@ -256,10 +264,11 @@ namespace claude {
         return list::items{ list = state.session }
     }
 
-    // Sets the session, as a loaded thread's log last said it.
+    // Sets the session, as a loaded thread's log last said it: the one the process resumes.
     fn set_session { mut state: State, id: []u8 } -> ! {
         list::clear{ list = &state.session }
         for c in id { try list::push{ list = &state.session, item = c } }
+        state.resumed = id.len > 0
     }
 
     // Turns one line of Claude's output, without its line feed, into events. What it reads is
@@ -294,11 +303,21 @@ namespace claude {
             }
             user{ message } => { try convert_results{ &state, content = message.content, &scratch, emit } }
             result{ subtype, is_error, terminal_reason, errors, result, usage, model_usage_since_last_result } => {
+                let failed = (is_error ifnull false) or subtype != "success"
+                if not state.in_turn and state.resumed and not state.began and failed {
+                    let mut why: []u8 = subtype
+                    if let r = result { why = r }
+                    if let es = errors { if es.len > 0 { why = es[0] } }
+                    try tell{ said = agent::Said::lost{ session = get_session{ state }, why } }
+                    list::clear{ list = &state.session }
+                    state.resumed = false
+                    return
+                }
                 if not state.in_turn { try start_turn{ &state, emit } }
                 let reason = terminal_reason ifnull ""
                 let end = if reason == "aborted_streaming" {
                     proto::TurnEnd::interrupted
-                } else if (is_error ifnull false) or subtype != "success" {
+                } else if failed {
                     proto::TurnEnd::failed
                 } else {
                     proto::TurnEnd::done
@@ -368,6 +387,7 @@ namespace claude {
     fn start_turn { mut state: State, emit: Emit } -> ! {
         state.turn = hub::next_number{ n = state.turn }
         state.in_turn = true
+        state.began = true
         try open_block{ &state, open = null }
         try emit{ event = proto::Event::turn_started{ turn = state.turn } }
     }

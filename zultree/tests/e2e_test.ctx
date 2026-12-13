@@ -8,7 +8,9 @@
 // unarchives it, the file coming back. A recording that edits files (claude_edits.jsonl, beside
 // this file) shows its turns' checkpoints, their changes and diffs, and a revert. Codex's MCP
 // tool asks for an approval (PLAN.md §4.9), which a second client answers first, denied with a
-// message; the first client's answer after it is refused, and both see the answer.
+// message; the first client's answer after it is refused, and both see the answer. A server
+// that dies with a turn running leaves no process behind, and the next one ends the turn
+// interrupted (PLAN.md §4.1, M4 step 5).
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -432,5 +434,150 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_reverted })
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "notes.txt" } == "first\n")
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "(none)")
+    }
+
+    // ---- a server that dies
+
+    // A Claude in a turn that leaves a process behind (adding to beat.txt in its folder while it
+    // runs) and then hangs.
+    const HANGING_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "meta", "line": "{\"beat\": \"beat.txt\"}"}
+        \\{"dir": "meta", "line": "{\"pause\": 1}"}
+        \\
+
+    // `text` as a JSON string's insides.
+    fn push_escaped { mut b: utf8::Builder(heap::Heap), text: []u8 } -> ! {
+        for c in text {
+            if c == '\\' or c == '"' { try utf8::push_fmt{ &b, text = @fmt("\\") } }
+            let one: [1]u8 = [c]
+            try utf8::push_fmt{ &b, text = @fmt("{}", one[..]) }
+        }
+    }
+
+    // The size of the file `path`: 0 where it isn't there.
+    fn get_size { mut fs: Fs, path: []u8 } -> u64 {
+        return fs::size{ &fs, path } iferr { 0 }
+    }
+
+    fn has_interrupted_turn { c: client::Client } -> bool {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } {
+                if let ended = e.ended { if ended.end == proto::TurnEnd::interrupted { return true } }
+            }
+        }
+        return false
+    }
+
+    // Starts the server on `data` with fakeagent replaying `recording` as Claude, not in a group
+    // of its own: killing it kills it alone, as a crash would. Its address.
+    fn start_server { mut proc: Proc, server: []u8, fake: []u8, data: []u8, recording: []u8, mut child: proc::Child } -> !net::Address {
+        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", recording]
+        child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, die_with_parent = true, .. } }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        return try read_address{ &proc, out, into = line[..] }
+    }
+
+    // A server killed while its agent runs a turn: the agent and what it started end with it (a
+    // Job Object). The next server, on the same data folder, ends the turn interrupted. Windows
+    // only: elsewhere what the agent started outlives a server that dies (on Linux
+    // PR_SET_PDEATHSIG ends the agent alone; macOS ends nothing), and std can't end a group a
+    // process that died left, so the test would leave its processes running.
+    #test
+    fn a_server_that_dies_leaves_no_agent_behind { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let fake = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds fakeagent" }
+            return
+        }
+        if proc::os{ &proc } != std::Os::windows {
+            test::skip{ &t, why = "what an agent started outlives a server that dies, but on Windows: std can't end it" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "crash_data" }
+        remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = data }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let recording = try path_in{ &t, b = &rb, name = "hanging_claude.jsonl" }
+        _ = try fs::write_all{ &fs, path = recording, bytes = HANGING_CLAUDE }
+        defer _ = fs::remove{ &fs, path = recording } iferr {}
+        // Thread 1, of no project, working in its own folder.
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads", data) }
+        try fs::make_dir{ &fs, path = data }
+        try fs::make_dir{ &fs, path = utf8::view{ b = tb }.bytes }
+        try utf8::push_fmt{ b = &tb, text = @fmt("/1") }
+        let dir = utf8::view{ b = tb }.bytes
+        try fs::make_dir{ &fs, path = dir }
+        let mut mb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &mb, text = @fmt("{{\"id\":1,\"project\":0,\"agent\":\"claude\",\"cwd\":\"") }
+        try push_escaped{ b = &mb, text = dir }
+        try utf8::push_fmt{ b = &mb, text = @fmt("\",\"mode\":\"full\"}}\n") }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/meta.json", dir) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = pb }.bytes, bytes = utf8::view{ b = mb }.bytes }
+        let mut bb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &bb, text = @fmt("{}/beat.txt", dir) }
+        let beat = utf8::view{ b = bb }.bytes
+
+        {
+            let mut child: proc::Child
+            let address = try start_server{ &proc, server, fake, data, recording, &child }
+            // Waited for once: by the kill below, or on the way out if the test ends first.
+            let mut waited = false
+            defer if not waited {
+                _ = proc::kill{ &proc, child } iferr {}
+                _ = proc::wait{ &proc, &child } iferr {}
+            }
+            let mut token: [64]u8
+            try client::read_local_token{ &fs, &proc, data, into = &token }
+            let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mut c = client::new_client{ heap = &h }
+            let mut wakes = sync::atomic(u32){ value = 0 }
+            let mut link: task::Task(!)
+            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            defer _ = task::cancel{ &threads, task = &link }
+            try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
+            try client::ask_send{ client = &c, &mailbox, &mem, thread = 1, text = "work" }
+            let start = clock::read_monotonic{ &clock }
+            while get_size{ &fs, path = beat } == 0 and clock::read_monotonic{ &clock } - start < DEADLINE_NS {
+                _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+                thread::sleep{ &threads, nanoseconds = SECOND / 20 }
+            }
+            @require(&t, get_size{ &fs, path = beat } > 0)
+            // The server dies: killed, as a crash would end it.
+            waited = true
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
+        let before = get_size{ &fs, path = beat }
+        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
+        @expect(&t, get_size{ &fs, path = beat } == before)
+
+        // The next server ends the turn the dead one left running.
+        let mut child: proc::Child
+        let address = try start_server{ &proc, server, fake, data, recording, &child }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, &proc, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
+        @expect(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_interrupted_turn })
     }
 }

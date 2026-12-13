@@ -15,8 +15,9 @@ namespace proto {
     // The protocol's version. A client and a server talk only when theirs are the same. 2: a
     // thread has an agent, Claude or Codex. 3: the pool (PLAN.md §4.8): projects' settings and
     // slots, archive and unarchive, and a reply's question. 4: checkpoints, diffs and revert. 5:
-    // modes and approvals (PLAN.md §4.9).
-    const VERSION: u32 = 5
+    // modes and approvals (PLAN.md §4.9). 6: a thread's agent's process, a session that couldn't
+    // be resumed, and removing a waiting message (§4.1).
+    const VERSION: u32 = 6
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -58,8 +59,12 @@ namespace proto {
         send{ request: u32, thread: u64, text: []u8 },
         // Follows a thread: every event after number `after`, then each new one.
         subscribe{ thread: u64, after: u64 },
-        // Stops the thread's running turn (PLAN.md §4.1).
+        // Stops the thread's running turn (PLAN.md §4.1). Messages waiting for the agent stay.
         stop{ request: u32, thread: u64 },
+        // Takes your message `message` (its `user_text` event's number) out of those waiting for
+        // the thread's agent, before the agent has it: its `message_removed` event says so. One
+        // the agent has taken, or that ran, stays.
+        remove_message{ request: u32, thread: u64, message: u64 },
         // Asks what the thread changed (PLAN.md §4.8, §6.5): turn `turn`'s changes, its
         // checkpoint against the one before, or with turn 0 all of them, the thread's base
         // against its files now (an archived thread's: its last checkpoint). Answered `changes`,
@@ -180,9 +185,12 @@ namespace proto {
 
     // A thread: its project, its agent, its title (the first line of its first message, empty
     // before one), whether its agent is working, its last event's number and time, whether it is
-    // archived, its agent's mode, and how many of its approvals wait for an answer.
+    // archived, its agent's mode, how many of its approvals wait for an answer, and whether its
+    // agent's process runs (`process`: false before its first message, and once it was closed
+    // after the server's idle time, PLAN.md §4.1; the next message starts it, resuming its
+    // session). Working, it runs; idle, it may run or not.
     #json_gen::codec
-    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, mode: Mode = Mode::full, approvals: u32 = 0 }
+    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, mode: Mode = Mode::full, approvals: u32 = 0, process: bool = false }
 
     // Which program an agent is.
     #json_gen::codec
@@ -287,6 +295,14 @@ namespace proto {
         // whether the agent could be given it (`told`; Codex takes no message with a refusal),
         // and for a plan approved, the mode its agent is in now.
         approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode },
+        // Your message `message` (its `user_text` event's number) won't run: it was taken out
+        // (remove_message), or dropped, with an `error` that says why, as the agent's process
+        // ended before its turn started.
+        message_removed{ message: u64 },
+        // The agent's session `session` couldn't be resumed (`why`, in the agent's words: the
+        // session is gone, or the agent changed): it starts a new session, without the thread's
+        // history, and your next message to it starts with a note that says so (PLAN.md §4.1).
+        session_lost{ session: []u8, why: []u8 },
         // Something from an agent that no other event fits: the line it sent.
         other{ raw: json::Raw },
         unknown,

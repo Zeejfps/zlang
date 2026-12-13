@@ -46,8 +46,12 @@ namespace agent_tests {
         try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 0, text, _ } }
     }
 
-    // One message, a turn, then a second message after the agent's task was cancelled: the
-    // second process resumes the session, and remembers the first message.
+    // How long a live test's agent stays with nothing to do (the server's is 10 minutes).
+    const LIVE_IDLE_NS: u64 = 5 * SECOND
+
+    // One message, a turn, then the agent's process closed after LIVE_IDLE_NS with nothing to
+    // do; a second message starts it again, which resumes the session and remembers the first
+    // message.
     #test
     fn live_claude_turn_and_resume { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let args = test::args{ &t }
@@ -65,17 +69,7 @@ namespace agent_tests {
         defer remove_thread{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
 
-        let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }, _ } }
-        try send{ &hub, &fs, &mem, thread = id, text = "Remember the word PELICAN. Reply with exactly: live ok" }
-        try task::run_within{ cancel = &threads, nanoseconds = 120 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
-        _ = task::cancel{ &threads, task = &agents }
-
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }, _ } }
-        try send{ &hub, &fs, &mem, thread = id, text = "Which word did I ask you to remember? Reply with the word alone." }
-        try task::run_within{ cancel = &threads, nanoseconds = 120 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 2, _ } }
-        _ = task::cancel{ &threads, task = &agents }
-
+        try run_live_resume{ &t, &threads, &proc, &fs, &mem, &clock, &hub, thread = id, program = args[..1] }
         let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"session\"" })
         @expect(&t, contains{ text, part = "\"type\":\"user_text\",\"text\":\"Remember the word PELICAN." })
@@ -83,7 +77,26 @@ namespace agent_tests {
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         @expect(&t, contains{ text, part = "PELICAN\"}" })
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"session_lost\"" })
         try keep_log{ &t, &fs, text }
+    }
+
+    // A live test's two messages: one to remember a word, then, once the agent's process was
+    // closed for having nothing to do for LIVE_IDLE_NS, which it was asked to remember, in a
+    // process that resumes the session. Each process is closed after its turn.
+    fn run_live_resume { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, program: [][]u8 } -> ! {
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = program, codex = program, idle_ns = LIVE_IDLE_NS, .. }, _ } }
+        try send{ &hub, &fs, &mem, thread, text = "Remember the word PELICAN. Reply with exactly: live ok" }
+        try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_turns{ &threads, &hub, thread, n = 1, _ } }
+        let ended = clock::read_monotonic{ &clock }
+        try task::run_within{ cancel = &threads, nanoseconds = 60 * SECOND, run = idle_tests::wait_until{ &threads, &hub, ready = idle_tests::is_closed{ thread, n = 1, _ }, _ } }
+        @expect(&t, clock::read_monotonic{ &clock } - ended >= LIVE_IDLE_NS - SECOND / 2)
+        try send{ &hub, &fs, &mem, thread, text = "What word did I ask you to remember? Reply with the word alone." }
+        try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_turns{ &threads, &hub, thread, n = 2, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 60 * SECOND, run = idle_tests::wait_until{ &threads, &hub, ready = idle_tests::is_closed{ thread, n = 2, _ }, _ } }
+        _ = task::cancel{ &threads, task = &agents }
     }
 
     // A live test's log, written to the file named after the agent's program, if the run gives
@@ -93,8 +106,8 @@ namespace agent_tests {
         if args.len > 1 { _ = try fs::write_all{ &fs, path = args[1], bytes = text } }
     }
 
-    // Codex: one message, a turn, then a second message after the agent's task was cancelled: the
-    // second process resumes Codex's thread (thread/resume), which remembers the first reply.
+    // Codex: as Claude's, the second process resumes Codex's thread (thread/resume), which
+    // remembers the word.
     #test
     fn live_codex_turn_and_resume { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let args = test::args{ &t }
@@ -110,18 +123,7 @@ namespace agent_tests {
         defer slot_tests::remove_tree{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
 
-        let programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }
-        let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
-        try send{ &hub, &fs, &mem, thread = id, text = "Reply with the single word: pong" }
-        try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
-        _ = task::cancel{ &threads, task = &agents }
-
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
-        try send{ &hub, &fs, &mem, thread = id, text = "Which single word did you reply with just before? Reply with that word alone." }
-        try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 2, _ } }
-        _ = task::cancel{ &threads, task = &agents }
-
+        try run_live_resume{ &t, &threads, &proc, &fs, &mem, &clock, &hub, thread = id, program = args[..1] }
         let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"session\"" })
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
@@ -129,8 +131,9 @@ namespace agent_tests {
         // The second turn's own text is the word: the resumed thread remembered it.
         let second = text_after{ text, part = "\"type\":\"turn_started\",\"turn\":2" }
         @expect(&t, contains{ text = second, part = "\"type\":\"text\",\"item\":" })
-        @expect(&t, contains{ text = second, part = "ong\"}" } or contains{ text = second, part = "ONG\"}" })
+        @expect(&t, contains{ text = second, part = "PELICAN" } or contains{ text = second, part = "Pelican" } or contains{ text = second, part = "pelican" })
         @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"session_lost\"" })
         let models: []u8 = try sync::with{ guarded = &hub, run = read_models{ &mem, _ } }
         @expect(&t, contains{ text = models, part = "\"agent\":\"codex\"" })
         try keep_log{ &t, &fs, text }
@@ -477,7 +480,7 @@ namespace agent_tests {
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
         let command: [2][]u8 = [program, file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], stop_ns = SECOND / 4, retry_ns = SECOND / 20 }, _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], stop_ns = SECOND / 4, retry_ns = SECOND / 20, .. }, _ } }
         try send{ &hub, &fs, &mem, thread = id, text = "hi" }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_settled{ &threads, &hub, thread = id, _ } }
         _ = task::cancel{ &threads, task = &agents }

@@ -21,7 +21,8 @@
 //   the thread is open: Codex takes your messages now. One with the models (model/list): the
 //   models, for clients. One with the rate limits (account/rateLimits/read): `other`, with the
 //   line. Other results: nothing.
-// - An error answer to thread/resume: `error`, and a new thread is started. To thread/start:
+// - An error answer to thread/resume: `session_lost`, with Codex's message as why, and a new
+//   thread is started (agent.ctx tells your next message of it). To thread/start:
 //   `error`, and the process is ended, so the next start tries again. To turn/start: a turn that
 //   failed (`turn_started` if none is open, `error`, `turn_ended`). To
 //   model/list, account/rateLimits/read or turn/interrupt: `other`. To anything else: `error`.
@@ -542,9 +543,7 @@ namespace codex {
     // An answer to one of the server's requests that failed, as the header says.
     fn convert_failure { mut state: State, method: []u8, message: []u8, line: []u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
         if method == "thread/resume" {
-            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
-            try utf8::push_fmt{ &b, text = @fmt("Codex can't resume its thread ({}): a new thread starts", message) }
-            try emit{ event = proto::Event::error{ text = utf8::view{ b }.bytes } }
+            try emit{ event = proto::Event::session_lost{ session = state.start.session, why = message } }
             let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
             try write_thread{ &writer, start = state.start, resume = false }
             try tell{ said = agent::Said::write{ line = json::view{ writer }, request = "thread/start" } }

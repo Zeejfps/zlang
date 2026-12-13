@@ -424,11 +424,11 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let c = client::new_client{ heap = &h }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
-        try client::apply_event{ client = c, &entries, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
+        try client::apply_event{ client = c, &entries, n = 1, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
         list::items{ list = entries }[0].text.realloc = refuse_large
         let before = list::items{ list = entries }[0].version
         let long = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
-        let failed = client::apply_event{ client = c, &entries, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
+        let failed = client::apply_event{ client = c, &entries, n = 2, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
         @expect(&t, failed)
         @expect(&t, list::items{ list = entries }[0].version != before)
     }
@@ -515,5 +515,40 @@ namespace client_tests {
         try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, not two.sent)
+    }
+
+    // Your messages wait until their turns start, oldest first; one removed (or dropped) is
+    // marked so; a thread listed idle has none waiting. The list says whether the agent's process
+    // runs; a session lost is an entry with why; and a waiting message is removed by its number.
+    #test
+    fn waiting_messages_removed_and_a_session_lost { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":0,\"last_time\":10,\"process\":true}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, list::items{ list = c.threads }[0].process)
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"three\"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"message_removed\",\"message\":2}},{\"n\":6,\"time\":6,\"agent\":1,\"event\":{\"type\":\"session_lost\",\"session\":\"s-1\",\"why\":\"gone\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        @require(&t, tr.entries.len == 4)
+        let es = list::items{ list = tr.entries }
+        @expect(&t, es[0].message == 1 and not es[0].waiting and not es[0].removed)
+        @expect(&t, es[1].message == 2 and not es[1].waiting and es[1].removed)
+        @expect(&t, es[2].message == 3 and es[2].waiting and not es[2].removed)
+        @expect(&t, es[3].kind == client::Kind::session_lost and entry_text{ e = es[3] } == "gone")
+        try client::ask_remove_message{ client = &c, &mailbox, &mem, thread = 4, message = 3 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"remove_message\",\"request\":1,\"thread\":4,\"message\":3}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"that message isn't waiting\"}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":6,\"last_time\":10}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not list::items{ list = tr.entries }[2].waiting)
+        @expect(&t, not list::items{ list = c.threads }[0].process)
+        let note: []u8 = list::items{ list = c.note }
+        @expect(&t, note == "that message isn't waiting (removing a message)")
     }
 }

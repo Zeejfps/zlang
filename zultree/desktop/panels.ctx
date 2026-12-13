@@ -920,7 +920,13 @@ namespace desk {
                     ui::add_text{ &ui, text = get_project_name{ path = list::items{ list = p.path } }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
                     ui::end{ &ui, scope = chip }
                 }
-                if x.running { ui::add_text{ &ui, text = tr::thread_running{ lang }, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } } }
+                if x.running {
+                    ui::add_text{ &ui, text = tr::thread_running{ lang }, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+                } else if not x.archived and x.last_event > 0 {
+                    // Between turns: whether the agent's process still runs (PLAN.md §4.1).
+                    let state = if x.process { tr::thread_open{ lang } } else { tr::thread_closed{ lang } }
+                    ui::add_text{ &ui, text = state, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+                }
             }
             ui::add_spacer{ &ui }
             ui::end{ &ui, scope = head }
@@ -1006,7 +1012,8 @@ namespace desk {
     // What an entry of a transcript was asked to do: a turn's end, show the turn's changes or
     // revert the files to it; an approval, answered (a deny's message, `with_message`, is the
     // deny draft's; a plan's approve's mode).
-    union EntryAct { turn{ turn: u32, revert: bool }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool } }
+    // Your waiting message, taken out (`remove`, by its event's number).
+    union EntryAct { turn{ turn: u32, revert: bool }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 } }
 
     // An approval's deny being written: the thread and the approval it is for (thread 0: none),
     // its message so far, and whether its field takes the focus at its next frame.
@@ -1031,6 +1038,7 @@ namespace desk {
                 app.deny.thread = 0
                 app.deny.len = 0
             }
+            remove{ message } => { client::ask_remove_message{ client = &app.client, &mailbox, &mem, thread, message } iferr {} }
         }
     }
 
@@ -1112,6 +1120,7 @@ namespace desk {
             tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
             turn => "",
             error => tr::entry_error{ lang },
+            session_lost => tr::entry_session_lost{ lang },
             archived => tr::entry_archived{ lang },
             unarchived => tr::entry_unarchived{ lang },
             reverted => tr::entry_reverted{ lang },
@@ -1145,6 +1154,7 @@ namespace desk {
             archived => { ui::write_fmt{ &ui, text = tr::entry_archived_text{ lang, files = @as(i64, e.item), slot, _ } } }
             unarchived => { ui::write_fmt{ &ui, text = tr::entry_unarchived_text{ lang, restored = if e.item == 1 { "yes" } else { "no" }, slot, _ } } }
             reverted => { ui::write_fmt{ &ui, text = tr::entry_reverted_text{ lang, turn = @as(i64, e.item), ref = slot, _ } } }
+            session_lost => { ui::write_fmt{ &ui, text = tr::entry_session_lost_text{ lang, why = slot, _ } } }
             else => { return null }
         }
         return ui::take_text{ &ui }
@@ -1246,7 +1256,25 @@ namespace desk {
             ui::TextStyle{ color = body_color, .. }
         }
         ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = e.text }, style, box = ui::Box{ .. }, &lines, version = e.version }
+        if e.kind == client::Kind::you { return show_message_state{ &ui, e } }
         return null
+    }
+
+    // Under your message: that it waits for the agent, with Remove, which takes it out (what was
+    // pressed), or that it was removed.
+    fn show_message_state { mut ui: ui::Ui, e: client::Entry } -> ?EntryAct {
+        if not e.waiting and not e.removed { return null }
+        let t = ui.theme
+        let lang = ui.lang
+        let mut act: ?EntryAct = null
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        let said = if e.removed { tr::entry_removed{ lang } } else { tr::entry_waiting{ lang } }
+        ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+        if e.waiting {
+            if ui::add_button{ &ui, label = tr::entry_remove{ lang }, opts = ui::Opts{ id = "remove", icon = ui::lucide::x, .. } } { act = EntryAct::remove{ message = e.message } }
+        }
+        ui::end{ &ui, scope = row }
+        return act
     }
 
     // A mode's name, and what it asks before, in the frame's text.

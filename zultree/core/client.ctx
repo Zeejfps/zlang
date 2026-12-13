@@ -2,11 +2,12 @@
 // projects, the threads, and the transcript of each thread it follows. `take_inbox` applies what
 // the connection received since the last frame; the `ask_*` calls queue requests for it to send.
 //
-// A transcript is the thread's events as entries a person reads (`Entry`): your messages, an
-// agent's text (its pieces joined as they stream, then replaced by the whole), its reasoning, a
-// tool it ran and how it ended, a turn's end with its usage, errors, the agent's mode, and its
-// approvals (PLAN.md §4.9), each with its answer once it has one. Events of other kinds change
-// nothing here. `received` is the number of the last event taken, from which a reconnect
+// A transcript is the thread's events as entries a person reads (`Entry`): your messages (each
+// waiting until its turn starts, or removed), an agent's text (its pieces joined as they stream,
+// then replaced by the whole), its reasoning, a tool it ran and how it ended, a turn's end with
+// its usage, errors, the agent's mode, a session the agent couldn't resume, and its approvals
+// (PLAN.md §4.9), each with its answer once it has one. Events of other kinds change nothing
+// here. `received` is the number of the last event taken, from which a reconnect
 // follows the thread again.
 //
 // Every list and text here is from the client's heap, which outlives it.
@@ -21,7 +22,7 @@ namespace client {
     // The scratch memory one message is read into.
     const SCRATCH_MOST: usize = 268435456
 
-    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval }
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost }
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
     // the item it is (proto::Event's `item`) and whether it is whole. The thread archived: its
@@ -32,10 +33,14 @@ namespace client {
     // checkpoint is in (`saved`), how many files the turn changed (`files`); a checkpoint that
     // failed leaves it unsaved, with why as its text. The agent's mode: the mode (`mode`), no
     // text. An approval: what it would do (its summary) as its text, its number as its item,
-    // whole once answered, and the rest in `approval`. `version` counts its changes (a piece
-    // added, the whole set, a tool's end, its checkpoint, an approval's answer), so a window
-    // redoes only what changed.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null }
+    // whole once answered, and the rest in `approval`. Your message: its `user_text` event's
+    // number (`message`, which remove_message names), whether it waits for its turn (`waiting`:
+    // until a turn starts for it, it is removed, or the thread is listed idle) and whether it
+    // was removed, or dropped, without running (`removed`). A session lost: why, as its text.
+    // `version` counts its changes (a piece added, the whole set, a tool's end, its checkpoint,
+    // an approval's answer, a message's turn starting or its removal), so a window redoes only
+    // what changed.
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false }
 
     // An approval of a transcript's (proto::Event's `approval`), from the client's heap: what it
     // is for, the tool, what the tool would write (an edit's text, a tool's input; cut at
@@ -70,8 +75,9 @@ namespace client {
     // A thread as the server lists it, with its agent's program and mode. `approvals`: how many
     // of its agents' approvals wait for an answer; `parent`: the thread whose agent started it (0:
     // a person did), which the protocol doesn't carry yet (PLAN.md M5 step 3), so a listed thread
-    // has none; the desktop app shows it when it is there.
-    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full }
+    // has none; the desktop app shows it when it is there. `process`: its agent's process runs
+    // (not before its first message, nor once closed after the server's idle time).
+    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full, process: bool = false }
 
     // A model an agent offers, as the server lists it (proto::Model): its id, its name, its
     // reasoning efforts (their names one after another, each ending at `ends`), the effort it
@@ -81,8 +87,8 @@ namespace client {
     // What a request asked for, to act on its reply, and what it was sent with, to send it again
     // with a question's answer: the project, the thread, the slot, the agent, and a new thread's
     // base branch (`base`, if `has_base`).
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode }
-    const ASKED_COUNT: usize = 14
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message }
+    const ASKED_COUNT: usize = 15
     struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
@@ -296,8 +302,11 @@ namespace client {
                     try add_text{ text = &title, bytes = t.title }
                     try list::push{ list = &client.threads, item = Thread{
                         id = t.id, project = t.project, agent = t.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived,
-                        mode = t.mode, approvals = t.approvals, ..
+                        mode = t.mode, approvals = t.approvals, process = t.process, ..
                     } }
+                    // A thread listed idle has no message waiting: one the server dropped without
+                    // an event (as it loaded a log a stop left) stops waiting too.
+                    if t.status != proto::Status::running { clear_waiting{ &client, thread = t.id } }
                     // A thread followed before it was listed: its bound is this list's.
                     for &tr in list::items{ list = client.transcripts } {
                         if tr.thread == t.id and not tr.bounded {
@@ -313,7 +322,7 @@ namespace client {
                 for r in records {
                     if r.n <= tr.received { continue }     // sent before, on another connection
                     tr.received = r.n
-                    try apply_event{ client, &tr.entries, event = r.event }
+                    try apply_event{ client, &tr.entries, n = r.n, event = r.event }
                     if (r.event is checkpoint or r.event is reverted) and client.changes.thread == thread and client.changes.turn == 0 and client.changes.have { client.changes.stale = true }
                     if tr.bounded and r.n > tr.live_after {
                         if r.event is turn_ended{ turn, end, usage } { try list::push{ list = &client.finished, item = Finished{ thread, ended = to_turn_ended{ turn, end, usage } } } }
@@ -381,7 +390,7 @@ namespace client {
                         add_project => " (adding the project)", new_thread => " (starting a thread)", send => " (sending)", stop => " (stopping)",
                         archive => " (archiving)", unarchive => " (unarchiving)", get_settings => " (reading the settings)", set_settings => " (saving the settings)", remove_slot => " (removing a slot)",
                         changes => " (asking for the changes)", file_diff => " (asking for a file's diff)", revert => " (reverting)",
-                        answer => " (answering an approval)", set_mode => " (changing the mode)",
+                        answer => " (answering an approval)", set_mode => " (changing the mode)", remove_message => " (removing a message)",
                     } }
                 } else {
                     list::clear{ list = &client.note }
@@ -602,9 +611,32 @@ namespace client {
         for _ in n..raw.len { _ = list::pop{ list = &out } }
     }
 
-    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), event: proto::Event } -> ! {
+    // Event `n` of the thread, in its transcript's entries.
+    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, event: proto::Event } -> ! {
         match event {
-            user_text{ text } => { try add_entry{ client, &entries, kind = Kind::you, item = 0, whole = true, text } }
+            user_text{ text } => {
+                let mut t = new_text{ client }
+                try add_text{ text = &t, bytes = text }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, .. } }
+            }
+            turn_started => {
+                // Its message is the oldest that waits.
+                for &e in list::items{ list = entries } {
+                    if e.kind != Kind::you or not e.waiting { continue }
+                    e.waiting = false
+                    e.version = e.version +% 1
+                    break
+                }
+            }
+            message_removed{ message } => {
+                for &e in list::items{ list = entries } {
+                    if e.kind != Kind::you or e.message != message { continue }
+                    e.waiting = false
+                    e.removed = true
+                    e.version = e.version +% 1
+                }
+            }
+            session_lost{ why } => { try add_entry{ client, &entries, kind = Kind::session_lost, item = 0, whole = true, text = why } }
             text_delta{ item, text } => { try add_piece{ client, &entries, kind = Kind::agent, item, text } }
             text{ item, text } => { try set_whole{ client, &entries, kind = Kind::agent, item, text } }
             reasoning_delta{ item, text } => { try add_piece{ client, &entries, kind = Kind::reasoning, item, text } }
@@ -950,6 +982,23 @@ namespace client {
     fn find_diff { changes: Changes, file: u32 } -> ?*mut Diff from changes {
         for &d in list::items{ list = changes.diffs } { if d.file == file { return &d } }
         return null
+    }
+
+    // No message of the thread's waits any more.
+    fn clear_waiting { mut client: Client, thread: u64 } {
+        let tr = find_transcript{ client, thread } ifnull { return }
+        for &e in list::items{ list = tr.entries } {
+            if not e.waiting { continue }
+            e.waiting = false
+            e.version = e.version +% 1
+        }
+    }
+
+    // Takes your message `message` (its entry's) out of those waiting for the thread's agent;
+    // the server's `message_removed` event marks it, or the reply says why it can't be.
+    fn ask_remove_message { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, message: u64 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::remove_message, thread, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::remove_message{ request, thread, message } }
     }
 
     // Stops the thread's running turn.

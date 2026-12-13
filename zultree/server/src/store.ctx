@@ -260,18 +260,25 @@ namespace store {
             let m = arena::mark{ heap = scratch }
             let mut lr = json::Reader{ input = log::get{ lines = t.lines, n }, .. }
             let record = try proto::read_record{ reader = &lr, heap = &scratch, realloc = arena::alloc }
-            _ = try hub::note{ t, time = record.time, agent = record.agent, event = record.event }
+            _ = try hub::note{ t, n = record.n, time = record.time, agent = record.agent, event = record.event }
             arena::restore{ heap = &scratch, to = m }
         }
         // An approval waiting when the server stopped was cancelled then (PLAN.md §4.9), a turn
-        // running ended then, and messages its agent hadn't run won't run: the log says so.
+        // running ended then, and messages its agent hadn't run won't run: the log says so, each
+        // message by its number (a client marks it), then how many.
         let time = t.last_time
         let turn = t.turn
         let busy = t.busy
-        let pending = t.pending
+        let pending = t.waiting.len
         try approval::cancel_all{ &value, &fs, &mem, thread = id, time, write = false }
         if busy {
             _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        }
+        while true {
+            let w = hub::find{ value, id } ifnull { return }
+            if w.waiting.len == 0 { break }
+            let message = list::items{ list = w.waiting }[0]
+            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::message_removed{ message } }
         }
         if pending > 0 {
             let mut buf: [128]u8
@@ -282,7 +289,6 @@ namespace store {
         }
         let u = hub::find{ value, id } ifnull { return }
         u.busy = false
-        u.pending = 0
         // A revert a stop left part way is finished before anything else (ckpt.ctx).
         u.recheck = u.project != 0 and not u.archived
     }

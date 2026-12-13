@@ -286,7 +286,7 @@ namespace ckpt_tests {
     fn drop_messages { mut value: hub::Hub, thread: u64 } {
         hub::drop_inbox{ &value, thread }
         let t = hub::find{ value, id = thread } ifnull { return }
-        t.pending = 0
+        list::clear{ list = &t.waiting }
     }
 
     // What the checkpointing task does once: the due checkpoint taken and its event written.
