@@ -68,9 +68,25 @@ namespace std {
         const MAP_ANONYMOUS: i32 = 0x20
         const MAP_NORESERVE: i32 = 0x4000
 
-        // The offset of d_name, the entry's name, in the struct dirent readdir returns: glibc's and
-        // musl's, on every 64-bit architecture.
+        // The offsets of d_type, the entry's type, and of d_name, its name, in the struct dirent
+        // readdir returns: glibc's and musl's, on every 64-bit architecture.
+        const DIRENT_TYPE: usize = 18
         const DIRENT_NAME: usize = 19
+
+        // A path's mode, not following a link at its end (os::file_kind): statx's, whose struct
+        // is the same on every architecture, unlike struct stat (stx_mode, a u16 at 28); -1 and
+        // errno where it fails.
+        extern fn statx { mut fs: Fs, dir: i32, path: *u8, flags: i32, mask: u32, into: *mut [256]u8 } -> i32
+
+        const AT_FDCWD: i32 = -100
+        const AT_SYMLINK_NOFOLLOW: i32 = 0x100
+        const STATX_TYPE: u32 = 1
+
+        fn lstat_mode { mut fs: Fs, path: *u8 } -> i32 {
+            let mut buf: [256]u8
+            if statx{ &fs, dir = AT_FDCWD, path, flags = AT_SYMLINK_NOFOLLOW, mask = STATX_TYPE, into = &buf } != 0 { return -1 }
+            return @as(i32, buf[28]) | (@as(i32, buf[29]) << 8)
+        }
 
         // C's open, which is variadic: mode, used when it creates the file, is its variadic
         // argument. Linux's C conventions pass that as any other argument.
@@ -132,6 +148,7 @@ namespace std {
         extern fn pipe2 { mut proc: os::Proc, fds: *mut i32, flags: i32 } -> i32
         extern fn dup2 { mut proc: os::Proc, from: i32, to: i32 } -> i32
         extern fn setpgid { mut proc: os::Proc, pid: i32, group: i32 } -> i32
+        extern fn setsid { mut proc: os::Proc } -> i32
         extern fn chdir { mut proc: os::Proc, path: *u8 } -> i32
         extern fn getppid { mut proc: os::Proc } -> i32
         extern fn execve { mut proc: os::Proc, path: *u8, argv: *?*u8, envp: *?*u8 } -> i32
@@ -188,10 +205,14 @@ namespace std {
             return proc_open{ &proc, path = "/dev/null", flags = os::O_RDWR | O_CLOEXEC, mode = 0 }
         }
 
+        // Whether Options' die_with_parent is done here: PR_SET_PDEATHSIG.
+        const DIES_WITH_PARENT: bool = true
+
         // Starts the program: forks, and the child puts fds[0], [1] and [2] in place as its
         // standard input, output and error (below 0 leaves one as it is: os::INHERITED or
-        // os::CLOSED), makes its own process group
-        // if `group`, moves to `dir` if it isn't null, and runs `file`. It looks for it in each of
+        // os::CLOSED), makes its own session if `session` (setsid, whose process group is its
+        // own), or else its own process group if `group`, moves to `dir` if it isn't null, and
+        // runs `file`. It looks for it in each of
         // `path`'s directories, PATH's, in turn, as execvp does, writing each path it tries in
         // `scratch`; with a null `path` it runs `file` as it is. Returns the child's process id.
         //
@@ -218,7 +239,7 @@ namespace std {
         // so on a task's worker it ends with that thread, if that thread ends
         // first. A child whose parent ended before it asked has another parent by then, and exits
         // instead.
-        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, die_with_parent: bool } -> proc::Error!i32 {
+        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, session: bool, die_with_parent: bool } -> proc::Error!i32 {
             let parent = os::getpid{ &proc }
             let mut report: [2]i32 = [-1, -1]
             if pipe2{ &proc, fds = &report[0], flags = O_CLOEXEC } != 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
@@ -246,7 +267,11 @@ namespace std {
                     if prctl{ &proc, option = PR_SET_PDEATHSIG, arg2 = 9, arg3 = 0, arg4 = 0, arg5 = 0 } != 0 { code = proc_errno{ &proc }.* }
                     if getppid{ &proc } != parent { exit_now{ &proc, code = 127 } }
                 }
-                if code == 0 and group and setpgid{ &proc, pid = 0, group = 0 } != 0 { code = proc_errno{ &proc }.* }
+                if code == 0 and session {
+                    if setsid{ &proc } < 0 { code = proc_errno{ &proc }.* }
+                } else if code == 0 and group and setpgid{ &proc, pid = 0, group = 0 } != 0 {
+                    code = proc_errno{ &proc }.*
+                }
                 let mut k: usize = 0
                 while code == 0 and k < 3 {
                     let fd = (fds + k).*
@@ -329,8 +354,9 @@ namespace std {
                 return os::proc_failed{ code = failed }
             }
             // The group from this side too, so that it is there by the time spawn returns, whichever
-            // of the two gets there first.
-            if group { _ = setpgid{ &proc, pid, group = pid } }
+            // of the two gets there first. A session is the child's alone to make, and it has made
+            // it by the time it runs the program, which the report below waits for.
+            if group and not session { _ = setpgid{ &proc, pid, group = pid } }
             let mut code: i32 = 0
             let mut got: i64 = -1
             while got < 0 {
@@ -369,6 +395,131 @@ namespace std {
                     return os::TIMED_OUT
                 }
             }
+        }
+
+        // ---- for os's mark_group and end_group: processes as /proc tells them
+
+        #c_symbol{ name = "opendir" }
+        extern fn proc_opendir { mut proc: os::Proc, path: cstr } -> u64
+        #c_symbol{ name = "readdir" }
+        extern fn proc_readdir { mut proc: os::Proc, dir: u64 } -> ?*u8
+        #c_symbol{ name = "closedir" }
+        extern fn proc_closedir { mut proc: os::Proc, dir: u64 } -> i32
+
+        // What a process's /proc/PID/stat says that os needs: its process group's id, when it
+        // started, in clock ticks since the system started (starttime), and whether it has ended
+        // and waits to be reaped (a zombie, Z, or X).
+        struct Stat { group: u64, started: u64, ended: bool }
+
+        // When process `pid` started (os::mark_group): its stat's starttime, in clock ticks since
+        // the system started, which this start of the system tells apart (boot_id).
+        fn started_at { mut proc: os::Proc, pid: i32 } -> proc::Error!u64 {
+            let mut path: [48]u8
+            let p = stat_path{ into = &path, pid = @as(u64, pid) }
+            let mut text: [1024]u8
+            let n = read_small_file{ &proc, path = p, into = text[..] }
+            if n < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
+            let stat = parse_stat{ text = text[..@as(usize, n)] } ifnull { return proc::other{ code = 22 } }        // EINVAL
+            return stat.started
+        }
+
+        // This start of the system: its boot_id's hash, a UUID Linux makes at each start.
+        fn boot_id { mut proc: os::Proc } -> proc::Error!u64 {
+            let mut text: [64]u8
+            let n = read_small_file{ &proc, path = "/proc/sys/kernel/random/boot_id", into = text[..] }
+            if n <= 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
+            let mut k = @as(usize, n)
+            while k > 0 and (text[k - 1] == '\n' or text[k - 1] == ' ') { k = k - 1 }
+            return os::hash_bytes{ bytes = text[..k] }
+        }
+
+        // The processes whose process group's id is `group` (os::end_group): each in /proc, a
+        // directory named by its id, whose stat says its group and start. One that has ended, or
+        // ends meanwhile, isn't counted.
+        fn find_group { mut proc: os::Proc, group: i32, started: u64 } -> proc::Error!os::Found {
+            let dir = proc_opendir{ &proc, path = "/proc" }
+            if dir == 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
+            defer _ = proc_closedir{ &proc, dir }
+            let mut found = os::Found{ members = 0, ours = true }
+            while true {
+                let e = proc_readdir{ &proc, dir } ifnull { break }
+                let name = c::bytes{ s = @cast(cstr, e + DIRENT_NAME) }
+                let pid = utf8::parse_u64{ s = utf8::String{ bytes = name } } ifnull { continue }
+                let mut path: [48]u8
+                let p = stat_path{ into = &path, pid }
+                let mut text: [1024]u8
+                let n = read_small_file{ &proc, path = p, into = text[..] }
+                if n < 0 { continue }
+                let stat = parse_stat{ text = text[..@as(usize, n)] } ifnull { continue }
+                if stat.group != @as(u64, group) or stat.ended { continue }
+                found.members = found.members + 1
+                if not os::of_group{ started = stat.started, first = started, leader = pid == @as(u64, group) } { found.ours = false }
+            }
+            return found
+        }
+
+        // `/proc/PID/stat` and a zero, in `into`.
+        fn stat_path { mut into: [48]u8, pid: u64 } -> cstr {
+            let mut digits: [20]u8
+            let d = utf8::fmt_u64{ n = pid, into = digits[..] }.bytes
+            let head = "/proc/"
+            let tail = "/stat"
+            slice::copy(u8){ dst = into[..head.len], src = head }
+            slice::copy(u8){ dst = into[head.len..head.len + d.len], src = d }
+            slice::copy(u8){ dst = into[head.len + d.len..head.len + d.len + tail.len], src = tail }
+            into[head.len + d.len + tail.len] = 0
+            return @cast(cstr, &into[0])
+        }
+
+        // The file at `path`, as much of it as fits in `into`: how many bytes, or -1 and errno
+        // where it can't be opened or read.
+        fn read_small_file { mut proc: os::Proc, path: cstr, into: []mut u8 } -> i64 {
+            let fd = proc_open{ &proc, path, flags = O_CLOEXEC, mode = 0 }
+            if fd < 0 { return -1 }
+            defer _ = os::close_fd{ &proc, fd }
+            let mut n: usize = 0
+            while n < into.len {
+                let got = os::read_fd{ &proc, fd, buf = into[n..].ptr, count = into.len - n }
+                if got < 0 {
+                    if proc_errno{ &proc }.* == os::EINTR { continue }
+                    return -1
+                }
+                if got == 0 { break }
+                n = n + @as(usize, got)
+            }
+            return @as(i64, n)
+        }
+
+        // A stat's process group (its fifth field) and starttime (its 22nd), read after the ")"
+        // that ends its second, the program's name, which may hold spaces and parentheses.
+        fn parse_stat { text: []u8 } -> ?Stat {
+            let mut close = text.len
+            while close > 0 and text[close - 1] != ')' { close = close - 1 }
+            if close == 0 { return null }
+            // Fields 3 on, each after a space.
+            let mut field: u32 = 2
+            let mut i = close
+            let mut group: ?u64 = null
+            let mut ended = false
+            while i < text.len {
+                if text[i] != ' ' {
+                    i = i + 1
+                    continue
+                }
+                field = field + 1
+                let mut end = i + 1
+                while end < text.len and text[end] != ' ' and text[end] != '\n' { end = end + 1 }
+                let word = text[i + 1..end]
+                if field == 3 { ended = word.len == 1 and (word[0] == 'Z' or word[0] == 'X') }
+                if field == 5 { group = utf8::parse_u64{ s = utf8::String{ bytes = word } } }
+                if field == 22 {
+                    let started = utf8::parse_u64{ s = utf8::String{ bytes = word } } ifnull { return null }
+                    let g = group ifnull { return null }
+                    return Stat{ group = g, started, ended }
+                }
+                i = end
+            }
+            return null
         }
 
         // A descriptor that doesn't block (fcntl's F_SETFL), and the error for one with nothing yet.

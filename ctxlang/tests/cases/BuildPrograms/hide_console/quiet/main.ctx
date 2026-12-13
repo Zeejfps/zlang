@@ -1,0 +1,2 @@
+// A program without a console of its own on Windows: `main` runs as ever.
+fn main {} -> i32 { return 3 }

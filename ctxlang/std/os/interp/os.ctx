@@ -118,11 +118,26 @@ namespace std {
             _ = unsupported{ what = "files" }
             return null
         }
+        fn dir_kind { mut fs: Fs, dir: Dir } -> ?fs::Kind {
+            _ = unsupported{ what = "files" }
+            return null
+        }
         fn dir_close { mut fs: Fs, mut dir: Dir } { _ = unsupported{ what = "files" } }
+        fn file_kind { mut fs: Fs, path: []u8 } -> fs::Error!fs::Kind { return try no_files(fs::Kind){} }
+        fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize { return try no_files(usize){} }
 
         fn is_absolute { path: []u8 } -> bool {
             return target::is_absolute{ path }
         }
+
+        fn has_root { path: []u8 } -> bool {
+            return target::has_root{ path }
+        }
+
+        // Where a path that isn't absolute starts from (fs::make_absolute): the working directory,
+        // which the interpreter can't read.
+        struct Base { len: usize, skip: usize }
+        fn find_base { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!Base { return try no_files(Base){} }
 
         // ---- for std's rt: starting the program, and ending it
 
@@ -197,6 +212,9 @@ namespace std {
         fn pipe_read { mut proc: Proc, mut cancel: task::Cancel, pipe: u64, into: []mut u8 } -> proc::Error!usize { return try no_programs(usize){} }
         fn pipe_write { mut proc: Proc, mut cancel: task::Cancel, pipe: u64, bytes: []u8 } -> proc::Error!usize { return try no_programs(usize){} }
         fn pipe_close { mut proc: Proc, pipe: u64 } { _ = unsupported{ what = "other programs" } }
+        fn release { mut proc: Proc, child: proc::Child } { _ = unsupported{ what = "other programs" } }
+        fn mark_group { mut proc: Proc, child: proc::Child } -> proc::Error!proc::GroupMark { return try no_programs(proc::GroupMark){} }
+        fn end_group { mut proc: Proc, mark: proc::GroupMark } -> proc::Error!bool { return try no_programs(bool){} }
 
         // ---- for std's net: not supported by interp. Addresses are pure, and run here.
 

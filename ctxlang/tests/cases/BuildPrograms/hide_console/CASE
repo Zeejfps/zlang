@@ -1,0 +1,23 @@
+// build::hide_console: on Windows an executable linked as a GUI-subsystem program, which Windows
+// gives no console, `-Wl,--subsystem,windows` among the flags `ctxc graph` lists; elsewhere it
+// does nothing. `main` runs as ever. `pe` reads a Windows executable's subsystem: 2 for a GUI
+// program, 3 for a console's.
+//# $ ctxc graph . {dir}/gen listed.txt
+//# exit: 0
+//# [windows] file listed.txt has:
+//| flag	-Wl,--subsystem,windows
+//# [posix] file listed.txt lacks:
+//| -Wl,--subsystem,windows
+//# remove listed.txt
+//# project
+//# $ {quiet}
+//# exit: 3
+//# [windows] $ {pe} {quiet}
+//# [windows] stdout:
+//| 2
+//# [windows] $ {pe} {pe}
+//# [windows] stdout:
+//| 3
+//# [posix] $ {pe} {quiet}
+//# [posix] stdout:
+//| not PE

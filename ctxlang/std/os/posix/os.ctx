@@ -7,9 +7,13 @@
 namespace std {
     namespace os {
         // What std's Proc holds on this platform: C's `char **environ`, the "KEY=VALUE" strings of
-        // this program's environment, ending with null.
+        // this program's environment, ending with null; and the children let go of and still
+        // running (proc::release), to reap once they end: their process ids, 0 for a free slot,
+        // and how many there are.
         capability Proc {
             extern environ: ?*?cstr,
+            static released: [4096]u64,
+            static released_count: u64,
         }
 
         // The operating system this layer is for, and whether its environment's keys are
@@ -192,7 +196,11 @@ namespace std {
         }
 
         // ---- files, for std's fs: a File's id is its file descriptor. Paths aren't empty: fs
-        // reports those as not_found itself.
+        // reports those as not_found itself. Every descriptor is opened close-on-exec
+        // (O_CLOEXEC), so that a program proc starts gets none of them but those it is given as
+        // its standard streams (Stdio::file), as on Windows, whose handles aren't inherited: on
+        // Linux, which forks, it would otherwise get every one open then, a lock file's
+        // (open_locked) among them, which would hold the lock for as long as it ran.
 
         #c_symbol{ name = "read" }
         extern fn fd_read { mut fs: Fs, fd: i32, buf: *mut u8, count: usize } -> i64
@@ -220,20 +228,22 @@ namespace std {
         const SEEK_END: i32 = 2
         const PATH_MAX: usize = 4096
 
-        // A directory being read, for fs::list: the C library's DIR.
-        struct Dir { handle: u64 }
+        // A directory being read, for fs::list and fs::list_entries: the C library's DIR, and the
+        // type readdir gave the entry it gave last (its d_type).
+        struct Dir { handle: u64, kind: u8 }
 
         fn file_open { mut fs: Fs, path: []u8, mode: fs::Mode } -> fs::Error!u64 {
             let mut buf: [4096]u8
             let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
             if is_dir{ &fs, path = p } { return fs::is_directory }
             let flags = match mode {
-                read   => { O_RDONLY }
-                write  => { O_WRONLY | sys::O_CREAT | sys::O_TRUNC }
-                append => { O_WRONLY | sys::O_CREAT | sys::O_APPEND }
-                create => { O_WRONLY | sys::O_CREAT | sys::O_EXCL }
+                read       => { O_RDONLY }
+                read_write => { O_RDWR }
+                write      => { O_WRONLY | sys::O_CREAT | sys::O_TRUNC }
+                append     => { O_WRONLY | sys::O_CREAT | sys::O_APPEND }
+                create     => { O_RDWR | sys::O_CREAT | sys::O_EXCL }
             }
-            let fd = sys::open{ &fs, path = p, flags, mode = 438 }      // 0666, less the umask
+            let fd = sys::open{ &fs, path = p, flags = flags | sys::O_CLOEXEC, mode = 438 }      // 0666, less the umask
             if fd < 0 { return failed{ code = sys::errno{ &fs }.* } }
             return @as(u64, fd)
         }
@@ -285,7 +295,7 @@ namespace std {
             let mut buf: [4096]u8
             let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
             if is_dir{ &fs, path = p } { return fs::is_directory }
-            let fd = sys::open{ &fs, path = p, flags = O_RDWR | sys::O_CREAT, mode = 438 }     // 0666, less the umask
+            let fd = sys::open{ &fs, path = p, flags = O_RDWR | sys::O_CREAT | sys::O_CLOEXEC, mode = 438 }     // 0666, less the umask
             if fd < 0 { return failed{ code = sys::errno{ &fs }.* } }
             while true {
                 if flock{ &fs, fd, operation = LOCK_EX | LOCK_NB } == 0 { return @as(u64, fd) }
@@ -311,7 +321,7 @@ namespace std {
             let mut buf: [4096]u8
             let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
             if is_dir{ &fs, path = p } { return fs::is_directory }
-            let fd = sys::open{ &fs, path = p, flags = O_RDONLY, mode = 0 }
+            let fd = sys::open{ &fs, path = p, flags = O_RDONLY | sys::O_CLOEXEC, mode = 0 }
             if fd < 0 { return failed{ code = sys::errno{ &fs }.* } }
             let end = lseek{ &fs, fd, offset = 0, whence = SEEK_END }
             let code = sys::errno{ &fs }.*
@@ -359,20 +369,86 @@ namespace std {
             return target::is_absolute{ path }
         }
 
+        fn has_root { path: []u8 } -> bool {
+            return target::has_root{ path }
+        }
+
+        // Where a path that isn't absolute starts from, for fs::make_absolute: `len` bytes written
+        // into `into`, which stand for the path's first `skip` bytes.
+        struct Base { len: usize, skip: usize }
+
+        // The directory `path`, which isn't absolute, is from: the working directory, into `into`.
+        fn find_base { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!Base {
+            return Base{ len = try working_dir{ &fs, into }, skip = 0 }
+        }
+
+        // What is at `path` itself (fs::get_kind): the type in its mode, as lstat gives it
+        // (sys::lstat_mode), which doesn't follow a link.
+        fn file_kind { mut fs: Fs, path: []u8 } -> fs::Error!fs::Kind {
+            let mut buf: [4096]u8
+            let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+            let mode = sys::lstat_mode{ &fs, path = p }
+            if mode < 0 { return failed{ code = sys::errno{ &fs }.* } }
+            return kind_of_mode{ mode = @as(u32, mode) }
+        }
+
+        // The kind of S_IFMT's bits of a mode, the same on Linux and macOS.
+        fn kind_of_mode { mode: u32 } -> fs::Kind {
+            let t = mode & 0xF000
+            if t == 0x8000 { return fs::Kind::file }
+            if t == 0x4000 { return fs::Kind::directory }
+            if t == 0xA000 { return fs::Kind::link }
+            return fs::Kind::other
+        }
+
+        #c_symbol{ name = "realpath" }
+        extern fn fs_realpath { mut fs: Fs, path: *u8, resolved: ?*mut u8 } -> ?*mut u8
+        #c_symbol{ name = "free" }
+        extern fn fs_free { mut fs: Fs, p: *mut u8 }
+
+        // `path` as it really is (fs::resolve), into `into`: how many bytes it has, which it writes
+        // only where they fit. realpath's, which it allocates.
+        fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize {
+            let mut buf: [4096]u8
+            let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+            let real = fs_realpath{ &fs, path = p, resolved = null } ifnull { return failed{ code = sys::errno{ &fs }.* } }
+            defer fs_free{ &fs, p = real }
+            let s = c::bytes{ s = @cast(cstr, real) }
+            if s.len <= into.len { slice::copy(u8){ dst = into[..s.len], src = s } }
+            return s.len
+        }
+
         fn dir_open { mut fs: Fs, path: []u8 } -> fs::Error!Dir {
             let mut buf: [4096]u8
             let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
             let d = opendir{ &fs, path = p }
             if d == 0 { return failed{ code = sys::errno{ &fs }.* } }
-            return Dir{ handle = d }
+            return Dir{ handle = d, kind = DT_UNKNOWN }
         }
 
         // The next entry's name, "." and ".." included, or null at the end. It lives until the next
         // call.
         fn dir_next { mut fs: Fs, mut dir: Dir } -> ?[]u8 {
             let e = readdir{ &fs, dir = dir.handle } ifnull { return null }
+            dir.kind = (e + sys::DIRENT_TYPE).*
             return c::bytes{ s = @cast(cstr, e + sys::DIRENT_NAME) }
         }
+
+        // What the entry dir_next gave last is, as its d_type says; null where it doesn't (a
+        // filesystem that gives DT_UNKNOWN), for fs::list_entries to ask.
+        fn dir_kind { mut fs: Fs, dir: Dir } -> ?fs::Kind {
+            if dir.kind == DT_REG { return fs::Kind::file }
+            if dir.kind == DT_DIR { return fs::Kind::directory }
+            if dir.kind == DT_LNK { return fs::Kind::link }
+            if dir.kind == DT_UNKNOWN { return null }
+            return fs::Kind::other
+        }
+
+        // readdir's d_type, the same on Linux and macOS.
+        const DT_UNKNOWN: u8 = 0
+        const DT_DIR: u8 = 4
+        const DT_REG: u8 = 8
+        const DT_LNK: u8 = 10
 
         fn dir_close { mut fs: Fs, mut dir: Dir } {
             _ = closedir{ &fs, dir = dir.handle }
@@ -519,6 +595,7 @@ namespace std {
         // '/' in its name, with room for each path tried; and the descriptors its standard streams
         // become.
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
+            reap_released{ &proc }
             let extra = options.env
             let inherited = proc.environ
             let mut n: usize = 0
@@ -662,13 +739,16 @@ namespace std {
                 s = s + 1
             }
 
-            let pid = try sys::spawn{ &proc, file, argv = ptrs.ptr, envp = ptrs.ptr + envp, path, scratch, fds = &fds[0], dir, group = options.group, die_with_parent = options.die_with_parent }
+            // A detached child's session (setsid) is its process group too.
+            let grouped = options.group or options.detached
+            let pid = try sys::spawn{ &proc, file, argv = ptrs.ptr, envp = ptrs.ptr + envp, path, scratch, fds = &fds[0], dir, group = grouped, session = options.detached, die_with_parent = options.die_with_parent }
             started = true
             let id = @as(u64, pid)
             return proc::Child{
                 id,
-                group = if options.group { id } else { 0 },
-                cleanup = if options.group and options.leftovers is kill { id } else { 0 },
+                group = if grouped { id } else { 0 },
+                cleanup = if grouped and options.leftovers is kill { id } else { 0 },
+                dies_with_parent = options.die_with_parent and sys::DIES_WITH_PARENT,
                 stdin = pipe_of{ fd = ours[0] },
                 stdout = pipe_of{ fd = ours[1] },
                 stderr = pipe_of{ fd = ours[2] },
@@ -720,6 +800,7 @@ namespace std {
         // with task::cancelled when the task is asked to stop; under a deadline it waits until then,
         // and fails with task::deadline_passed. Either leaves the child as it was.
         fn wait { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, interruptible: bool } -> proc::Error!i32 {
+            reap_released{ &proc }
             let pid = @as(i32, child.id)
             let stoppable = interruptible and task::can_stop{ &cancel }
             if stoppable {
@@ -748,6 +829,7 @@ namespace std {
         // looked at without reaping it, as wait does.
         fn wait_for { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, nanoseconds: u64 } -> proc::Error!?i32 {
             try task::check{ &cancel }
+            reap_released{ &proc }
             let pid = @as(i32, child.id)
             if child.cleanup != 0 {
                 if not try await_exit_within{ &proc, &cancel, pid, nanoseconds } { return null }
@@ -808,6 +890,92 @@ namespace std {
                 let e = sys::proc_errno{ &proc }.*
                 if e != ESRCH { return proc_failed{ code = e } }
             }
+        }
+
+        // Lets go of a child (proc::release): reaped now if it has ended, or else kept among those
+        // released, which reap_released reaps once they end; where RELEASED_MOST are kept
+        // already, left for the system to reap once this program ends.
+        fn release { mut proc: Proc, child: proc::Child } {
+            reap_released{ &proc }
+            let r = reap{ &proc, pid = @as(i32, child.id), options = WNOHANG } iferr { return }
+            if r != null { return }
+            for i in 0..proc::RELEASED_MOST {
+                if @atomic_compare_exchange_acquire_release(&proc.released[i], 0, child.id) == null {
+                    _ = @atomic_add(&proc.released_count, 1)
+                    return
+                }
+            }
+        }
+
+        // Reaps each child let go of (release) that has ended. A slot is taken (set to 0) before
+        // its child is looked at, so that no two threads wait for one child, and put back while
+        // it runs on: a child that hasn't been reaped keeps its id, which no other process can
+        // take meanwhile.
+        fn reap_released { mut proc: Proc } {
+            if @atomic_load_acquire(&proc.released_count) == 0 { return }
+            for i in 0..proc::RELEASED_MOST {
+                let pid = @atomic_load_acquire(&proc.released[i])
+                if pid == 0 { continue }
+                if @atomic_compare_exchange_acquire_release(&proc.released[i], pid, 0) != null { continue }
+                let r = reap{ &proc, pid = @as(i32, pid), options = WNOHANG }
+                let mut running = false
+                if r is ok{ value } { running = value == null }
+                if running {
+                    @atomic_store_release(&proc.released[i], pid)
+                } else {
+                    _ = @atomic_subtract(&proc.released_count, 1)
+                }
+            }
+        }
+
+        // A child's group's mark (proc::mark_group): its process group's id, and when the child,
+        // its first process, started, as sys::started_at reads it, in this start of the system
+        // (sys::boot_id).
+        fn mark_group { mut proc: Proc, child: proc::Child } -> proc::Error!proc::GroupMark {
+            let started = try sys::started_at{ &proc, pid = @as(i32, child.id) }
+            return proc::GroupMark{ group = child.group, started, boot = try sys::boot_id{ &proc } }
+        }
+
+        // Ends the group `mark` marks (proc::end_group): SIGKILL to the process group, if the
+        // system is in the same start as the mark's, and what has the group's id is the mark's
+        // group, as sys::find_group finds it: whether it ended anything.
+        fn end_group { mut proc: Proc, mark: proc::GroupMark } -> proc::Error!bool {
+            // A child of this program's, let go of and ended, is reaped first: it is no longer
+            // running, but has its id until then.
+            reap_released{ &proc }
+            if mark.group == 0 or mark.group > 2147483647 { return false }
+            if try sys::boot_id{ &proc } != mark.boot { return false }
+            let group = @as(i32, mark.group)
+            let found = try sys::find_group{ &proc, group, started = mark.started }
+            if found.members == 0 or not found.ours { return false }
+            if c_kill{ &proc, pid = 0 - group, signal = SIGKILL } != 0 {
+                let e = sys::proc_errno{ &proc }.*
+                if e == ESRCH { return false }
+                return proc_failed{ code = e }
+            }
+            return true
+        }
+
+        // What sys::find_group found of a group: how many processes have its id, and whether it is
+        // the mark's: its first process runs and started when the mark says, or else every one
+        // of them started after that.
+        struct Found { members: u32, ours: bool }
+
+        // Whether a process that started at `started` may be of a group whose first process
+        // started at `first`, which is `leader` if it is that first process: where it is, the
+        // same time, and else as late or later. find_group's test, for each process with the
+        // group's id.
+        fn of_group { started: u64, first: u64, leader: bool } -> bool {
+            return if leader { started == first } else { started >= first }
+        }
+
+        // FNV-1a's 64 bits of `bytes`, for a boot's id (sys::boot_id).
+        fn hash_bytes { bytes: []u8 } -> u64 {
+            let mut h: u64 = 14695981039346656037
+            for c in bytes {
+                h = (h ^ @as(u64, c)) *% 1099511628211
+            }
+            return h
         }
 
         // SIGKILL to what is left of a child's process group, once the child, its leader, has ended

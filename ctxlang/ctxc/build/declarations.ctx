@@ -471,9 +471,10 @@ namespace build {
             }
         }
 
-        // Where rel, relative to directory dir unless it is absolute, is (`place` in the driver).
+        // Where rel, relative to directory dir unless it has a root (fs::has_root), is (`place` in
+        // the driver).
         fn place { mut w: Walk, dir: []u8, rel: []u8 } -> ![]u8 {
-            if fs::is_absolute{ path = rel } { return try normalize{ &w, path = rel } }
+            if fs::has_root{ path = rel } { return try normalize{ &w, path = rel } }
             return try normalize{ &w, path = try join{ &w, a = dir, b = rel } }
         }
 

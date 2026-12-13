@@ -60,4 +60,200 @@ namespace fs_tests {
         @require(&t, second != null)
         try fs::close{ &fs, file = second }
     }
+
+    // `read_write` opens an existing file to read and write from its start, keeping what it
+    // holds, and finds no file that isn't there.
+    #test
+    fn opens_a_file_to_read_and_write { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/read_write_test.txt", test::dir{ &t }) }
+        let file = utf8::view{ b = path }.bytes
+        _ = fs::remove{ &fs, path = file } iferr {}
+        defer _ = fs::remove{ &fs, path = file } iferr {}
+        @expect(&t, fs::open{ &fs, path = file, mode = fs::Mode::read_write } is fs::not_found)
+        _ = try fs::write_all{ &fs, path = file, bytes = "hello world" }
+        let f = try fs::open{ &fs, path = file, mode = fs::Mode::read_write }
+        let mut buf: [16]u8
+        let n = try fs::read{ &fs, file = f, into = buf[..5] }
+        let got: []u8 = buf[..n]
+        @expect(&t, got == "hello")
+        try fs::seek{ &fs, file = f, offset = 6 }
+        _ = try fs::write{ &fs, file = f, bytes = "there" }
+        try fs::close{ &fs, file = f }
+        let text: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file }
+        @expect(&t, text == "hello there")
+    }
+
+    // `create` makes a new file that reads back what was written to it, and refuses one that
+    // is there.
+    #test
+    fn creates_a_file_to_read_and_write { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/create_test.txt", test::dir{ &t }) }
+        let file = utf8::view{ b = path }.bytes
+        _ = fs::remove{ &fs, path = file } iferr {}
+        defer _ = fs::remove{ &fs, path = file } iferr {}
+        let f = try fs::open{ &fs, path = file, mode = fs::Mode::create }
+        _ = try fs::write{ &fs, file = f, bytes = "abc" }
+        try fs::seek{ &fs, file = f, offset = 0 }
+        let mut buf: [8]u8
+        let n = try fs::read{ &fs, file = f, into = buf[..] }
+        let got: []u8 = buf[..n]
+        @expect(&t, got == "abc")
+        try fs::close{ &fs, file = f }
+        @expect(&t, fs::open{ &fs, path = file, mode = fs::Mode::create } is fs::exists)
+    }
+
+    // A link is told from the directory it leads to, by get_kind and list_entries, and resolve
+    // follows it: a junction on Windows (mklink /J, which needs no rights a symbolic link does),
+    // a symbolic link elsewhere (ln -s), made in a directory beside the test, and removed.
+    #test
+    fn tells_a_link_from_what_it_leads_to { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = try join{ &heap, a = test::dir{ &t }, b = "kinds_test" }
+        let real = try join{ &heap, a = base, b = "real" }
+        let link = try join{ &heap, a = base, b = "link" }
+        let inside = try join{ &heap, a = real, b = "x.txt" }
+        let through = try join{ &heap, a = link, b = "x.txt" }
+        let plain = try join{ &heap, a = base, b = "file.txt" }
+        remove_kinds{ &fs, windows, base, real, link, inside, plain }
+        defer remove_kinds{ &fs, windows, base, real, link, inside, plain }
+        try fs::make_dir{ &fs, path = base }
+        try fs::make_dir{ &fs, path = real }
+        _ = try fs::write_all{ &fs, path = inside, bytes = "x" }
+        _ = try fs::write_all{ &fs, path = plain, bytes = "y" }
+        if windows {
+            let made = try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ &heap, path = link }, try backslashed{ &heap, path = real }], env = [] }
+            @require(&t, made == 0)
+        } else {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", "real", link], env = [] } == 0)
+        }
+        @expect(&t, try fs::get_kind{ &fs, path = plain } == fs::Kind::file)
+        @expect(&t, try fs::get_kind{ &fs, path = real } == fs::Kind::directory)
+        @expect(&t, try fs::get_kind{ &fs, path = link } == fs::Kind::link)
+        @expect(&t, try fs::get_kind{ &fs, path = through } == fs::Kind::file)
+        @expect(&t, fs::get_kind{ &fs, path = try join{ &heap, a = base, b = "nothing" } } is fs::not_found)
+
+        let entries = try fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = base }
+        @require(&t, entries.len == 3)
+        @expect(&t, entries[0] == fs::Entry{ name = "file.txt", kind = fs::Kind::file })
+        @expect(&t, entries[1] == fs::Entry{ name = "link", kind = fs::Kind::link })
+        @expect(&t, entries[2] == fs::Entry{ name = "real", kind = fs::Kind::directory })
+        fs::free_entries{ &heap, realloc = arena::alloc, entries }
+
+        let a: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = through }
+        let b: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = inside }
+        @expect(&t, a == b)
+        @expect(&t, fs::is_absolute{ path = a })
+        let c: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = link }
+        let d: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = real }
+        @expect(&t, c == d)
+        // A path with `..` in it comes back without it.
+        let e: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = try join{ &heap, a = real, b = "../real/x.txt" } }
+        @expect(&t, e == b)
+        @expect(&t, fs::resolve{ &fs, &heap, realloc = arena::alloc, path = try join{ &heap, a = base, b = "nothing" } } is fs::not_found)
+    }
+
+    // What tells_a_link_from_what_it_leads_to makes, removed: the link first (a junction is
+    // removed as a directory), whatever is there.
+    fn remove_kinds { mut fs: Fs, windows: bool, base: []u8, real: []u8, link: []u8, inside: []u8, plain: []u8 } {
+        if windows { _ = fs::remove_dir{ &fs, path = link } iferr {} } else { _ = fs::remove{ &fs, path = link } iferr {} }
+        _ = fs::remove{ &fs, path = inside } iferr {}
+        _ = fs::remove{ &fs, path = plain } iferr {}
+        _ = fs::remove_dir{ &fs, path = real } iferr {}
+        _ = fs::remove_dir{ &fs, path = base } iferr {}
+    }
+
+    // a, `/`, b, from the arena.
+    fn join { mut heap: arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
+        let mut out = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &out, text = @fmt("{}/{}", a, b) }
+        return utf8::view{ b = out }.bytes
+    }
+
+    // `path` with `\` for each `/`, for cmd's commands, from the arena.
+    fn backslashed { mut heap: arena::Arena, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = path.len }
+        for c at i in path { out[i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
+    // Which paths are absolute: on Windows those from a drive's root or a share's, not those from
+    // the working drive's root (`\x`) or a drive's working directory (`C:x`); those have a root,
+    // as every absolute path has, and no other does.
+    #test
+    fn tells_absolute_paths { mut t: Test, mut proc: Proc } {
+        @expect(&t, fs::is_absolute{ path = "/x" } == (proc::os{ &proc } != std::Os::windows))
+        @expect(&t, not fs::is_absolute{ path = "x" })
+        @expect(&t, not fs::is_absolute{ path = "" })
+        let windows = proc::os{ &proc } == std::Os::windows
+        @expect(&t, fs::is_absolute{ path = "C:\\x" } == windows)
+        @expect(&t, fs::is_absolute{ path = "C:/x" } == windows)
+        @expect(&t, fs::is_absolute{ path = "\\\\host\\share\\x" } == windows)
+        @expect(&t, fs::is_absolute{ path = "//host/share/x" })
+        @expect(&t, not fs::is_absolute{ path = "\\x" })
+        @expect(&t, not fs::is_absolute{ path = "C:x" })
+        @expect(&t, not fs::is_absolute{ path = "C:" })
+        @expect(&t, fs::has_root{ path = "/x" })
+        @expect(&t, fs::has_root{ path = "//host/share/x" })
+        @expect(&t, fs::has_root{ path = "\\x" } == windows)
+        @expect(&t, fs::has_root{ path = "C:x" } == windows)
+        @expect(&t, fs::has_root{ path = "C:\\x" } == windows)
+        @expect(&t, not fs::has_root{ path = "x/y" })
+        @expect(&t, not fs::has_root{ path = "" })
+    }
+
+    // On Windows a path from the working drive's root gets that drive, and one from the working
+    // drive's working directory gets that directory.
+    #test
+    fn makes_a_drive_relative_path_absolute { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } != std::Os::windows {
+            test::skip{ &t, why = "only Windows has drives" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let here: []u8 = try fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "." }
+        let working = here[..here.len - 2]
+        @require(&t, working.len >= 3 and working[1] == ':')
+        let rooted: []u8 = try fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "\\x" }
+        @expect(&t, rooted.len == 4 and rooted[..2] == working[..2] and rooted[2..] == "\\x")
+        let mut db = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}x", working[..2]) }
+        let drive: []u8 = try fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = db }.bytes }
+        @expect(&t, drive.len == working.len + 2 and drive[..working.len] == working and drive[working.len..] == "/x")
+        @expect(&t, fs::is_absolute{ path = rooted })
+        @expect(&t, fs::is_absolute{ path = drive })
+    }
+
+    // A program std starts gets none of the files this one has open, as a lock file's holder
+    // would keep its lock: on Linux and macOS each is opened close-on-exec, and a shell started
+    // with one open finds its descriptor closed (/dev/fd); Windows' handles aren't inherited.
+    #test
+    fn a_child_gets_no_open_file { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } == std::Os::windows {
+            test::skip{ &t, why = "Windows' handles aren't inherited unless they are made to be" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/inherit_test.lock", test::dir{ &t }) }
+        let lock = utf8::view{ b = path }.bytes
+        defer _ = fs::remove{ &fs, path = lock } iferr {}
+        let held = try fs::open_locked{ &fs, path = lock }
+        @require(&t, held != null)
+        let file = try fs::open{ &fs, path = lock, mode = fs::Mode::read }
+        let mut cb = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &cb, text = @fmt("[ -e /dev/fd/{} ] || [ -e /dev/fd/{} ]", held.id, file.id) }
+        @expect(&t, try proc::run{ &proc, argv = ["sh", "-c", utf8::view{ b = cb }.bytes], env = [] } == 1)
+        try fs::close{ &fs, file }
+        try fs::close{ &fs, file = held }
+    }
 }

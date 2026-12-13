@@ -111,8 +111,9 @@ namespace drive {
     // denies the unchecked operations (`deny`, build::deny_unchecked), they are errors in its
     // files, but for those under the directories of `except`. `trace` is what its
     // build program said of its call paths (build::trace_calls): TRACE_ON, TRACE_OFF, or
-    // TRACE_UNSAID (`traces`).
-    struct Target { name: []u8, root: []u8, dirs: Strs, level: u8, trace: u8, paths: Strs, libs: Strs, gens: list::List(Gen, Heap), deny: bool, except: Strs, needs: Strs }
+    // TRACE_UNSAID (`traces`). `console` is false where its build program hid its console
+    // (build::hide_console): on Windows it is linked as a GUI-subsystem program (`exe_flags`).
+    struct Target { name: []u8, root: []u8, dirs: Strs, level: u8, trace: u8, paths: Strs, libs: Strs, gens: list::List(Gen, Heap), deny: bool, except: Strs, needs: Strs, console: bool }
 
     // A file build::gen_file gives an executable: NAME.ctx, holding text, and once written, its
     // path, where errors in it point.
@@ -164,12 +165,10 @@ namespace drive {
         for t at i in ts {
             let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
             let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
-            let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
-            add_all{ xs = &flags, ys = list::items{ list = t.paths } }
-            add_all{ xs = &flags, ys = list::items{ list = t.libs } }
+            let flags = exe_flags{ &heap, os = d.os, t }
             let out: []u8 = if i == 0 and not run { given[3] } else { "" }
             let root = place{ &heap, dir = path, rel = t.root }
-            let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = t.name, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = false }, flags = list::items{ list = flags }, out, testing = false, origin = origin_of{ &fs, &heap, path, t }, &why } ifnull { return 1 }
+            let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = t.name, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = false }, flags, out, testing = false, origin = origin_of{ &fs, &heap, path, t }, &why } ifnull { return 1 }
             if i == 0 { first = exe }
         }
         // The executable is built: what standard error has from here on is the program's.
@@ -722,11 +721,9 @@ namespace drive {
                     let p = n[0]
                     let files = program_files{ &io, &fs, &heap, d, path, t = p } ifnull { return 1 }
                     let no = denied{ &io, &fs, &heap, d, dir = path, t = p, files } ifnull { return 1 }
-                    let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
-                    add_all{ xs = &flags, ys = list::items{ list = p.paths } }
-                    add_all{ xs = &flags, ys = list::items{ list = p.libs } }
+                    let flags = exe_flags{ &heap, os = d.os, t = p }
                     let root = place{ &heap, dir = path, rel = p.root }
-                    let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = p.name, files, gens = list::items{ list = p.gens }, denied = no, deny = p.deny, root, level = p.level, trace = traces{ level = p.level, trace = p.trace, testing = false }, flags = list::items{ list = flags }, out = "", testing = false, origin = origin_of{ &fs, &heap, path, t = p }, &why } ifnull { return 1 }
+                    let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = p.name, files, gens = list::items{ list = p.gens }, denied = no, deny = p.deny, root, level = p.level, trace = traces{ level = p.level, trace = p.trace, testing = false }, flags, out = "", testing = false, origin = origin_of{ &fs, &heap, path, t = p }, &why } ifnull { return 1 }
                     at = made_names.len
                     try! list::push{ list = &made_names, item = name }
                     try! list::push{ list = &made_paths, item = exe }
@@ -935,6 +932,7 @@ namespace drive {
             for k in 0..ls.len {
                 add_bytes{ xs = &text, s = cat{ &heap, a = "\nflag\t", b = ls[k] } }
             }
+            if not t.console and d.os == Os::windows { add_bytes{ xs = &text, s = cat{ &heap, a = "\nflag\t", b = NO_CONSOLE } } }
             add_bytes{ xs = &text, s = "\n" }
         }
         return true
@@ -1212,7 +1210,8 @@ namespace drive {
     // isn't a graph: what came before the record that isn't one has been read.
     //
     // One record per line, its fields separated by tabs: exe ID NAME ROOT, sources ID DIR,
-    // optimize ID LEVEL, link ID LIB, framework ID NAME, libpath ID PATH, deny ID COUNT,
+    // optimize ID LEVEL, paths ID 0|1, console ID 0|1, link ID LIB, framework ID NAME, libpath
+    // ID PATH, deny ID COUNT,
     // except ID DIR, gen ID NAME SIZE, whose line SIZE bytes of text and a line break follow,
     // and error FILE LINE COL SIZE, whose line SIZE bytes of message and a line break follow.
     // Ids count from 0 in the order of exe records. A graph whose last record has no line
@@ -1357,6 +1356,9 @@ namespace drive {
         } else if slice::eq_bytes{ a = kind, b = "framework" } {
             try! list::push{ list = &t.libs, item = "-framework" }
             try! list::push{ list = &t.libs, item = f[2] }
+        } else if slice::eq_bytes{ a = kind, b = "console" } {
+            if f[2].len != 1 or (f[2][0] != '0' and f[2][0] != '1') { return null }
+            t.console = f[2][0] == '1'
         } else if slice::eq_bytes{ a = kind, b = "libpath" } {
             try! list::push{ list = &t.paths, item = cat{ &heap, a = "-L", b = place{ &heap, dir, rel = f[2] } } }
         } else if slice::eq_bytes{ a = kind, b = "deny" } {
@@ -1907,7 +1909,7 @@ namespace drive {
         add_all{ xs = &dirs, ys = list::items{ list = t.dirs } }
         for d in list::items{ list = dirs } {
             let up = normalize{ &heap, path = join{ &heap, a = d, b = ".." } }
-            if not fs::is_absolute{ path = d } and not has_str{ xs = list::items{ list = roots }, s = up } { try! list::push{ list = &roots, item = up } }
+            if not fs::has_root{ path = d } and not has_str{ xs = list::items{ list = roots }, s = up } { try! list::push{ list = &roots, item = up } }
         }
         return Origin{ kind = Kind::build, dir = path, roots = list::items{ list = roots } }
     }
@@ -2792,7 +2794,23 @@ namespace drive {
             deny = false,
             except = list::new([]u8){ realloc = arena::alloc, &heap },
             needs = list::new([]u8){ realloc = arena::alloc, &heap },
+            console = true,
         }
+    }
+
+    // The flag that links a Windows program without a console of its own: the GUI subsystem,
+    // whose entry, MinGW's WinMainCRTStartup, calls `main` as the console's does.
+    const NO_CONSOLE: []u8 = "-Wl,--subsystem,windows"
+
+    // What links executable t besides its objects, for `ctxc exe` and `ctxc run`, but not for its
+    // tests, which run as console programs: its build program's library paths and libraries, and
+    // on Windows the GUI subsystem where it hid its console.
+    fn exe_flags { mut heap: Heap, os: Os, t: Target } -> [][]u8 {
+        let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
+        add_all{ xs = &flags, ys = list::items{ list = t.paths } }
+        add_all{ xs = &flags, ys = list::items{ list = t.libs } }
+        if not t.console and os == Os::windows { try! list::push{ list = &flags, item = NO_CONSOLE } }
+        return list::items{ list = flags }
     }
 
     // An arena over pages whose own state is at their start rather than in a local: anything
@@ -2809,9 +2827,10 @@ namespace drive {
 
     // ---- paths and byte strings
 
-    // Where rel, relative to directory dir unless it is absolute, is, as a person would write it.
+    // Where rel, relative to directory dir unless it has a root (fs::has_root), is, as a person
+    // would write it.
     fn place { mut heap: Heap, dir: []u8, rel: []u8 } -> []u8 {
-        if fs::is_absolute{ path = rel } { return normalize{ &heap, path = rel } }
+        if fs::has_root{ path = rel } { return normalize{ &heap, path = rel } }
         return normalize{ &heap, path = join{ &heap, a = dir, b = rel } }
     }
 

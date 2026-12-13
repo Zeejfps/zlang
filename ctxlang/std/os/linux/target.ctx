@@ -14,5 +14,11 @@ namespace std {
         fn is_absolute { path: []u8 } -> bool {
             return path.len > 0 and path[0] == '/'
         }
+
+        // Whether `path` starts from a root rather than from the directory it is in: an absolute
+        // path's.
+        fn has_root { path: []u8 } -> bool {
+            return path.len > 0 and path[0] == '/'
+        }
     }
 }

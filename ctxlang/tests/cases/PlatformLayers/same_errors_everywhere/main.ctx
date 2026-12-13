@@ -9,7 +9,7 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc } -> i32 {
         fs::other{ code } => { return 3 }
         else => { return 4 }
     }
-    let mut child = proc::Child{ id = 0, group = 0, cleanup = 0, stdin = null, stdout = null, stderr = null }
+    let mut child = proc::Child{ id = 0, group = 0, cleanup = 0, dies_with_parent = false, stdin = null, stdout = null, stderr = null }
     match proc::wait{ &proc, &child } {
         ok => { return 0 }
         proc::not_found | proc::permission_denied => { return 1 }

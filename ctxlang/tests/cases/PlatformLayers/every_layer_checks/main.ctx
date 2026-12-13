@@ -22,5 +22,14 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut proc: Proc } -> i32 {
     _ = fs::list{ &fs, &heap, realloc = arena::alloc, path = "." }
     _ = fs::rename{ &fs, from = "x", to = "z" }
     _ = fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "z" }
+    _ = fs::resolve{ &fs, &heap, realloc = arena::alloc, path = "z" }
+    _ = fs::get_kind{ &fs, path = "z" }
+    _ = fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = "." }
+    let g = fs::open{ &fs, path = "z", mode = fs::Mode::read_write } iferr { return 1 }
+    _ = fs::close{ &fs, file = g }
+    let mut other = proc::spawn{ &proc, argv = ["p"], options = proc::Options{ detached = true, .. } } iferr { return 1 }
+    let mark = proc::mark_group{ &proc, child = other } iferr { return 1 }
+    proc::release{ &proc, child = &other }
+    _ = proc::end_group{ &proc, mark }
     return 0
 }

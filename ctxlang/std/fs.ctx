@@ -38,12 +38,24 @@ namespace std {
         // open (rule 15): an OS can fail in new ways, so a match on it has an `else`.
         type Error = error(not_found, permission_denied, is_directory, exists, not_directory, not_empty, bad_file, broken_pipe, other, task::cancelled, task::deadline_passed, ..)
 
+        // How `open` opens a file: to read, to write, or both, and what it does where the file is
+        // there or isn't. A file opened to read and write has one position for both, from its
+        // start.
         union Mode {
-            read,       // an existing file
-            write,      // creates the file, or empties an existing one
+            read,       // an existing file, to read
+            read_write, // an existing file, to read and write, keeping what it holds
+            write,      // creates the file, or empties an existing one, to write
             append,     // creates the file, or writes after its end
-            create,     // creates the file; fails with `exists` if it is already there
+            create,     // creates the file, to read and write; fails with `exists` if it is already there
         }
+
+        // What is at a path, as `get_kind` and `list_entries` say: a file, a directory, a link (a
+        // symbolic link; on Windows a junction too), which they don't follow, or something else,
+        // as a device, a pipe or a socket.
+        enum Kind: u8 { file, directory, link, other }
+
+        // A directory's entry, as `list_entries` gives it: its name and what it is.
+        struct Entry { name: []u8, kind: Kind }
 
         // An open file: the OS's handle for it, a file descriptor or a Windows HANDLE.
         struct File { id: u64 }
@@ -154,14 +166,67 @@ namespace std {
             try os::rename{ &fs, from, to }
         }
 
-        // Whether `path` is absolute: it starts with `/`, or on Windows with `\` or a drive (`C:`).
+        // What is at `path` itself: a link is `link`, not what it points to (lstat's). Fails with
+        // not_found where nothing is.
+        fn get_kind { mut fs: Fs, path: []u8 } -> !Kind {
+            try task::check{ cancel = &fs }
+            if path.len == 0 { return not_found }
+            return try os::file_kind{ &fs, path }
+        }
+
+        // `path` in full and as it really is, in memory from `realloc`: absolute, with every link
+        // on the way followed, `.` and `..` gone, and each name as the system spells it, so that
+        // two paths to one file give the same (POSIX's realpath; on Windows GetFinalPathNameByHandleW,
+        // with `/` for each `\`, a drive's path as `C:/x` and a share's as `//host/share/x`).
+        // Something must be at `path`: it fails with not_found where nothing is.
+        //
+        // The path is read into a small buffer on the stack, and only if it doesn't fit there into
+        // one from `realloc`, as make_absolute's working directory is.
+        fn resolve(S) { mut fs: Fs, mut heap: S, realloc: alloc::Fn(S), path: []u8 } -> !alloc::Bytes {
+            try task::check{ cancel = &fs }
+            if path.len == 0 { return not_found }
+            let mut small: [1024]u8
+            let mut big = slice::empty(u8){}
+            defer {
+                if big.len > 0 { _ = realloc{ &heap, mem = big, new = 0, align = 1 } }
+            }
+            // os::resolve says how long the path is, and writes it only where it fits: again into
+            // a buffer of that size, until it fits, as a rename meanwhile may make it longer.
+            let mut n = try os::resolve{ &fs, path, into = small[..] }
+            while n > small.len and n > big.len {
+                if big.len > 0 { _ = realloc{ &heap, mem = big, new = 0, align = 1 } }
+                big = slice::empty(u8){}
+                big = try alloc::make(u8, S){ realloc, &heap, count = n }
+                n = try os::resolve{ &fs, path, into = big }
+            }
+            let real: []u8 = if big.len > 0 { big[..n] } else { small[..n] }
+            let out = try alloc::make(u8, S){ realloc, &heap, count = n }
+            slice::copy(u8){ dst = out, src = real }
+            return out
+        }
+
+        // Whether `path` is absolute: it starts with `/`, or on Windows with a drive and a
+        // separator (`C:\`, `C:/`) or two separators (`\\host\share`, `\\?\`). On Windows a path
+        // from the working drive's root (`\x`) or from a drive's working directory (`C:x`) isn't:
+        // make_absolute gives it its drive or directory.
         fn is_absolute { path: []u8 } -> bool {
             return os::is_absolute{ path }
         }
 
+        // Whether `path` starts from a root or a drive rather than from the directory it would
+        // be joined to: an absolute path, and on Windows one from the working drive's root (`\x`)
+        // or from a drive (`C:x`) too, which name what they name wherever they are written. A path
+        // without one is relative to a directory, and only it is joined to one.
+        fn has_root { path: []u8 } -> bool {
+            return os::has_root{ path }
+        }
+
         // `path` as an absolute path, in memory from `realloc`: a copy if it is one, or else the
-        // working directory and `path` joined by a `/`. It neither removes `.` and `..` nor looks at
-        // whether `path` exists.
+        // working directory and `path` joined by a `/`. On Windows a path from the working drive's
+        // root (`\x`) gets that drive (`C:\x`; a share's root for a working directory on one),
+        // and a path from a drive's working directory (`C:x`) gets that directory, as Windows
+        // keeps one for each drive (GetFullPathNameW; a drive's root where it has none). It
+        // neither removes `.` and `..` nor looks at whether `path` exists.
         //
         // The working directory is read into a small buffer on the stack, and only if it doesn't
         // fit there into one from `realloc` with room for the longest any system gives: a thread's
@@ -173,22 +238,24 @@ namespace std {
             defer {
                 if big.len > 0 { _ = realloc{ &heap, mem = big, new = 0, align = 1 } }
             }
-            let n = if os::is_absolute{ path } { 0 } else {
-                os::working_dir{ &fs, into = small[..] } iferr {
+            let base = if os::is_absolute{ path } { os::Base{ len = 0, skip = 0 } } else {
+                os::find_base{ &fs, path, into = small[..] } iferr {
                     big = try alloc::make(u8, S){ realloc, &heap, count = WORKING_DIR_MOST }
-                    try os::working_dir{ &fs, into = big }
+                    try os::find_base{ &fs, path, into = big }
                 }
             }
+            let n = base.len
+            let rest = path[base.skip..]
             let dir: []u8 = if big.len > 0 { big } else { small[..] }
-            let sep: usize = if n > 0 and path.len > 0 and dir[n - 1] != '/' and dir[n - 1] != '\\' { 1 } else { 0 }
-            let out = try alloc::make(u8, S){ realloc, &heap, count = n + sep + path.len }
+            let sep: usize = if n > 0 and rest.len > 0 and dir[n - 1] != '/' and dir[n - 1] != '\\' and rest[0] != '/' and rest[0] != '\\' { 1 } else { 0 }
+            let out = try alloc::make(u8, S){ realloc, &heap, count = n + sep + rest.len }
             slice::copy(u8){ dst = out[..n], src = dir[..n] }
             if sep == 1 { out[n] = '/' }
-            slice::copy(u8){ dst = out[n + sep..], src = path }
+            slice::copy(u8){ dst = out[n + sep..], src = rest }
             return out
         }
 
-        // The longest working directory make_absolute reads, in bytes: Windows' longest path, 32,767
+        // The longest path make_absolute and resolve read, in bytes: Windows' longest path, 32,767
         // UTF-16 units, at 3 bytes a unit, more than POSIX systems' PATH_MAX.
         const WORKING_DIR_MOST: usize = 98301
 
@@ -260,6 +327,123 @@ namespace std {
                 i = i + 1
             }
             _ = realloc{ &heap, mem = @slice(@cast(*mut u8, names.ptr), size), new = 0, align = @align_of([]u8) }
+        }
+
+        // Directory `path`'s entries, without "." and "..", sorted by their names' bytes, each with
+        // what it is, as `get_kind` says of it: a link is a link, not what it points to. In one
+        // allocation from `realloc`: the entries, then their names' bytes. Free it with
+        // `free_entries`. What an entry is comes with its name where the system says (readdir's
+        // d_type, FindFirstFileW's attributes), and is asked for (get_kind) where it doesn't.
+        fn list_entries(S) { mut fs: Fs, mut heap: S, realloc: alloc::Fn(S), path: []u8 } -> ![]mut Entry {
+            try task::check{ cancel = &fs }
+            if path.len == 0 { return not_found }
+            let mut dir = try os::dir_open{ &fs, path }
+            defer os::dir_close{ &fs, &dir }
+            // Each entry: its kind's byte, its name, and a zero byte.
+            let mut buf = slice::empty(u8){}
+            let mut n: usize = 0
+            let mut count: usize = 0
+            let mut joined = slice::empty(u8){}
+            defer {
+                if joined.len > 0 { _ = realloc{ &heap, mem = joined, new = 0, align = 1 } }
+            }
+            while true {
+                let name = os::dir_next{ &fs, &dir } ifnull { break }
+                if slice::eq_bytes{ a = name, b = "." } or slice::eq_bytes{ a = name, b = ".." } { continue }
+                let mut kind = Kind::other
+                if let k = os::dir_kind{ &fs, dir } {
+                    kind = k
+                } else {
+                    // `path/name`, to ask.
+                    let want = path.len + 1 + name.len
+                    if joined.len < want {
+                        if joined.len > 0 { _ = realloc{ &heap, mem = joined, new = 0, align = 1 } }
+                        joined = slice::empty(u8){}
+                        joined = alloc::make(u8, S){ realloc, &heap, count = want * 2 } iferr err{ error } {
+                            _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+                            return error
+                        }
+                    }
+                    slice::copy(u8){ dst = joined[..path.len], src = path }
+                    joined[path.len] = '/'
+                    slice::copy(u8){ dst = joined[path.len + 1..want], src = name }
+                    kind = os::file_kind{ &fs, path = joined[..want] } iferr err{ error } {
+                        // Gone meanwhile: left out, as a later list would.
+                        if error is not_found { continue }
+                        _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+                        return error
+                    }
+                }
+                if n + name.len + 2 > buf.len {
+                    let want = n + name.len + 2
+                    let cap: usize = if buf.len * 2 > want { buf.len * 2 } else if want > 256 { want } else { 256 }
+                    buf = match realloc{ &heap, mem = buf, new = cap, align = 1 } {
+                        null => {
+                            _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+                            return alloc::out_of_memory
+                        }
+                        some{ value } => { value }
+                    }
+                }
+                buf[n] = @as(u8, kind)
+                slice::copy(u8){ dst = buf[n + 1..n + 1 + name.len], src = name }
+                buf[n + 1 + name.len] = 0
+                n = n + name.len + 2
+                count = count + 1
+            }
+            // The entries first, for their alignment, then the names' bytes, so that free_entries
+            // frees one block.
+            let table = count * @size_of(Entry)
+            let names = n - count                   // each name and its zero, without the kind's byte
+            let all = realloc{ &heap, mem = slice::empty(u8){}, new = table + names, align = @align_of(Entry) } ifnull {
+                _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+                return alloc::out_of_memory
+            }
+            let bytes = all[table..]
+            let entries = slice::cast(u8, Entry){ s = all[..table] }
+            let mut at: usize = 0
+            let mut out: usize = 0
+            for k in 0..count {
+                let kind = buf[at]
+                let mut end = at + 1
+                while buf[end] != 0 { end = end + 1 }
+                let len = end - at - 1
+                slice::copy(u8){ dst = bytes[out..out + len], src = buf[at + 1..end] }
+                bytes[out + len] = 0
+                entries[k] = Entry{ name = bytes[out..out + len], kind = kind_of{ byte = kind } }
+                out = out + len + 1
+                at = end + 1
+            }
+            _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+            sort_entries{ entries }
+            return entries
+        }
+
+        // Frees the entries `list_entries` gave, to the `realloc` and `heap` it took them from.
+        fn free_entries(S) { mut heap: S, realloc: alloc::Fn(S), entries: []mut Entry } {
+            let mut size = entries.len * @size_of(Entry)
+            for e in entries { size = size + e.name.len + 1 }
+            _ = realloc{ &heap, mem = @slice(@cast(*mut u8, entries.ptr), size), new = 0, align = @align_of(Entry) }
+        }
+
+        // The Kind whose number is `byte`.
+        fn kind_of { byte: u8 } -> Kind {
+            return match byte { 0 => Kind::file, 1 => Kind::directory, 2 => Kind::link, else => Kind::other }
+        }
+
+        // Sorts entries by their names' bytes, as `sort` sorts names.
+        fn sort_entries { entries: []mut Entry } {
+            let mut i: usize = 1
+            while i < entries.len {
+                let x = entries[i]
+                let mut j = i
+                while j > 0 and before{ a = x.name, b = entries[j - 1].name } {
+                    entries[j] = entries[j - 1]
+                    j = j - 1
+                }
+                entries[j] = x
+                i = i + 1
+            }
         }
 
         // Reads the whole file at `path` into memory from `realloc`. The caller owns the result:

@@ -1,0 +1,64 @@
+// Tests of std's proc: detached children, letting go of a child, and ending a group by its mark,
+// with the system's own programs: cmd and ping on Windows, sh and sleep elsewhere.
+
+use std::{Proc, Test, Threads, proc, thread}
+
+namespace proc_tests {
+    // A program that runs for 30 seconds unless it is ended, started by a shell that waits for
+    // it, so that a group has two processes: the shell, its first, and what the shell started.
+    fn long_argv { windows: bool } -> [][]u8 {
+        if windows { return ["cmd", "/c", "ping -n 30 127.0.0.1 >nul"] }
+        return ["sh", "-c", "sleep 30; true"]
+    }
+
+    fn quiet { group: bool, detached: bool } -> proc::Options {
+        return proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, group, detached, .. }
+    }
+
+    // A detached child is in a group of its own, and is waited for as any child is.
+    #test
+    fn waits_for_a_detached_child { mut t: Test, mut proc: Proc } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let argv: [3][]u8 = if windows { ["cmd", "/c", "exit 7"] } else { ["sh", "-c", "exit 7"] }
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = quiet{ group = false, detached = true } }
+        @expect(&t, child.group != 0)
+        @expect(&t, try proc::wait{ &proc, &child } == 7)
+    }
+
+    // A group let go of is ended by its mark, all of it, and then nothing of it is left for its
+    // mark to end.
+    #test
+    fn ends_a_group_let_go_of_by_its_mark { mut t: Test, mut proc: Proc, mut threads: Threads } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let mut child = try proc::spawn{ &proc, argv = long_argv{ windows }, options = quiet{ group = true, detached = false } }
+        let mark = proc::mark_group{ &proc, child } iferr err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+            return error
+        }
+        // Let its shell start what it runs.
+        thread::sleep{ &threads, nanoseconds = 300000000 }
+        proc::release{ &proc, &child }
+        @expect(&t, try proc::end_group{ &proc, mark })
+        thread::sleep{ &threads, nanoseconds = 500000000 }
+        @expect(&t, not try proc::end_group{ &proc, mark })
+    }
+
+    // A mark whose start isn't the group's first process's ends nothing, and the group runs on;
+    // nor, on Linux and macOS, does one of another start of the system.
+    #test
+    fn leaves_a_group_that_is_not_the_marks { mut t: Test, mut proc: Proc } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let mut child = try proc::spawn{ &proc, argv = long_argv{ windows }, options = quiet{ group = true, detached = false } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let mark = try proc::mark_group{ &proc, child }
+        @expect(&t, not try proc::end_group{ &proc, mark = proc::GroupMark{ group = mark.group, started = mark.started + 1, boot = mark.boot } })
+        if not windows {
+            @expect(&t, not try proc::end_group{ &proc, mark = proc::GroupMark{ group = mark.group, started = mark.started, boot = mark.boot + 1 } })
+        }
+        @expect(&t, try proc::wait_for{ &proc, &child, nanoseconds = 0 } == null)
+    }
+}

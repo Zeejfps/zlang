@@ -234,8 +234,8 @@ namespace std {
             let p = try wide_path{ &fs, path, small = small[..] }
             defer free_wide{ &fs, wide = p }
             if is_dir{ &fs, path = p.ptr } { return fs::is_directory }
-            let access = match mode { read => { GENERIC_READ } write => { GENERIC_WRITE } append => { FILE_APPEND_DATA } create => { GENERIC_WRITE } }
-            let disposition = match mode { read => { OPEN_EXISTING } write => { CREATE_ALWAYS } append => { OPEN_ALWAYS } create => { CREATE_NEW } }
+            let access = match mode { read => { GENERIC_READ } read_write => { GENERIC_READ | GENERIC_WRITE } write => { GENERIC_WRITE } append => { FILE_APPEND_DATA } create => { GENERIC_READ | GENERIC_WRITE } }
+            let disposition = match mode { read => { OPEN_EXISTING } read_write => { OPEN_EXISTING } write => { CREATE_ALWAYS } append => { OPEN_ALWAYS } create => { CREATE_NEW } }
             let h = CreateFileW{ &fs, name = p.ptr, access, share = SHARE_ALL, security = null, disposition, flags = ATTRIBUTE_NORMAL, template = 0 }
             if h == INVALID_HANDLE { return failed{ code = GetLastError{ &fs } } }
             return h
@@ -405,6 +405,183 @@ namespace std {
             return target::is_absolute{ path }
         }
 
+        fn has_root { path: []u8 } -> bool {
+            return target::has_root{ path }
+        }
+
+        // Where a path that isn't absolute starts from, for fs::make_absolute: `len` bytes written
+        // into `into`, which stand for the path's first `skip` bytes.
+        struct Base { len: usize, skip: usize }
+
+        // The directory `path`, which isn't absolute, is from, into `into`: the working drive's
+        // root for one from the root (`\x`), a drive's working directory for one from it (`C:x`,
+        // whose `C:` that stands for), else the working directory. A drive's is
+        // GetFullPathNameW's of `C:`, which Windows keeps in the environment's hidden `=C:`, or
+        // the drive's root where there is none; the working drive's root is the working
+        // directory's drive, or the share it is on (`\\host\share`).
+        fn find_base { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!Base {
+            let rooted = path.len > 0 and (path[0] == '/' or path[0] == '\\')
+            let drive = path.len >= 2 and path[1] == ':' and path[0] < 128
+            if drive {
+                let name: [3]u16 = [@as(u16, path[0]), 58, 0]            // "C:"
+                let mut small: [SMALL_PATH]u16
+                let mut wide = small[..]
+                let mut big: ?*mut u8 = null
+                defer {
+                    if let b = big { fs_free{ &fs, p = b } }
+                }
+                while true {
+                    let n = GetFullPathNameW{ &fs, name = &name[0], size = @as(u32, wide.len), buf = wide.ptr, part = null }
+                    if n == 0 { return failed{ code = GetLastError{ &fs } } }
+                    if @as(usize, n) < wide.len {
+                        let len = try narrow_into{ &fs, wide = wide[..@as(usize, n)], into }
+                        return Base{ len, skip = 2 }
+                    }
+                    if let b = big { fs_free{ &fs, p = b } }
+                    big = null
+                    let b = fs_malloc{ &fs, size = @as(usize, n) * 2 } ifnull { return out_of_memory_for_files{} }
+                    big = b
+                    wide = @slice(@cast(*mut u16, b), @as(usize, n))
+                }
+                return too_long{}
+            }
+            let n = try working_dir{ &fs, into }
+            if not rooted { return Base{ len = n, skip = 0 } }
+            // The working directory's root: `C:`, or `\\host\share` (`\\?\` and `\\.\` paths are
+            // the same: their root is past their fourth separator).
+            let dir = into[..n]
+            if n >= 2 and dir[1] == ':' { return Base{ len = 2, skip = 0 } }
+            let mut seps: usize = 0
+            let mut i: usize = 0
+            while i < n {
+                if dir[i] == '/' or dir[i] == '\\' {
+                    seps = seps + 1
+                    if seps == 4 { return Base{ len = i, skip = 0 } }
+                }
+                i = i + 1
+            }
+            return Base{ len = n, skip = 0 }
+        }
+
+        extern fn GetFullPathNameW { mut fs: Fs, name: *u16, size: u32, buf: *mut u16, part: ?*mut ?*u16 } -> u32
+
+        // `wide` as UTF-8 in `into`: how many bytes. Fails with too_long where it doesn't fit.
+        fn narrow_into { mut fs: Fs, wide: []u16, into: []mut u8 } -> fs::Error!usize {
+            if wide.len == 0 { return 0 }
+            let cap = @min(into.len, 2147483647)
+            let m = WideCharToMultiByte{ &fs, page = UTF8, flags = 0, text = wide.ptr, n = @as(i32, wide.len), out = into.ptr, cap = @as(i32, cap), fallback = null, used = null }
+            if m <= 0 { return too_long{} }
+            return @as(usize, m)
+        }
+
+        // What is at `path` itself (fs::get_kind): its attributes and reparse tag, from a handle
+        // to it that a link doesn't lead past (FILE_FLAG_OPEN_REPARSE_POINT), which a directory
+        // needs FILE_FLAG_BACKUP_SEMANTICS for. A symbolic link or a junction is a link; any other
+        // reparse point (a file in the cloud, a deduplicated one) is what its attributes say.
+        fn file_kind { mut fs: Fs, path: []u8 } -> fs::Error!fs::Kind {
+            let mut small: [SMALL_PATH]u16
+            let p = try wide_path{ &fs, path, small = small[..] }
+            defer free_wide{ &fs, wide = p }
+            let h = CreateFileW{ &fs, name = p.ptr, access = FILE_READ_ATTRIBUTES, share = SHARE_ALL, security = null, disposition = OPEN_EXISTING, flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, template = 0 }
+            if h == INVALID_HANDLE {
+                // A device (NUL, a console) opens; what can't be opened so but is there, as a
+                // file in use without sharing, has attributes still.
+                let e = GetLastError{ &fs }
+                let a = GetFileAttributesW{ &fs, name = p.ptr }
+                if a == INVALID_ATTRIBUTES { return failed{ code = e } }
+                return kind_of_attributes{ attributes = a, tag = 0 }
+            }
+            defer _ = CloseHandle{ &fs, handle = h }
+            let mut info = AttributeTag{ attributes = 0, tag = 0 }
+            if GetFileInformationByHandleEx{ &fs, file = h, class = FILE_ATTRIBUTE_TAG_INFO, info = &info, size = 8 } == 0 { return failed{ code = GetLastError{ &fs } } }
+            if GetFileType{ &fs, file = h } != FILE_TYPE_DISK { return fs::Kind::other }
+            return kind_of_attributes{ attributes = info.attributes, tag = info.tag }
+        }
+
+        // FILE_ATTRIBUTE_TAG_INFO, GetFileInformationByHandleEx's class for it, and what the
+        // handle file_kind and resolve open needs.
+        struct AttributeTag { attributes: u32, tag: u32 }
+        const FILE_ATTRIBUTE_TAG_INFO: i32 = 9
+        const FILE_READ_ATTRIBUTES: u32 = 0x80
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x200000
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x2000000
+        const ATTRIBUTE_REPARSE_POINT: u32 = 0x400
+        const REPARSE_TAG_SYMLINK: u32 = 0xA000000C
+        const REPARSE_TAG_MOUNT_POINT: u32 = 0xA0000003
+        const FILE_TYPE_DISK: u32 = 1
+
+        extern fn GetFileInformationByHandleEx { mut fs: Fs, file: u64, class: i32, mut info: AttributeTag, size: u32 } -> i32
+        extern fn GetFileType { mut fs: Fs, file: u64 } -> u32
+        extern fn GetFinalPathNameByHandleW { mut fs: Fs, file: u64, buf: *mut u16, size: u32, flags: u32 } -> u32
+
+        // The kind attributes and a reparse tag say.
+        fn kind_of_attributes { attributes: u32, tag: u32 } -> fs::Kind {
+            if attributes & ATTRIBUTE_REPARSE_POINT != 0 and (tag == REPARSE_TAG_SYMLINK or tag == REPARSE_TAG_MOUNT_POINT) { return fs::Kind::link }
+            if attributes & ATTRIBUTE_DIRECTORY != 0 { return fs::Kind::directory }
+            return fs::Kind::file
+        }
+
+        // `path` as it really is (fs::resolve), into `into`: how many bytes it has, which it
+        // writes only where they fit. GetFinalPathNameByHandleW of a handle to what the path leads
+        // to, which gives `\\?\C:\x` or `\\?\UNC\host\share\x`: as `C:/x` and `//host/share/x`.
+        fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize {
+            let mut small: [SMALL_PATH]u16
+            let p = try wide_path{ &fs, path, small = small[..] }
+            defer free_wide{ &fs, wide = p }
+            let h = CreateFileW{ &fs, name = p.ptr, access = FILE_READ_ATTRIBUTES, share = SHARE_ALL, security = null, disposition = OPEN_EXISTING, flags = FILE_FLAG_BACKUP_SEMANTICS, template = 0 }
+            if h == INVALID_HANDLE { return failed{ code = GetLastError{ &fs } } }
+            defer _ = CloseHandle{ &fs, handle = h }
+            let mut out: [SMALL_PATH]u16
+            let mut wide = out[..]
+            let mut big: ?*mut u8 = null
+            defer {
+                if let b = big { fs_free{ &fs, p = b } }
+            }
+            let mut n: usize = 0
+            while true {
+                let k = GetFinalPathNameByHandleW{ &fs, file = h, buf = wide.ptr, size = @as(u32, wide.len), flags = 0 }
+                if k == 0 { return failed{ code = GetLastError{ &fs } } }
+                if @as(usize, k) < wide.len {
+                    n = @as(usize, k)
+                    break
+                }
+                // Too small: k is the size it needs, its zero included.
+                if let b = big { fs_free{ &fs, p = b } }
+                big = null
+                let b = fs_malloc{ &fs, size = @as(usize, k) * 2 } ifnull { return out_of_memory_for_files{} }
+                big = b
+                wide = @slice(@cast(*mut u16, b), @as(usize, k))
+            }
+            let full = wide[..n]
+            // `\\?\UNC\` becomes `\\`, and `\\?\` nothing.
+            let unc: [8]u16 = [92, 92, 63, 92, 85, 78, 67, 92]
+            let plain: [4]u16 = [92, 92, 63, 92]
+            let mut from: usize = 0
+            let mut lead: usize = 0
+            if n >= 8 and wide_starts{ s = full, with = unc[..] } {
+                from = 8
+                lead = 2
+            } else if n >= 4 and wide_starts{ s = full, with = plain[..] } {
+                from = 4
+            }
+            let rest = full[from..]
+            let size = if rest.len == 0 { 0 } else { narrow{ text = rest.ptr, n = @as(i32, rest.len), out = null, cap = 0, fallback = null, used = null } }
+            if rest.len > 0 and size <= 0 { return too_long{} }
+            let total = lead + @as(usize, size)
+            if total > into.len { return total }
+            for i in 0..lead { into[i] = '/' }
+            if rest.len > 0 { _ = narrow{ text = rest.ptr, n = @as(i32, rest.len), out = into[lead..].ptr, cap = @as(i32, @min(into.len - lead, 2147483647)), fallback = null, used = null } }
+            for &c in into[..total] { if c == '\\' { c = '/' } }
+            return total
+        }
+
+        // Whether s starts with `with`.
+        fn wide_starts { s: []u16, with: []u16 } -> bool {
+            if s.len < with.len { return false }
+            for c at i in with { if s[i] != c { return false } }
+            return true
+        }
+
         fn dir_open { mut fs: Fs, path: []u8 } -> fs::Error!Dir {
             let mut small: [SMALL_PATH]u16
             let p = try wide_path{ &fs, path, small = small[..] }
@@ -440,6 +617,12 @@ namespace std {
             let n = WideCharToMultiByte{ &fs, page = UTF8, flags = 0, text = dir.data.name[..].ptr, n = -1, out = dir.name[..].ptr, cap = @as(i32, NAME_MAX), fallback = null, used = null }
             if n <= 0 { return null }
             return dir.name[..@as(usize, n) - 1]
+        }
+
+        // What the entry dir_next gave last is, from its attributes and its reparse tag
+        // (WIN32_FIND_DATAW's dwReserved0), as file_kind tells it.
+        fn dir_kind { mut fs: Fs, dir: Dir } -> ?fs::Kind {
+            return kind_of_attributes{ attributes = dir.data.attributes, tag = dir.data.reserved[0] }
         }
 
         fn dir_close { mut fs: Fs, mut dir: Dir } {
@@ -686,7 +869,32 @@ namespace std {
         const WAIT_FAILED: u32 = 4294967295
         const ALL_PROCESSOR_GROUPS: u16 = 0xffff
         const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000
+        const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x800
         const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9
+        const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: i32 = 1
+        const JOB_OBJECT_QUERY: u32 = 0x4
+        const JOB_OBJECT_TERMINATE: u32 = 0x8
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200
+        const CREATE_NO_WINDOW: u32 = 0x8000000
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x1000000
+        const ERROR_FILE_NOT_FOUND: u32 = 2
+
+        extern fn GetConsoleProcessList { mut proc: Proc, list: *mut u32, count: u32 } -> u32
+
+        // Whether this program has a console, one without a window too: GetConsoleProcessList
+        // fails without one.
+        fn has_console { mut proc: Proc } -> bool {
+            let mut one: u32 = 0
+            return GetConsoleProcessList{ &proc, list = &one, count = 1 } != 0
+        }
+        extern fn GetProcessTimes { mut proc: Proc, process: u64, mut created: u64, mut exited: u64, mut kernel: u64, mut user: u64 } -> i32
+        extern fn GetProcessId { mut proc: Proc, process: u64 } -> u32
+        extern fn OpenJobObjectW { mut proc: Proc, access: u32, inherit: i32, name: *u16 } -> u64
+        extern fn QueryInformationJobObject { mut proc: Proc, job: u64, class: i32, mut info: JobAccounting, size: u32, returned: ?*mut u32 } -> i32
+
+        // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four times, then the counts of page faults, of
+        // processes ever, of those running (ActiveProcesses, counts[2]), and of those ended.
+        struct JobAccounting { times: [4]i64, counts: [4]u32 }
 
         // GetStdHandle's STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE: (DWORD)-10, -11
         // and -12.
@@ -829,8 +1037,16 @@ namespace std {
                 s = s + 1
             }
 
+            // A group, detached too, has a console process group of its own, which has Ctrl-C off;
+            // a detached child, and any child of a program without a console, a console of its
+            // own without a window; and a detached one leaves this program's Job Object, if it is
+            // in one that lets it (below).
+            let grouped = options.group or options.detached
             let mut flags = CREATE_UNICODE_ENVIRONMENT
-            if options.group or options.die_with_parent { flags = flags | CREATE_SUSPENDED }
+            if grouped or options.die_with_parent { flags = flags | CREATE_SUSPENDED }
+            if grouped { flags = flags | CREATE_NEW_PROCESS_GROUP }
+            if options.detached or not has_console{ &proc } { flags = flags | CREATE_NO_WINDOW }
+            if options.detached { flags = flags | CREATE_BREAKAWAY_FROM_JOB }
             let mut startup = StartupInfoEx{
                 info = StartupInfo{ flags = STARTF_USESTDHANDLES, stdin = theirs[0], stdout = theirs[1], stderr = theirs[2], .. },
                 attributes = null,
@@ -873,18 +1089,23 @@ namespace std {
 
             let mut info = ProcessInfo{ process = 0, thread = 0, pid = 0, tid = 0 }
             let inherit: i32 = if count > 0 { 1 } else { 0 }
-            let ok = CreateProcessW{ &proc, app = null, line = wide.ptr, process = null, thread = null, inherit, flags, env = block.ptr, dir, startup = &startup, info = &info }
+            let mut ok = CreateProcessW{ &proc, app = null, line = wide.ptr, process = null, thread = null, inherit, flags, env = block.ptr, dir, startup = &startup, info = &info }
+            if ok == 0 and options.detached and last_error{ &proc } == ERROR_ACCESS_DENIED {
+                // This program's Job Object doesn't let a child leave it: the child stays in it.
+                ok = CreateProcessW{ &proc, app = null, line = wide.ptr, process = null, thread = null, inherit, flags = flags & ~CREATE_BREAKAWAY_FROM_JOB, env = block.ptr, dir, startup = &startup, info = &info }
+            }
             if ok == 0 { return proc_failed{ code = last_error{ &proc } } }
             // A Job Object, for a group or to end the child with this program. It ends what is in
             // it when its handle is closed (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) if wait is to end a
             // group's leftovers, or the child is to die with this program. A job whose leftovers
             // outlive the child is its `cleanup`, which wait lets go of without ending them (spare);
-            // with `leftovers = kill` it is 0, and wait closes `group`, which ends them.
-            let ends_leftovers = options.group and options.leftovers is kill
+            // with `leftovers = kill` it is 0, and wait closes `group`, which ends them. A group's
+            // job has a name, for proc::end_group (group_name).
+            let ends_leftovers = grouped and options.leftovers is kill
             let mut job: u64 = 0
             let mut cleanup: u64 = 0
-            if options.group or options.die_with_parent {
-                job = job_for{ &proc, process = info.process, kill_on_close = ends_leftovers or options.die_with_parent } iferr err{ error } {
+            if grouped or options.die_with_parent {
+                job = job_for{ &proc, process = info.process, pid = info.pid, kill_on_close = ends_leftovers or options.die_with_parent, named = grouped } iferr err{ error } {
                     _ = TerminateProcess{ &proc, process = info.process, code = 1 }
                     _ = close_handle{ &proc, handle = info.thread }
                     _ = close_handle{ &proc, handle = info.process }
@@ -897,8 +1118,9 @@ namespace std {
             started = true
             return proc::Child{
                 id = info.process,
-                group = if options.group { job } else { 0 },
+                group = if grouped { job } else { 0 },
                 cleanup,
+                dies_with_parent = options.die_with_parent,
                 stdin = pipe_of{ handle = ours[0] },
                 stdout = pipe_of{ handle = ours[1] },
                 stderr = pipe_of{ handle = ours[2] },
@@ -977,15 +1199,22 @@ namespace std {
             return at + s.len
         }
 
-        // A Job Object for process: its handle. What the process starts is in it too. With
-        // `kill_on_close` it ends every process in it when its last handle is closed
-        // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
-        fn job_for { mut proc: Proc, process: u64, kill_on_close: bool } -> proc::Error!u64 {
-            let job = CreateJobObjectW{ &proc, security = null, name = null }
+        // A Job Object for process, whose id is `pid`: its handle. What the process starts is in it
+        // too, but a detached child (JOB_OBJECT_LIMIT_BREAKAWAY_OK), which leaves it as a POSIX
+        // session of its own leaves a process group. With `kill_on_close` it ends every process
+        // in it when its last handle is closed (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). A `named`
+        // one, a group's, has the name group_name gives it, of the process's id and its start.
+        fn job_for { mut proc: Proc, process: u64, pid: u32, kill_on_close: bool, named: bool } -> proc::Error!u64 {
+            let mut name: [64]u16
+            if named {
+                let started = try started_at{ &proc, process }
+                group_name{ name = name[..], group = @as(u64, pid), started }
+            }
+            let job = CreateJobObjectW{ &proc, security = null, name = if named { &name[0] } else { null } }
             if job == 0 { return proc_failed{ code = last_error{ &proc } } }
-            let mut limits = JobLimits{ times = [0; 2], flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, rest = [0; 15] }
+            let mut limits = JobLimits{ times = [0; 2], flags = JOB_OBJECT_LIMIT_BREAKAWAY_OK | (if kill_on_close { JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE } else { 0 }), rest = [0; 15] }
             let size = @as(u32, @size_of(JobLimits))
-            let limited = not kill_on_close or SetInformationJobObject{ &proc, job, class = JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info = &limits, size } != 0
+            let limited = SetInformationJobObject{ &proc, job, class = JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info = &limits, size } != 0
             if not limited or AssignProcessToJobObject{ &proc, job, process } == 0 {
                 let e = last_error{ &proc }
                 _ = close_handle{ &proc, handle = job }
@@ -1107,10 +1336,10 @@ namespace std {
                 if r == AWAIT_STOPPED { return task::get_stop_error{ &cancel } }
                 if r == AWAIT_FAILED { return proc_failed{ code = last_error{ &proc } } }
             } else if WaitForSingleObject{ &proc, handle = child.id, ms = INFINITE } == WAIT_FAILED {
-                defer release{ &proc, child }
+                defer close_child{ &proc, child }
                 return proc_failed{ code = last_error{ &proc } }
             }
-            defer release{ &proc, child }
+            defer close_child{ &proc, child }
             return exit_code{ &proc, id = child.id }
         }
 
@@ -1129,7 +1358,7 @@ namespace std {
             if r == AWAIT_FAILED { return proc_failed{ code = last_error{ &proc } } }
             if r == AWAIT_TIMED_OUT { return null }
             let code = exit_code{ &proc, id = child.id }
-            release{ &proc, child }
+            close_child{ &proc, child }
             return try code
         }
 
@@ -1145,7 +1374,7 @@ namespace std {
         // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE ends them. If spare can't, the job's handle stays open
         // until this program ends, which ends them then: what is left of a child that dies with
         // this program isn't ended sooner than it would be.
-        fn release { mut proc: Proc, child: proc::Child } {
+        fn close_child { mut proc: Proc, child: proc::Child } {
             _ = close_handle{ &proc, handle = child.id }
             if child.cleanup != 0 {
                 if spare{ &proc, job = child.cleanup } { _ = close_handle{ &proc, handle = child.cleanup } }
@@ -1154,14 +1383,73 @@ namespace std {
             }
         }
 
-        // Clears a Job Object's limits, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE among them, so that
-        // closing its handle leaves what is in it running: whether it did. Once the child has
-        // ended, what it started needn't end with this program, as on Linux, whose
-        // PR_SET_PDEATHSIG ends only the child.
+        // Clears a Job Object's limits, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE among them, but that a
+        // detached child may leave it, so that closing its handle leaves what is in it running:
+        // whether it did. Once the child has ended, what it started needn't end with this program,
+        // as on Linux, whose PR_SET_PDEATHSIG ends only the child.
         fn spare { mut proc: Proc, job: u64 } -> bool {
-            let mut limits = JobLimits{ times = [0; 2], flags = 0, rest = [0; 15] }
+            let mut limits = JobLimits{ times = [0; 2], flags = JOB_OBJECT_LIMIT_BREAKAWAY_OK, rest = [0; 15] }
             let size = @as(u32, @size_of(JobLimits))
             return SetInformationJobObject{ &proc, job, class = JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info = &limits, size } != 0
+        }
+
+        // Lets go of a child (proc::release): its process handle is closed, which Windows reaps a
+        // process once nothing holds. Its Job Object is spared, so that what is in it runs on,
+        // unless it is to end the child with this program (`dies_with_parent`), and its handle is
+        // kept until this program ends: Windows forgets a job's name once nothing holds it, and a
+        // group's job is found by its name (end_group).
+        fn release { mut proc: Proc, child: proc::Child } {
+            _ = close_handle{ &proc, handle = child.id }
+            let job = if child.cleanup != 0 { child.cleanup } else { child.group }
+            if job != 0 and not child.dies_with_parent { _ = spare{ &proc, job } }
+        }
+
+        // A child's group's mark (proc::mark_group): its process id, and when it started, in
+        // 100-nanosecond units since 1601, as GetProcessTimes says, which its group's job is
+        // named after (job_for).
+        fn mark_group { mut proc: Proc, child: proc::Child } -> proc::Error!proc::GroupMark {
+            let started = try started_at{ &proc, process = child.id }
+            return proc::GroupMark{ group = @as(u64, GetProcessId{ &proc, process = child.id }), started, boot = 0 }
+        }
+
+        // When `process` started (GetProcessTimes' creation time).
+        fn started_at { mut proc: Proc, process: u64 } -> proc::Error!u64 {
+            let mut created: u64 = 0
+            let mut exited: u64 = 0
+            let mut kernel: u64 = 0
+            let mut user: u64 = 0
+            if GetProcessTimes{ &proc, process, &created, &exited, &kernel, &user } == 0 { return proc_failed{ code = last_error{ &proc } } }
+            return created
+        }
+
+        // Ends the group `mark` marks (proc::end_group): its job, by the name job_for gave it, if
+        // it is there, and whether anything ran in it. A job's name is there while a program
+        // holds the job; its name, of its first process's id and start, is no other's.
+        fn end_group { mut proc: Proc, mark: proc::GroupMark } -> proc::Error!bool {
+            let mut name: [64]u16
+            group_name{ name = name[..], group = mark.group, started = mark.started }
+            let job = OpenJobObjectW{ &proc, access = JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, inherit = 0, name = &name[0] }
+            if job == 0 {
+                let e = last_error{ &proc }
+                if e == ERROR_FILE_NOT_FOUND { return false }
+                return proc_failed{ code = e }
+            }
+            defer _ = close_handle{ &proc, handle = job }
+            let mut info = JobAccounting{ times = [0; 4], counts = [0; 4] }
+            if QueryInformationJobObject{ &proc, job, class = JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &info, size = @as(u32, @size_of(JobAccounting)), returned = null } == 0 { return proc_failed{ code = last_error{ &proc } } }
+            if info.counts[2] == 0 { return false }
+            if TerminateJobObject{ &proc, job, code = @as(u32, proc::KILLED) } == 0 { return proc_failed{ code = last_error{ &proc } } }
+            return true
+        }
+
+        // A group's job's name, `Local\ctx-group-ID-STARTED`, and a zero, in name.
+        fn group_name { name: []mut u16, group: u64, started: u64 } {
+            let mut digits: [20]u8
+            let mut at = ascii_into{ into = name, at = 0, s = "Local\\ctx-group-" }
+            at = ascii_into{ into = name, at, s = utf8::fmt_u64{ n = group, into = digits[..] }.bytes }
+            at = ascii_into{ into = name, at, s = "-" }
+            at = ascii_into{ into = name, at, s = utf8::fmt_u64{ n = started, into = digits[..] }.bytes }
+            name[at] = 0
         }
 
         // Ends a child with proc::KILLED as its exit code: TerminateJobObject, which ends every

@@ -152,7 +152,7 @@ namespace build {
 
     // ---- the graph: one record per line, its fields separated by tabs, to the file
     // CTX_BUILD_OUT names (ctxc/drive.ctx reads it), or to standard output without it:
-    //   exe ID NAME ROOT    sources ID DIR    optimize ID LEVEL    paths ID 0|1
+    //   exe ID NAME ROOT    sources ID DIR    optimize ID LEVEL    paths ID 0|1    console ID 0|1
     //   link ID LIB    framework ID NAME    libpath ID PATH    needs ID PROGRAM_ID
     //   deny ID COUNT, then COUNT of except ID DIR
     //   gen ID NAME SIZE, then SIZE bytes of text and a line break
@@ -276,5 +276,10 @@ namespace build {
         if program.id == exe.id { rt::fail{ msg = "build: an executable's tests can't need the executable itself" } }
         let mut digits: [20]u8
         record{ &b, kind = "needs", exe, a = utf8::fmt_u64{ n = program.id, into = digits[..] }.bytes, more = "" }
+    }
+
+    fn hide_console { mut b: Build, exe: Exe, on: bool } {
+        check{ &b, exe }
+        record{ &b, kind = "console", exe, a = if on { "0" } else { "1" }, more = "" }
     }
 }

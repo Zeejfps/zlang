@@ -10,11 +10,20 @@ namespace std {
         // Whether the environment's keys are case-sensitive (proc::overridden): not on Windows.
         const ENV_CASE: bool = false
 
-        // Whether `path` is absolute: from a drive (`C:`, which a path relative to that drive's
-        // working directory also starts with) or the root of the working directory's drive.
+        // Whether `path` is absolute: from a drive's root (`C:\`, `C:/`), or a share's or a
+        // device's (`\\host\share`, `\\?\`: two separators). Not one from the working drive's
+        // root (`\x`), nor one from a drive's working directory (`C:x`), which fs::make_absolute
+        // gives their drive and directory.
         fn is_absolute { path: []u8 } -> bool {
-            if path.len == 0 { return false }
-            if path[0] == '/' or path[0] == '\\' { return true }
+            if path.len >= 2 and (path[0] == '/' or path[0] == '\\') and (path[1] == '/' or path[1] == '\\') { return true }
+            return path.len >= 3 and path[1] == ':' and (path[2] == '/' or path[2] == '\\')
+        }
+
+        // Whether `path` starts from a root or a drive rather than from the directory it is in:
+        // an absolute path, one from the working drive's root (`\x`), or one from a drive
+        // (`C:x`), which no directory joined before it would keep.
+        fn has_root { path: []u8 } -> bool {
+            if path.len > 0 and (path[0] == '/' or path[0] == '\\') { return true }
             return path.len >= 2 and path[1] == ':'
         }
     }

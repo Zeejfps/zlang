@@ -1,0 +1,8 @@
+use build::Build
+
+fn build { mut b: Build } {
+    let quiet = build::exe{ &b, name = "quiet", root = "quiet" }
+    build::hide_console{ &b, exe = quiet, on = true }
+    let pe = build::exe{ &b, name = "pe", root = "pe" }
+    build::hide_console{ &b, exe = pe, on = false }
+}

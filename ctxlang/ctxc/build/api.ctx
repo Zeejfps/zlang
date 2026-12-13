@@ -160,6 +160,16 @@ namespace build {
     // the path.
     fn trace_calls { mut b: Build, exe: Exe, on: bool }
 
+    // Whether exe hides its console: on Windows, whether it is linked as a GUI-subsystem program
+    // (`-Wl,--subsystem,windows`), which Windows gives no console. Started from a desktop, a
+    // Task Scheduler task or another program, it opens no console window; started from a
+    // terminal, it doesn't share the terminal's, which doesn't wait for it, and its standard
+    // streams go nowhere unless the program that starts it gives it some. What it starts gets a
+    // console of its own that shows no window (std's proc::spawn). It is still `main` that runs.
+    // Its test build is a console program, as ever. Unsaid, it has a console, as on Linux and
+    // macOS, where a program has none of its own to hide and this does nothing.
+    fn hide_console { mut b: Build, exe: Exe, on: bool }
+
     // Links exe with library `lib`: `-l lib`.
     fn link { mut b: Build, exe: Exe, lib: []u8 }
 

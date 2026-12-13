@@ -19,8 +19,10 @@
 // `run` starts a program and waits for it, sharing this program's standard input, output and
 // error. `spawn` starts one without waiting for it, so that several run at once, with Options
 // that say where its streams go: a `pipe` is read or written with `read`, `write` and `close`.
-// `wait` waits for it, `wait_for` waits until a deadline, and `kill` ends it. None of them
-// starts a thread, so a program needn't be threaded to use them (spec §15, Entry point, rule 8).
+// `wait` waits for it, `wait_for` waits until a deadline, `kill` ends it, and `release` lets go
+// of it without waiting. `mark_group` marks a child's group, which `end_group` ends later, from
+// this program or from another once this one has ended. None of them starts a thread, so a
+// program needn't be threaded to use them (spec §15, Entry point, rule 8).
 
 namespace std {
     // Permission to start programs and to read this program's environment. It includes what its
@@ -74,22 +76,34 @@ namespace std {
             stdin: Stdio = Stdio::inherit,
             stdout: Stdio = Stdio::inherit,
             stderr: Stdio = Stdio::inherit,
-            group: bool = false,            // a group of its own, which `kill` ends with all it started: a process group (POSIX), a Job Object (Windows)
-            leftovers: Leftovers = Leftovers::kill,     // with `group`: whether `wait` ends what is left of the group
+            group: bool = false,            // a group of its own, which `kill` ends with all it started, and which a terminal's Ctrl-C doesn't reach (spawn says how)
+            leftovers: Leftovers = Leftovers::kill,     // with `group` or `detached`: whether `wait` ends what is left of the group
             die_with_parent: bool = false,  // the child ends when this program does (spawn says how); not on macOS
+            detached: bool = false,         // the child runs on its own, apart from this program's terminal or console (spawn says how), in a group of its own as with `group`
         }
 
         // This program's end of a pipe to or from a child: a file descriptor, or a Windows HANDLE.
         struct Pipe { id: u64 }
 
-        // A program that `spawn` started, to `wait` for once: its process id, or its process handle
-        // on Windows. `group` is its group's, with Options' `group`: the process group's id, which is
-        // the child's, or the Job Object's handle on Windows; 0 without. `cleanup` is for the
-        // platform's layer, what `wait` does once the child has ended: on POSIX the process group
-        // it kills, with `leftovers = kill`; on Windows the Job Object whose leftovers outlive the
-        // child, which it lets go of; 0 for nothing. Its pipes are its streams that Options made
-        // `pipe`s, and null for the others.
-        struct Child { id: u64, group: u64, cleanup: u64, stdin: ?Pipe, stdout: ?Pipe, stderr: ?Pipe }
+        // A program that `spawn` started, to `wait` for once or `release`: its process id, or its
+        // process handle on Windows. `group` is its group's, with Options' `group` or `detached`:
+        // the process group's id, which is the child's, or the Job Object's handle on Windows; 0
+        // without. `cleanup` is for the platform's layer, what `wait` does once the child has
+        // ended: on POSIX the process group it kills, with `leftovers = kill`; on Windows the Job
+        // Object whose leftovers outlive the child, which it lets go of; 0 for nothing.
+        // `dies_with_parent` is Options' `die_with_parent`, where the platform does that (not on
+        // macOS). Its pipes are its streams that Options made `pipe`s, and null for the others.
+        struct Child { id: u64, group: u64, cleanup: u64, dies_with_parent: bool = false, stdin: ?Pipe, stdout: ?Pipe, stderr: ?Pipe }
+
+        // A child's group, as `mark_group` marks it, for `end_group` to end later, from this
+        // program or another: a record of what a program left running, to keep in a file, so that
+        // a program started again can end what its last run left when it crashed. Its numbers are
+        // to be kept as they are and given back: `group`, the group's id (the process group's on
+        // Linux and macOS, its first process's id on Windows); `started`, when the group's first
+        // process started, as the system counts it; and `boot`, which start of the system that
+        // was in (Linux's and macOS's; 0 on Windows, where no group outlives one). Together they
+        // tell the group from one that has taken its number since.
+        struct GroupMark { group: u64, started: u64, boot: u64 }
 
         // How many processors this program may run on: at least 1.
         fn processors { mut proc: Proc } -> u32 {
@@ -120,7 +134,7 @@ namespace std {
                 kill{ &proc, child } iferr {}
                 _ = os::wait{ &proc, cancel = &proc, child, interruptible = false }
             }
-            release{ &proc, &child }
+            close_pipes{ &proc, &child }
             return try code
         }
 
@@ -154,6 +168,27 @@ namespace std {
         // PR_SET_PDEATHSIG was only ever the child's; on Windows, `wait` clears the Job Object's
         // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE before it closes it (`die_with_parent` without `group`,
         // or with `leftovers = keep`).
+        //
+        // A `group` is a process group of the child's own on Linux and macOS, which a terminal's
+        // Ctrl-C (SIGINT to its foreground group) doesn't reach. On Windows it is a Job Object, and
+        // a console process group of the child's own (CREATE_NEW_PROCESS_GROUP), which has Ctrl-C
+        // off for the child and what it starts: Windows sends a Ctrl-C typed in a console to every
+        // program of the console that has it on. Ctrl-Break still reaches them, as does the
+        // console's closing.
+        //
+        // A `detached` child runs on its own, as one started from a desktop does: on Linux and
+        // macOS in a session of its own (setsid), so with no controlling terminal whose hangup or
+        // Ctrl-C could reach it, and in a process group of its own, the session's; on Windows in
+        // a console of its own that shows no window (CREATE_NO_WINDOW), a console process group of
+        // its own, and out of any Job Object this program is in (CREATE_BREAKAWAY_FROM_JOB) where
+        // that job lets it go, as std's own do: a job that doesn't keeps it, and ends it with the
+        // rest of the job. It has a group of its own as with `group`, which Options' `leftovers`
+        // is for, and its standard streams are where Options says. `release` lets go of it once it
+        // has started, for a starter that leaves it running.
+        //
+        // On Windows a program without a console (one built with build::hide_console) starts every
+        // child in a console of its own that shows no window: Windows would open a window for each.
+        // A detached program has a console, without a window, which its children share.
         fn spawn { mut proc: Proc, argv: [][]u8, options: Options } -> !Child {
             if argv.len == 0 { rt::fail{ msg = "proc: run needs a program to run" } }
             let env = options.env
@@ -179,7 +214,7 @@ namespace std {
         fn wait { mut proc: Proc, mut child: Child } -> !i32 {
             let code = os::wait{ &proc, cancel = &proc, child, interruptible = true }
             if stopped(i32){ r = code } { return try code }
-            release{ &proc, &child }
+            close_pipes{ &proc, &child }
             return try code
         }
 
@@ -188,8 +223,58 @@ namespace std {
         // the child itself, not by waking now and then to look.
         fn wait_for { mut proc: Proc, mut child: Child, nanoseconds: u64 } -> !?i32 {
             let code = try os::wait_for{ &proc, cancel = &proc, child, nanoseconds }
-            if code != null { release{ &proc, &child } }
+            if code != null { close_pipes{ &proc, &child } }
             return code
+        }
+
+        // Lets go of a child without waiting for it: it runs on, and this program holds it no more,
+        // so it can't wait for it or kill it after. Its pipes that are still open are closed, and
+        // set to null. What its Options said stays: one that `die_with_parent` ends with this
+        // program still does, and what its group leaves isn't ended (`leftovers` is `wait`'s); on
+        // Windows its Job Object is held until this program ends, for `end_group`.
+        //
+        // A child that has ended is reaped as soon as it can be: on Linux and macOS, where it stays
+        // until its parent waits for it, at once if it has ended already, and else the next time
+        // this program spawns, waits for or releases a child. RELEASED_MOST children let go of and
+        // still running at once are kept for that; past them, one is reaped by the system once
+        // this program ends, as a child that is never waited for is.
+        fn release { mut proc: Proc, mut child: Child } {
+            close_pipes{ &proc, &child }
+            os::release{ &proc, child }
+        }
+
+        // How many children let go of (`release`) and still running at once std keeps, to reap
+        // them on Linux and macOS.
+        const RELEASED_MOST: usize = 4096
+
+        // The mark of a child's group, for `end_group`: a child started with `group` or `detached`,
+        // which hasn't been waited for. The system says when the child started.
+        fn mark_group { mut proc: Proc, child: Child } -> !GroupMark {
+            if child.group == 0 { rt::fail{ msg = "proc: mark_group needs a child started with group or detached" } }
+            return try os::mark_group{ &proc, child }
+        }
+
+        // Ends what is left of the group `mark` marks, at once, as `kill` does: whether anything of
+        // it ran. Where nothing of the group runs any more, or the system has given its number to
+        // another group, it ends nothing and returns false. A group is the mark's while its first
+        // process runs and started when the mark says, in the same start of the system; once
+        // that process has ended, while every process with the group's id started after it did.
+        // A group that took the number since, and whose own first process has ended too, would
+        // pass for it: that needs the system to give out every other process id first, after the
+        // whole group has ended, and isn't guarded against.
+        //
+        // Linux's processes are found in /proc, macOS's by proc_listpids, and ended by SIGKILL to
+        // the group. On Windows a group's Job Object has a name its mark gives,
+        // `Local\ctx-group-ID-STARTED`, which it opens and ends (TerminateJobObject), while a
+        // program holds the job: the one that started the group, until it has waited for the
+        // child or has ended, and a released group's until it ends. Windows forgets the name once
+        // nothing holds the job, and a
+        // process's parent once that has ended, so nothing finds what a group leaves after the
+        // program that started it has ended. A group with `leftovers = kill` or
+        // `die_with_parent` leaves nothing then, as its job ends what is in it; one with
+        // `leftovers = keep`, or released, runs on unfound, and end_group returns false.
+        fn end_group { mut proc: Proc, mark: GroupMark } -> !bool {
+            return try os::end_group{ &proc, mark }
         }
 
         // Ends a child at once, without a chance to clean up, and with it its whole group if it has
@@ -237,8 +322,8 @@ namespace std {
             return os::environment{ &proc }
         }
 
-        // Closes a child's pipes that are still open (wait and wait_for).
-        fn release { mut proc: Proc, mut child: Child } {
+        // Closes a child's pipes that are still open (wait, wait_for and release).
+        fn close_pipes { mut proc: Proc, mut child: Child } {
             close{ &proc, pipe = &child.stdin }
             close{ &proc, pipe = &child.stdout }
             close{ &proc, pipe = &child.stderr }

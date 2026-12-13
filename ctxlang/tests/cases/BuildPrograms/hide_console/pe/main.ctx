@@ -1,0 +1,25 @@
+// The subsystem a Windows executable's header names, as a number (2 for a GUI program, 3 for a
+// console's), or `not PE` for a file that isn't one, as Linux's and macOS's executables aren't.
+
+use std::{Args, Fs, Io, fs, io, utf8}
+
+fn u32_at { b: []u8, at: usize } -> u32 {
+    return @as(u32, b[at]) | (@as(u32, b[at + 1]) << 8) | (@as(u32, b[at + 2]) << 16) | (@as(u32, b[at + 3]) << 24)
+}
+
+fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
+    let file = fs::open{ &fs, path = args[0], mode = fs::Mode::read } iferr { return 1 }
+    let mut head: [1024]u8
+    let n = fs::read_at{ &fs, file, offset = 0, into = head[..] } iferr { return 2 }
+    let b = head[..n]
+    if b.len < 64 or b[0] != 'M' or b[1] != 'Z' {
+        io::println{ &io, s = utf8::from_literal{ "not PE" } }
+        return 0
+    }
+    // The PE header's offset, then "PE\0\0", the COFF header's 20 bytes, and the optional
+    // header, whose Subsystem is at 68.
+    let at = @as(usize, u32_at{ b, at = 60 }) + 4 + 20 + 68
+    if at + 2 > b.len { return 3 }
+    io::println_u64{ &io, n = @as(u64, b[at]) | (@as(u64, b[at + 1]) << 8) }
+    return 0
+}
