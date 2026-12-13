@@ -121,7 +121,7 @@ namespace start_tests {
     }
 
     // A connection welcomed (again), as the connection's task says so.
-    fn connect { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value } }
+    fn connect { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value, device = 0 } }
 
     #test
     fn devices_are_listed_and_revoked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {

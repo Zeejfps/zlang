@@ -1168,6 +1168,15 @@ namespace ui {
 - **The pointer** arrives in device pixels, and so do the rectangles the core hands back. A host whose
   window system reports points converts them (`ui_sdl::to_event` multiplies by the drawable's pixels a
   window coordinate).
+- **Who holds the keyboard.** `ui::is_keyboard_held{ ui }` says whether a text field or editor
+  had the focus as the last frame ended (it asked for `text_input`), or a modal tree or a popup
+  was up: what a program asks before it moves the focus by itself, so it never takes the keys from
+  someone typing or from a dialog (added for zultree's approval cards, `zultree/PLAN.md` M7 step 3,
+  2026-12-13; `ui/tests/input`, `answers_the_frames_requests`). `ui::is_layer_up{ ui }` says only
+  the second half (a modal tree or a popup), and `take_shortcut_stroke` is `take_first_shortcut`
+  that says too whether the stroke was the key's repeat (`ShortcutStroke`): what a shortcut that
+  must act once a press, and only on what the user sees, asks (zultree's approval keys;
+  `says_a_shortcuts_repeat_and_a_popup_up`).
 - **Clipboard** is two requests and one event, so no call leaves the core mid-frame: Ctrl+C sets
   `copy`, Ctrl+V sets `paste` and the host answers with `Event::paste` before the next frame. A
   paste that takes pictures adds `paste_image`, and the host answers with `Event::paste_image`
@@ -3844,6 +3853,16 @@ held every element and line drawn and the app showed only its last 200 KB.
   them off its rows as listed, after folds and the filter (`ui/tests/widgets`,
   `draws_a_trees_guides_and_elbows_at_scale_1` and `_1_5`: every line's and elbow's rectangle,
   borders and radius).
+- **A row's place against the view** (added for zultree's approval cards, `zultree/PLAN.md` M7
+  step 3, 2026-12-13). `find_row_place{ ui, id, rows, index }`, named in the same id scope as the
+  list's `begin_row_list`, says where row `index` is against the list's view as the last frame
+  left it, moved as the view has moved since (the pin, `reveal_row`, `scroll_to_row`): its top and
+  bottom in pixels from the view's top, negative above it, and the view's height (`RowPlace`); a
+  row not measured counts the estimate, and a program that needs the measure asks
+  `get_row_height` first. Null when the list had no last frame or has no such row. What a program
+  asks before it offers a way to a row out of view (`ui/tests/rows`,
+  `finds_a_rows_place_against_the_view`: in view, below, above after a reveal, none past the last
+  or before a first frame).
 - **A row held where it is** (added for zultree's tool blocks, `zultree/PLAN.md` M7 step 1,
   2026-12-13). `hold_row{ &rows, index, top }`, called before `begin_row_list`, puts the view so
   row `index`'s top is `top` pixels below the view's top (its `ListItem.top` in the frame it was
@@ -4832,6 +4851,18 @@ of when to; what to say, and what a tag names, is the program's.
   names, which may be another window.
 - **An offscreen host** (headless runs, tests) shows nothing and opens nothing of the OS's: it keeps
   the notification in its table as it would show it and answers `kept`.
+- **Taken back** (added for zultree's approvals, `zultree/PLAN.md` M7 step 3, 2026-12-13).
+  `ui_desk::take_back_notice{ &desk, &sdl, tag }` (over `ui_sdl::take_back_notification`) takes the
+  notification of a tag back once what it said is over (an approval answered on another device),
+  whatever window has the focus: from the OS's list where a program may (Windows: the toast of the
+  tag and the run's group, from the notification centre; Linux: CloseNotification of its id, its
+  Notify's answer waited for first as a show waits, and one still unanswered kept by its serial
+  (`orphan_linux_notice`) so the id its answer gives is closed when it comes; macOS
+  in a bundle: the delivered notification and any pending request of that identifier), and its
+  slot freed, its generation moved on so a Linux click of it names nothing. macOS without a bundle
+  shows Script Editor's notification, which no program takes back. It answers whether the host had
+  a notification of the tag; `NoticeCounts.taken_back` counts them (`ui/tests/desk`,
+  `a_notification_is_taken_back_by_its_tag`, on an offscreen host).
 - **The desk's time.** A program's own times (the gallery's notification three seconds on) run on
   the loop's ticks (`ask_tick`) by `ui_desk::get_time`: SDL's clock in a window, and headless the
   time its steps and idle ticks came to, STEP_DT each, so a script's `wait` passes it. A window's

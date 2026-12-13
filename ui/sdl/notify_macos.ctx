@@ -235,6 +235,36 @@ namespace ui_sdl {
         return true
     }
 
+    // The notification of `tag` taken back (take_back_notification): in a bundle, the centre's
+    // delivered notification and any pending request of that identifier removed; without one,
+    // nothing (Script Editor's notification is no program's to take back).
+    fn take_back_macos_notice { mut sdl: Sdl, watch: MacosWatch, mut notices: Notices, tag: []u8 } {
+        let m = &notices.macos
+        if not m.ready or not m.bundled { return }
+        let c = m.center ifnull { return }
+        let objc = watch.objc ifnull { return }
+        let get_class = watch.get_class ifnull { return }
+        let send = watch.send ifnull { return }
+        let push_pool = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_autoreleasePoolPush" } ifnull { return }
+        let pop_pool = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_autoreleasePoolPop" } ifnull { return }
+        let pool = @cast(PoolPush, push_pool){ &sdl } ifnull { return }
+        let mut buf: [1024]u8
+        let array_class = get_class{ &sdl, name = "NSArray" }
+        let with_object = get_macos_selector{ &sdl, watch, name = "arrayWithObject:" }
+        let delivered = get_macos_selector{ &sdl, watch, name = "removeDeliveredNotificationsWithIdentifiers:" }
+        let pending = get_macos_selector{ &sdl, watch, name = "removePendingNotificationRequestsWithIdentifiers:" }
+        if let class = array_class {
+            if let make = with_object {
+                let id = make_ns_text{ &sdl, watch, text = tag, buf = buf[..] }
+                if let ids = @cast(SendObjectArg, send){ &sdl, receiver = class, selector = make, arg = id } {
+                    if let d = delivered { _ = @cast(SendObjectArg, send){ &sdl, receiver = c, selector = d, arg = ids } }
+                    if let p = pending { _ = @cast(SendObjectArg, send){ &sdl, receiver = c, selector = p, arg = ids } }
+                }
+            }
+        }
+        @cast(PoolPop, pop_pool){ &sdl, pool }
+    }
+
     // osascript's arguments for `notice`: the script in three `-e` lines, `--`, then the title and
     // the body, which the script reads as its arguments.
     fn list_osascript_args { title: []u8, body: []u8 } -> [10][]u8 from title and body {

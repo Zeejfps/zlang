@@ -7,9 +7,16 @@
 //     events, and its turns' ends, do not come to the client (the server sends a thread's events
 //     to those who follow it, PLAN.md §5.3). The body is the transcript's own line for it ("Turn 3
 //     done: 1200 tokens in, 300 out").
-//   - An approval: a thread whose `approvals` rose since the last thread list (the server counts
-//     a thread's approvals waiting in the list it sends, PLAN.md §4.9). The approvals that waited before the app looked (`start_notices`, before its first turn) or when
-//     the first list came are not news: Threads shows them.
+//   - An approval: a thread whose `approvals` rose since the last thread list, or that asked a
+//     new one (its `asked`, the number of its latest approval, grew while one waits: one answered
+//     and another asked between two lists keeps the count). The server counts a thread's
+//     approvals waiting in the list it sends (PLAN.md §4.9). The approvals that waited before the
+//     app looked (`start_notices`, before its first turn) or when the first list came are not
+//     news: Threads shows them.
+//   - An approval's notification shown, and none of the thread's approvals waiting any more
+//     (answered here or elsewhere, by a rule, cancelled or withdrawn): it is taken back from the
+//     OS's list (`app.taken_back`, which the host takes back by its tag), unless a turn's end of
+//     the thread was shown after it, in its place.
 //
 // One notification a thread: its tag is the thread's (`thread-ID`), so a newer one replaces the
 // older on the desktop, and what is wanted in one turn of the loop is one a thread, the last.
@@ -21,8 +28,9 @@
 use std::{Mem, heap, list, sync, utf8}
 
 namespace desk {
-    // What a thread had waiting when the last thread list came.
-    struct Asking { thread: u64, approvals: u32 }
+    // What a thread had waiting when the last thread list came, and the number of its latest
+    // approval then.
+    struct Asking { thread: u64, approvals: u32, asked: u32 = 0 }
 
     // What a notification is about: a turn that ended, or approvals waiting.
     union NoticeKind { turn{ ended: client::TurnEnded }, approval{ count: u32 } }
@@ -58,19 +66,49 @@ namespace desk {
         defer list::free{ list = &seen }
         for th in list::items{ list = app.client.threads } {
             let before = find_asking{ app, thread = th.id }
-            let was: u32 = if let b = before { b } else { if first { th.approvals } else { 0 } }
-            if th.approvals > was and app.settings.notify {
+            let was = if let b = before { b } else { Asking{ thread = th.id, approvals = if first { th.approvals } else { 0 }, asked = if first { th.asked } else { 0 } } }
+            let new_one = th.approvals > was.approvals or (th.approvals > 0 and th.asked > was.asked)
+            if new_one and app.settings.notify {
                 try want_notice{ &app, wanted = WantedNotice{ thread = th.id, kind = NoticeKind::approval{ count = th.approvals } } }
             }
-            try list::push{ list = &seen, item = Asking{ thread = th.id, approvals = th.approvals } }
+            try list::push{ list = &seen, item = Asking{ thread = th.id, approvals = th.approvals, asked = th.asked } }
         }
         list::clear{ list = &app.asking }
         for a in list::items{ list = seen } { try list::push{ list = &app.asking, item = a } }
+        // An approval's notification shown whose thread has none waiting now: taken back.
+        let mut kept: usize = 0
+        let noticed = list::items{ list = app.noticed }
+        for thread in noticed {
+            let waiting = if let th = find_thread{ client = app.client, id = thread } { th.approvals > 0 } else { false }
+            if waiting {
+                noticed[kept] = thread
+                kept = kept + 1
+            } else {
+                try list::push{ list = &app.taken_back, item = thread }
+            }
+        }
+        app.noticed.len = kept
     }
 
-    fn find_asking { app: App, thread: u64 } -> ?u32 {
-        for a in list::items{ list = app.asking } { if a.thread == thread { return a.approvals } }
+    fn find_asking { app: App, thread: u64 } -> ?Asking {
+        for a in list::items{ list = app.asking } { if a.thread == thread { return a } }
         return null
+    }
+
+    // A wanted notification the desk showed (or kept, headless): an approval's is noted, to be
+    // taken back once none of its thread's approvals waits; a turn's end of the thread replaced
+    // the one before, whatever it was.
+    fn note_notice_shown { mut app: App, wanted: WantedNotice } -> ! {
+        let noticed = list::items{ list = app.noticed }
+        let mut at: ?usize = null
+        for thread at i in noticed { if thread == wanted.thread { at = i } }
+        if wanted.kind is approval {
+            if at == null { try list::push{ list = &app.noticed, item = wanted.thread } }
+            return
+        }
+        let i = at ifnull { return }
+        noticed[i] = noticed[noticed.len - 1]
+        app.noticed.len = app.noticed.len - 1
     }
 
     // A notification wanted, in place of the one wanted for its thread before.

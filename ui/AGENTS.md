@@ -499,6 +499,8 @@ ui/
                 get_typed, get_paste (what an editor makes room for first), carry_input (the rest of a frame's input put
                 off to the next, in its order: after the editor's Enter or Tab), set_cursor,
                 hold_cursor (what holds the pointer: wins while a button is down), show_busy (`progress` for the arrow),
+                is_keyboard_held (a text field, a modal or a popup held the keys at the last frame's end),
+                is_layer_up (a modal or a popup was up), take_shortcut_stroke (ShortcutStroke: a shortcut and whether it repeated),
                 set_text_input, copy_text (into the copy buffer), copy_whole_text (all or none: a cut's), ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
                 write_shortcut (both in a language: the keys' and the shortcuts' words are messages)
@@ -519,7 +521,8 @@ ui/
                 nudge_region (a region moved as by the wheel in the next frame: a selection's autoscroll)
     rows.ctx    the row list (PLAN.md section 12.11): RowCache (the program's: keys, heights, versions, Fenwick trees;
                 make_row_cache, insert_rows, remove_rows, sync_rows, touch_row, forget_row_heights, pin_rows,
-                scroll_to_row, reveal_row, hold_row, count_rows, get_row_height, find_row_top, free_row_cache), begin_row_list (RowList:
+                scroll_to_row, reveal_row, hold_row, count_rows, get_row_height, find_row_top, free_row_cache),
+                find_row_place (RowPlace: a row against the view, as the last frame left it), begin_row_list (RowList:
                 first, last, pinned, near_top), begin_list_item (ListItem: top, foreseen)
     lines.ctx   the long text (12.11): TextLines (the program's line breaks; make_text_lines, count_text_lines,
                 free_text_lines), add_long_text (only the lines in view drawn, as paints); text_lines::break_long
@@ -672,7 +675,7 @@ ui/
                                    Reply: the event-driven loop over a Ui a window, a wake a turn's event,
                                    ask_tick, get_time (the desk's time: SDL's clock, headless its steps'),
                                    scripts, idle), notify.ctx (12.17: notify, Notified,
-                                   decide_notice, is_app_focused, a click's main window brought forward;
+                                   decide_notice, is_app_focused, take_back_notice, a click's main window brought forward;
                                    Options.notices names the program), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
                                    is_docks_preview, write_dock_shots: floating dock windows matched to the layout's roots, the
@@ -725,7 +728,7 @@ ui/
                                    Event::woken; FOREVER, get_sooner, count_wait_ms are host.ctx's); open_url
                                    (host.ctx, 12.14: the OS opens a link, SDL_OpenURL); notify.ctx (12.17:
                                    NoticeApp, Notice, Shown, name_app, start_notifications, show_notification,
-                                   stop_notifications, Event::notice_clicked; the table of tags, Notices; the
+                                   take_back_notification, stop_notifications, Event::notice_clicked; the table of tags, Notices; the
                                    click as an SDL event any thread pushes; write_toast_xml, widen_utf8),
                                    notify_windows.ctx (toasts through WinRT over COM, the AppUserModelID and
                                    its HKCU key with the activator's CLSID; ComBox, our COM objects), notify_macos.ctx (UNUserNotificationCenter in a bundle,

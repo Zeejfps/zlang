@@ -151,8 +151,8 @@ namespace blocks {
             proto::Event::tool_started{ item = 1, id = "a", name = "Read", kind = proto::ToolKind::file_read, input = json::Raw{ text = "{\"file_path\":\"a.txt\"}" } },
             proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
             proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm -r x\"}" } },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = true, mode = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
             proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"denied\"" }, failed = true, exit_code = null },
             proto::Event::tool_started{ item = 3, id = "c", name = "mcp__zultree__todo_add", kind = proto::ToolKind::zultree, input = json::Raw{ text = "{\"text\":\"paint\"}" } },
         ]

@@ -13,7 +13,7 @@ namespace approval_tests {
     const ECHO: []u8 = "{\"dir\": \"meta\", \"line\": \"{\\\"echo\\\": 1}\"}\n"
 
     fn new_ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask from tool and summary and paths {
-        return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true, call = "" }
+        return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true, call = "", .. }
     }
 
     // A command's start, and what a command rule allows; a file's pattern; and whether earlier
@@ -163,7 +163,7 @@ namespace approval_tests {
     // Waits until the thread's approval `number` waits, then answers it as a client would.
     fn answer_when { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, number: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode } -> ! {
         try wait_asked{ &threads, &hub, thread, number }
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time = 0, by = proto::By::you, _ } }
     }
 
     fn wait_asked { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
@@ -266,7 +266,7 @@ namespace approval_tests {
         let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"mode\",\"mode\":\"ask\"" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"Write\",\"summary\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"input\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"},\"patterns\":[]" })
-        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
         @expect(&t, contains{ text = written, part = "< {\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"415267c0-918e-4a0f-90eb-993d253ca0f0\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"}}}}" })
@@ -299,8 +299,8 @@ namespace approval_tests {
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Run git add notes.txt" }
         try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::deny, message = "Do not stage files in this test.", mode = null }
         // Answered once: a second answer, from another client, is refused.
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered{ approval == 1 })
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 9, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::no_approval)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered{ approval == 1 })
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 9, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::no_approval)
         try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Make art" }
         try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
@@ -309,7 +309,7 @@ namespace approval_tests {
         let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git add notes.txt\"" })
         @expect(&t, contains{ text = log, part = "\"patterns\":[\"git add\"]" })
-        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"Do not stage files in this test.\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"Do not stage files in this test.\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"always\",\"told\":true" })
         let rules: []u8 = try sync::with{ guarded = &hub, run = get_rules{ &mem, thread = fake.thread, _ } }
         @expect(&t, rules == "proto::ApprovalKind::command Bash mkdir art;")
@@ -390,7 +390,7 @@ namespace approval_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Plan hello.txt" }
         try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
         try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = proto::Mode::auto_edit }
         try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
@@ -469,12 +469,12 @@ namespace approval_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "clean" }
         try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = fake.thread, agent = 1, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = fake.thread, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
         try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
         _ = task::cancel{ &threads, task = &agents }
         let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
-        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
         let denied = find{ text = written, part = "\"request_id\":\"r1\",\"response\":{\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"}" }
@@ -533,10 +533,10 @@ namespace approval_tests {
         try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ thread = 1, _ } } == 0)
         let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = 1, _ } }
-        let cancelled = find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\"" }
+        let cancelled = find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}" }
         let ended = find{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" }
         @expect(&t, cancelled < log.len and ended < log.len and cancelled < ended)
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = 1, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = 1, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
     }
 
     // Claude: two turns, the thread's mode changed between them.
@@ -654,14 +654,14 @@ namespace approval_tests {
             try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_ask_or_end{ &threads, &hub, thread = id, _ } }
             let waiting = sync::with{ guarded = &hub, run = get_waiting{ thread = id, _ } }
             if waiting == 0 { break }
-            try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = waiting, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } }
+            try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = waiting, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } }
             asked = asked + 1
         }
         _ = task::cancel{ &threads, task = &agents }
         let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
         try agent_tests::keep_log{ &t, &fs, text }
         @expect(&t, asked >= 1)
-        @expect(&t, contains{ text, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true" })
+        @expect(&t, contains{ text, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         @expect(&t, contains{ text, part = "live-branch" })
     }
@@ -720,8 +720,8 @@ namespace approval_tests {
         let patterns: [1][]u8 = ["git status"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::auto_edit },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null, by = null, cancel = null },
         ]
         try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
         @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
@@ -732,7 +732,7 @@ namespace approval_tests {
     }
 
     fn new_command { request: []u8, command: []u8 } -> approval::Ask from request and command {
-        return approval::Ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true, call = "" }
+        return approval::Ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true, call = "", .. }
     }
 
     fn take_ask_at { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, thread: u64, ask: approval::Ask } -> ! {
@@ -793,20 +793,20 @@ namespace approval_tests {
         let patterns: [1][]u8 = ["git status"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::ask },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null, by = null, cancel = null },
         ]
         try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
 
         // A Stop, then a request a rule allows: refused.
         sync::with{ guarded = &hub, run = make_running{ thread = id, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
         try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "git status -s" }, _ } }
         let refused: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = refused, part = "\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"" })
         @expect(&t, not contains{ text = refused, part = "\"behavior\":\"allow\"" })
         let log1: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
-        @expect(&t, contains{ text = log1, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\"" })
+        @expect(&t, contains{ text = log1, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
         // The stopped turn ends.
         let ended: [1]proto::Event = [proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }]
         try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = ended[..], _ } }
@@ -818,7 +818,11 @@ namespace approval_tests {
         @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
         try sync::with{ guarded = &hub, run = approval::withdraw{ &fs, &mem, thread = id, agent = 1, time = 0, request = "r2", _ } }
         @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 4, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 4, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
+        // Each withdrawn, and its event says so.
+        let withdrawn: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = withdrawn, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}" })
+        @expect(&t, contains{ text = withdrawn, part = "\"type\":\"approval_answered\",\"approval\":4,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}" })
         _ = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
 
         // An answer whose event can't be written: nothing sent, still waiting.
@@ -827,20 +831,23 @@ namespace approval_tests {
         try utf8::push_fmt{ b = &pb, text = @fmt("{}/events.jsonl", dir) }
         let blocked = try fs::open{ &fs, path = utf8::view{ b = pb }.bytes, mode = fs::Mode::read }
         let real = sync::with{ guarded = &hub, run = ckpt_safety_tests::swap_events{ thread = id, file = blocked, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is err)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is err)
         _ = sync::with{ guarded = &hub, run = ckpt_safety_tests::swap_events{ thread = id, file = real, _ } }
         _ = fs::close{ &fs, file = blocked } iferr {}
         let nothing: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
         @expect(&t, nothing.len == 0)
         @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 5, _ } })
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::deny, message = null, mode = null, time = 0, _ } }
+        // A paired device's answer: its event names the device.
+        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::deny, message = null, mode = null, time = 0, by = proto::By::device{ device = 2 }, _ } }
+        let by_device: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = by_device, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":2}}" })
 
         // A plan: approved only into Ask, Auto-edit or Full, named.
-        let plan = approval::Ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false, call = "" }
+        let plan = approval::Ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false, call = "", .. }
         try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = plan, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::plan, time = 0, _ } } is approval::bad_answer)
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::plan, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
+        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::full, time = 0, by = proto::By::you, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = id, _ } } == proto::Mode::full)
 
         // Past the last number.
@@ -850,6 +857,30 @@ namespace approval_tests {
         @expect(&t, contains{ text = last, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"deny\"" })
         let log2: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = log2, part = "\"type\":\"error\",\"text\":\"this thread has had 4294967295 approvals" })
+    }
+
+    fn set_ending { mut value: hub::Hub } { value.ending = true }
+
+    // Review of M7 step 3, #10: as the server stops, an approval that comes while the agent's
+    // Stop waits is cancelled as the server's stop, not a person's.
+    #test
+    fn an_approval_as_the_server_stops_is_cancelled_so { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "late_ask", kind = proto::Agent::claude }
+        let dir = utf8::view{ b = db }.bytes
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        sync::with{ guarded = &hub, run = make_running{ thread = id, _ } }
+        sync::with{ guarded = &hub, run = set_ending{ _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::server_stopped, _ } }
+        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "make" }, _ } }
+        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}" })
     }
 
     // A plan approved into a mode is that mode as the log loads, its `mode` event lost or not; a

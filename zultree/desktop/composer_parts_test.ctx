@@ -532,7 +532,7 @@ fn keeps_a_messages_pictures_until_the_server_takes_it { mut t: Test, mut mem: M
     @expect(&t, is_clean{ r })
 }
 
-fn welcome_link { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value } }
+fn welcome_link { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value, device = 0 } }
 
 // A path offered with a space goes in quotes, its quotes after a backslash; a path with a control
 // character or bytes that aren't UTF-8 isn't offered.

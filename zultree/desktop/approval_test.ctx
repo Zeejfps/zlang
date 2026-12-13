@@ -2,9 +2,15 @@
 // wants to do what, with the command, and answers by its buttons, the mouse's or the keys'; Deny…
 // opens a field for the agent's message, which Enter sends; answered, the card says how; a plan's
 // card approves into the mode picked; the composer's picker asks for a mode; the status bar counts
-// the approvals waiting.
+// the approvals waiting. M7 step 3 (approvals.ctx): each kind says what it asks with what's needed
+// to decide; a long command shows its start, then all; Allow for this agent's tooltip says exactly
+// what it allows, or why it can't; Codex's deny says it won't be told; the keys (a card that comes
+// takes them, Alt+A, Alt+Shift+A and Alt+D act on the oldest waiting, a card out of view brought
+// in first); the answers of another device, a rule, a cancel and a withdrawal; the link to the
+// call; the bar while the card is out of view; the status bar's next thread; en-XA and the light
+// palette.
 
-use std::{Mem, Test, Threads, heap, sync}
+use std::{Mem, Test, Threads, heap, list, sync, utf8}
 
 namespace approval_cards {
     struct Pane { ui: ui::Ui, d: ui_test::Driver }
@@ -221,5 +227,499 @@ namespace approval_cards {
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, has_shape{ ui = p.ui, text = "agent closed" })
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // ---- M7 step 3
+
+    // Thread 4 of one agent of `agent` ("claude" or "codex"), in Ask mode, its tab opened and
+    // followed (the keys act in it), its transcript `events`.
+    fn add_followed_4 { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, agent: []u8, events: []u8 } -> ! {
+        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"threads\",\"threads\":[{{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":1,\"last_time\":10,\"approvals\":1,\"agents\":[{{\"number\":1,\"agent\":\"{}\",\"mode\":\"ask\",\"status\":\"running\"}}]}}]}}", agent) }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = utf8::view{ b }.bytes }
+        try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = events }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        desk::show_thread{ &app, &mailbox, &mem, thread = 4 }
+        app.focus.tab = app.want
+    }
+
+    fn make_tall_pane { heap: *mut heap::Heap, height: i32 } -> !Pane {
+        let pane_ui = try make_transcript_ui{ heap }
+        return Pane{ ui = pane_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 900, height, scale = 1.0, dt = 0.125, clipboard = 4096 } }
+    }
+
+    // The tooltip shown in the last frame, if one is.
+    fn find_tip { ui: ui::Ui } -> ?[]u8 {
+        for i in 0..ui::get_node_count{ ui } {
+            let n = ui::get_node{ ui, index = i } ifnull { continue }
+            if n.role == ui::Role::tooltip { return n.label }
+        }
+        return null
+    }
+
+    // The tooltip of the widget labelled `label`, held under the pointer.
+    fn hover_tip { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> ?[]u8 {
+        let n = find_labeled{ ui = p.ui, label } ifnull { return null }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        step{ &p, &app, &mailbox, &mem, count = 16 }
+        return find_tip{ ui = p.ui }
+    }
+
+    fn has_text_part { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    const KINDS: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"network\",\"tool\":\"network\",\"summary\":\"https://example.com\",\"input\":{\"command\":\"curl x\"},\"patterns\":[],\"why\":\"to fetch the schema\"}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"command_input\",\"tool\":\"commandExecution/writeStdin\",\"summary\":\"y\",\"input\":{},\"patterns\":[]}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":3,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"bash -lc 'git add c.txt'\",\"input\":{\"command\":\"bash -lc 'git add c.txt'\",\"cwd\":\"C:/w\",\"actions\":[\"git add c.txt\"]},\"patterns\":[],\"sub_agent\":true}},{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":4,\"kind\":\"mcp\",\"tool\":\"mcp__db__query\",\"summary\":\"Run a query\",\"input\":{\"sql\":\"select 1\"},\"patterns\":[\"mcp__db__query\"]}}]}"
+
+    // Each kind says what it asks, with what's needed to decide: a network host and why, input to
+    // a running command, a sub-agent's command with its folder and Codex's reading of it, an MCP
+    // tool with its input a field a line. Codex's Deny… says it won't be told why; Allow for this
+    // agent says why it can't be given, or exactly what it allows.
+    #test
+    fn each_kind_says_what_it_asks { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "codex", events = KINDS }
+        let mut p = try make_tall_pane{ heap = &h, height = 1400 }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex wants to reach a network host" })
+        @expect(&t, has_shape{ ui = p.ui, text = "It says: to fetch the schema" })
+        @expect(&t, has_shape{ ui = p.ui, text = "https://example.com" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex wants to type into a running command" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex's sub-agent wants to run a command" })
+        @expect(&t, has_shape{ ui = p.ui, text = "In C:/w" } and has_shape{ ui = p.ui, text = "Codex reads it as:" } and has_shape{ ui = p.ui, text = "git add c.txt" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex wants to use mcp__db__query" } and has_shape{ ui = p.ui, text = "sql: select 1" })
+        // The network host's Allow for this agent: never, and why.
+        let never = hover_tip{ &p, &app, &mailbox, &mem, label = "allow always" } ifnull ""
+        @expect(&t, never == "Reaching a network host is asked about every time.")
+        // Codex's deny: it won't be told why.
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "deny" })
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex isn't told why: it takes no message with a refusal" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Allow for this agent's tooltip, exactly: a plain command's start, an exact command, files,
+    // a tool; and the key, on the card the keys act on.
+    #test
+    fn allow_for_this_agent_says_exactly_what_it_allows { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = COMMAND }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        let tip = hover_tip{ &p, &app, &mailbox, &mem, label = "allow always" } ifnull ""
+        @expect(&t, tip == "From now on, this agent in this thread runs Bash commands that start with these words without asking:\ngit status\nKey: Alt+Shift+A")
+        @expect(&t, desk::is_plain_command{ command = "git status --short" } and not desk::is_plain_command{ command = "git status && git push" })
+        @expect(&t, not desk::is_plain_command{ command = "FOO=1 make" } and not desk::is_plain_command{ command = "-rf x" })
+        let once = hover_tip{ &p, &app, &mailbox, &mem, label = "allow once" } ifnull ""
+        @expect(&t, once == "Allow it this one time\nKey: Alt+A")
+    }
+
+    // A card that comes into view takes the keys; Alt+A allows the oldest waiting once, Alt+D
+    // opens the next one's Deny…, Alt+Shift+A allows for this agent; the cards the keys act on
+    // say so in their tooltips.
+    #test
+    fn the_keys_answer_the_oldest_waiting_card { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"ls\",\"input\":{},\"patterns\":[\"ls\"]}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"pwd\",\"input\":{},\"patterns\":[\"pwd\"]}}]}" }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        // The oldest's Allow once has the keys.
+        @expect(&t, is_focused{ ui = p.ui, label = "allow once" })
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"once\"}\n")
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        // Answered here: no word of where.
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowed once" })
+        // The next: Alt+D opens its Deny…, its field focused.
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::d, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, app.deny.thread == 4 and app.deny.approval == 2 and is_focused{ ui = p.ui, label = "deny why" })
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::escape, mods = 0 }
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "deny close" })
+        // Alt+Shift+A: allowed for this agent.
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT | ui::MOD_SHIFT }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        let always: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, always == "{\"type\":\"answer\",\"request\":2,\"thread\":4,\"approval\":2,\"answer\":\"always\"}\n")
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // A card doesn't take the keys from the composer while you type in it; the keys still answer.
+    #test
+    fn a_card_takes_no_keys_from_the_composer { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi\"}}]}" }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        let composer = find_labeled{ ui = p.ui, label = "message" } ifnull { return }
+        ui::set_focus{ ui = &p.ui, id = composer.id }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = COMMAND_LATER }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @expect(&t, not is_focused{ ui = p.ui, label = "allow once" })
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, has_text_part{ text = sent, part = "\"answer\":\"once\"" })
+    }
+
+    const COMMAND_LATER: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status --short\",\"input\":{\"command\":\"git status --short\"},\"patterns\":[\"git status\"]}}]}"
+
+    // How each ended, said: allowed on another device; by a rule; withdrawn; cancelled by a Stop;
+    // this app's answer that came after another; one that came live from another window.
+    #test
+    fn answers_from_elsewhere_rules_and_cancels_say_so { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ev = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &ev, bytes = "{\"type\":\"events\",\"thread\":4,\"records\":[" }
+        for i in 1..7 {
+            let mut buf: [400]u8
+            let mut f = std::fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+            try utf8::push_fmt{ &b, text = @fmt("{}{{\"n\":{},\"time\":1,\"agent\":1,\"event\":{{\"type\":\"approval\",\"approval\":{},\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"c{}\",\"input\":{{}},\"patterns\":[]}}}}", if i > 1 { "," } else { "" }, i + 1, i, i) }
+            try client::add_text{ text = &ev, bytes = utf8::view{ b }.bytes }
+        }
+        try client::add_text{ text = &ev, bytes = ",{\"n\":8,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":2}}}" }
+        try client::add_text{ text = &ev, bytes = ",{\"n\":9,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"rule\",\"told\":true}}" }
+        try client::add_text{ text = &ev, bytes = ",{\"n\":10,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}}" }
+        try client::add_text{ text = &ev, bytes = ",{\"n\":11,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":4,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}}]}" }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
+        let mut p = try make_tall_pane{ heap = &h, height = 1400 }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowed once (on Device 2)" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowed without asking: an earlier \"Allow for this agent\" covers it" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Withdrawn: the agent took its request back" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Cancelled: the turn was stopped" })
+        // This app's answer to 5 comes after another's: refused, and said.
+        client::ask_answer{ client = &app.client, &mailbox, &mem, thread = 4, approval = 5, answer = proto::Answer::deny, message = null, mode = null } iferr {}
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":12,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"approval 5 was already answered\"}" }
+        // 6, answered live while this app sent nothing: another window's.
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":13,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":6,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowed once (another answer came first)" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Denied (in another window)" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // The card's link to its call opens the call's block; the call, waiting, says so. A long
+    // command shows its first 30 lines, then all; a plan is markdown.
+    #test
+    fn the_card_links_its_call_and_a_long_command_shows_all { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut long = list::new(u8){ realloc = heap::alloc, heap = &h }
+        for i in 0..50 {
+            let mut buf: [32]u8
+            let mut f = std::fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+            try utf8::push_fmt{ &b, text = @fmt("{}echo line {}", if i > 0 { "\\n" } else { "" }, i + 1) }
+            try client::add_text{ text = &long, bytes = utf8::view{ b }.bytes }
+        }
+        let mut ev = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &ev, bytes = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"item\":1,\"id\":\"t1\",\"name\":\"Bash\",\"kind\":\"command\",\"input\":{\"command\":\"echo\"}}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"" }
+        try client::add_text{ text = &ev, bytes = list::items{ list = long } }
+        try client::add_text{ text = &ev, bytes = "\",\"input\":{},\"patterns\":[],\"call\":\"t1\"}}]}" }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
+        let mut p = try make_tall_pane{ heap = &h, height = 1400 }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Waiting for your approval" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 50 lines" } and has_shape{ ui = p.ui, text = "echo line 30" } and not has_shape{ ui = p.ui, text = "echo line 31" })
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "show all" })
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "echo line 50" } and has_shape{ ui = p.ui, text = "Show less" })
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "show call" })
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        let head = find_labeled{ ui = p.ui, label = "Command echo (Running)" } ifnull { return }
+        @expect(&t, head.flags & ui::NODE_OPEN != 0)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Scrolled up, a waiting card out of view: the bar says what it asks for; Show brings it into
+    // view with the keys, and the bar goes.
+    #test
+    fn the_bar_brings_a_waiting_card_into_view { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ev = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &ev, bytes = "{\"type\":\"events\",\"thread\":4,\"records\":[" }
+        for i in 0..30 {
+            let mut buf: [200]u8
+            let mut f = std::fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+            try utf8::push_fmt{ &b, text = @fmt("{}{{\"n\":{},\"time\":1,\"agent\":1,\"event\":{{\"type\":\"text\",\"item\":{},\"text\":\"a reply\"}}}}", if i > 0 { "," } else { "" }, i + 2, i + 1) }
+            try client::add_text{ text = &ev, bytes = utf8::view{ b }.bytes }
+        }
+        try client::add_text{ text = &ev, bytes = "]}" }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        // Scrolled up, then the approval comes.
+        _ = ui_test::move_pointer{ ui = &p.ui, x = 400, y = 200 }
+        _ = ui_test::turn_wheel{ ui = &p.ui, dx = 0.0, dy = 20.0 }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":40,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"make\",\"input\":{},\"patterns\":[\"make\"]}},{\"n\":41,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"ls\",\"input\":{},\"patterns\":[\"ls\"]}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Claude wants to run a command · 1 more waiting" })
+        @expect(&t, not is_focused{ ui = p.ui, label = "allow once" })
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "show approval" })
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @expect(&t, not has_shape{ ui = p.ui, text = "Claude wants to run a command · 1 more waiting" })
+        @expect(&t, is_focused{ ui = p.ui, label = "allow once" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // The status bar's approvals: a button to the next thread waiting, its card to be brought into
+    // view with the keys.
+    #test
+    fn the_status_bar_shows_the_next_thread_waiting { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_thread_4{ &app, &mailbox, &mem, events = COMMAND }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 60, scale = 1.0, dt = 0.125, clipboard = 16 }
+        for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
+        @require(&t, find_labeled{ ui, label = "next approval" } != null)
+        desk::show_next_asking{ &app, &mailbox, &mem }
+        @expect(&t, desk::get_tab_thread{ tabs = app.tabs, tab = app.want } == 4)
+        let view = desk::find_view{ &app, thread = 4 } ifnull { return }
+        @expect(&t, view.jump)
+    }
+
+    // In en-XA and the light palette, a waiting card with all its parts draws without a problem,
+    // in the test language's words.
+    #test
+    fn a_card_draws_in_en_xa_and_light { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "codex", events = KINDS }
+        let mut p = try make_tall_pane{ heap = &h, height = 1400 }
+        p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
+        ui::set_theme{ ui = &p.ui, theme = desk::make_zultree_light{} }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        let mut pseudo = 0
+        for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
+            if c is text{ text = span } {
+                let s = ui::get_text{ ui = p.ui, span }
+                if s.len >= 3 and s[..3] == "⟦" { pseudo = pseudo + 1 }
+            }
+        }
+        @expect(&t, pseudo >= 8)
+        @expect(&t, has_shape{ ui = p.ui, text = "https://example.com" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // ---- the review of M7 step 3: the keys answer only what was seen, meant and pressed
+
+    const TWO_WAITING: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"ls\",\"input\":{},\"patterns\":[\"ls\"]}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"pwd\",\"input\":{},\"patterns\":[\"pwd\"]}}]}"
+    const ONE_TEXT: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"working\"}}]}"
+    const LATE: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"rm -r build\",\"input\":{},\"patterns\":[]}}]}"
+
+    fn take_nothing_sent { mut t: Test, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, sent == "")
+    }
+
+    // #1: Alt+A pressed at approval 1, which another client answers before the key is taken:
+    // nothing is answered, approval 2 not either.
+    #test
+    fn a_key_meant_for_an_answered_card_answers_nothing { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = TWO_WAITING }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":2}}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        try take_nothing_sent{ &t, &mailbox, &mem }
+    }
+
+    // #2: Alt+A pressed just as an approval comes: the card was never drawn, so nothing is
+    // answered; the card takes the keys instead.
+    #test
+    fn a_key_before_a_card_was_seen_answers_nothing { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = ONE_TEXT }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = LATE }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        try take_nothing_sent{ &t, &mailbox, &mem }
+        @expect(&t, has_shape{ ui = p.ui, text = "rm -r build" })
+    }
+
+    // #3: Alt+A held down: its repeats answer nothing.
+    #test
+    fn a_held_key_answers_nothing { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = TWO_WAITING }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        for _ in 0..3 {
+            _ = ui::push_event{ ui = &p.ui, event = ui::Event::key{ key = ui::Key::a, down = true, repeat = true, mods = ui::MOD_ALT } }
+            step{ &p, &app, &mailbox, &mem, count = 2 }
+        }
+        try take_nothing_sent{ &t, &mailbox, &mem }
+    }
+
+    // #4: an approval comes in the frame an Enter goes down: the card takes the keys, but that
+    // Enter doesn't press its Allow once.
+    #test
+    fn a_card_given_the_keys_takes_no_enter_of_its_frame { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = ONE_TEXT }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = LATE }
+        // Enter and Space in every frame up to and with the one that gives the card the keys.
+        for _ in 0..6 {
+            if is_focused{ ui = p.ui, label = "allow once" } { break }
+            _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
+            _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::space, mods = 0 }
+            step{ &p, &app, &mailbox, &mem, count = 1 }
+        }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, is_focused{ ui = p.ui, label = "allow once" })
+        try take_nothing_sent{ &t, &mailbox, &mem }
+    }
+
+    // #6: a menu open (the composer's mode): Alt+A answers nothing behind it.
+    #test
+    fn a_key_behind_an_open_menu_answers_nothing { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = TWO_WAITING }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        @require(&t, click{ &p, &app, &mailbox, &mem, label = "mode" })
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        try take_nothing_sent{ &t, &mailbox, &mem }
+    }
+
+    // #7: scrolled so the card's buttons are out of view, though part of its row shows: Alt+A
+    // brings it into view and answers nothing; the next answers it.
+    #test
+    fn a_key_at_a_card_whose_buttons_are_out_of_view_answers_nothing { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ev = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &ev, bytes = "{\"type\":\"events\",\"thread\":4,\"records\":[" }
+        for i in 0..20 {
+            let mut buf: [200]u8
+            let mut f = std::fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+            try utf8::push_fmt{ &b, text = @fmt("{{\"n\":{},\"time\":1,\"agent\":1,\"event\":{{\"type\":\"text\",\"item\":{},\"text\":\"a reply\"}}}},", i + 2, i + 1) }
+            try client::add_text{ text = &ev, bytes = utf8::view{ b }.bytes }
+        }
+        try client::add_text{ text = &ev, bytes = "{\"n\":30,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"" }
+        for i in 0..20 { try client::add_text{ text = &ev, bytes = if i > 0 { "\\necho step" } else { "echo step" } } }
+        try client::add_text{ text = &ev, bytes = "\",\"input\":{},\"patterns\":[]}}]}" }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        // The card's top near the view's top, its buttons below the view.
+        let view = desk::find_view{ &app, thread = 4 } ifnull { return }
+        ui::hold_row{ rows = &view.rows, index = 20, top = 300 }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @require(&t, has_shape{ ui = p.ui, text = "echo step" } and view.seen_card == 0)
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        try take_nothing_sent{ &t, &mailbox, &mem }
+        @expect(&t, is_focused{ ui = p.ui, label = "allow once" })
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_ALT }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, has_text_part{ text = sent, part = "\"answer\":\"once\"" })
+    }
+
+    // #5: a file change of 31 files that would also let Codex write anywhere under a folder: the
+    // folder is said before the files, whatever is cut short, and the buttons' tooltips say it.
+    #test
+    fn a_root_to_write_under_is_always_shown_and_explained { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ev = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &ev, bytes = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"" }
+        for i in 0..31 {
+            let mut buf: [40]u8
+            let mut f = std::fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+            try utf8::push_fmt{ &b, text = @fmt("{}/w/f{}.txt", if i > 0 { "\\n" } else { "" }, i) }
+            try client::add_text{ text = &ev, bytes = utf8::view{ b }.bytes }
+        }
+        try client::add_text{ text = &ev, bytes = "\",\"input\":[],\"patterns\":[],\"root\":\"/\"}}]}" }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "codex", events = list::items{ list = ev } }
+        let mut p = try make_tall_pane{ heap = &h, height = 1400 }
+        step{ &p, &app, &mailbox, &mem, count = 5 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowing this also lets Codex write anywhere under / from now on, without asking." })
+        @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 31 lines" })
+        let never = hover_tip{ &p, &app, &mailbox, &mem, label = "allow always" } ifnull ""
+        @expect(&t, never == "Leave to write anywhere under a folder is asked about every time.")
+        let once = hover_tip{ &p, &app, &mailbox, &mem, label = "allow once" } ifnull ""
+        @expect(&t, has_text_part{ text = once, part = "Allow this edit, and let Codex write anywhere under / from now on, without asking" })
+    }
+
+    // #13: a card copied whole reads as it shows: who asks, why, the command, the folder and
+    // Codex's reading, its answer; a card without a why goes on past it.
+    #test
+    fn a_card_copies_in_the_order_it_shows { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try add_followed_4{ &app, &mailbox, &mem, agent = "codex", events = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"make\",\"input\":{\"command\":\"make\",\"cwd\":\"C:/w\",\"actions\":[\"make all\"]},\"patterns\":[]}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}}]}" }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        let y = blocks::find_text_y{ ui = p.ui, text = "make" } ifnull -1
+        @require(&t, y >= 0)
+        _ = ui_test::move_pointer{ ui = &p.ui, x = 60, y = y + 4 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        let copied = ui_test::get_clipboard{ d = p.d }
+        @expect(&t, has_text_part{ text = copied, part = "Codex wants to run a command\nmake\nIn C:/w\nCodex reads it as:\nmake all\nCancelled: the turn was stopped" })
     }
 }

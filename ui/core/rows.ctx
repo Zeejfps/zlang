@@ -351,6 +351,28 @@ namespace ui {
         rows.jumped = true
     }
 
+    // Where a row is against the view of its list: its top and bottom in pixels from the view's
+    // top (negative above it), and the view's height.
+    struct RowPlace { top: i64, bottom: i64, view: i64 }
+
+    // Where row `index` of the list `id` (named in the same id scope as its begin_row_list) is
+    // against the list's view as the last frame left it, moved as the view has moved since (the
+    // pin, reveal_row, scroll_to_row): a row not measured counts the estimate. Null when the list
+    // had no last frame or has no such row. What a program asks before it offers a way to a row
+    // that is out of view (zultree's approval waiting in a transcript scrolled up).
+    fn find_row_place { ui: Ui, id: []u8, rows: RowCache, index: u32 } -> ?RowPlace {
+        let n = rows.keys.len
+        if @as(usize, index) >= n { return null }
+        let last = scroll::find_last{ ui, id = make_id{ ui, name = id } } ifnull { return null }
+        let view_h = @as(i64, pick_max_i32{ a = 0, b = last.view_h })
+        let total = rows::find_top{ rows, index = n }
+        let max = if total > view_h { total - view_h } else { 0 }
+        let cur = if rows.pinned { max } else { rows::find_top{ rows, index = @as(usize, rows.anchor) } + @as(i64, rows.offset) }
+        let top = rows::find_top{ rows, index = @as(usize, index) }
+        let bottom = rows::find_top{ rows, index = @as(usize, index) + 1 }
+        return RowPlace{ top = top - cur, bottom = bottom - cur, view = view_h }
+    }
+
     // Row `index`'s measured height, in pixels; null when it is not measured.
     fn get_row_height { rows: RowCache, index: u32 } -> ?i32 {
         if @as(usize, index) >= rows.heights.len { return null }

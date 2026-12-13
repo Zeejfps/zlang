@@ -77,7 +77,8 @@ namespace conn_tests {
 
     fn a_session { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, repo: []u8, mut socket: websocket::Socket } -> ! {
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
-        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" } is welcome)
+        // The local token's connection is device 0.
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" } is welcome{ device == 0 })
         let first = try next_of{ &net, &threads, &socket, &heap, into, kind = "projects" }
         let projects{ projects = none } = first else { return proto_closed }
         @expect(&t, none.len == 0)
@@ -439,7 +440,8 @@ namespace conn_tests {
         let mut buffer: [16384]u8
         let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = laptop } }
-        @expect(&t, try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "" } is welcome)
+        // A paired device's connection is told its number.
+        @expect(&t, try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "" } is welcome{ device == laptop_id })
         try connect_and{ &net, &threads, &random, at, run = revoke_with{ &t, &net, &threads, &mem, heap = &scratch, into, device = laptop_id, _ } }
         let told = try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "refused" }
         @expect(&t, told is refused{ reason == proto::Refusal::revoked })

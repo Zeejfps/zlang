@@ -593,7 +593,7 @@ namespace idle_tests {
         @expect(&t, sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread = id, message = second, time = 0, _ } } is hub::not_waiting)
         @expect(&t, sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread = id, message = first, time = 0, _ } } is hub::not_waiting)
         @expect(&t, sync::with{ guarded = &hub, run = get_pending{ thread = id, _ } } == 1)
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = agent_tests::wait_turns{ &threads, &hub, thread = id, n = 2, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = get_pending{ thread = id, _ } } == 0)
         _ = task::cancel{ &threads, task = &agents }
@@ -633,13 +633,13 @@ namespace idle_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..], stop_ns = SECOND / 2, idle_ns = agent::IDLE_NS }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "work" }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = wait_until{ &threads, &hub, ready = has_approval{ thread = id, _ }, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
         try wait_closed{ &threads, &hub, thread = id, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
 
         @expect(&t, try is_ended_beat{ &fs, &threads, &mem, dir })
         let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
-        @expect(&t, agent_tests::contains{ text, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\"" })
+        @expect(&t, agent_tests::contains{ text, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
         @expect(&t, agent_tests::contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
     }
 
@@ -704,7 +704,7 @@ namespace idle_tests {
         @expect(&t, sync::with{ guarded = &hub, run = agent::has_no_process{ _ } })
         @expect(&t, try is_ended_beat{ &fs, &threads, &mem, dir = busy_dir })
         let a: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = busy, _ } }
-        @expect(&t, agent_tests::contains{ text = a, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\"" })
+        @expect(&t, agent_tests::contains{ text = a, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}" })
         @expect(&t, agent_tests::contains{ text = a, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
         @expect(&t, not agent_tests::contains{ text = a, part = "\"type\":\"error\"" })
         let b: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = idle, _ } }

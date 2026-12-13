@@ -554,6 +554,14 @@ namespace ui_sdl {
         free_hstring{ &sdl, w, text = i }
     }
 
+    // The toast of slot `slot` taken back (take_back_notification): from the notification centre,
+    // and the slot's references to it let go.
+    fn take_back_windows_notice { mut sdl: Sdl, mut notices: Notices, slot: usize } {
+        let s = &notices.slots[slot]
+        remove_windows_toast{ &sdl, w = notices.windows, tag = s.tag[..s.tag_len], id = notices.id[..notices.id_len] }
+        drop_windows_toast{ &sdl, slot = s }
+    }
+
     // Lets go of the toast a slot kept: its handler taken off it first, and the slot's references
     // to both given back.
     fn drop_windows_toast { mut sdl: Sdl, mut slot: NoticeSlot } {

@@ -68,6 +68,31 @@ fn notifies_only_while_no_window_has_the_focus { mut t: Test, mut mem: Mem, mut 
     @expect(&t, ui_sdl::find_notice{ notices = desk.host.notices.*, tag = "thread-9" } != null)
 }
 
+// A notification taken back: its tag's slot is free and counted, a second take-back of the tag
+// finds none, and the tag shown again takes a slot anew.
+#test
+fn a_notification_is_taken_back_by_its_tag { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_notice_desk{ &t, &sdl, &heap, named = true } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    desk.host.focused = null
+    let notice = ui_sdl::Notice{ tag = "thread-4", title = "review", body = "An agent is waiting for your approval" }
+    @require(&t, ui_desk::notify{ &desk, &sdl, notice } == ui_desk::Notified::kept)
+    let slot = ui_sdl::find_notice{ notices = desk.host.notices.*, tag = "thread-4" } ifnull 0
+    let generation = desk.host.notices.slots[slot].generation
+    // taken back even while a window has the focus
+    desk.host.focused = ui_sdl::MAIN_WINDOW
+    @expect(&t, ui_desk::take_back_notice{ &desk, &sdl, tag = "thread-4" })
+    @expect(&t, ui_sdl::find_notice{ notices = desk.host.notices.*, tag = "thread-4" } == null)
+    @expect(&t, desk.host.notices.slots[slot].generation != generation)
+    @expect(&t, not ui_desk::take_back_notice{ &desk, &sdl, tag = "thread-4" })
+    @expect(&t, not ui_desk::take_back_notice{ &desk, &sdl, tag = "thread-5" })
+    @expect(&t, ui_sdl::count_notices{ host = desk.host }.taken_back == 1)
+    desk.host.focused = null
+    @expect(&t, ui_desk::notify{ &desk, &sdl, notice } == ui_desk::Notified::kept)
+    @expect(&t, ui_sdl::find_notice{ notices = desk.host.notices.*, tag = "thread-4" } != null)
+}
+
 #test
 fn refuses_to_notify_for_a_program_that_named_no_app { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
     let mut heap = ui_check::make_heap{ &mem }

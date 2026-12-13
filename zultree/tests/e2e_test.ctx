@@ -18,7 +18,9 @@
 // thread and an agent started with one (PLAN.md §4.3, M5 step 4). A message with a picture runs,
 // and the picture comes back from the server as sent; a message queued behind it is removed
 // before its turn; the slot's files are listed (PLAN.md §6.3, M7 step 2). Live, never by default:
-// a red picture to the real Claude and Codex, each asked its colour.
+// a red picture to the real Claude and Codex, each asked its colour; the real Claude (haiku) in Ask
+// mode asks before a command and a file edit, each allowed once through the client (PLAN.md §4.9,
+// M7 step 3).
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -1345,4 +1347,116 @@ namespace e2e_tests {
     }
 
     fn save_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::save_role }.done }
+
+    // The approvals of the first transcript, waiting: the first one's entry index, or null.
+    fn find_waiting_approval { c: client::Client } -> ?u32 {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } {
+                if e.kind != client::Kind::approval { continue }
+                let a = e.approval ifnull { continue }
+                if a.answer == proto::Answer::unknown and not a.sent { return e.item }
+            }
+        }
+        return null
+    }
+
+    fn has_waiting_or_ended { c: client::Client } -> bool { return find_waiting_approval{ c } != null or count_turns{ c } >= 1 }
+    fn mode_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::set_mode }.done }
+
+    // Never run by default: give Claude's program and a scratch folder after `--`
+    // (`kotor/tools/ctxc test zultree/server live_approvals -- claude DIR`). The real Claude (haiku),
+    // in Ask mode, on a server of its own in DIR (its data, a repo and its pool; port 0), runs a
+    // command and writes a file, asking before each; the client allows each once, as it comes. The
+    // approvals' kinds, summaries and answers are written to DIR/live_approvals.txt.
+    #test
+    fn live_approvals_answered_through_the_client { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let args = test::args{ &t }
+        if args.len < 2 {
+            test::skip{ &t, why = "live: give Claude's program and a scratch folder after --" }
+            return
+        }
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/data", args[1]) }
+        let data = utf8::view{ b = db }.bytes
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}/repo", args[1]) }
+        let repo = utf8::view{ b = rb }.bytes
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/repo-pool", args[1]) }
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = utf8::view{ b = pb }.bytes }
+        remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+        try git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
+        try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        let argv: [7][]u8 = [server, "--data", data, "--port", "0", "--claude", args[0]]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        let project = list::items{ list = c.projects }[0].id
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
+        try client::follow{ client = &c, &mailbox, &mem, thread }
+        try client::ask_change_agent{ client = &c, &mailbox, &mem, thread, agent = 1, kind = null, model = "haiku", effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = change_done })
+        try client::ask_set_mode{ client = &c, &mailbox, &mem, thread, agent = 1, mode = proto::Mode::ask }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = mode_done })
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "Use the Write tool to create note.txt containing the word hi, then use the Bash tool to run `git add note.txt`. Nothing else." }
+        // Each approval allowed once as it comes, until the turn ends.
+        let mut answered: u32 = 0
+        while answered < 8 {
+            @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_waiting_or_ended })
+            let id = find_waiting_approval{ c } ifnull { break }
+            try client::ask_answer{ client = &c, &mailbox, &mem, thread, approval = id, answer = proto::Answer::once, message = null, mode = null }
+            answered = answered + 1
+        }
+        @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_one_turn })
+        // What was asked, and how each was answered.
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut command = false
+        let mut edit = false
+        let mut all_mine = true
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } {
+                if e.kind != client::Kind::approval { continue }
+                let a = e.approval ifnull { continue }
+                try utf8::push_fmt{ b = &lb, text = @fmt("approval {}: {:?} {} {:?} by {:?} mine={}\n", e.item, a.kind, text_of{ e }, a.answer, a.by, a.mine) }
+                if a.kind == proto::ApprovalKind::command and a.answer == proto::Answer::once { command = true }
+                if a.kind == proto::ApprovalKind::file_edit and a.answer == proto::Answer::once { edit = true }
+                if not a.mine or a.by != proto::By::you { all_mine = false }
+            }
+        }
+        try write_said{ c, agent = 1, b = &lb }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/live_approvals.txt", args[1]) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = fb }.bytes, bytes = utf8::view{ b = lb }.bytes }
+        @expect(&t, command)
+        @expect(&t, edit)
+        @expect(&t, all_mine)
+    }
 }

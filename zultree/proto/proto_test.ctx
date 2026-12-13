@@ -86,7 +86,8 @@ namespace proto_tests {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
         }
         let to_client: [_][]u8 = [
-            "{\"type\":\"welcome\",\"version\":3}",
+            "{\"type\":\"welcome\",\"version\":3,\"device\":0}",
+            "{\"type\":\"welcome\",\"version\":14,\"device\":2}",
             "{\"type\":\"paired\",\"version\":3,\"device\":2,\"token\":\"0f\"}",
             "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000}",
             "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":3}",
@@ -112,7 +113,7 @@ namespace proto_tests {
             "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":1,\"most\":4,\"setup\":\"\",\"teardown\":\"\",\"handout\":\"\",\"env\":[],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"auto_edit\",\"catch_up\":16000}}",
             "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\",\"slots\":[{\"n\":1,\"path\":\"/work/proj-pool/1\",\"state\":\"busy\",\"thread\":4,\"why\":\"\"},{\"n\":2,\"path\":\"/work/proj-pool/2\",\"state\":\"broken\",\"thread\":0,\"why\":\"setup failed\"}]}]}",
             "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}]}",
-            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000,\"archived\":true,\"approvals\":1,\"process\":true,\"agents\":[{\"number\":1,\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"role_id\":0,\"role_version\":0,\"new_role\":\"\",\"status\":\"running\",\"approvals\":1,\"process\":true,\"removed\":false},{\"number\":2,\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"mode\":\"plan\",\"name\":\"reviewer\",\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":2,\"new_role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":true}],\"parent\":2,\"host\":2}]}",
+            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000,\"archived\":true,\"approvals\":1,\"process\":true,\"agents\":[{\"number\":1,\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"role_id\":0,\"role_version\":0,\"new_role\":\"\",\"status\":\"running\",\"approvals\":1,\"process\":true,\"removed\":false},{\"number\":2,\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"mode\":\"plan\",\"name\":\"reviewer\",\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":2,\"new_role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":true}],\"parent\":2,\"host\":2,\"asked\":7}]}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
         ]
         let events: [_][]u8 = [
@@ -135,9 +136,16 @@ namespace proto_tests {
             "{\"type\":\"session_lost\",\"session\":\"9e51980b\",\"why\":\"No conversation found with session ID: 9e51980b\"}",
             "{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status --short\",\"input\":{\"command\":\"git status --short\"},\"patterns\":[\"git status\"]}",
             "{\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"C:\\\\work\\\\c.txt\",\"input\":[{\"path\":\"C:\\\\work\\\\c.txt\",\"diff\":\"x\\n\"}],\"patterns\":[\"C:/work/*.txt\"]}",
+            "{\"type\":\"approval\",\"approval\":4,\"kind\":\"network\",\"tool\":\"network\",\"summary\":\"https://example.com\",\"input\":{\"command\":\"curl x\"},\"patterns\":[],\"call\":\"c1\",\"why\":\"to fetch the schema\",\"sub_agent\":true}",
+            "{\"type\":\"approval\",\"approval\":6,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"/w/a.md\",\"input\":[],\"patterns\":[],\"root\":\"/\"}",
+            "{\"type\":\"approval\",\"approval\":5,\"kind\":\"command_input\",\"tool\":\"commandExecution/writeStdin\",\"summary\":\"y\",\"input\":{},\"patterns\":[]}",
             "{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"always\",\"told\":true}",
             "{\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"deny\",\"message\":\"not there\",\"told\":false}",
             "{\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"}",
+            "{\"type\":\"approval_answered\",\"approval\":4,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":2}}",
+            "{\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"you\"}}",
+            "{\"type\":\"approval_answered\",\"approval\":6,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}",
+            "{\"type\":\"approval_answered\",\"approval\":7,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}",
             "{\"type\":\"agent_added\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\",\"mode\":\"auto_edit\",\"name\":\"\",\"role\":\"\"}",
             "{\"type\":\"agent_changed\",\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"name\":\"Rev\",\"fresh\":true}",
             "{\"type\":\"agent_changed\",\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"name\":\"\",\"fresh\":true,\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":4}",
@@ -227,14 +235,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":13,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":14,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":13,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":14,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":14}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":15}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":14,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":15,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

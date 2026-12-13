@@ -60,6 +60,18 @@ namespace desk {
         thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap),
         docs: list::List(ui_md::Doc, heap::Heap), doc_of: list::List(u32, heap::Heap),
         outputs: list::List(ui::TextLines, heap::Heap), shown: list::List(u8, heap::Heap), toggle: ?Toggle,
+        // Approvals (approvals.ctx): an entry to bring into view next frame; the approval whose
+        // card takes the keys when it is next drawn (0: none); the oldest waiting approval the view
+        // has seen (0: none); a plan's approval whose Approve… menu the keys opened (0: none).
+        // `jump`: its oldest waiting card is to be brought into view with the keys once it has one
+        // (the status bar's next thread waiting).
+        // `keyed`: the card the keys act on as this frame drew it; `seen_card` and `seen_before`:
+        // the approval whose card the last frame and the one before drew with its buttons whole
+        // in view (0: none), which a stroke answers.
+        reveal: ?Reveal = null, focus_card: u32 = 0, seen: u32 = 0, plan_menu: u32 = 0, jump: bool = false,
+        // `guard_card`: the approval whose card was given the keys last frame, whose buttons take no
+        // Enter or Space this frame (they went down before the focus showed).
+        keyed: KeyedCard = KeyedCard{ .. }, seen_card: u32 = 0, seen_before: u32 = 0, guard_card: u32 = 0,
     }
 
     // A block's look asked to change by a click (EntryAct::toggle): entry `entry`'s `flag`, its row
@@ -102,6 +114,9 @@ namespace desk {
         // Desktop notifications (notices.ctx): what each thread had waiting at the last thread
         // list, the list that was (the client's count), and the notifications wanted this turn.
         asking: list::List(Asking, heap::Heap), asked_listings: u64, wanted: list::List(WantedNotice, heap::Heap),
+        // The threads whose approval's notification the desk shows (none of a turn's end shown
+        // after it), and those whose notification the host is to take back (notices.ctx).
+        noticed: list::List(u64, heap::Heap), taken_back: list::List(u64, heap::Heap),
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
         // The pool (pool.ctx): the thread the archive dialog is of, while it is open, and whether
@@ -130,6 +145,7 @@ namespace desk {
         sending: list::List(Sending, heap::Heap),      // messages on their way, their pictures and text kept until the server answers (composer.ctx)
         files_at: u64,                      // when the slot's files were last asked for (the `@` list)
         revoke_on: u64,                     // the connection (the client's count) its last Revoke was sent on
+        next_asking: bool,                  // the status bar's approvals asked for the next thread waiting
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -152,6 +168,7 @@ namespace desk {
             tree_reveal = 0, tree_followed = 0, tree_scroll = 0, tree_focus = 0, tree_menu = TreeRow{ .. }, tree_menu_keyed = false,
             settings,
             asking = list::new(Asking){ realloc = heap::alloc, heap }, asked_listings = 0, wanted = list::new(WantedNotice){ realloc = heap::alloc, heap },
+            noticed = list::new(u64){ realloc = heap::alloc, heap }, taken_back = list::new(u64){ realloc = heap::alloc, heap },
             now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
             archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
@@ -160,7 +177,7 @@ namespace desk {
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
             adding_agent = make_add_agent{ heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
-            draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0,
+            draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
         }
     }
 
@@ -415,6 +432,10 @@ namespace desk {
         }
         show_dock{ &ui, &app, &mailbox, &mem, root, windows, active }
         if root == 0 { show_status{ &ui, &app } }
+        if app.next_asking {
+            app.next_asking = false
+            show_next_asking{ &app, &mailbox, &mem }
+        }
         ui::end{ &ui, scope = screen }
         if root == 0 {
             show_add_project{ &ui, &app, &mailbox, &mem }
@@ -660,9 +681,10 @@ namespace desk {
         let mut approvals: i64 = 0
         for th in list::items{ list = app.client.threads } { approvals = approvals + @as(i64, th.approvals) }
         if approvals > 0 {
+            // A button to the next thread waiting (show_next_asking, after the bar).
             ui::write_fmt{ &ui, text = tr::status_approvals{ lang, count = approvals, _ } }
             let waiting = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = waiting, style = ui::TextStyle{ color = t.warning, .. }, box = ui::Box{ .. } }
+            if ui::add_button{ &ui, label = waiting, opts = ui::Opts{ id = "next approval", icon = ui::lucide::bell_ring, tip = tr::status_approvals_tip{ lang }, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } } { app.next_asking = true }
         }
         let note: []u8 = list::items{ list = app.client.note }
         if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
@@ -675,6 +697,27 @@ namespace desk {
         if menu.open { show_layout_items{ &ui, &app } }
         ui::end{ &ui, scope = menu }
         ui::end{ &ui, scope = bar }
+    }
+
+    // The next thread waiting for an approval after the thread followed (round to the first), in
+    // the server's list: its tab shown, and its oldest waiting card brought into view with the keys
+    // once its transcript has it (TranscriptView.jump).
+    fn show_next_asking { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let threads = list::items{ list = app.client.threads }
+        let followed = find_followed_thread{ app }
+        let mut from: usize = 0
+        for th at i in threads { if th.id == followed { from = i + 1 } }
+        let mut next: u64 = 0
+        for step in 0..threads.len {
+            let th = threads[(from + step) % threads.len]
+            if th.approvals > 0 and not th.archived {
+                next = th.id
+                break
+            }
+        }
+        if next == 0 { return }
+        show_thread{ &app, &mailbox, &mem, thread = next }
+        if let view = find_view{ &app, thread = next } { view.jump = true }
     }
 
     // How the connection stands, as an icon in its colour: a plug while connected, a plug with a

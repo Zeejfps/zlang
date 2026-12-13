@@ -301,6 +301,17 @@ namespace ui {
     // (its index in `shortcuts`), or null when none is left. Called until null, it gives a widget
     // that answers several shortcuts their strokes in the order they came.
     fn take_first_shortcut { mut ui: Ui, shortcuts: []Shortcut } -> ?usize {
+        let taken = take_shortcut_stroke{ &ui, shortcuts } ifnull { return null }
+        return taken.which
+    }
+
+    // A shortcut's stroke taken (take_shortcut_stroke): which of the shortcuts it is, and whether
+    // it was the key's repeat while held (the OS's), not the key going down.
+    struct ShortcutStroke { which: usize, repeat: bool }
+
+    // take_first_shortcut, saying too whether the stroke was a repeat: what a shortcut that must
+    // act once a press (an approval's answer) asks, so a key held down never acts again.
+    fn take_shortcut_stroke { mut ui: Ui, shortcuts: []Shortcut } -> ?ShortcutStroke {
         if input::is_blocked{ ui } { return null }
         let n = @as(usize, ui.input.shortcut_count)
         for i in 0..n {
@@ -309,10 +320,17 @@ namespace ui {
                 if s.key == Key::none or k.key != s.key or k.mods != s.mods { continue }
                 for j in i..n - 1 { ui.input.shortcuts[j] = ui.input.shortcuts[j + 1] }
                 ui.input.shortcut_count = ui.input.shortcut_count - 1
-                return which
+                return ShortcutStroke{ which, repeat = k.repeat }
             }
         }
         return null
+    }
+
+    // Whether a modal tree or a popup (a menu, a combo's list) was up as the last frame ended:
+    // what a program's shortcut that must act only on what the user sees (an approval's answer)
+    // asks first, since a popup isn't modal and leaves strokes for shortcuts.
+    fn is_layer_up { ui: Ui } -> bool {
+        return ui.input.layer_up
     }
 
     // How a key is written in a shortcut's text, in the Ui's language: `N`, `F2`, `Del`, `=`,
@@ -389,6 +407,14 @@ namespace ui {
     // `progress`; a look a widget asked for stays.
     fn show_busy { mut ui: Ui } {
         ui.input.busy = true
+    }
+
+    // Whether something held the keyboard as the last frame ended: a text field or editor with the
+    // focus (it asked for the OS's text input), a modal tree, or a popup. What a program asks
+    // before it moves the focus by itself (zultree's approval that comes, its card given the
+    // keys), so it never takes them from someone typing or from a dialog.
+    fn is_keyboard_held { ui: Ui } -> bool {
+        return input::is_keys_taken{ ui }
     }
 
     // Asks for the OS's text input after this frame, with the caret's rectangle (device pixels)
@@ -496,6 +522,7 @@ namespace ui {
             // The key strokes the last finished frame left (nobody took them), which shortcuts
             // are matched against this frame (`take_shortcut`).
             shortcuts: []mut KeyStroke, shortcut_count: u32,
+            layer_up: bool,                             // a modal tree or a popup was up as the last finished frame ended
         }
 
         // `text` pushed as typed text, in pieces of an event's size.
@@ -523,7 +550,7 @@ namespace ui {
             return State{
                 pending, now, pending_keys, keys, pending_typed, typed, pending_paste, paste, pending_owned = false, paste_owned = false,
                 lost = 0, time = 0.0, asked = Requests{ .. }, requests = Requests{ .. },
-                alt_alone = false, held_cursor = null, busy = false, shortcuts, shortcut_count = 0,
+                alt_alone = false, held_cursor = null, busy = false, shortcuts, shortcut_count = 0, layer_up = false,
             }
         }
 
@@ -577,6 +604,7 @@ namespace ui {
             r.cursor = decide_cursor{ asked = r.cursor, held = ui.input.held_cursor, busy = ui.input.busy }
             r.wants_pointer = is_pointer_taken{ ui }
             r.wants_keys = r.text_input or ui.emit.floor != 0 or ui.layers.popup_count > 0
+            ui.input.layer_up = ui.emit.floor != 0 or ui.layers.popup_count > 0
             // Strokes left for shortcuts are matched in the next frame: it is due at once.
             if ui.input.shortcut_count > 0 { r.wake = 0.0 }
             ui.input.requests = r

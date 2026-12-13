@@ -68,6 +68,57 @@ fn wants_a_turns_end_and_an_approval_one_a_thread { mut t: Test, mut mem: Mem } 
     @expect(&t, app.wanted.len == 1 and get_wanted{ app, thread = 8 } == desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 1 } })
 }
 
+fn set_asked { mut app: desk::App, thread: u64, approvals: u32, asked: u32 } {
+    for &th in list::items{ list = app.client.threads } {
+        if th.id == thread {
+            th.approvals = approvals
+            th.asked = asked
+        }
+    }
+}
+
+// An approval answered and another asked between two lists keeps the count, and is news by the
+// thread's latest approval's number. An approval's notification shown is taken back once none of
+// its thread's approvals waits; one a turn's end replaced isn't.
+#test
+fn a_new_approval_at_the_same_count_is_news_and_an_answered_one_is_taken_back { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_notice_app{ heap = &h }
+    set_asked{ &app, thread = 8, approvals = 1, asked = 1 }
+    app.client.listings = 1
+    try desk::collect_notices{ &app }
+    @expect(&t, app.wanted.len == 0)
+    // approval 1 answered, approval 2 asked: still 1 waiting, a new one
+    set_asked{ &app, thread = 8, approvals = 1, asked = 2 }
+    app.client.listings = 2
+    try desk::collect_notices{ &app }
+    @require(&t, app.wanted.len == 1)
+    let w = get_wanted{ app, thread = 8 } ifnull { return }
+    @expect(&t, w == desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 1 } })
+    try desk::note_notice_shown{ &app, wanted = w }
+    list::clear{ list = &app.wanted }
+    // answered elsewhere: none waits, so its notification is taken back, once
+    set_asked{ &app, thread = 8, approvals = 0, asked = 2 }
+    app.client.listings = 3
+    try desk::collect_notices{ &app }
+    @expect(&t, app.wanted.len == 0 and app.taken_back.len == 1 and list::items{ list = app.taken_back }[0] == 8)
+    list::clear{ list = &app.taken_back }
+    app.client.listings = 4
+    try desk::collect_notices{ &app }
+    @expect(&t, app.taken_back.len == 0)
+    // thread 9: an approval's notification, then a turn's end in its place: nothing to take back
+    set_asked{ &app, thread = 9, approvals = 1, asked = 1 }
+    app.client.listings = 5
+    try desk::collect_notices{ &app }
+    let nine = get_wanted{ app, thread = 9 } ifnull { return }
+    try desk::note_notice_shown{ &app, wanted = nine }
+    try desk::note_notice_shown{ &app, wanted = desk::WantedNotice{ thread = 9, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 1, output_tokens = 1, cost_usd = null } } } }
+    set_asked{ &app, thread = 9, approvals = 0, asked = 1 }
+    app.client.listings = 6
+    try desk::collect_notices{ &app }
+    @expect(&t, app.taken_back.len == 0)
+}
+
 #test
 fn wants_nothing_with_the_setting_off { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }

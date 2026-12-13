@@ -534,7 +534,7 @@ namespace mcp_tests {
         let waiting = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "wait_for_turn", arguments = "{\"thread\":2,\"timeout_seconds\":1}", &b }
         @expect(&t, not waiting.failed and waiting.text == "Thread 2 still works after 1 seconds. Call wait_for_turn again to wait on.")
         // An approval waits: it answers at once.
-        _ = try sync::with{ guarded = &hub, run = hub::record{ &fs, &mem, thread = 2, agent = 2, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git push", input = json::Raw{ text = "{}" }, patterns = [], call = null }, _ } }
+        _ = try sync::with{ guarded = &hub, run = hub::record{ &fs, &mem, thread = 2, agent = 2, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git push", input = json::Raw{ text = "{}" }, patterns = [], call = null, why = null, sub_agent = null, root = null }, _ } }
         let asked = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = me, name = "wait_for_turn", arguments = "{\"thread\":2,\"timeout_seconds\":30}", &b }
         @expect(&t, not asked.failed and contains{ text = asked.text, part = "Thread 2's agent 2 waits for the user's answer to its approval 1 (a command)" })
 

@@ -903,7 +903,7 @@ namespace tools {
     }
 
     fn kind_name { kind: proto::ApprovalKind } -> []u8 {
-        return match kind { command => "a command", file_edit => "a file edit", mcp => "an MCP tool", plan => "a plan", other => "a tool", unknown => "a tool" }
+        return match kind { command => "a command", file_edit => "a file edit", mcp => "an MCP tool", plan => "a plan", other => "a tool", network => "a network host", command_input => "input to a running command", unknown => "a tool" }
     }
 
     // ---- in words

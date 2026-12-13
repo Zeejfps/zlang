@@ -288,7 +288,7 @@ namespace store {
         // message by its number (a client marks it), then how many.
         let time = t.last_time
         let pending = t.waiting.len
-        try approval::cancel_all{ &value, &fs, &mem, thread = id, agent = null, time, write = false }
+        try approval::cancel_all{ &value, &fs, &mem, thread = id, agent = null, time, write = false, cancel = proto::Cancel::server_stopped }
         let mut k: usize = 0
         while true {
             let u = hub::find{ value, id } ifnull { return }

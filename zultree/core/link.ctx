@@ -53,6 +53,7 @@ namespace client {
         outbox: list::List([]mut u8, heap::Heap),   // messages to send, oldest first, from `heap`
         state: State,
         connections: u64,                           // how many times it was welcomed
+        device: u32,                                // the device the last welcome said it is (0: the local token's)
         carried: list::List(u32, heap::Heap),       // the requests still in the outbox when it was welcomed last: they go on that connection
         why: [240]u8,                               // why it is down or refused
         why_len: usize,
@@ -68,6 +69,7 @@ namespace client {
             outbox = list::new([]mut u8){ realloc = heap::alloc, heap },
             state = State::connecting,
             connections = 0,
+            device = 0,
             why = [0; 240],
             why_len = 0,
             waiting = false,
@@ -259,8 +261,8 @@ namespace client {
         let mut reader = json::Reader{ input = text.bytes, .. }
         let answer = proto::read_to_client{ &reader, heap = &wf, realloc = fixed::alloc } iferr { return not_welcomed }
         if answer is refused{ reason } { return refused{ reason } }
-        if not (answer is welcome) { return not_welcomed }
-        if try sync::with{ guarded = &mailbox, run = welcome{ _ } } { wake{} }
+        let welcome{ device } = answer else { return not_welcomed }
+        if try sync::with{ guarded = &mailbox, run = welcome{ device, _ } } { wake{} }
 
         let mut sending: task::Task(!)
         try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, sender = &socket.sender, _ } }
@@ -275,8 +277,9 @@ namespace client {
     // are dropped, and their `send` is refused for want of them (the composer keeps them until it
     // hears: PLAN.md §6.3). The requests of the text messages left are noted (`carried`): they go
     // on this connection, and their replies come on it.
-    fn welcome { mut value: Mailbox } -> !bool {
+    fn welcome { mut value: Mailbox, device: u32 } -> !bool {
         value.state = State::connected
+        value.device = device
         value.connections = value.connections + 1
         value.why_len = 0
         list::clear{ list = &value.carried }

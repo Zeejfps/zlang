@@ -253,9 +253,10 @@ namespace desk {
     // A tool call's block, row `key`: its heading (part 0 to a copy, not selectable itself: a
     // click on it opens and closes the block), with agent `number`'s colour down its left edge;
     // open, its input (part 1, its line breaks in `lines`) and its output (part 2, in `output`),
-    // cut short as get_shown_output says, with Show all or Show less. What of its look (`shown`)
+    // cut short as get_shown_output says, with Show all or Show less. While it waits for its
+    // approval (`asking`), its heading says so, in the warning colour. What of its look (`shown`)
     // was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
-    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, number: u32, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8 } -> u8 {
+    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, number: u32, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool } -> u8 {
         let t = ui.theme
         let lang = ui.lang
         let tool = e.tool ifnull { return 0 }
@@ -271,11 +272,15 @@ namespace desk {
         let head_text = write_tool_head{ &ui, tool = tool.* }
         let head = begin_block_head{ &ui, label = head_text, shown }
         let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
-        let color = get_tool_state_color{ theme = t, state = tool.state }
-        ui::add_icon{ &ui, icon = get_tool_state_icon{ state = tool.state }, size = t.font_size * 0.9, color }
+        let color = if asking { t.warning } else { get_tool_state_color{ theme = t, state = tool.state } }
+        ui::add_icon{ &ui, icon = if asking { ui::lucide::hand } else { get_tool_state_icon{ state = tool.state } }, size = t.font_size * 0.9, color }
         ui::add_text{ &ui, text = get_tool_title{ &ui, tool = tool.* }, style = ui::TextStyle{ size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
         ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        ui::add_text{ &ui, text = write_tool_state{ &ui, tool = tool.* }, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        let state = if asking {
+            ui::write_fmt{ &ui, text = tr::tool_state{ lang, state = "asking", _ } }
+            ui::take_text{ &ui }
+        } else { write_tool_state{ &ui, tool = tool.* } }
+        ui::add_text{ &ui, text = state, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         end_block_head{ &ui, head }
         let name: []u8 = list::items{ list = tool.name }
         ui::write_fmt{ &ui, text = tr::tool_tip{ lang, name, _ } }

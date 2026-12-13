@@ -26,7 +26,7 @@ namespace client_tests {
     fn count_wake { mut wakes: u32 } { wakes = wakes + 1 }
 
     fn reconnect { mut value: client::Mailbox } -> ! {
-        _ = try client::welcome{ &value }
+        _ = try client::welcome{ &value, device = 0 }
     }
 
     // The outbox's messages, as text, one a line, and emptied.
@@ -538,6 +538,103 @@ namespace client_tests {
         @expect(&t, not two.sent)
     }
 
+    // What M7 step 3 added to an approval (PLAN.md §4.9): why the agent asks, a sub-agent's
+    // request, a Codex command's folder and Codex's reading of it, a network host's and a
+    // running command's input as kinds of their own; an MCP tool's input a field a line; an
+    // edit's text whole, however long. Its answer: who gave it (another device), why it was
+    // cancelled (withdrawn), and this client's own answer taken (`mine`) or refused (`refused`);
+    // one that came live while this client had sent none is another client's (`elsewhere`).
+    // The welcome's device is the client's; the thread list's latest approval is the thread's.
+    #test
+    fn an_approval_says_why_who_and_how_it_ended { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        _ = try sync::with{ guarded = &mailbox, run = client::welcome{ device = 3, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":2,\"asked\":6}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.device == 3 and list::items{ list = c.threads }[0].asked == 6)
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        // An edit of 3,000 lines: kept whole.
+        let mut long = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &long, bytes = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":2,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"bash -lc 'git add c.txt'\",\"input\":{\"command\":\"bash -lc 'git add c.txt'\",\"cwd\":\"C:\\\\w\",\"actions\":[\"git add c.txt\",\"git status\"]},\"patterns\":[],\"why\":\"to stage the fix\",\"sub_agent\":true}}" }
+        try client::add_text{ text = &long, bytes = ",{\"n\":2,\"time\":2,\"agent\":2,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"network\",\"tool\":\"network\",\"summary\":\"https://example.com\",\"input\":{\"command\":\"curl x\"},\"patterns\":[]}}" }
+        try client::add_text{ text = &long, bytes = ",{\"n\":3,\"time\":3,\"agent\":2,\"event\":{\"type\":\"approval\",\"approval\":3,\"kind\":\"mcp\",\"tool\":\"mcp__db__query\",\"summary\":\"Run a query\",\"input\":{\"sql\":\"select 1\",\"limit\":5},\"patterns\":[\"mcp__db__query\"]}}" }
+        try client::add_text{ text = &long, bytes = ",{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":4,\"kind\":\"file_edit\",\"tool\":\"Write\",\"summary\":\"C:/w/big.txt\",\"input\":{\"file_path\":\"C:/w/big.txt\",\"content\":\"" }
+        for _ in 0..3000 { try client::add_text{ text = &long, bytes = "a line of text\\n" } }
+        try client::add_text{ text = &long, bytes = "\"},\"patterns\":[]}}" }
+        try client::add_text{ text = &long, bytes = ",{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":2}}}" }
+        try client::add_text{ text = &long, bytes = ",{\"n\":6,\"time\":6,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}}]}" }
+        try post{ &mailbox, &mem, text = list::items{ list = long } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        @require(&t, tr.entries.len == 4)
+        let es = list::items{ list = tr.entries }
+        let command = es[0].approval ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = command.why } == "to stage the fix" and command.sub_agent)
+        @expect(&t, list_text{ l = command.cwd } == "C:\\w" and list_text{ l = command.actions } == "git add c.txt\ngit status")
+        // It came live, and this client had sent none: another client's.
+        @expect(&t, command.answer == proto::Answer::once and command.by == proto::By::device{ device = 2 } and not command.mine and command.elsewhere)
+        let host = es[1].approval ifnull { return alloc::out_of_memory }
+        @expect(&t, host.kind == proto::ApprovalKind::network and not host.sub_agent and host.why.len == 0 and host.preview.len == 0)
+        @expect(&t, host.answer == proto::Answer::cancelled and host.cancel == proto::Cancel::withdrawn and host.by == null)
+        let tool = es[2].approval ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = tool.preview } == "sql: select 1\nlimit: 5")
+        let big = es[3].approval ifnull { return alloc::out_of_memory }
+        @expect(&t, big.preview.len == 3000 * 15 - 1)
+
+        // This client's answer: taken, it is `mine`; another, refused, is `refused`.
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 3, answer = proto::Answer::once, message = null, mode = null }
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 4, answer = proto::Answer::deny, message = null, mode = null }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":7,\"time\":7,\"agent\":2,\"event\":{\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":3}}}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"approval 4 was already answered\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, tool.mine and not tool.refused and not tool.sent and not tool.elsewhere)
+        @expect(&t, big.refused and not big.mine and not big.sent)
+    }
+
+    // The review of M7 step 3: #9, an answer's reply that comes before its event keeps the card
+    // waiting for the event, so it isn't answered twice; #8, an answer sent on a connection that
+    // dropped, recorded by the server and replayed on the next, is this client's, not another
+    // window's; #5, a root the answer would let the agent write under is kept.
+    #test
+    fn an_answer_waits_for_its_event_and_survives_a_reconnect { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":0,\"last_time\":10,\"approvals\":2,\"asked\":2}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"ls\",\"input\":{},\"patterns\":[]}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"/w/a.md\",\"input\":[],\"patterns\":[],\"root\":\"/w\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        let one = list::items{ list = tr.entries }[0].approval ifnull { return alloc::out_of_memory }
+        let two = list::items{ list = tr.entries }[1].approval ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = two.root } == "/w")
+        // #9: the reply first: still sent, until the event.
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 1, answer = proto::Answer::once, message = null, mode = null }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, one.sent and one.mine and one.answer == proto::Answer::unknown)
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not one.sent and one.mine and not one.elsewhere and not one.refused)
+        // #8: an answer sent, the connection drops before anything comes back, and the server's
+        // record of it comes on the next.
+        try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 2, answer = proto::Answer::deny, message = null, mode = null }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not two.sent)
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, two.answer == proto::Answer::deny and not two.elsewhere)
+    }
+
     // Your messages wait until their turns start, oldest first; one removed (or dropped) is
     // marked so; a thread listed idle has none waiting. The list says whether the agent's process
     // runs; a session lost is an entry with why; and a waiting message is removed by its number.
@@ -713,8 +810,8 @@ namespace client_tests {
             proto::Event::tool_output_delta{ item = 1, text = "not ok 2\n" },
             // Agent 1's edit, asked for and denied.
             proto::Event::tool_started{ item = 2, id = "b", name = "Edit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"C:/w/a.txt\",\"old_string\":\"one\\ntwo\",\"new_string\":\"three\",\"replace_all\":false}" } },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/w/a.txt", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = "no", told = true, mode = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/w/a.txt", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = "no", told = true, mode = null, by = null, cancel = null },
             proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"no\"" }, failed = true, exit_code = null },
             proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"ok 1\\nnot ok 2\\n1 failed\\n\"" }, failed = true, exit_code = 2 },
             proto::Event::tool_started{ item = 3, id = "c", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.txt\",\"kind\":{\"type\":\"add\"}},{\"path\":\"b.txt\"}]" } },
@@ -740,13 +837,13 @@ namespace client_tests {
         let mut more = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
         let later: [_]proto::Event = [
             proto::Event::tool_started{ item = 1, id = "d", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm -r x\"}" } },
-            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r x", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r x", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null },
         ]
         let by: [_]u32 = [1, 1]
         try apply_events{ c, entries = &more, events = later[..], agents = by[..] }
         let first = list::items{ list = more }[0]
         let before = first.version
-        try client::apply_event{ client = c, entries = &more, n = 3, agent = 1, event = proto::Event::approval_answered{ approval = 4, answer = proto::Answer::deny, message = null, told = true, mode = null } }
+        try client::apply_event{ client = c, entries = &more, n = 3, agent = 1, event = proto::Event::approval_answered{ approval = 4, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null } }
         let call = list::items{ list = more }[0]
         let state = call.tool ifnull { return alloc::out_of_memory }
         @expect(&t, state.state == client::ToolState::denied and call.version != before and not call.whole)
@@ -792,20 +889,20 @@ namespace client_tests {
         let events: [_]proto::Event = [
             proto::Event::tool_started{ item = 1, id = "ta", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"a\"}" } },
             proto::Event::tool_started{ item = 2, id = "tb", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"b\"}" } },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = "ta" },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = "ta", why = null, sub_agent = null, root = null },
             // withdrawn and asked again: the second is the one answered
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::cancelled, message = null, told = true, mode = null },
-            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = "ta" },
-            proto::Event::approval_answered{ approval = 2, answer = proto::Answer::deny, message = null, told = true, mode = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::cancelled, message = null, told = true, mode = null, by = null, cancel = null },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = "ta", why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 2, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
             proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = 0 },
             proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"no\"" }, failed = true, exit_code = null },
             // naming no call: two running calls of that name, so neither
             proto::Event::tool_started{ item = 3, id = "tc", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
             proto::Event::tool_started{ item = 4, id = "td", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
-            proto::Event::approval{ approval = 3, kind = proto::ApprovalKind::command, tool = "Bash", summary = "c", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+            proto::Event::approval{ approval = 3, kind = proto::ApprovalKind::command, tool = "Bash", summary = "c", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null },
             proto::Event::tool_ended{ item = 4, output = json::Raw{ text = "null" }, failed = false, exit_code = 0 },
             // and now its one running call of that name
-            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "c", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "c", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null },
         ]
         let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
         try apply_events{ c, &entries, events = events[..], agents = agents[..] }
@@ -830,7 +927,7 @@ namespace client_tests {
             proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
             proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
             proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null },
         ]
         // agent 2's call goes on: its turn hasn't ended
         let agents: [_]u32 = [1, 2, 1, 1]

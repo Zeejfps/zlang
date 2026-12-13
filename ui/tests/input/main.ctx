@@ -650,6 +650,35 @@ fn drops_and_counts_input_past_a_full_frame { mut t: Test, mut io: Io, mut mem: 
     @expect(&t, ui.stats.dropped == 1 and ui::has_problem{ ui, kind = ui::ProblemKind::events_full })
 }
 
+// A shortcut's stroke says whether it was the key's repeat (take_shortcut_stroke); a popup up as
+// the last frame ended is said (is_layer_up), and is no more once it closed.
+#test
+fn says_a_shortcuts_repeat_and_a_popup_up { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap }
+    let keys: [1]ui::Shortcut = [ui::Shortcut{ key = ui::Key::a, mods = ui::MOD_ALT }]
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::a, down = true, repeat = false, mods = ui::MOD_ALT } }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::a, down = true, repeat = true, mods = ui::MOD_ALT } }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 1: the keys' frame, a popup opened
+    ui::open_popup{ &ui, id = "menu" }
+    let p = ui::begin_popup{ &ui, id = "menu", opts = ui::Opts{ .. } }
+    ui::end{ &ui, scope = p }
+    ui::end_frame{ &ui }
+    @expect(&t, ui::is_layer_up{ ui })
+    ui::begin_frame{ &ui, frame = d.info }                                   // 2
+    let first = ui::take_shortcut_stroke{ &ui, shortcuts = keys[..] }
+    let second = ui::take_shortcut_stroke{ &ui, shortcuts = keys[..] }
+    let none = ui::take_shortcut_stroke{ &ui, shortcuts = keys[..] }
+    ui::close_popups{ &ui }
+    ui::end_frame{ &ui }
+    // the press, then its repeat, then nothing
+    @expect(&t, first == ui::ShortcutStroke{ which = 0, repeat = false } and second == ui::ShortcutStroke{ which = 0, repeat = true } and none == null)
+    ui::begin_frame{ &ui, frame = d.info }                                   // 3
+    ui::end_frame{ &ui }
+    @expect(&t, not ui::is_layer_up{ ui })
+}
+
 // The strokes a frame leaves are the next frame's shortcuts: taken once, by exact modifiers, not
 // those a widget took nor Tab or a plain arrow, not behind a modal; the frame that leaves them asks
 // for the next at once. Alt pressed and released alone is a stroke of its own.
@@ -1382,6 +1411,8 @@ fn answers_the_frames_requests { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     ui_test::step_frame{ &d, &ui, show = show_editor{ &ed, _ } }             // 1
     // frame 1: the cursor and text input requests, and the UI wants the keys
     @expect(&t, d.requests.cursor == ui::Cursor::text and d.requests.text_input and d.requests.text_rect.y == 6 and d.requests.wants_keys)
+    // a focused text field holds the keyboard
+    @expect(&t, ui::is_keyboard_held{ ui })
     // frame 1: the copy is on the driver's clipboard
     @expect(&t, slice::eq_bytes{ a = ui_test::get_clipboard{ d }, b = "hi" })
     // the copy is handed over once; the rest stays
@@ -1399,6 +1430,8 @@ fn answers_the_frames_requests { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     ui_test::step_frame{ &d, &ui, show = show_ui_nothing }                     // 4
     // frame 4: a frame that asks for nothing turns the requests off
     @expect(&t, d.requests.cursor == ui::Cursor::arrow and not d.requests.text_input and not d.requests.wants_keys and not d.requests.paste)
+    // and nothing holds the keyboard
+    @expect(&t, not ui::is_keyboard_held{ ui })
     // and keys are the host's again
     @expect(&t, not ui_test::tap_key{ &ui, key = ui::Key::a, mods = 0 } and d.unclean == 0)
 }

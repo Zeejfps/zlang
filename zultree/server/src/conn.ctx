@@ -208,7 +208,7 @@ namespace conn {
         let mut scratch = arena::new{ buf = pages }
         // However this ends, the sending task ends with it: its connection is gone from the hub.
         defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
-        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
+        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION, device } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
         try send{ &net, &threads, &mem, &sender, message = answer }
         let mut sending: task::Task(!)
         try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, tcp, conn = id, _ } }
@@ -406,7 +406,7 @@ namespace conn {
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
             stop{ request, thread, agent = number } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread, agent = number, time, _ } } {
+                match sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread, agent = number, time, cancel = proto::Cancel::stop, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
@@ -427,7 +427,7 @@ namespace conn {
             }
             answer{ request, thread, approval = number, answer, message, mode } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time, _ } } {
+                match sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time, by = if device == 0 { proto::By::you } else { proto::By::device{ device } }, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_answer_failure{ error, into = why[..] } } }
                 }
@@ -1071,6 +1071,7 @@ namespace conn {
                 agents = all[from..at],
                 parent = t.parent,
                 host = t.host,
+                asked = t.last_approval,
             }
         }
         try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }

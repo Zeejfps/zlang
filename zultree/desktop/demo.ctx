@@ -6,8 +6,8 @@
 // question with code blocks (coloured; ui/PLAN.md §12.15), runs a command and edits a file; Codex
 // 2 is added, caught up, runs the tests (a long output that fails) and is denied an edit; each
 // turn's end says how many files it changed. Thread 13, in Ask
-// mode, waits for an approval of a command, after one of an edit answered (`--demo 1 --thread 13`:
-// its cards, PLAN.md §4.9). With
+// mode, waits for two approvals of commands (its own, and its sub-agent's), after one of an edit
+// answered on another device and one withdrawn (`--demo 1 --thread 13`: its cards, PLAN.md §4.9). With
 // `--demo-notice S`, S seconds in, thread 12's turn ends and an agent of thread 3 asks for an
 // approval (end_demo_turn), as the client would hear them from a server: the desktop
 // notifications to try (ui/PLAN.md §12.17). The composer's (PLAN.md §6.3): thread 9's first message
@@ -72,7 +72,7 @@ namespace desk {
         DemoThread{ id = 3, project = 1, title = "ui: multi-line editor", ago = DAY_MS + HOUR_MS, .. },
         DemoThread{ id = 9, project = 1, title = "std: json reader", ago = 2 * HOUR_MS + 5 * MINUTE_MS, .. },
         DemoThread{ id = 12, project = 1, title = "zultree: connections", running = true, .. },
-        DemoThread{ id = 13, project = 1, title = "review: conn.ctx", approvals = 1, parent = 12, mode = proto::Mode::ask, .. },
+        DemoThread{ id = 13, project = 1, title = "review: conn.ctx", approvals = 2, parent = 12, mode = proto::Mode::ask, .. },
         DemoThread{ id = 5, project = 2, title = "parity: combat rolls", ago = 3 * HOUR_MS, .. },
         DemoThread{ id = 7, project = 2, title = "render: shadows", running = true, .. },
         DemoThread{ id = 8, project = 2, title = "audio: streams", ago = 20 * MINUTE_MS, .. },
@@ -181,8 +181,8 @@ namespace desk {
             proto::Event::tool_ended{ item = 5, output = json::Raw{ text = "null" }, failed = true, exit_code = 1 },
             proto::Event::tool_started{ item = 6, id = "c6", name = "fileChange", kind = proto::ToolKind::file_edit,
                 input = json::Raw{ text = "[{\"path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"kind\":{\"type\":\"update\"},\"diff\":\"-    c == ' '\\n+    c == ' ' or c == '\\\\t'\"}]" } },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/dev/zlang-pool/1/ctxlang/std/json.ctx", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "c6" },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = false, mode = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/dev/zlang-pool/1/ctxlang/std/json.ctx", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "c6", why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = false, mode = null, by = null, cancel = null },
             proto::Event::tool_ended{ item = 6, output = json::Raw{ text = "\"declined\"" }, failed = true, exit_code = null },
             proto::Event::text{ item = 7, text = "One test fails: `is_space` doesn't take a tab. I was denied the fix to `json.ctx`, so the change stays as Claude left it." },
             proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 30112, output_tokens = 830, cost_usd = null } },
@@ -208,22 +208,30 @@ namespace desk {
         \\</zultree-catch-up>
 
     // Thread 13's transcript: its mode, your message, the agent's text, an edit allowed for this
-    // agent, a command waiting for its answer, and your next message, waiting for the turn; as
-    // the client makes them of the events.
+    // agent on Device 2, a command withdrawn, a command waiting for its answer (its call running,
+    // waiting too), a sub-agent's command waiting after it, and your next message, waiting for the
+    // turn; as the client makes them of the events. Its approvals' cards (PLAN.md §4.9).
     fn add_demo_approvals { mut app: App } -> ! {
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
         let edit_patterns: [1][]u8 = ["C:/dev/zlang-pool/2/zultree/server/src/*.ctx"]
         let command_patterns: [1][]u8 = ["ctxc check"]
+        let no_patterns: [0][]u8 = []
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::ask },
             proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find.", by = null, pictures = null },
             proto::Event::turn_started{ turn = 1 },
             proto::Event::text{ item = 1, text = "I'll fix the reply's error text first, then check the server builds." },
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/2/zultree/server/src/conn.ctx",
-                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/2/zultree/server/src/conn.ctx\",\"old_string\":\"why = why[..0]\",\"new_string\":\"why = text\"}" }, patterns = edit_patterns[..], call = null },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
-            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
-                input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..], call = null },
+                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/2/zultree/server/src/conn.ctx\",\"old_string\":\"why = why[..0]\",\"new_string\":\"why = text\"}" }, patterns = edit_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null, by = proto::By::device{ device = 2 }, cancel = null },
+            proto::Event::tool_started{ item = 2, id = "t2", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\",\"description\":\"Check the server builds after the fix\"}" } },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git stash list",
+                input = json::Raw{ text = "{\"command\":\"git stash list\"}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 2, answer = proto::Answer::cancelled, message = null, told = true, mode = null, by = null, cancel = proto::Cancel::withdrawn },
+            proto::Event::approval{ approval = 3, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
+                input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\",\"description\":\"Check the server builds after the fix\"}" }, patterns = command_patterns[..], call = "t2", why = "Check the server builds after the fix", sub_agent = null, root = null },
+            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git log --oneline -20 -- zultree/server/src/conn.ctx",
+                input = json::Raw{ text = "{\"command\":\"git log --oneline -20 -- zultree/server/src/conn.ctx\"}" }, patterns = no_patterns[..], call = "s4", why = "Look for when the reply's error text changed", sub_agent = true, root = null },
             proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null, pictures = null },
         ]
         for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
@@ -295,7 +303,7 @@ namespace desk {
         let last_time = if d.ago > 0 and now > d.ago { now - d.ago } else { now }
         try list::push{ list = &c.threads, item = client::Thread{
             id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, host = 0, archived = d.archived, mode = d.mode,
-            process = d.running or d.approvals > 0, first = 1,
+            process = d.running or d.approvals > 0, first = 1, asked = d.approvals,
         } }
     }
 }

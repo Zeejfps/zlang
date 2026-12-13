@@ -144,7 +144,7 @@ namespace launch_tests {
         let mut f = std::fixed::new{ buf = into }
         let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
         if kind == "welcome" {
-            utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"welcome\",\"version\":{}}}", proto::VERSION) } iferr { return too_long }
+            utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"welcome\",\"version\":{},\"device\":0}}", proto::VERSION) } iferr { return too_long }
         } else {
             utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"revoked\",\"version\":{}}}", proto::VERSION) } iferr { return too_long }
         }

@@ -220,7 +220,7 @@ namespace lifecycle_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = idle_tests::make_programs{ command = command[..], stop_ns = SECOND / 2, idle_ns = agent::IDLE_NS }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "work" }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = agent_tests::wait_turn_running{ &threads, &hub, thread = id, turn = 1, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "after the stop" }
         let ran = task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = agent_tests::wait_turn_running{ &threads, &hub, thread = id, turn = 2, _ } }
         _ = task::cancel{ &threads, task = &agents }

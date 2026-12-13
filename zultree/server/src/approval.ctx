@@ -40,8 +40,9 @@
 // sends Claude's suggested permission rules (`permission_suggestions`) nor answers Codex "for
 // session" (acceptForSession or an execpolicy amendment).
 //
-// `answer` takes a client's answer: the first one counts; once answered, cancelled or withdrawn,
-// an approval is answered no more (already_answered). Its `approval_answered` event is written
+// `answer` takes a client's answer, and who gave it (you with the local token, or a device: its
+// event's `by`): the first one counts; once answered, cancelled or withdrawn, an approval is
+// answered no more (already_answered). Its `approval_answered` event is written
 // before its answer goes to the agent, so a failed write sends nothing. A deny's message goes to
 // Claude with its deny; Codex takes none with a refusal (`decline`), so the event says it wasn't
 // told. A plan approved is allowed, into the mode picked (Ask, Auto-edit or Full, which the
@@ -54,7 +55,8 @@
 // the agent's process ends, and when the server loads a log a stop left an approval waiting in
 // (store.ctx). An agent that takes back its request (Codex's serverRequest/resolved, Claude's
 // control_cancel_request) withdraws it (`withdraw`), as does a new request with the same id.
-// Each is an `approval_answered` event. A thread's approvals are numbered to 4294967295; past it,
+// Each is an `approval_answered` event that says why (`cancel`: stop, turn_ended, process_ended,
+// server_stopped, withdrawn); the server's own answers (a rule's, a cancel's) name no `by`. A thread's approvals are numbered to 4294967295; past it,
 // the agent is refused and an `error` says so.
 
 use std::{Fs, Mem, alloc, arena, fs, heap, json, list, utf8}
@@ -71,8 +73,12 @@ namespace approval {
     // answered, whether allowing it for this agent may make a rule, or a rule allow it (`rule`;
     // the header says which can't), and the agent's id of the tool call it asks for (`call`:
     // Claude's tool_use_id, Codex's item id; empty where it names none), which its event carries.
+    // `why`: why the agent asks, in its words (empty: it says nothing); `sub_agent`: a sub-agent
+    // of the agent asks (Claude's `agent_id`, another Codex thread), not the agent itself; `root`:
+    // a folder allowing it lets the agent write anywhere under from then on (Codex's grantRoot;
+    // empty: none).
     #json_gen::codec
-    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool, call: []u8 = "" }
+    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool, call: []u8 = "", why: []u8 = "", sub_agent: bool = false, root: []u8 = "" }
 
     // What allowing an approval for this agent allows (the header): its agent, its kind and tool,
     // and its pattern, a command's start or a files' pattern (none for another tool's: its name
@@ -428,16 +434,21 @@ namespace approval {
         let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent, ask, patterns, windows = value.windows }
         let stopping = a.link.stop != hub::Stop::none
         let id = t.last_approval + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval{ approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns, call = if ask.call.len > 0 { ask.call } else { null } } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval{
+            approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns, call = if ask.call.len > 0 { ask.call } else { null },
+            why = if ask.why.len > 0 { ask.why } else { null }, sub_agent = if ask.sub_agent { true } else { null }, root = if ask.root.len > 0 { ask.root } else { null },
+        } }
         let u = hub::find{ value, id = thread } ifnull { return }
         let p = find_pending{ t = u, approval = id } ifnull { return }
         for c in ask.request { try list::push{ list = &p.request, item = c } }
         for c in ask.input.text { try list::push{ list = &p.input, item = c } }
         p.reply = ask.reply
         if stopping {
-            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write = true }
+            // The Stop is the server's own as it stops, or a person's.
+            let cause = if value.ending { proto::Cancel::server_stopped } else { proto::Cancel::stop }
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write = true, by = null, cancel = cause }
         } else if ruled {
-            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::rule, message = "", mode = null, time, write = true }
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::rule, message = "", mode = null, time, write = true, by = null, cancel = null }
         }
     }
 
@@ -447,12 +458,13 @@ namespace approval {
         let t = hub::find{ value, id = thread } ifnull { return }
         let id = find_request{ t, agent, request }
         if id == 0 { return }
-        try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = "", mode = null, time, write = false }
+        try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = "", mode = null, time, write = false, by = null, cancel = proto::Cancel::withdrawn }
     }
 
     // A client's answer to the thread's approval `approval`, under the hub's lock (the header).
-    // `mode`: a plan's approve's mode, which it must name: Ask, Auto-edit or Full.
-    fn answer { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode, time: u64 } -> ! {
+    // `mode`: a plan's approve's mode, which it must name: Ask, Auto-edit or Full. `by`: who
+    // answers (you with the local token, or a device), which its event says.
+    fn answer { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode, time: u64, by: proto::By } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if answer != proto::Answer::once and answer != proto::Answer::always and answer != proto::Answer::deny { return bad_answer }
         if approval == 0 or approval > t.last_approval { return no_approval{ approval } }
@@ -464,15 +476,16 @@ namespace approval {
         }
         // A loaded approval no agent waits for is cancelled as its log loads: none is left.
         if p.request.len == 0 { return already_answered{ approval } }
-        try answer_pending{ &value, &fs, &mem, thread, approval, answer, message = message ifnull "", mode, time, write = true }
+        try answer_pending{ &value, &fs, &mem, thread, approval, answer, message = message ifnull "", mode, time, write = true, by, cancel = null }
     }
 
     // Answers waiting approval `approval` (`write`: to the agent too, ahead of your messages): its
     // line made and room for it kept, then its `approval_answered` event (with a plan approved,
     // the mode it goes on in, then the `mode` event), then the line in the outbox; so a failed
     // event's write sends nothing. A plan approved asks Claude for the mode and waits for its
-    // answer (hub::Link's `mode_request`). Its agent is the approval's.
-    fn answer_pending { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: []u8, mode: ?proto::Mode, time: u64, write: bool } -> ! {
+    // answer (hub::Link's `mode_request`). Its agent is the approval's. `by`: the client that
+    // answered (null: the server itself); `cancel`: why it was cancelled.
+    fn answer_pending { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: []u8, mode: ?proto::Mode, time: u64, write: bool, by: ?proto::By, cancel: ?proto::Cancel } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return }
         let p = find_pending{ t, approval } ifnull { return }
         let agent = p.agent
@@ -480,7 +493,7 @@ namespace approval {
             // Its agent isn't the thread's (a log whose `agent_added` couldn't be read): it is
             // answered in the log alone, as nobody can be told.
             let said: ?[]u8 = if answer == proto::Answer::deny and message.len > 0 { message } else { null }
-            _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = false, mode = null } }
+            _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = false, mode = null, by, cancel } }
             return
         }
         let allow = answer == proto::Answer::once or answer == proto::Answer::always or answer == proto::Answer::rule
@@ -500,7 +513,7 @@ namespace approval {
             return error
         }
         let said: ?[]u8 = if answer == proto::Answer::deny and message.len > 0 { message } else { null }
-        let recorded = hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan { now } else { null } } }
+        let recorded = hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan { now } else { null }, by, cancel } }
         if recorded is err{ error } {
             hub::free_bytes{ heap = value.heap, bytes = line }
             return error
@@ -547,9 +560,9 @@ namespace approval {
     }
 
     // Cancels agent `agent`'s waiting approvals (null: every agent's), each with an
-    // `approval_answered` event; `write`: the agent is answered no first (a Stop's), else it has
-    // gone or its turn has ended.
-    fn cancel_all { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: ?u32, time: u64, write: bool } -> ! {
+    // `approval_answered` event that says why (`cancel`); `write`: the agent is answered no first
+    // (a Stop's), else it has gone or its turn has ended.
+    fn cancel_all { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: ?u32, time: u64, write: bool, cancel: proto::Cancel } -> ! {
         while true {
             let t = hub::find{ value, id = thread } ifnull { return }
             let mut id: u32 = 0
@@ -557,14 +570,15 @@ namespace approval {
                 if id == 0 and (agent == null or agent == p.agent) { id = p.id }
             }
             if id == 0 { return }
-            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write }
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write, by = null, cancel }
         }
     }
 
     // Stops agent `agent`'s running turn (hub::ask_stop), its waiting approvals cancelled first:
-    // the agent is answered no, then stopped.
-    fn stop { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64 } -> ! {
+    // the agent is answered no, then stopped. `cancel`: why, as the approvals' events say (a
+    // Stop's, or the server's as it stops).
+    fn stop { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, cancel: proto::Cancel } -> ! {
         try hub::ask_stop{ &value, thread, agent }
-        try cancel_all{ &value, &fs, &mem, thread, agent, time, write = true }
+        try cancel_all{ &value, &fs, &mem, thread, agent, time, write = true, cancel }
     }
 }

@@ -47,13 +47,13 @@ namespace claude_tests {
         \\turn_started 1
         \\tool_started 1 Bash proto::ToolKind::command
         \\other rate_limit_event
-        \\told approval proto::ApprovalKind::command Bash fb0f38f2-a25e-467c-a4b8-aa5e01a4a50c approval::Reply::claude_tool git add notes.txt rule=true
+        \\told approval proto::ApprovalKind::command Bash fb0f38f2-a25e-467c-a4b8-aa5e01a4a50c approval::Reply::claude_tool git add notes.txt rule=true why=Stage notes.txt for commit
         \\tool_ended 1 failed=true
         \\text 2 The `git add notes.txt` command was refu
         \\turn_ended 1 proto::TurnEnd::done in=70360 out=275 cost=true
         \\turn_started 2
         \\tool_started 3 Bash proto::ToolKind::command
-        \\told approval proto::ApprovalKind::command Bash 6184d406-eb38-4cdb-a5d6-29c41dd343a2 approval::Reply::claude_tool mkdir art rule=true
+        \\told approval proto::ApprovalKind::command Bash 6184d406-eb38-4cdb-a5d6-29c41dd343a2 approval::Reply::claude_tool mkdir art rule=true why=Create art directory
         \\tool_started 4 Bash proto::ToolKind::command
         \\tool_ended 3 failed=false
         \\tool_ended 4 failed=false
@@ -198,7 +198,7 @@ namespace claude_tests {
         defer std::mem::release{ &mem, pages = heap.buf }
         let got = try summary_tests::summarize_lines{ &mem, &heap, lines = lines[..], convert = convert_claude{ &state, &told, _ } }
         let want: []u8 =
-            \\told approval proto::ApprovalKind::command Bash r1 approval::Reply::claude_tool ls rule=false
+            \\told approval proto::ApprovalKind::command Bash r1 approval::Reply::claude_tool ls rule=false sub_agent
             \\told withdrawn r1
             \\told control mode-3 bypass_not_launched
         codex_tests::expect_summary{ &t, &io, got, want }

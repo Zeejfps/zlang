@@ -328,7 +328,7 @@ namespace agents_tests {
 
         // Agent 1's allow for this agent is agent 1's.
         try approval::take_ask{ &value, &fs, &mem, thread, agent = 1, time = 0, ask = approval_tests::new_command{ request = "r1", command = "git status --short" }, &scratch }
-        try approval::answer{ &value, &fs, &mem, thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0 }
+        try approval::answer{ &value, &fs, &mem, thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0, by = proto::By::you }
         try approval::take_ask{ &value, &fs, &mem, thread, agent = 2, time = 0, ask = approval_tests::new_command{ request = "r1", command = "git status -s" }, &scratch }
         @expect(&t, approval_tests::is_waiting{ value, thread, number = 2 })
         try approval::take_ask{ &value, &fs, &mem, thread, agent = 1, time = 0, ask = approval_tests::new_command{ request = "r2", command = "git status -s" }, &scratch }
@@ -343,7 +343,7 @@ namespace agents_tests {
         // Cancelling agent 1's leaves agent 2's waiting.
         try approval::take_ask{ &value, &fs, &mem, thread, agent = 1, time = 0, ask = approval_tests::new_command{ request = "r4", command = "make" }, &scratch }
         @expect(&t, approval_tests::is_waiting{ value, thread, number = 5 })
-        try approval::cancel_all{ &value, &fs, &mem, thread, agent = 1, time = 0, write = false }
+        try approval::cancel_all{ &value, &fs, &mem, thread, agent = 1, time = 0, write = false, cancel = proto::Cancel::turn_ended }
         @expect(&t, not approval_tests::is_waiting{ value, thread, number = 5 })
         @expect(&t, approval_tests::is_waiting{ value, thread, number = 2 })
         // Agent 1 in Ask: its rule goes.
@@ -353,13 +353,13 @@ namespace agents_tests {
 
         // Agent 2, whose process is open and quiet, is idle while agent 1's turn runs; not while
         // its own approval waits.
-        try approval::cancel_all{ &value, &fs, &mem, thread, agent = 1, time = 0, write = false }
+        try approval::cancel_all{ &value, &fs, &mem, thread, agent = 1, time = 0, write = false, cancel = proto::Cancel::turn_ended }
         let u = hub::find{ value, id = thread } ifnull { return }
         let two = hub::get_agent{ t = u, agent = 2 } ifnull { return }
         two.link.open = true
         two.link.kind = two.kind
         @expect(&t, not agent::is_idle{ t = u.*, a = two.* })
-        try approval::cancel_all{ &value, &fs, &mem, thread, agent = 2, time = 0, write = false }
+        try approval::cancel_all{ &value, &fs, &mem, thread, agent = 2, time = 0, write = false, cancel = proto::Cancel::turn_ended }
         let v = hub::find{ value, id = thread } ifnull { return }
         let w = hub::get_agent{ t = v, agent = 2 } ifnull { return }
         @expect(&t, agent::is_idle{ t = v.*, a = w.* })
@@ -1081,9 +1081,9 @@ namespace agents_tests {
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 4294967295, time = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "", effort = "", mode = proto::Mode::full, name = "", role = "", role_id = null, role_version = null, new_role = null } }
         @expect(&t, hub::add_agent{ &value, &fs, &mem, thread, kind = proto::Agent::claude, mode = null, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0 } is hub::too_many_agents)
         // An approval of agent 7, which the thread hasn't: cancelling ends.
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 7, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ls", input = json::Raw{ text = "{}" }, patterns = [], call = null } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 7, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ls", input = json::Raw{ text = "{}" }, patterns = [], call = null, why = null, sub_agent = null, root = null } }
         @expect(&t, (hub::find{ value, id = thread } ifnull { return }).approvals.len == 1)
-        try approval::cancel_all{ &value, &fs, &mem, thread, agent = null, time = 0, write = false }
+        try approval::cancel_all{ &value, &fs, &mem, thread, agent = null, time = 0, write = false, cancel = proto::Cancel::turn_ended }
         @expect(&t, (hub::find{ value, id = thread } ifnull { return }).approvals.len == 0)
         // A size past the most, in a settings file of its own, is taken as the most.
         let project = try hub::add_project{ &value, repo = "C:/nowhere" }

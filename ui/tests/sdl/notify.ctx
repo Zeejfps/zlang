@@ -188,6 +188,19 @@ fn matches_answers_by_serial_and_clicks_by_the_server_that_answered { mut t: Tes
     @expect(&t, take_hex{ &n, hex = INVOKED_42_HEX } == null)
 }
 
+// A notification taken back before its Notify's answer came (orphan_linux_notice): the answer's
+// id is to be closed, and the slot, free since, takes no id.
+#test
+fn closes_a_notification_taken_back_before_its_answer { mut t: Test } {
+    let mut n = ui_sdl::Notices{ kind = 0x8003, .. }
+    let a = ui_sdl::keep_notice{ notices = &n, tag = "thread-9" }
+    n.slots[a].serial = 0x40000003
+    ui_sdl::orphan_linux_notice{ notices = &n, slot = a }
+    @expect(&t, n.slots[a].serial == 0 and n.linux.orphans[0] == 0x40000003)
+    @expect(&t, take_hex{ &n, hex = RETURN_9_HEX } == null)
+    @expect(&t, n.linux.closing[0] == 9 and n.linux.orphans[0] == 0 and n.slots[a].bus_id == 0)
+}
+
 #test
 fn writes_an_icons_file_url_with_its_bytes_encoded { mut t: Test } {
     let mut b: [512]u8

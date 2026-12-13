@@ -2,7 +2,8 @@
 # data: the View menu, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
 # their tool blocks opened, a catch-up, the turns' lines of the files they changed), the composer
 # (PLAN.md §6.3: the agent picker, the agent's model, Add agent with a saved role, the @ list, a
-# message's picture, what waits), and a thread's tab torn off into a window of its own by its menu. It drives the main window at its
+# message's picture, what waits), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
+# card is out of view), and a thread's tab torn off into a window of its own by its menu. It drives the main window at its
 # default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
 # pixel), with the thread given by --thread open; the torn-off window is in --shots' pictures
 # (zultree-dock-float1.png).
@@ -130,8 +131,39 @@ shot ui/out/zultree-composer-picture.png
 # Thread 13: its last message waits for the agent's next turn.
 click "review: conn.ctx"
 frames 6
-expect "#8/remove queued"
+expect "#12/remove queued"
 shot ui/out/zultree-composer-queued.png
+# Its approval cards (PLAN.md §4.9): an edit allowed for this agent on Device 2, a command the
+# agent took back, its command waiting with why it asks (the call above it waiting too), and its
+# sub-agent's command waiting after it. The oldest waiting card has the keys.
+frames 4
+expect "#6/card buttons/allow once" focused
+expect "Command ctxc check zultree/server (Running)"
+shot ui/out/zultree-approvals.png
+# Alt+D: its Deny…, the field focused; closed again.
+key d alt
+frames 4
+expect "#6/deny why" focused
+shot ui/out/zultree-approval-deny.png
+key escape
+frames 2
+click "#6/deny close"
+frames 3
+# Scrolled up in a shorter window, the waiting card out of view: the bar over the composer;
+# Show brings it back.
+resize 1440 640
+frames 4
+move 600 300
+wheel 12
+frames 8
+expect "show approval"
+shot ui/out/zultree-approval-bar.png
+click "show approval"
+frames 8
+expect "#6/card buttons/allow once" focused
+shot ui/out/zultree-approval-shown.png
+resize 1440 900
+frames 4
 click "std: json reader"
 frames 4
 

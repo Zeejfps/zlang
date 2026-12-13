@@ -349,6 +349,26 @@ fn reveals_a_row_by_the_least_move { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, is_clean{ ui = w.ui })
 }
 
+// A row's place against the view: in view, below it and above it, the view's height; none for a
+// row past the last or a list not shown yet.
+#test
+fn finds_a_rows_place_against_the_view { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    @expect(&t, ui::find_row_place{ ui = w.ui, id = "list", rows = s.cache, index = 0 } == null)
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::find_row_place{ ui = w.ui, id = "list", rows = s.cache, index = 3 } == ui::RowPlace{ top = 60, bottom = 80, view = 300 })
+    @expect(&t, ui::find_row_place{ ui = w.ui, id = "list", rows = s.cache, index = 40 } == ui::RowPlace{ top = 800, bottom = 820, view = 300 })
+    @expect(&t, ui::find_row_place{ ui = w.ui, id = "list", rows = s.cache, index = 1000 } == null)
+    s.reveal = 40
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::find_row_place{ ui = w.ui, id = "list", rows = s.cache, index = 40 } == ui::RowPlace{ top = 280, bottom = 300, view = 300 })
+    @expect(&t, ui::find_row_place{ ui = w.ui, id = "list", rows = s.cache, index = 3 } == ui::RowPlace{ top = -460, bottom = -440, view = 300 })
+}
+
 // ---- the pin
 
 // A row held keeps its place though rows above it in view change height in the same frame

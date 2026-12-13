@@ -151,7 +151,11 @@ namespace codex_tests {
             approval{ ask } => {
                 try utf8::push_fmt{ b = &told, text = @fmt("told approval {:?} {} {} {:?} {}", ask.kind, ask.tool, ask.request, ask.reply, summary_tests::first_line{ text = ask.summary }) }
                 for p in ask.paths { try utf8::push_fmt{ b = &told, text = @fmt(" path={}", p) } }
-                try utf8::push_fmt{ b = &told, text = @fmt(" rule={}\n", ask.rule) }
+                try utf8::push_fmt{ b = &told, text = @fmt(" rule={}", ask.rule) }
+                if ask.why.len > 0 { try utf8::push_fmt{ b = &told, text = @fmt(" why={}", ask.why) } }
+                if ask.sub_agent { try utf8::push_fmt{ b = &told, text = @fmt(" sub_agent") } }
+                if ask.root.len > 0 { try utf8::push_fmt{ b = &told, text = @fmt(" root={}", ask.root) } }
+                try utf8::push_fmt{ b = &told, text = @fmt("\n") }
             }
             control{ id, error } => { try utf8::push_fmt{ b = &told, text = @fmt("told control {} {}\n", id, error ifnull "ok") } }
             withdrawn{ request } => { try utf8::push_fmt{ b = &told, text = @fmt("told withdrawn {}\n", request) } }
@@ -381,7 +385,8 @@ namespace codex_tests {
     // What an approval request asks for, as the review found it must be read: the command Codex
     // runs, not its reading of it; a request of another thread or turn, a network host's access,
     // input to a running command, a root to write under and a form that names no tool, never by
-    // a rule; a rename's both paths; a request Codex takes back, withdrawn.
+    // a rule; a rename's both paths; a request Codex takes back, withdrawn; a sub-agent's file
+    // change with its files, and taken back (review of M7 step 3, #11).
     #test
     fn approvals_are_read_as_they_ask { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         let mut session: [2]u8 = "p1"
@@ -390,12 +395,16 @@ namespace codex_tests {
             line_out{ text = "{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"bash -lc 'git status; rm x'\",\"commandActions\":[{\"command\":\"git status\"},{\"command\":\"rm x\"}]}}" },
             line_out{ text = "{\"id\":2,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"child\",\"turnId\":\"c1\",\"command\":\"git status\"}}" },
             line_out{ text = "{\"id\":3,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u0\",\"command\":\"git status\"}}" },
-            line_out{ text = "{\"id\":4,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"curl x\",\"networkApprovalContext\":{\"host\":\"example.com\",\"protocol\":\"https\"}}}" },
+            line_out{ text = "{\"id\":4,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"curl x\",\"reason\":\"to fetch the schema\",\"networkApprovalContext\":{\"host\":\"example.com\",\"protocol\":\"https\"}}}" },
             line_out{ text = "{\"id\":5,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"command\":\"y\",\"kind\":\"writeStdin\"}}" },
             line_out{ text = "{\"method\":\"item/started\",\"params\":{\"threadId\":\"p1\",\"item\":{\"type\":\"fileChange\",\"id\":\"f1\",\"changes\":[{\"path\":\"/w/a.md\",\"kind\":{\"type\":\"update\",\"move_path\":\"/x/a.md\"},\"diff\":\"\"}],\"status\":\"inProgress\"}}}" },
             line_out{ text = "{\"id\":6,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"itemId\":\"f1\"}}" },
             line_out{ text = "{\"id\":7,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"itemId\":\"f1\",\"grantRoot\":\"/\"}}" },
             line_out{ text = "{\"method\":\"serverRequest/resolved\",\"params\":{\"threadId\":\"p1\",\"requestId\":7}}" },
+            // A sub-agent's file change: its files on its card, and its request taken back.
+            line_out{ text = "{\"method\":\"item/started\",\"params\":{\"threadId\":\"child\",\"item\":{\"type\":\"fileChange\",\"id\":\"cf1\",\"changes\":[{\"path\":\"/w/b.md\",\"kind\":{\"type\":\"add\"},\"diff\":\"x\"}],\"status\":\"inProgress\"}}}" },
+            line_out{ text = "{\"id\":8,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"child\",\"turnId\":\"c1\",\"itemId\":\"cf1\"}}" },
+            line_out{ text = "{\"method\":\"serverRequest/resolved\",\"params\":{\"threadId\":\"child\",\"requestId\":8}}" },
         ]
         let mut heap = try summary_tests::new_arena{ &mem }
         defer std::mem::release{ &mem, pages = heap.buf }
@@ -404,14 +413,16 @@ namespace codex_tests {
             \\turn_started 1
             \\told turn 1 u1
             \\told approval proto::ApprovalKind::command commandExecution 1 approval::Reply::codex_decision bash -lc 'git status; rm x' rule=true
-            \\told approval proto::ApprovalKind::command commandExecution 2 approval::Reply::codex_decision git status rule=false
+            \\told approval proto::ApprovalKind::command commandExecution 2 approval::Reply::codex_decision git status rule=false sub_agent
             \\told approval proto::ApprovalKind::command commandExecution 3 approval::Reply::codex_decision git status rule=false
-            \\told approval proto::ApprovalKind::other network 4 approval::Reply::codex_decision https://example.com rule=false
-            \\told approval proto::ApprovalKind::other commandExecution/writeStdin 5 approval::Reply::codex_decision y rule=false
+            \\told approval proto::ApprovalKind::network network 4 approval::Reply::codex_decision https://example.com rule=false why=to fetch the schema
+            \\told approval proto::ApprovalKind::command_input commandExecution/writeStdin 5 approval::Reply::codex_decision y rule=false
             \\tool_started 1 fileChange proto::ToolKind::file_edit
             \\told approval proto::ApprovalKind::file_edit fileChange 6 approval::Reply::codex_decision /w/a.md path=/w/a.md path=/x/a.md rule=true
-            \\told approval proto::ApprovalKind::file_edit fileChange 7 approval::Reply::codex_decision /w/a.md path=/w/a.md path=/x/a.md rule=false
+            \\told approval proto::ApprovalKind::file_edit fileChange 7 approval::Reply::codex_decision /w/a.md path=/w/a.md path=/x/a.md rule=false root=/
             \\told withdrawn 7
+            \\told approval proto::ApprovalKind::file_edit fileChange 8 approval::Reply::codex_decision /w/b.md path=/w/b.md rule=false sub_agent
+            \\told withdrawn 8
         expect_summary{ &t, &io, got, want }
     }
 }

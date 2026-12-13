@@ -268,7 +268,10 @@ namespace ui_sdl {
 
     // What the Linux host keeps: the last serial a message of ours took, and the unique name of the
     // server that answered (its signals' sender; empty before an answer).
-    struct LinuxNotices { serial: u32 = 0, owner: [128]u8 = [0; 128], owner_len: usize = 0 }
+    // `orphans`: the serials of Notify calls whose notifications were taken back before their
+    // answer came (0: none); `closing`: the ids their answers gave, to be closed (0: none).
+    struct LinuxNotices { serial: u32 = 0, owner: [128]u8 = [0; 128], owner_len: usize = 0, orphans: [LINUX_ORPHANS]u32 = [0; LINUX_ORPHANS], closing: [LINUX_ORPHANS]u32 = [0; LINUX_ORPHANS] }
+    const LINUX_ORPHANS: usize = 8
 
     fn take_bus_serial { mut notices: Notices } -> u32 {
         notices.linux.serial = notices.linux.serial + 1
@@ -284,6 +287,18 @@ namespace ui_sdl {
     fn take_bus_notice { mut notices: Notices, m: BusMessage } -> ?usize {
         if m.kind == BUS_METHOD_RETURN or m.kind == BUS_ERROR {
             if m.reply_serial == 0 { return null }
+            // A notification taken back before its answer: the id the answer gives is closed.
+            for i in 0..LINUX_ORPHANS {
+                if notices.linux.orphans[i] != m.reply_serial { continue }
+                notices.linux.orphans[i] = 0
+                if m.kind != BUS_METHOD_RETURN or m.number == 0 { continue }
+                for k in 0..LINUX_ORPHANS {
+                    if notices.linux.closing[k] == 0 {
+                        notices.linux.closing[k] = m.number
+                        break
+                    }
+                }
+            }
             for i in 0..MAX_NOTICES {
                 let s = &notices.slots[i]
                 if s.serial != m.reply_serial { continue }
@@ -374,6 +389,12 @@ namespace ui_sdl {
         }
         free{ &sdl, memory = data }
         if let slot = clicked { _ = push_notice_click{ waking = &sdl, raw = make_notice_click{ notices, slot } } }
+        for i in 0..LINUX_ORPHANS {
+            let id = notices.linux.closing[i]
+            if id == 0 { continue }
+            notices.linux.closing[i] = 0
+            close_linux_notice{ &sdl, watch, &notices, id }
+        }
     }
 
     // Shows `notice` (its tag cut already) at `pick`: when the slot's last call has no answer yet,
@@ -403,6 +424,39 @@ namespace ui_sdl {
         let mut bytes: [BUS_CLOSE_MOST]u8
         let n = write_close_call{ serial = take_bus_serial{ &notices }, id, into = bytes[..] } ifnull { return }
         _ = send_bus_bytes{ &sdl, watch, bytes = bytes[..n] }
+    }
+
+    // The notification of slot `slot` taken back (take_back_notification): closed once the server
+    // gave it an id. Its Notify not answered yet is waited for, as a show waits; still not
+    // answered, its serial is kept (orphan_linux_notice), and its answer's id is closed when it
+    // comes.
+    fn take_back_linux_notice { mut sdl: Sdl, mut watch: LinuxWatch, mut notices: Notices, slot: usize } {
+        let s = &notices.slots[slot]
+        if s.serial != 0 {
+            let start = get_seconds{ &sdl }
+            while s.serial != 0 and (get_seconds{ &sdl } - start) * 1000.0 < NOTICE_ANSWER_MS {
+                take_linux_messages{ &sdl, &watch, &notices, timeout = 50 }
+            }
+        }
+        if s.serial != 0 { orphan_linux_notice{ &notices, slot } }
+        let id = s.bus_id
+        if id == 0 { return }
+        close_linux_notice{ &sdl, watch, &notices, id }
+        s.bus_id = 0
+    }
+
+    // Slot `slot`'s Notify not answered yet, its notification taken back: its serial kept, so the
+    // id its answer gives is closed (take_bus_notice), and the slot waits for none.
+    fn orphan_linux_notice { mut notices: Notices, slot: usize } {
+        let s = &notices.slots[slot]
+        if s.serial == 0 { return }
+        for i in 0..LINUX_ORPHANS {
+            if notices.linux.orphans[i] == 0 {
+                notices.linux.orphans[i] = s.serial
+                break
+            }
+        }
+        s.serial = 0
     }
 
     fn stop_linux_notices { mut sdl: Sdl, mut watch: LinuxWatch, mut notices: Notices } {

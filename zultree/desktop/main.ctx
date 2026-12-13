@@ -452,8 +452,15 @@ fn take_turn {
 
 // The notifications the turn wanted (notices.ctx), each shown by the desk's rule (none while a
 // window of the app has the focus), its text in the app's language, in a buffer of its own.
+// An approval's notification whose thread has none waiting now is taken back.
 fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut mem: Mem } {
     desk::collect_notices{ app = &shell.app } iferr {}
+    for thread in std::list::items{ list = shell.app.taken_back } {
+        let mut tag: [32]u8
+        let n = desk::write_notice_tag{ thread, into = &tag }
+        _ = ui_desk::take_back_notice{ &desk, &sdl, tag = tag[..n] }
+    }
+    std::list::clear{ list = &shell.app.taken_back }
     if shell.app.wanted.len == 0 { return }
     let lang = pick_lang{ forced = shell.forced, settings = shell.app.settings, system_lang = shell.system_lang }
     let mut h = heap::new{ &mem }
@@ -463,7 +470,8 @@ fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::S
         let text = desk::write_notice_text{ app = shell.app, wanted = w, lang, text = &b } ifnull { continue }
         let mut tag: [32]u8
         let n = desk::write_notice_tag{ thread = w.thread, into = &tag }
-        _ = ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = tag[..n], title = text.title, body = text.body } }
+        let shown = ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = tag[..n], title = text.title, body = text.body } }
+        if shown == ui_desk::Notified::shown or shown == ui_desk::Notified::kept { desk::note_notice_shown{ app = &shell.app, wanted = w } iferr {} }
     }
     std::list::clear{ list = &shell.app.wanted }
 }

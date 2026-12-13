@@ -27,7 +27,8 @@
 //   done otherwise. Its input tokens are what the model read, cached or not; its cost is
 //   model_usage_since_last_result's, since total_cost_usd counts the whole session.
 // - control_request can_use_tool, Claude asking before a tool runs: an approval, told
-//   (agent::Said's `approval`, approval.ctx): ExitPlanMode's a plan, Bash's and PowerShell's a
+//   (agent::Said's `approval`, approval.ctx; a command's `description` is why it asks, and a
+//   sub-agent's is said to be one): ExitPlanMode's a plan, Bash's and PowerShell's a
 //   command, an edit tool's a file edit, an MCP tool's an MCP tool, any other tool's other; a
 //   sub-agent's (`agent_id`) never by a rule. Other control requests: `other`.
 // - control_cancel_request: the request it names is withdrawn, told.
@@ -445,21 +446,25 @@ namespace claude {
         let tool_kind = kind_of{ name = tool }
         // A sub-agent's request is its own, not the thread's agent's: never by a rule.
         let own = request.agent_id == null
+        let sub_agent = not own
         let call = request.tool_use_id ifnull ""
         if tool == "ExitPlanMode" {
-            return approval::Ask{ kind = proto::ApprovalKind::plan, tool, summary = fields.plan ifnull "", input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_plan, rule = false, call }
+            return approval::Ask{ kind = proto::ApprovalKind::plan, tool, summary = fields.plan ifnull "", input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_plan, rule = false, call, sub_agent, .. }
         }
         if tool_kind == proto::ToolKind::command {
-            return approval::Ask{ kind = proto::ApprovalKind::command, tool, summary = fields.command ifnull about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call }
+            // What Claude says the command is for, where it says more than the command.
+            let command = fields.command ifnull about
+            let why = if let d = request.description { if d != command { d } else { "" } } else { "" }
+            return approval::Ask{ kind = proto::ApprovalKind::command, tool, summary = command, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, why, sub_agent, .. }
         }
         if tool_kind == proto::ToolKind::file_edit {
             let path = fields.file_path ifnull (fields.notebook_path ifnull "")
             let paths = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = if path.len > 0 { 1 } else { 0 } }
             if path.len > 0 { paths[0] = path }
-            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own, call }
+            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, sub_agent, .. }
         }
         let kind = if tool_kind == proto::ToolKind::mcp or tool_kind == proto::ToolKind::zultree { proto::ApprovalKind::mcp } else { proto::ApprovalKind::other }
-        return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call }
+        return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, sub_agent, .. }
     }
 
     fn start_turn { mut state: State, emit: Emit } -> ! {

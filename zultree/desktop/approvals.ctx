@@ -1,0 +1,581 @@
+// Approval cards (PLAN.md §4.9, §6.2): what an agent asks before it acts, in its thread's
+// transcript, and what answers it.
+//
+//  - The card: who asks (the agent, or its sub-agent) and for what (a command, an edit, an MCP
+//    tool, a plan, a network host, input to a running command, another tool), a link to the tool
+//    call it asks about, why the agent asks in its own words, the command or the files or the
+//    host (a plan as markdown), a Codex command's folder and Codex's own reading of it, and what
+//    an edit would write or a tool's input. A long command or text shows its first 30 lines (or
+//    6,000 bytes) with Show all, then Show less.
+//  - While it waits: Allow once, Allow for this agent (its tooltip says exactly what it allows
+//    from then on, or why it can't be given) and Deny… (a field for the agent's message, which
+//    says when Codex won't be told); a plan's Approve… (the mode the agent goes on in) and Keep
+//    planning…. Answered: how, and where another answer came from (a device, the server's
+//    computer, another window, or before this app's), or why it was cancelled (a Stop, the turn
+//    or the process ending, the server stopping, the agent taking it back).
+//  - The keys: Alt+A allows once (a plan's opens Approve…), Alt+Shift+A allows for this agent,
+//    Alt+D opens Deny… (Keep planning…), in the thread tab focused last, on the approval whose
+//    card was drawn with its buttons whole in view in the frame the key went down and the one
+//    after, still waiting and not answered from this app; any other press brings the oldest
+//    waiting into view with the keys and answers nothing. A key's repeat does nothing, nor a key
+//    while a menu, a popup or a dialog is up. The buttons' tooltips say the keys on that card. A
+//    card newly waiting takes the keys (its first button) once a frame drew its buttons in view
+//    in the thread tab focused last, unless something holds them (a text field, a dialog, a
+//    menu); the focus is given after its buttons are recorded, and the frame after takes the
+//    Enter and Space that went down before it showed.
+//  - A folder the answer would let the agent write anywhere under (Codex's grantRoot) is said
+//    before what it asks, whole, and in the buttons' tooltips. The card's texts are numbered in
+//    the order it shows them (PART_*), so a selection and a copy read so.
+//  - The bar: while an approval waits and its card is out of view (the transcript scrolled up),
+//    a bar over the composer says what it asks for and how many more wait, with Show, which
+//    brings it into view with the keys.
+
+use std::{list}
+
+namespace desk {
+    // A card's texts, as the transcript's selection numbers them: in the order the card shows
+    // them, so a selection and a copy go as they read (who asks is part 0).
+    const PART_WHY: u32 = 1
+    const PART_ROOT: u32 = 2
+    const PART_WHAT: u32 = 3
+    const PART_PLACE: u32 = 4
+    const PART_PREVIEW: u32 = 5
+    const PART_ANSWER: u32 = 6
+
+    // The keys that answer the oldest waiting approval of the thread tab focused last.
+    const KEY_ALLOW_ONCE: ui::Shortcut = ui::Shortcut{ key = ui::Key::a, mods = ui::MOD_ALT }
+    const KEY_ALLOW_ALWAYS: ui::Shortcut = ui::Shortcut{ key = ui::Key::a, mods = ui::MOD_ALT | ui::MOD_SHIFT }
+    const KEY_DENY: ui::Shortcut = ui::Shortcut{ key = ui::Key::d, mods = ui::MOD_ALT }
+
+    // The approvals of a transcript that wait: the oldest's entry, and how many.
+    struct Waiting { first: ?usize = null, count: u32 = 0 }
+
+    // A transcript's entry to bring into view in the next frames, its block opened (`open`):
+    // asked again until it shows, as its row's height may be an estimate until it is drawn, at
+    // most REVEAL_TRIES frames.
+    struct Reveal { entry: usize, open: bool, tries: u8 = 0 }
+    const REVEAL_TRIES: u8 = 6
+
+    fn find_waiting { entries: []client::Entry } -> Waiting {
+        let mut w = Waiting{ .. }
+        for e at k in entries {
+            if e.kind != client::Kind::approval { continue }
+            let a = e.approval ifnull { continue }
+            if a.answer != proto::Answer::unknown { continue }
+            if w.first == null { w.first = k }
+            w.count = w.count + 1
+        }
+        return w
+    }
+
+    // The entry of the tool call approval entry `at` asks about: the call whose `approval` is
+    // its number, before it; null for none.
+    fn find_asked_entry { entries: []client::Entry, at: usize } -> ?usize {
+        let id = entries[at].item
+        let agent = entries[at].agent
+        let mut k = at
+        while k > 0 {
+            k = k - 1
+            let e = entries[k]
+            if e.kind != client::Kind::tool or e.agent != agent { continue }
+            let call = e.tool ifnull { continue }
+            if call.approval == id { return k }
+        }
+        return null
+    }
+
+    // Whether the tool call of entry `e` waits for its approval: running, its approval asked and
+    // not answered.
+    fn is_call_asking { entries: []client::Entry, e: client::Entry } -> bool {
+        let call = e.tool ifnull { return false }
+        if call.approval == 0 or call.state != client::ToolState::running { return false }
+        let items = entries
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let x = items[i]
+            if x.kind != client::Kind::approval or x.item != call.approval or x.agent != e.agent { continue }
+            let a = x.approval ifnull { return false }
+            return a.answer == proto::Answer::unknown
+        }
+        return false
+    }
+
+    // Whether entry `entry` of the view's transcript shows whole, or fills the view, as the last
+    // frame left the transcript (its height an estimate until it is drawn: never what an answer
+    // goes by, is_card_seen is): null while that isn't known yet
+    // (no last frame). An entry not loaded into the rows doesn't show.
+    fn is_entry_shown { ui: ui::Ui, view: TranscriptView, entry: usize } -> ?bool {
+        if entry < view.from { return false }
+        let place = ui::find_row_place{ ui, id = "transcript", rows = view.rows, index = @as(u32, entry - view.from) } ifnull { return null }
+        if place.view <= 0 { return null }
+        if place.top <= 0 and place.bottom >= place.view { return true }
+        return place.top >= 0 and place.bottom <= place.view
+    }
+
+    // The view brought to entry `entry` (its older entries loaded first), its card given the keys
+    // when `focus`, its block opened when `open`: in the next frame, before its rows.
+    fn ask_reveal { mut view: TranscriptView, entry: usize, focus: u32, open: bool } {
+        view.reveal = Reveal{ entry, open, .. }
+        if focus != 0 { view.focus_card = focus }
+    }
+
+    // A reveal asked for, made before the transcript's rows: older entries loaded down to it, a
+    // block opened, the view moved the least that shows it; again in the next frame until it
+    // shows (settle_reveal: its height measured).
+    fn make_reveal { mut ui: ui::Ui, mut view: TranscriptView } {
+        let r = view.reveal ifnull { return }
+        if r.tries >= REVEAL_TRIES or r.entry >= view.shown.len {
+            view.reveal = null
+            return
+        }
+        while r.entry < view.from { add_older_entries{ &view } iferr { return } }
+        if r.open and r.tries == 0 { list::items{ list = view.shown }[r.entry] = list::items{ list = view.shown }[r.entry] | SHOWN_OPEN }
+        ui::reveal_row{ &ui, id = "transcript", rows = &view.rows, index = @as(u32, r.entry - view.from) }
+        view.reveal = Reveal{ entry = r.entry, open = r.open, tries = r.tries + 1 }
+        ui::set_animating{ &ui }
+    }
+
+    // A reveal made, once the transcript's rows took the last frame's heights: done when its entry
+    // shows at its measured height (not the estimate a row out of view has until it is drawn).
+    fn settle_reveal { ui: ui::Ui, mut view: TranscriptView } {
+        let r = view.reveal ifnull { return }
+        if r.tries == 0 or r.entry < view.from { return }
+        if ui::get_row_height{ rows = view.rows, index = @as(u32, r.entry - view.from) } == null { return }
+        if is_entry_shown{ ui, view, entry = r.entry } ifnull false { view.reveal = null }
+    }
+
+    // The card the keys act on, as a frame drew it: its approval (0: none drawn), its buttons' row
+    // and its transcript's list, by their ids, whose rectangles the next frame reads.
+    struct KeyedCard { approval: u32 = 0, buttons: ui::Id = ui::NO_ID, list: ui::Id = ui::NO_ID }
+
+    // Whether the last frame drew `card`'s buttons whole inside its transcript's view.
+    fn is_card_seen { ui: ui::Ui, card: KeyedCard } -> bool {
+        if card.approval == 0 { return false }
+        let b = ui::get_rect{ ui, id = card.buttons } ifnull { return false }
+        let v = ui::get_rect{ ui, id = card.list } ifnull { return false }
+        if b.w <= 0 or b.h <= 0 { return false }
+        return b.x >= v.x and b.y >= v.y and b.x + b.w <= v.x + v.w and b.y + b.h <= v.y + v.h
+    }
+
+    // The keys of the thread's oldest waiting approval (the header), in the thread tab focused
+    // last. A stroke went down in the frame before the last: it acts only on the approval whose
+    // card was drawn with its buttons whole in view in that frame and in the last one (`seen_card`,
+    // `seen_before`), the same one, still waiting and not answered by this app; a stroke with no
+    // such card brings the oldest waiting into view with the keys and answers nothing. A key's
+    // repeat (held down) does nothing, nor does a stroke while a menu, a popup or a dialog was up.
+    // A card newly waiting is given the keys once the last frame drew its buttons in view, unless
+    // something holds them.
+    fn take_approval_keys { mut ui: ui::Ui, mut app: App, mut view: TranscriptView, entries: []client::Entry, waiting: Waiting, thread: u64 } {
+        // What the last frame drew, for the strokes of the frame it was.
+        let last = view.keyed
+        view.keyed = KeyedCard{ .. }
+        view.seen_before = view.seen_card
+        view.seen_card = if is_card_seen{ ui, card = last } { last.approval } else { 0 }
+        let followed = find_followed_thread{ app } == thread
+        let keys: [3]ui::Shortcut = [KEY_ALLOW_ONCE, KEY_ALLOW_ALWAYS, KEY_DENY]
+        let stroke = if followed { ui::take_shortcut_stroke{ &ui, shortcuts = keys[..] } } else { null }
+        let k = waiting.first ifnull {
+            view.seen = 0
+            view.jump = false
+            return
+        }
+        let e = entries[k]
+        // Asked for from the status bar: brought into view with the keys.
+        if view.jump {
+            view.jump = false
+            view.seen = e.item
+            ask_reveal{ &view, entry = k, focus = e.item, open = false }
+            return
+        }
+        // A card newly waiting, seen in the thread tab focused last: the keys, once the last
+        // frame drew its buttons in view and nothing holds them; one out of view (the transcript
+        // scrolled up) takes none, even when it comes into view later. (Seen first in a tab not
+        // focused, it takes them once its tab is.)
+        if view.seen != e.item and followed {
+            if view.seen_card == e.item {
+                view.seen = e.item
+                if not ui::is_keyboard_held{ ui } { view.focus_card = e.item }
+            } else if is_entry_shown{ ui, view, entry = k } == false {
+                view.seen = e.item
+            }
+        }
+        let s = stroke ifnull { return }
+        if s.repeat or ui::is_layer_up{ ui } { return }
+        let target = if view.seen_card != 0 and view.seen_card == view.seen_before { view.seen_card } else { 0 }
+        let mut at: ?usize = null
+        if target != 0 {
+            for x at i in entries { if x.kind == client::Kind::approval and x.item == target { at = i } }
+        }
+        let t = at ifnull {
+            ask_reveal{ &view, entry = k, focus = e.item, open = false }
+            return
+        }
+        let te = entries[t]
+        let a = te.approval ifnull { return }
+        // Answered since (another client, a rule, a cancel), or this app's answer on its way:
+        // nothing.
+        if a.answer != proto::Answer::unknown or a.sent { return }
+        let plan = a.kind == proto::ApprovalKind::plan
+        match s.which {
+            0 => {
+                if plan {
+                    view.plan_menu = te.item
+                } else {
+                    app.entry_act = EntryAct::answer{ approval = te.item, answer = proto::Answer::once, mode = null, with_message = false }
+                }
+            }
+            1 => {
+                if not plan and a.patterns.len > 0 { app.entry_act = EntryAct::answer{ approval = te.item, answer = proto::Answer::always, mode = null, with_message = false } }
+            }
+            else => { open_deny{ deny = &app.deny, thread, approval = te.item } }
+        }
+    }
+
+    // The bar over the composer while the thread's oldest waiting approval is out of view (the
+    // header): what it asks for, how many more wait, and Show.
+    fn show_approval_bar { mut ui: ui::Ui, mut view: TranscriptView, entries: []client::Entry, waiting: Waiting, who: []u8, several: bool } {
+        let k = waiting.first ifnull { return }
+        let shown = view.seen_card == entries[k].item or (is_entry_shown{ ui, view, entry = k } ifnull true)
+        if shown { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let e = entries[k]
+        let bar = ui::begin_row{ &ui, opts = ui::Opts{ id = "approval bar", box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 12.0, top = 6.0, bottom = 6.0 }, gap = 8.0, align_y = ui::Align::center,
+            fill = t.surface, border = ui::color_sides{ color = t.warning }, border_width = ui::Insets{ top = t.border_width, left = 3.0, .. }, ..
+        }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::bell_ring, size = t.font_size, color = t.warning }
+        let what = get_entry_head{ &ui, e, who, several }
+        let said = if waiting.count > 1 {
+            ui::write_fmt{ &ui, text = tr::approval_bar_more{ lang, what, more = @as(i64, waiting.count - 1), _ } }
+            ui::take_text{ &ui }
+        } else { what }
+        ui::add_text{ &ui, text = said, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if ui::add_button{ &ui, label = tr::approval_bar_show{ lang }, opts = ui::Opts{ id = "show approval", icon = ui::lucide::arrow_down_to_line, tip = tr::approval_bar_show_tip{ lang }, .. } } {
+            ask_reveal{ &view, entry = k, focus = e.item, open = false }
+        }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // Whether the server tells a command's words apart, as it decides what allowing it for this
+    // agent allows (server/src/approval.ctx's is_plain): letters, digits, spaces and
+    // `. _ / : @ + = -` only, its first word no assignment and no option. Any other command is
+    // allowed only as itself.
+    fn is_plain_command { command: []u8 } -> bool {
+        for c in command {
+            let ok = c is 'a'..='z' or c is 'A'..='Z' or c is '0'..='9' or c == ' ' or c == '\t'
+                or c == '.' or c == '_' or c == '/' or c == ':' or c == '@' or c == '+' or c == '=' or c == '-'
+            if not ok { return false }
+        }
+        let mut i: usize = 0
+        while i < command.len and (command[i] == ' ' or command[i] == '\t') { i = i + 1 }
+        if i == command.len or command[i] == '-' { return false }
+        while i < command.len and command[i] != ' ' and command[i] != '\t' {
+            if command[i] == '=' { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // A tooltip's text, with the button's key on a line of its own when the keys act on this card
+    // (`keyed`), in the frame's text.
+    fn add_key_line { mut ui: ui::Ui, text: []u8, shortcut: ui::Shortcut, keyed: bool } -> []u8 {
+        if not keyed { return text }
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = ui::write_shortcut{ lang, shortcut, _ } }
+        let keys = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::approval_keys{ lang, keys, _ } }
+        let line = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = @fmt("{}\n{}", text, line) }
+        return ui::take_text{ &ui }
+    }
+
+    // Allow for this agent's tooltip, in the frame's text: exactly what it allows from then on
+    // (a command's start, or that very command; the files like these; the tool with any input),
+    // its patterns a line each; or, where it can't be given, why.
+    fn write_always_tip { mut ui: ui::Ui, a: client::Approval, summary: []u8 } -> []u8 {
+        let lang = ui.lang
+        let patterns: []u8 = list::items{ list = a.patterns }
+        if patterns.len == 0 or a.kind == proto::ApprovalKind::plan {
+            let why: []u8 = if a.kind == proto::ApprovalKind::plan { "plan" } else if a.root.len > 0 { "root" } else if a.sub_agent { "sub_agent" } else if a.kind == proto::ApprovalKind::network { "network" } else if a.kind == proto::ApprovalKind::command_input { "command_input" } else { "other" }
+            ui::write_fmt{ &ui, text = tr::approval_always_never{ lang, why, _ } }
+            return ui::take_text{ &ui }
+        }
+        let kind: []u8 = match a.kind {
+            command => if is_plain_command{ command = summary } { "command" } else { "command_exact" },
+            file_edit => "file_edit",
+            else => "tool",
+        }
+        let tool: []u8 = list::items{ list = a.tool }
+        ui::write_fmt{ &ui, text = tr::approval_always_head{ lang, kind, tool, _ } }
+        let head = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = @fmt("{}\n{}", head, patterns) }
+        return ui::take_text{ &ui }
+    }
+
+    // How an approval was answered, in the frame's text ("" while it waits): a plan approved into
+    // its mode, or kept planning; a deny with its message, and that Codex wasn't told it; allowed
+    // once, for this agent, or by an earlier allow; why it was cancelled; and where another answer
+    // than this app's came from (`device`: this client's, 0 for the server's computer).
+    fn write_answer_text { mut ui: ui::Ui, a: client::Approval, device: u32 } -> []u8 {
+        let lang = ui.lang
+        let message: []u8 = list::items{ list = a.message }
+        let mut said: []u8 = ""
+        if a.answer == proto::Answer::unknown { return "" }
+        if a.answer == proto::Answer::cancelled {
+            let cancel: []u8 = if let c = a.cancel { match c { stop => "stop", turn_ended => "turn_ended", process_ended => "process_ended", server_stopped => "server_stopped", withdrawn => "withdrawn", unknown => "other" } } else { "other" }
+            ui::write_fmt{ &ui, text = tr::approval_cancelled{ lang, cancel, _ } }
+            return ui::take_text{ &ui }
+        }
+        if a.kind == proto::ApprovalKind::plan and a.answer == proto::Answer::once {
+            let name = get_mode_name{ &ui, mode = a.mode ifnull proto::Mode::unknown }
+            ui::write_fmt{ &ui, text = tr::approval_plan_approved{ lang, name, _ } }
+            said = ui::take_text{ &ui }
+        } else if a.kind == proto::ApprovalKind::plan and a.answer == proto::Answer::deny {
+            if message.len == 0 {
+                said = tr::approval_plan_kept{ lang }
+            } else {
+                ui::write_fmt{ &ui, text = tr::approval_plan_kept_with{ lang, message, _ } }
+                said = ui::take_text{ &ui }
+            }
+        } else if a.answer == proto::Answer::deny and message.len > 0 {
+            ui::write_fmt{ &ui, text = tr::approval_denied_with{ lang, message, _ } }
+            said = ui::take_text{ &ui }
+            if not a.told {
+                ui::write_fmt{ &ui, text = @fmt("{} {}", said, tr::approval_not_told{ lang }) }
+                said = ui::take_text{ &ui }
+            }
+        } else {
+            let answer: []u8 = match a.answer { once => "once", always => "always", deny => "deny", rule => "rule", else => "" }
+            ui::write_fmt{ &ui, text = tr::approval_answered{ lang, answer, _ } }
+            said = ui::take_text{ &ui }
+        }
+        // Where another answer than this app's came from.
+        let mut place: []u8 = ""
+        if a.refused {
+            place = tr::approval_came_first{ lang }
+        } else if not a.mine {
+            if let by = a.by {
+                match by {
+                    device{ device = d } => {
+                        if d != device {
+                            ui::write_fmt{ &ui, text = tr::approval_on_device{ lang, device = @as(i64, d), _ } }
+                            place = ui::take_text{ &ui }
+                        } else if a.elsewhere { place = tr::approval_elsewhere{ lang } }
+                    }
+                    you => {
+                        if device != 0 { place = tr::approval_on_server{ lang } } else if a.elsewhere { place = tr::approval_elsewhere{ lang } }
+                    }
+                    else => {}
+                }
+            }
+        }
+        if place.len == 0 { return said }
+        ui::write_fmt{ &ui, text = tr::approval_answered_where{ lang, said, where = place, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // What an approval's card shows of a long text: all of it with SHOWN_ALL in `shown`, else its
+    // start (count_shown_bytes).
+    fn get_shown_text { text: []u8, shown: u8 } -> []u8 from text {
+        if shown & SHOWN_ALL != 0 { return text }
+        return text[..count_shown_bytes{ text }]
+    }
+
+    // An approval's card, row `look.key` (the header): who asks for what (part 0, with the link to
+    // its call), why in its words (PART_WHY), a folder the answer would let the agent write under
+    // (PART_ROOT, never cut short), the command, the files, the host or the plan (PART_WHAT: its
+    // line breaks in `lines`, a plan as markdown in `doc`), a Codex command's folder and reading
+    // (PART_PLACE), what would be written or the tool's input (PART_PREVIEW, in `output`), each
+    // long one cut short with Show all; then its buttons while it waits, or its answer
+    // (PART_ANSWER). What was pressed.
+    fn show_approval_card { mut ui: ui::Ui, e: client::Entry, look: EntryLook, thread: u64, mut deny: DenyDraft, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc } -> ?EntryAct {
+        let t = ui.theme
+        let lang = ui.lang
+        let key = look.key
+        let a = e.approval ifnull { return null }
+        let waiting = a.answer == proto::Answer::unknown
+        let plan = a.kind == proto::ApprovalKind::plan
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let mut act: ?EntryAct = null
+        let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 8.0, fill = t.surface,
+            border = ui::color_sides{ color = if waiting { t.warning } else { t.border } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
+        }, .. } }
+        // Who asks for what, and the link to the call.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            add_dot{ &ui, color = if waiting { t.warning } else { get_agent_mark{ theme = t, number = e.agent }.color } }
+            ui::add_selectable_text{ &ui, key, part = 0, text = get_entry_head{ &ui, e, who = look.who, several = look.several }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if let call = look.call {
+                if ui::add_button{ &ui, label = tr::approval_show_call{ lang }, opts = ui::Opts{ id = "show call", icon = ui::lucide::locate, tip = tr::approval_show_call_tip{ lang }, .. } } { act = EntryAct::reveal{ entry = call } }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        let why: []u8 = list::items{ list = a.why }
+        if why.len > 0 {
+            ui::write_fmt{ &ui, text = tr::approval_why{ lang, why, _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_selectable_text{ &ui, key, part = PART_WHY, text = said, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        // A folder the answer would let the agent write anywhere under from then on: always
+        // shown whole, before what it asks, never cut short.
+        let root = write_root_text{ &ui, a = a.* }
+        if root.len > 0 {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::start, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::shield_alert, size = t.font_size, color = t.warning }
+            ui::add_selectable_text{ &ui, key, part = PART_ROOT, text = root, style = ui::TextStyle{ color = t.warning, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = row }
+        }
+        // The command, the files, the host or the plan.
+        let all: []u8 = list::items{ list = e.text }
+        let summary = if plan { all } else { get_shown_text{ text = all, shown } }
+        {
+            let what = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, fill = t.background, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 4.0 }, .. }, .. } }
+            if plan and doc != null {
+                _ = ui_md::add_selectable_markdown{ &ui, key, part = PART_WHAT, text = all, version = e.version, doc, box = ui::Box{ width = ui::GROW, .. } }
+            } else {
+                ui::add_selectable_long_text{ &ui, key, part = PART_WHAT, text = summary, style = ui::TextStyle{ font = mono, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version *% 2 +% @as(u32, shown & SHOWN_ALL) }
+            }
+            ui::end{ &ui, scope = what }
+        }
+        let place = write_command_place{ &ui, a = a.* }
+        if place.len > 0 { ui::add_selectable_text{ &ui, key, part = PART_PLACE, text = place, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        let preview_all: []u8 = list::items{ list = a.preview }
+        let preview = get_shown_text{ text = preview_all, shown }
+        if preview_all.len > 0 {
+            ui::add_selectable_long_text{ &ui, key, part = PART_PREVIEW, text = preview, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. }, lines = &output, version = e.version *% 2 +% @as(u32, shown & SHOWN_ALL) }
+        }
+        // A long one: how much shows, and Show all or Show less.
+        let whole = shown & SHOWN_ALL != 0
+        let cut_summary = summary.len < all.len
+        if whole or cut_summary or preview.len < preview_all.len {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            if not whole {
+                let clipped = if preview.len < preview_all.len { write_clipped{ &ui, all = preview_all, shown = preview } } else { write_clipped{ &ui, all, shown = summary } }
+                ui::add_text{ &ui, text = clipped, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            }
+            let label = if whole { tr::tool_show_less{ lang } } else { tr::tool_show_all{ lang } }
+            if ui::add_button{ &ui, label, opts = ui::Opts{ id = "show all", icon = if whole { ui::lucide::chevrons_down_up } else { ui::lucide::chevrons_up_down }, .. } } { act = EntryAct::toggle{ flag = SHOWN_ALL } }
+            ui::end{ &ui, scope = row }
+        }
+        if not waiting {
+            let answered = write_answer_text{ &ui, a = a.*, device = look.device }
+            let color = if a.answer == proto::Answer::deny or a.answer == proto::Answer::cancelled { t.text_muted } else { t.success }
+            ui::add_selectable_text{ &ui, key, part = PART_ANSWER, text = answered, style = ui::TextStyle{ color, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = card }
+            return act
+        }
+        let enabled = not a.sent
+        let denying = deny.thread == thread and deny.approval == e.item
+        // The frame after it was given the keys: the Enter and Space that went down before the
+        // focus showed press nothing.
+        if look.guard {
+            while ui::take_key{ &ui, key = ui::Key::enter, mods = 0 } {}
+            while ui::take_key{ &ui, key = ui::Key::space, mods = 0 } {}
+        }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "card buttons", box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            if plan {
+                let approve_tip = add_key_line{ &ui, text = tr::approval_plan_approve_tip{ lang }, shortcut = KEY_ALLOW_ONCE, keyed = look.keyed }
+                let asked = ui::add_button{ &ui, label = tr::approval_plan_approve{ lang }, opts = ui::Opts{ id = "plan approve", icon = ui::lucide::circle_check, tip = approve_tip, enabled, .. } }
+                ui::write_fmt{ &ui, text = @fmt("plan {} {}", thread, e.item) }
+                let popup = ui::take_text{ &ui }
+                let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "plan approve" }, open = asked or (look.menu and enabled), opts = ui::Opts{ .. } }
+                if menu.open {
+                    for mode in [proto::Mode::auto_edit, proto::Mode::ask, proto::Mode::full] {
+                        let name = get_mode_name{ &ui, mode }
+                        ui::write_fmt{ &ui, text = tr::approval_plan_in{ lang, name, _ } }
+                        let label = ui::take_text{ &ui }
+                        let tip = get_mode_tip{ &ui, mode }
+                        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ tip, .. } } {
+                            act = EntryAct::answer{ approval = e.item, answer = proto::Answer::once, mode, with_message = false }
+                        }
+                    }
+                }
+                ui::end{ &ui, scope = menu }
+                let keep_tip = add_key_line{ &ui, text = tr::approval_plan_keep_tip{ lang }, shortcut = KEY_DENY, keyed = look.keyed }
+                if ui::add_button{ &ui, label = tr::approval_plan_keep{ lang }, opts = ui::Opts{ id = "deny", icon = ui::lucide::pencil, tip = keep_tip, enabled, .. } } { open_deny{ &deny, thread, approval = e.item } }
+            } else {
+                let root_dir: []u8 = list::items{ list = a.root }
+                let once_text = if root_dir.len > 0 {
+                    ui::write_fmt{ &ui, text = tr::approval_allow_once_root_tip{ lang, root = root_dir, _ } }
+                    ui::take_text{ &ui }
+                } else { tr::approval_allow_once_tip{ lang } }
+                let once_tip = add_key_line{ &ui, text = once_text, shortcut = KEY_ALLOW_ONCE, keyed = look.keyed }
+                if ui::add_button{ &ui, label = tr::approval_allow_once{ lang }, opts = ui::Opts{ id = "allow once", icon = ui::lucide::check, tip = once_tip, enabled, .. } } {
+                    act = EntryAct::answer{ approval = e.item, answer = proto::Answer::once, mode = null, with_message = false }
+                }
+                let may = a.patterns.len > 0
+                let always = write_always_tip{ &ui, a = a.*, summary = all }
+                let always_tip = if may { add_key_line{ &ui, text = always, shortcut = KEY_ALLOW_ALWAYS, keyed = look.keyed } } else { always }
+                if ui::add_button{ &ui, label = tr::approval_allow_always{ lang }, opts = ui::Opts{ id = "allow always", icon = ui::lucide::shield_check, tip = always_tip, enabled = enabled and may, .. } } {
+                    act = EntryAct::answer{ approval = e.item, answer = proto::Answer::always, mode = null, with_message = false }
+                }
+                let deny_tip = add_key_line{ &ui, text = tr::approval_deny_tip{ lang }, shortcut = KEY_DENY, keyed = look.keyed }
+                if ui::add_button{ &ui, label = tr::approval_deny{ lang }, opts = ui::Opts{ id = "deny", icon = ui::lucide::ban, tip = deny_tip, enabled, .. } } { open_deny{ &deny, thread, approval = e.item } }
+            }
+            // Given the keys: its first button, once, after the buttons are recorded, so no key
+            // of this frame (an Enter meant for something else) presses it.
+            if look.focus {
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name = if plan { "plan approve" } else { "allow once" } } }
+                ui::set_focus_visible{ &ui, visible = true }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        if denying {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            if deny.focus {
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name = "deny why" } }
+                ui::set_focus_visible{ &ui, visible = true }
+                deny.focus = false
+            }
+            let hint = if look.program == proto::Agent::codex { tr::approval_deny_hint_codex{ lang } } else { tr::approval_deny_hint{ lang } }
+            let mut text = ui::TextBuf{ bytes = deny.text[..], len = deny.len }
+            let entered = ui::add_text_field{ &ui, label = "deny why", text = &text, rules = ui::TextRules{ hint, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            deny.len = text.len
+            let send = ui::add_button{ &ui, label = if plan { tr::approval_plan_keep_send{ lang } } else { tr::approval_deny_send{ lang } }, opts = ui::Opts{ id = "deny send", enabled, .. } }
+            if (entered or send) and enabled { act = EntryAct::answer{ approval = e.item, answer = proto::Answer::deny, mode = null, with_message = true } }
+            if ui::add_button{ &ui, label = tr::approval_close{ lang }, opts = ui::Opts{ id = "deny close", .. } } { deny.thread = 0 }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = card }
+        return act
+    }
+
+    // The folder an answer would let the agent write anywhere under from then on, in the frame's
+    // text ("" for none).
+    fn write_root_text { mut ui: ui::Ui, a: client::Approval } -> []u8 {
+        let root: []u8 = list::items{ list = a.root }
+        if root.len == 0 { return "" }
+        ui::write_fmt{ &ui, text = tr::approval_root{ lang = ui.lang, root, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A Codex command's folder and its own reading of it, in the frame's text ("" for none).
+    fn write_command_place { mut ui: ui::Ui, a: client::Approval } -> []u8 {
+        let lang = ui.lang
+        let cwd: []u8 = list::items{ list = a.cwd }
+        let actions: []u8 = list::items{ list = a.actions }
+        let mut place: []u8 = ""
+        if cwd.len > 0 {
+            ui::write_fmt{ &ui, text = tr::approval_cwd{ lang, cwd, _ } }
+            place = ui::take_text{ &ui }
+        }
+        if actions.len == 0 { return place }
+        ui::write_fmt{ &ui, text = tr::approval_actions{ lang, actions, _ } }
+        let read = ui::take_text{ &ui }
+        if place.len == 0 { return read }
+        ui::write_fmt{ &ui, text = @fmt("{}\n{}", place, read) }
+        return ui::take_text{ &ui }
+    }
+
+    // The deny field opened for the thread's approval, empty, its field focused next frame.
+    fn open_deny { mut deny: DenyDraft, thread: u64, approval: u32 } {
+        deny.thread = thread
+        deny.approval = approval
+        deny.len = 0
+        deny.focus = true
+    }
+}

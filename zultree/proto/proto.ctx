@@ -24,8 +24,12 @@ namespace proto {
     // roles (§4.3): saved, read, restored, deleted and copied, listed live, and an agent added with
     // one or with a new one to research. 12: an approval names the call it asks about. 13:
     // pictures sent with a message (binary messages), kept and fetched; a thread's slot's files
-    // listed (PLAN.md §6.3).
-    const VERSION: u32 = 13
+    // listed (PLAN.md §6.3). 14: approvals say more (PLAN.md §4.9): a network host's and a running
+    // command's input are kinds of their own, an approval says why the agent asks and whether a
+    // sub-agent asks, and a folder allowing it would let the agent write under; its answer says
+    // who gave it, or why it was cancelled; a welcome says which
+    // device the connection is; a thread says the number of its latest approval.
+    const VERSION: u32 = 14
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -199,8 +203,9 @@ namespace proto {
 
     #json_gen::codec
     union ToClient {
-        // The answer to a hello the server accepts.
-        welcome{ version: u32 },
+        // The answer to a hello the server accepts: the device the connection is (0: the local
+        // token's, this machine's).
+        welcome{ version: u32, device: u32 },
         // The answer to a pair the server accepts: the device's own token, for its hellos from
         // now on. The connection goes on as after a welcome.
         paired{ version: u32, device: u32, token: []u8 },
@@ -471,10 +476,11 @@ namespace proto {
     // whether an agent of it is working, its last event's number and time, whether it is
     // archived, how many of its approvals wait for an answer, whether an agent's process runs,
     // its agents, in the order they were added, those taken out too, the thread whose agent
-    // started it with the zultree tools (`parent`, 0: a person did, PLAN.md §4.5), and the thread
-    // whose slot it works in (`host`, 0: a slot of its own).
+    // started it with the zultree tools (`parent`, 0: a person did, PLAN.md §4.5), the thread
+    // whose slot it works in (`host`, 0: a slot of its own), and the number of its latest
+    // approval (`asked`, 0: none yet), by which a client tells a new approval from one answered.
     #json_gen::codec
-    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, approvals: u32 = 0, process: bool = false, agents: []ThreadAgent = slice::empty(ThreadAgent){}, parent: u64 = 0, host: u64 = 0 }
+    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, approvals: u32 = 0, process: bool = false, agents: []ThreadAgent = slice::empty(ThreadAgent){}, parent: u64 = 0, host: u64 = 0, asked: u32 = 0 }
 
     // An agent of a thread (PLAN.md §4.2): its number in the thread (what records and requests
     // name it by), its program, model and effort ("": the program's own), its mode, its name
@@ -497,15 +503,22 @@ namespace proto {
     enum Mode: u8 { ask, auto_edit, full, plan, unknown }
 
     // What an approval is for: a command, an edit of files, an MCP server's tool, a plan to
-    // approve (Claude's ExitPlanMode), or another tool.
+    // approve (Claude's ExitPlanMode), another tool, a network host to reach (Codex's), or input
+    // to type into a running command (Codex's).
     #json_gen::codec
-    enum ApprovalKind: u8 { command, file_edit, mcp, plan, other, unknown }
+    enum ApprovalKind: u8 { command, file_edit, mcp, plan, other, network, command_input, unknown }
 
     // How an approval was answered: allowed once, allowed for this agent (its `patterns` from then
     // on), denied, allowed by the server itself (it matched an earlier allow for this agent), or
-    // cancelled (a Stop, the agent's process or turn ending, the server stopping).
+    // cancelled (Cancel says why).
     #json_gen::codec
     enum Answer: u8 { once, always, deny, rule, cancelled, unknown }
+
+    // Why an approval was cancelled: a Stop of its agent's turn, its turn ended, its agent's
+    // process ended, the server stopped (or stopped without saying so, and found it waiting as it
+    // started again), or the agent took its request back (withdrawn).
+    #json_gen::codec
+    enum Cancel: u8 { stop, turn_ended, process_ended, server_stopped, withdrawn, unknown }
 
     // A model an agent offers: its id, its name for people, the reasoning efforts it takes, the
     // one it uses unless told, and whether the agent uses it unless told.
@@ -588,13 +601,21 @@ namespace proto {
         // as the agent gave it, and what allowing it for this agent allows from then on: a
         // command's start, a folder's files of one extension (`DIR/*.EXT`), or a tool's name; and
         // the agent's id of the tool call it asks for (`tool_started`'s `id`: Claude's tool_use_id,
-        // Codex's item id; null where the agent names none, as Codex's MCP form). The approval
-        // waits until it is answered.
-        approval{ approval: u32, kind: ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, patterns: [][]u8, call: ?[]u8 },
+        // Codex's item id; null where the agent names none, as Codex's MCP form); why the agent
+        // asks, in its words (`why`: what Claude says a command is for, Codex's reason; null:
+        // nothing said); whether a sub-agent of the agent asks (Claude's sub-agent, another
+        // Codex thread), not the agent itself (null: the agent); and a folder the answer would
+        // let the agent write anywhere under from then on, besides what it asks (`root`: Codex's
+        // grantRoot; null: none). The approval waits until it is
+        // answered. (A union variant's field takes no default, so a field later versions added is
+        // optional, and a log written before reads.)
+        approval{ approval: u32, kind: ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, patterns: [][]u8, call: ?[]u8, why: ?[]u8, sub_agent: ?bool, root: ?[]u8 },
         // Approval `approval` was answered: how, the message the agent was given with a deny,
         // whether the agent could be given it (`told`; Codex takes no message with a refusal),
-        // and for a plan approved, the mode its agent is in now.
-        approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode },
+        // for a plan approved, the mode its agent is in now; who answered (`by`: you with the local
+        // token, or a device; null for the server's own answer, a rule's or a cancel's), and why it
+        // was cancelled (`cancel`, for `cancelled` only).
+        approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode, by: ?By, cancel: ?Cancel },
         // An agent was added to the thread, its number the record's `agent`: its program, model,
         // effort, mode, name and role (its name, id and version: "", null and null for none), or
         // the new role it researches first (null: none; PLAN.md §4.2, §4.3). A thread's first agent's

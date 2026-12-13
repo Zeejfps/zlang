@@ -314,6 +314,7 @@ tool-state = { $state ->
     [failed] Failed
     [denied] Denied
     [interrupted] Interrupted
+    [asking] Waiting for your approval
    *[other] Ended
 }
 # A command that failed, with its exit code.
@@ -443,11 +444,12 @@ status-running = { $count ->
     [one] { $count } agent running
    *[other] { $count } agents running
 }
-# Approvals waiting in the threads of the server.
+# Approvals waiting in the threads of the server: a button to the next thread waiting.
 status-approvals = { $count ->
     [one] { $count } approval waiting
    *[other] { $count } approvals waiting
 }
+status-approvals-tip = Show the next thread waiting for an approval
 # The layout shown; a button that opens the layouts' menu.
 status-layout = Layout: { $name }
 # While no server answers on this machine: opens the dialog that starts one.
@@ -650,7 +652,7 @@ entry-mode-text = Mode: { $name }. { $tip }.
 
 ## Approvals (PLAN.md §4.9): a card in the transcript while an agent waits, and its answer after.
 # Who asks ($who: the agent, as entry-agent names it) and what for ($kind: command, file_edit,
-# mcp, plan, other), with the tool.
+# mcp, plan, other, network, command_input), with the tool.
 # @arg who: []u8
 # @arg kind: []u8
 # @arg tool: []u8
@@ -659,17 +661,62 @@ approval-asks = { $kind ->
     [file_edit] { $who } wants to edit files
     [mcp] { $who } wants to use { $tool }
     [plan] { $who } has a plan
+    [network] { $who } wants to reach a network host
+    [command_input] { $who } wants to type into a running command
    *[other] { $who } wants to use { $tool }
 }
+# A sub-agent of the agent asks, not the agent itself.
+# @arg who: []u8
+approval-sub-agent = { $who }'s sub-agent
+# Why the agent asks, in its own words.
+# @arg why: []u8
+approval-why = It says: { $why }
+# Where a Codex command runs, and how Codex itself reads it (a command a line).
+# @arg cwd: []u8
+approval-cwd = In { $cwd }
+# @arg actions: []u8
+approval-actions = Codex reads it as:
+    { $actions }
+# The link from a card to the tool call it asks about, and its tooltip.
+approval-show-call = Show the call
+approval-show-call-tip = Open the tool call this approval is for
 approval-allow-once = Allow once
+approval-allow-once-tip = Allow it this one time
+# Allow once where the answer also lets Codex write anywhere under a folder from then on.
+# @arg root: []u8
+approval-allow-once-root-tip = Allow this edit, and let Codex write anywhere under { $root } from now on, without asking
+# What allowing a request with a folder (Codex's grantRoot) also does, always shown on its card.
+# @arg root: []u8
+approval-root = Allowing this also lets Codex write anywhere under { $root } from now on, without asking.
 approval-allow-always = Allow for this agent
-# What allowing for this agent allows: a command's start, a folder's files, a tool, a line each.
-# @arg patterns: []u8
-approval-allow-always-tip = From now on, for this agent in this thread, without asking:
-    { $patterns }
+# What allowing for this agent allows, exactly ($kind: command, command_exact, file_edit, or
+# tool), with the tool's name; its patterns follow, a line each.
+# @arg kind: []u8
+# @arg tool: []u8
+approval-always-head = { $kind ->
+    [command] From now on, this agent in this thread runs { $tool } commands that start with these words without asking:
+    [command_exact] From now on, this agent in this thread runs this exact { $tool } command without asking (it isn't plain words, so only itself):
+    [file_edit] From now on, this agent in this thread edits files like these without asking, with any edit tool, inside its slot:
+   *[tool] From now on, this agent in this thread uses this tool without asking, with any input:
+}
+# Why Allow for this agent can't be given ($why: plan, sub_agent, network, command_input, root,
+# or other): it is asked every time.
+# @arg why: []u8
+approval-always-never = { $why ->
+    [plan] A plan is approved one at a time.
+    [sub_agent] A sub-agent's request is asked about every time.
+    [network] Reaching a network host is asked about every time.
+    [command_input] Typing into a running command is asked about every time.
+    [root] Leave to write anywhere under a folder is asked about every time.
+   *[other] The server makes no rule of this request: it is asked about every time.
+}
+# A button's key, on a line of its own in its tooltip.
+# @arg keys: []u8
+approval-keys = Key: { $keys }
 approval-deny = Deny…
 approval-deny-tip = Deny, with a message for the agent if you like
 approval-deny-hint = Why, for the agent (optional)
+approval-deny-hint-codex = Codex isn't told why: it takes no message with a refusal
 approval-deny-send = Deny
 approval-close = Cancel
 # A plan's card: approved, the agent goes on in the mode picked from the menu; or not.
@@ -678,7 +725,37 @@ approval-plan-approve-tip = Approve the plan; the agent goes on in the mode you 
 # @arg name: []u8
 approval-plan-in = Approve, then { $name }
 approval-plan-keep = Keep planning…
+approval-plan-keep-tip = Keep the agent planning, with what to change if you like
 approval-plan-keep-send = Keep planning
+# Why it was cancelled ($cancel: stop, turn_ended, process_ended, server_stopped, withdrawn, or
+# other).
+# @arg cancel: []u8
+approval-cancelled = { $cancel ->
+    [stop] Cancelled: the turn was stopped
+    [turn_ended] Cancelled: the agent's turn ended before an answer
+    [process_ended] Cancelled: the agent's process ended before an answer
+    [server_stopped] Cancelled: the server stopped before an answer
+    [withdrawn] Withdrawn: the agent took its request back
+   *[other] Cancelled: the turn or the agent ended before an answer
+}
+# Where another answer than this app's came from: a paired device, the server's computer (its
+# local token), or another window of the same; and that it came before this app's.
+# @arg device: i64
+approval-on-device = on Device { $device }
+approval-on-server = on the server's computer
+approval-elsewhere = in another window
+approval-came-first = another answer came first
+# An answer and where it came from.
+# @arg said: []u8
+# @arg where: []u8
+approval-answered-where = { $said } ({ $where })
+# The bar over the composer while an approval waits and its card is out of view: what the oldest
+# asks for, how many more wait, and the button that brings it into view with the keys.
+# @arg what: []u8
+# @arg more: i64
+approval-bar-more = { $what } · { $more } more waiting
+approval-bar-show = Show
+approval-bar-show-tip = Scroll to the waiting approval and give it the keys
 # How it was answered ($answer: once, always, deny, rule, cancelled).
 approval-answered = { $answer ->
     [once] Allowed once

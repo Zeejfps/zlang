@@ -67,6 +67,7 @@ namespace ui_sdl {
         slots: [MAX_NOTICES]NoticeSlot = [NoticeSlot{ .. }; MAX_NOTICES],
         uses: u64 = 0,
         shown: u32 = 0, kept: u32 = 0, refused: u32 = 0,     // what show_notification answered, counted
+        taken_back: u32 = 0,                                // what take_back_notification took back, counted
         windows: WindowsNotices = WindowsNotices{ .. },
         macos: MacosNotices = MacosNotices{ .. },
         linux: LinuxNotices = LinuxNotices{ .. },
@@ -143,6 +144,33 @@ namespace ui_sdl {
         return Shown::shown
     }
 
+    // Takes back the notification of `tag` the host showed, while the host still has its tag:
+    // from the OS's list of them where the OS lets a program (Windows: the notification centre;
+    // Linux: CloseNotification; macOS in a bundle: the delivered notification of its identifier;
+    // macOS without a bundle shows Script Editor's, which no program takes back), and its slot
+    // freed (its generation moved on, so a Linux click of it names nothing). Whether the host had
+    // a notification of the tag. What a program calls once what the notification said is over (an
+    // approval answered elsewhere), so the OS's list doesn't keep saying it.
+    fn take_back_notification { mut sdl: Sdl, mut host: Host, tag: []u8 } -> bool {
+        let n = host.notices
+        if not n.started { return false }
+        let cut = tag[..fit_utf8{ text = tag, room = NOTICE_TAG_MOST }]
+        let at = find_notice{ notices = n.*, tag = cut } ifnull { return false }
+        if not host.offscreen {
+            match target::OS {
+                windows => { take_back_windows_notice{ &sdl, notices = n, slot = at } }
+                macos => { take_back_macos_notice{ &sdl, watch = host.watch.macos, notices = n, tag = cut } }
+                linux => { take_back_linux_notice{ &sdl, watch = &host.watch.linux, notices = n, slot = at } }
+            }
+        }
+        let s = &n.slots[at]
+        s.used = 0
+        s.tag_len = 0
+        s.generation = s.generation +% 1
+        n.taken_back = n.taken_back + 1
+        return true
+    }
+
     // Ends the host's notifications (`close_window` does): what is still on show is taken back
     // where the OS lets a program (Windows, Linux), since nothing would answer its click, what
     // hears clicks is taken away, and the libraries are closed.
@@ -159,12 +187,12 @@ namespace ui_sdl {
         n.started = false
     }
 
-    // What the host counted: notifications shown, kept (offscreen) and refused.
-    struct NoticeCounts { shown: u32, kept: u32, refused: u32 }
+    // What the host counted: notifications shown, kept (offscreen), refused and taken back.
+    struct NoticeCounts { shown: u32, kept: u32, refused: u32, taken_back: u32 }
 
     fn count_notices { host: Host } -> NoticeCounts {
         let n = host.notices
-        return NoticeCounts{ shown = n.shown, kept = n.kept, refused = n.refused }
+        return NoticeCounts{ shown = n.shown, kept = n.kept, refused = n.refused, taken_back = n.taken_back }
     }
 
     // ---- the table

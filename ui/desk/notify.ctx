@@ -34,6 +34,12 @@ namespace ui_desk {
         }
     }
 
+    // Takes back the notification of `tag` shown last (ui_sdl::take_back_notification), whatever
+    // window has the focus: what it said is over. Whether there was one.
+    fn take_back_notice { mut desk: Desk, mut sdl: ui_sdl::Sdl, tag: []u8 } -> bool {
+        return ui_sdl::take_back_notification{ &sdl, host = &desk.host, tag }
+    }
+
     // A notification's click, before the program's turn: the main window brought forward with the
     // focus (the loop owes every window a frame after it, as after any event of no window).
     fn follow_notice_click { mut desk: Desk, mut sdl: ui_sdl::Sdl } {

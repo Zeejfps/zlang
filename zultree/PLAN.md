@@ -530,7 +530,9 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   - **Diff:** the turn's diff, once at its end (Codex only).
   - **Checkpoints:** a turn's checkpoint, with the files it changed; the files reverted.
   - **Approvals:** approval asked (with the agent's id of the tool call it asks for, where the
-    agent gives one: Claude's tool_use_id, Codex's item id), approval answered.
+    agent gives one: Claude's tool_use_id, Codex's item id; why the agent asks, in its words; and
+    whether a sub-agent of the agent asks), approval answered (how, who answered, and why it was
+    cancelled).
   - **Plan:** an agent's to-do list changed.
 - A project's todo lists have records of their own (§4.4), not a thread's events.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
@@ -670,10 +672,16 @@ Every agent has a mode, and the mode can change between turns:
   `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` (the files are the
   fileChange item's, from its `item/started`) and an MCP server's form that asks for nothing
   (`mcpServer/elicitation/request`). Each is an `approval` event: what it is for (command, file
-  edit, MCP tool, plan, other), the tool, a summary (the command, the paths, the question, the
-  plan), the tool's input, and what allowing it for this agent allows. A thread lists how many
-  wait. A form that needs input is declined with an error; other Codex requests get an error
-  answer.
+  edit, MCP tool, plan, network host, input to a running command, other), the tool, a summary
+  (the command, the paths, the question, the plan, the host), the tool's input (Codex's command:
+  its line, its folder and Codex's own reading of it), why the agent asks in its words (`why`:
+  what Claude says a command is for, Codex's `reason`), whether a sub-agent asks (`sub_agent`:
+  Claude's `agent_id`, another Codex thread), a folder allowing it would let the agent write
+  anywhere under from then on (`root`: Codex's `grantRoot`), and what allowing it for this agent
+  allows. A sub-agent's file change has its files, from that Codex thread's `item/started`, and
+  its request taken back (`serverRequest/resolved`) is withdrawn, as the thread's own are. A
+  thread lists how many wait, and the number of its latest approval (`asked`). A form that needs
+  input is declined with an error; other Codex requests get an error answer.
 - Answers: **allow once**, **allow for this agent**, **deny** (with an optional message). Allow
   for this agent allows, for the same agent of the thread, from then on: a command of the same
   tool whose first words are the approved command's first two (`git status --short` allows
@@ -702,14 +710,18 @@ Every agent has a mode, and the mode can change between turns:
   the mode.
 - Claude doesn't ask before read-only commands, even in `manual` mode.
 - An approval waits until someone answers. Any connected client can answer; the first answer counts
-  and the others are told it was already answered.
+  and the others are told it was already answered. Its `approval_answered` event says who answered
+  (`by`: you, with the local token, or a paired device; none for the server's own answer, a
+  rule's or a cancel's).
 - A Stop cancels the approvals waiting: the agent is answered no, then stopped; one that comes
   while the Stop waits is refused. A turn or an agent's process that ends cancels them too, and an
   agent that takes back its request (Codex's `serverRequest/resolved`, Claude's
-  `control_cancel_request`) or uses its id again withdraws it. An answer's event is written
-  before the answer goes to the agent.
-- If the server restarts while an approval waits, the approval is cancelled and the turn is marked
-  interrupted. Continuing resumes the session and the agent asks again.
+  `control_cancel_request`) or uses its id again withdraws it. The event says which (`cancel`:
+  `stop`, `turn_ended`, `process_ended`, `server_stopped`, `withdrawn`; one that comes as the
+  server stops, `server_stopped`). An answer's event is written before the answer goes to the
+  agent.
+- If the server restarts while an approval waits, the approval is cancelled (`server_stopped`) and
+  the turn is marked interrupted. Continuing resumes the session and the agent asks again.
 - The zultree tools never ask, in any mode: Claude has `--allowedTools mcp__zultree`, Codex
   `default_tools_approval_mode = "approve"`. What they may do is held to the caller's mode
   instead (§4.5).
@@ -848,6 +860,8 @@ Every agent has a mode, and the mode can change between turns:
 
 - WebSocket, with JSON messages.
 - The first message says which protocol version the client speaks. A mismatch gives a clear error.
+  The welcome says which device the connection is (0: the local token's), so a client tells its
+  own answers from another device's (protocol 14).
 - To follow a thread live: `subscribe{thread, after}`, which sends every event after that number,
   then keeps sending new ones.
 - To read older history: `history{thread, before_turn, count}`, which sends whole turns, with
@@ -927,8 +941,8 @@ Every agent has a mode, and the mode can change between turns:
   last tab goes ("No thread open", "New thread · Ctrl+N"), so it never closes.
 - Ctrl+N starts a thread in the project of the thread followed, else the one picked in Threads,
   else the first.
-- A status bar: each server's connection, agents running, approvals waiting, the layout's name (a
-  button with the layouts' menu).
+- A status bar: each server's connection, agents running, approvals waiting (a button to the next
+  thread with one waiting, §6.2), the layout's name (a button with the layouts' menu).
 - View menu: the three panels, named layouts, "Save layout as…", "Reset this layout". A layout
   holds where the groups and windows are and which panels are hidden, not which threads are open:
   switching layouts carries the open thread tabs into the new one's thread group, and a group or
@@ -1007,12 +1021,57 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
   - Not shown: a turn's start (your message stops waiting for it), the agent's session id, Codex's
     turn diff (the turn's line of changed files covers it), and an `other` event (the agent's own
     line, kept in the server's log for fixing bugs).
-- **Approval cards** with allow once, allow for this agent, and deny. M4 step 4 built them: who
-  wants to do what, the command or the paths and what would be written, the buttons (Allow for
-  this agent's tooltip says what it allows; Deny… opens a field for the agent's message), and once
-  answered, how (another client's answer, or the server's own, shows the same). A plan's card has
-  Approve… (the mode to go on in) and Keep planning…. The Threads tree's amber dot, the status
-  bar's "N approvals waiting" and the desktop notifications go by the thread list's count.
+- **Approval cards.** M4 step 4 built them, M7 step 3 finished them (`desktop/approvals.ctx`).
+  - A card says who asks ("Claude 1", or "Claude 1's sub-agent") and for what: a command, an edit
+    of files, an MCP tool, a plan, a network host, input to type into a running command, another
+    tool. Under it: why the agent asks, in its words ("It says: …"); a folder the answer would let
+    the agent write anywhere under from then on (Codex's), in the warning colour, whole, never
+    cut short; the command, the files, the host or the question; a Codex command's folder and Codex's own reading of it; what an edit
+    would write, or a tool's input a field a line. A plan is shown as markdown, whole. A command or
+    text over 30 lines or 6,000 bytes shows its start, "Showing 30 of 412 lines" and Show all, then
+    Show less. The card's Show the call opens the tool call it asks about and brings it into view;
+    that call's heading says "Waiting for your approval" while it waits.
+  - Buttons: Allow once, Allow for this agent and Deny…. Allow for this agent's tooltip says
+    exactly what it allows from then on, the patterns a line each: commands of that tool starting
+    with those words, or that exact command when it isn't plain words; edits of files like those,
+    with any edit tool, inside the slot; the tool with any input. Where it can't be given (a plan, a
+    sub-agent's request, a network host, input to a running command, leave to write under a
+    folder, anything else the server makes no rule of) it is disabled, and its tooltip says why;
+    with a folder, Allow once's tooltip says it lets the agent write under it too. Deny… opens a field for the
+    agent's message, which Enter sends; for Codex the field says Codex won't be told why. A plan's
+    card has Approve… (a menu of the mode the agent goes on in: Auto-edit, Ask, Full) and Keep
+    planning… (a field for what to change).
+  - Keys: Alt+A allows the thread's oldest waiting approval once (a plan's opens Approve…),
+    Alt+Shift+A allows it for this agent, Alt+D opens its Deny… (a plan's Keep planning…), in the
+    thread tab focused last. A key acts only on the approval whose card was drawn with its buttons
+    whole in view in the frame the key went down and the frame after, still waiting and not
+    already answered from this app; any other press (a card out of view, not drawn yet, or
+    answered meanwhile) brings the oldest waiting into view with the keys and answers nothing. A
+    key's repeat (held down) does nothing, nor does a key while a menu, a popup or a dialog is up.
+    The tooltips of the card the keys act on name its keys. A card newly waiting takes the keys
+    (its first button) once a frame drew its buttons in view in the thread tab focused last,
+    unless a text field, a dialog or a menu holds them; the Enter or Space of the frames before
+    the focus showed presses nothing. One that came while the transcript was scrolled up doesn't
+    move the view.
+  - Several waiting: each is a card, in the order they were asked. While the oldest's card is out
+    of view, a bar over the composer says what it asks for and how many more wait ("Claude wants
+    to run a command · 1 more waiting"), with Show, which brings it into view with the keys.
+  - Once answered, the card says how: allowed once, for this agent, or without asking by an earlier
+    allow for this agent; denied, with the message, and that Codex wasn't told it; a plan approved
+    into its mode, or kept planning; cancelled, and why (the turn was stopped, the agent's turn or
+    process ended, the server stopped); or withdrawn, the agent having taken its request back. An
+    answer from elsewhere says where: "(on Device 2)", "(on the server's computer)", "(in another
+    window)" for one that came live while this app had sent none, or "(another answer came first)"
+    when this app's came too late. This app's answer waits for its event though the reply came
+    first, and one sent on a connection that dropped is still this app's.
+  - Selected and copied, a card reads in the order it shows: who asks, why, the folder, the
+    command, Codex's reading, what would be written, the answer.
+  - Across threads: the Threads tree's amber dot and a folded project's "1 approval" go by the
+    thread list's count; the status bar's "N approvals waiting" is a button that shows the next
+    thread with one waiting after the thread followed, its oldest card brought into view with the
+    keys. A desktop notification comes when a thread's count rises or it asks a new approval (its
+    latest approval's number grew while one waits), and is taken back from the OS's list once none
+    of that thread's approvals waits, unless a turn's end of the thread replaced it.
 - A message sent with the zultree tools is headed by who sent it ("Thread 3's agent 1",
   "Device 2"), not "You".
 - **A turn's end** says how it ended, its tokens and its cost. Once its checkpoint is in it says
@@ -1035,7 +1094,9 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
   blocks are open, and which outputs are shown whole, is kept while the app runs, and stays as
   older entries load.
 - `--demo 1 --thread 9` shows a thread of Claude 1 and Codex 2 with all of this; the tour
-  (`desktop/tour.txt`) opens its blocks.
+  (`desktop/tour.txt`) opens its blocks. `--demo 1 --thread 13` shows approval cards: an edit
+  allowed on Device 2, a command withdrawn, a command waiting with its call, and a sub-agent's
+  command waiting after it; the tour gives it the keys, opens Deny…, and scrolls up to the bar.
 
 ### 6.3 Composer
 
@@ -1320,7 +1381,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 
 - [x] 1. The real transcript (section 6.2).
 - [x] 2. The composer (section 6.3).
-- [ ] 3. Approval cards.
+- [x] 3. Approval cards (section 6.2).
 - [ ] 4. Todo lists (section 6.4).
 - [ ] 5. The diff view (section 6.5).
 - [ ] 6. Several servers at once.
@@ -1330,6 +1391,12 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 Step 2's live test, a red picture to the real Claude (haiku) and Codex, each asked its colour, on a
 server of its own in DIR: `kotor/tools/ctxc test zultree/server live_pictures -- claude codex DIR`.
 Run 2026-12-13 (Claude Code 2.1.346, codex-cli 0.177.1): both said red.
+
+Step 3's live test, the real Claude (haiku) in Ask mode on a server of its own in DIR, asking
+before a file edit and a command, each allowed once through core's client:
+`kotor/tools/ctxc test zultree/server live_approvals -- claude DIR`. Run 2026-12-13: the Write of
+`note.txt` and `git add note.txt` each asked, were allowed once, `by` you and this client's own,
+and both ran. (Claude asks nothing before a read-only command such as `git status`, §4.9.)
 
 ### M8: Encryption (TLS)
 

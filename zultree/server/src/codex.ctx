@@ -43,14 +43,15 @@
 // - A notification of another Codex thread than this one's (a sub-agent's): nothing.
 // - Codex's requests: item/commandExecution/requestApproval (a command: the command it runs, as
 //   its shell gets it; its own reading of it, `commandActions`, only shown; input to a running
-//   command, a checkpoint for a person and a network host's access are other approvals, never by
-//   a rule), item/fileChange/requestApproval (a file edit: the changes of the fileChange item it
+//   command (`command_input`) and a network host's access (`network`) are kinds of their own and
+//   a checkpoint for a person another command, none ever by a rule; its `reason` is why it asks),
+//   item/fileChange/requestApproval (a file edit: the changes of the fileChange item it
 //   names, which item/started gave, a rename's both paths; one that asks for a root to write
 //   under, never by a rule) and an MCP server's form that asks for nothing
 //   (mcpServer/elicitation/request: an MCP tool's approval; one that names no tool, never by a
 //   rule) are approvals, told (agent::Said's `approval`, approval.ctx), which wait for an answer.
-//   One of another Codex thread than this one's, or another turn than the running one, is never
-//   by a rule either. A form that needs input zultree can't give is declined, with an `error`.
+//   One of another Codex thread than this one's (a sub-agent's, so said), or another turn than the
+//   running one, is never by a rule either. A form that needs input zultree can't give is declined, with an `error`.
 //   Any other request (item/tool/requestUserInput, item/permissions/requestApproval among them)
 //   is `other`, answered with an error.
 // - serverRequest/resolved: Codex took back a request; one still waiting for an answer is
@@ -155,7 +156,7 @@ namespace codex {
     // item/commandExecution/requestApproval's: the command, where it runs, and what Codex read
     // it as (each action's command).
     #json_gen::codec
-    struct CommandApproval { command: ?[]u8, cwd: ?[]u8, commandActions: ?[]CommandAction, kind: ?[]u8, networkApprovalContext: ?NetworkContext, threadId: ?[]u8, turnId: ?[]u8, itemId: ?[]u8 }
+    struct CommandApproval { command: ?[]u8, cwd: ?[]u8, commandActions: ?[]CommandAction, kind: ?[]u8, networkApprovalContext: ?NetworkContext, threadId: ?[]u8, turnId: ?[]u8, itemId: ?[]u8, reason: ?[]u8 }
 
     #json_gen::codec
     struct NetworkContext { host: []u8, protocol: []u8 }
@@ -165,7 +166,7 @@ namespace codex {
 
     // item/fileChange/requestApproval's: the fileChange item it asks for.
     #json_gen::codec
-    struct FileApproval { itemId: ?[]u8, grantRoot: ?[]u8, threadId: ?[]u8, turnId: ?[]u8 }
+    struct FileApproval { itemId: ?[]u8, grantRoot: ?[]u8, threadId: ?[]u8, turnId: ?[]u8, reason: ?[]u8 }
 
     // A change of a fileChange item's `changes`: its file.
     #json_gen::codec
@@ -389,6 +390,7 @@ namespace codex {
         in_turn: bool,
         failed: bool,                           // an `error` came in this turn
         open: list::List(Open, heap::Heap),
+        children: list::List(Open, heap::Heap), // another Codex thread's (a sub-agent's) file changes started, for their approvals
         session: list::List(u8, heap::Heap),    // Codex's thread
         turn_id: list::List(u8, heap::Heap),    // Codex's id of the running turn
         last_turn: list::List(u8, heap::Heap),  // Codex's id of the turn that ended last
@@ -401,6 +403,7 @@ namespace codex {
         let mut state = State{
             heap, start, item = start.item, turn = start.turn, in_turn = false, failed = false,
             open = list::new(Open){ realloc = heap::alloc, heap },
+            children = list::new(Open){ realloc = heap::alloc, heap },
             session = list::new(u8){ realloc = heap::alloc, heap },
             turn_id = list::new(u8){ realloc = heap::alloc, heap },
             last_turn = list::new(u8){ realloc = heap::alloc, heap },
@@ -415,6 +418,8 @@ namespace codex {
     fn free_state { mut state: State } {
         for &o in list::items{ list = state.open } { free_open{ open = &o } }
         list::free{ list = &state.open }
+        for &o in list::items{ list = state.children } { free_open{ open = &o } }
+        list::free{ list = &state.children }
         list::free{ list = &state.session }
         list::free{ list = &state.turn_id }
         list::free{ list = &state.last_turn }
@@ -458,9 +463,19 @@ namespace codex {
             return convert_result{ &state, result, line = whole.text, &scratch, emit, tell }
         }
         if let id = read.id { return convert_request{ state, id, method, params, line = whole.text, &scratch, emit, tell } }
+        // A request Codex took back, of any of its threads (a sub-agent's too): by its id, the
+        // process's own.
+        if method == "serverRequest/resolved" {
+            let p = try read_params{ params, &scratch, read = read_resolved_params }
+            return tell{ said = agent::Said::withdrawn{ request = p.requestId.text } }
+        }
         let scope = read_params{ params, &scratch, read = read_scope_params } iferr { return emit{ event = other } }
         if let thread = scope.threadId {
-            if state.session.len > 0 and thread != list::items{ list = state.session } { return }
+            if state.session.len > 0 and thread != list::items{ list = state.session } {
+                // A sub-agent's: what its file changes would write is kept for its approvals'
+                // cards; nothing else of it becomes an event.
+                return keep_child_change{ &state, method, params, &scratch }
+            }
         }
         if method == "turn/started" {
             let p = try read_params{ params, &scratch, read = read_turn_params }
@@ -510,9 +525,6 @@ namespace codex {
         } else if method == "mcpServer/startupStatus/updated" {
             let p = try read_params{ params, &scratch, read = read_startup_params }
             if (p.status ifnull "") == "failed" { try emit{ event = other } }
-        } else if method == "serverRequest/resolved" {
-            let p = try read_params{ params, &scratch, read = read_resolved_params }
-            try tell{ said = agent::Said::withdrawn{ request = p.requestId.text } }
         } else if is_quiet{ method } {
         } else {
             try emit{ event = other }
@@ -616,6 +628,12 @@ namespace codex {
         return true
     }
 
+    // Whether a request of `thread` is another Codex thread's than this one's (a sub-agent's).
+    fn is_sub_agent { state: State, thread: ?[]u8 } -> bool {
+        let x = thread ifnull { return false }
+        return state.session.len > 0 and x != list::items{ list = state.session }
+    }
+
     // A request from Codex, as the header says: an approval, told; anything else answered at once.
     fn convert_request { state: State, id: json::Raw, method: []u8, params: json::Raw, line: []u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
         let none = slice::empty([]u8){}
@@ -639,28 +657,30 @@ namespace codex {
             try json::end_object{ &writer }
             let input = json::Raw{ text = json::view{ writer } }
             let own = is_own{ state, thread = p.threadId, turn = p.turnId }
+            let sub_agent = is_sub_agent{ state, thread = p.threadId }
+            let why = p.reason ifnull ""
             let what = p.kind ifnull "command"
             if let net = p.networkApprovalContext {
                 let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
                 try utf8::push_fmt{ &b, text = @fmt("{}://{}", net.protocol, net.host) }
-                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "network", summary = utf8::view{ b }.bytes, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false, call = p.itemId ifnull "" } } }
+                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::network, tool = "network", summary = utf8::view{ b }.bytes, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false, call = p.itemId ifnull "", why, sub_agent, .. } } }
             }
             if what == "writeStdin" {
-                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "commandExecution/writeStdin", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false, call = p.itemId ifnull "" } } }
+                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::command_input, tool = "commandExecution/writeStdin", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false, call = p.itemId ifnull "", why, sub_agent, .. } } }
             }
-            let ask = approval::Ask{ kind = proto::ApprovalKind::command, tool = "commandExecution", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = own and what == "command", call = p.itemId ifnull "" }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::command, tool = "commandExecution", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = own and what == "command", call = p.itemId ifnull "", why, sub_agent, .. }
             return tell{ said = agent::Said::approval{ ask } }
         }
         if method == "item/fileChange/requestApproval" {
             let p = try read_params{ params, &scratch, read = read_file_approval }
             let mut input = json::Raw{ text = "[]" }
             if let at = find_open{ state, id = p.itemId ifnull "" } { input = json::Raw{ text = list::items{ list = list::items{ list = state.open }[at].input } } }
+            else if let at = find_child{ state, id = p.itemId ifnull "" } { input = json::Raw{ text = list::items{ list = list::items{ list = state.children }[at].input } } }
             let paths = try read_paths{ changes = input, &scratch }
             let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
             for path at i in paths { try utf8::push_fmt{ &b, text = @fmt("{}{}", if i > 0 { "\n" } else { "" }, path) } }
-            if let root = p.grantRoot { try utf8::push_fmt{ &b, text = @fmt("\n(and to write anywhere under {} from now on)", root) } }
             let own = is_own{ state, thread = p.threadId, turn = p.turnId }
-            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null, call = p.itemId ifnull "" }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null, call = p.itemId ifnull "", why = p.reason ifnull "", sub_agent = is_sub_agent{ state, thread = p.threadId }, root = p.grantRoot ifnull "" }
             return tell{ said = agent::Said::approval{ ask } }
         }
         let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
@@ -678,7 +698,7 @@ namespace codex {
             let tool = utf8::view{ b }.bytes
             // A form that names no tool can't be told from the server's other questions.
             let own = is_own{ state, thread = p.threadId, turn = p.turnId } and meta.tool_name != null
-            let ask = approval::Ask{ kind = proto::ApprovalKind::mcp, tool, summary = p.message ifnull tool, input = meta.tool_params ifnull json::Raw{ text = "{}" }, paths = none, request = id.text, reply = approval::Reply::codex_form, rule = own, call = "" }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::mcp, tool, summary = p.message ifnull tool, input = meta.tool_params ifnull json::Raw{ text = "{}" }, paths = none, request = id.text, reply = approval::Reply::codex_form, rule = own, call = "", sub_agent = is_sub_agent{ state, thread = p.threadId }, .. }
             return tell{ said = agent::Said::approval{ ask } }
         }
         try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
@@ -810,6 +830,32 @@ namespace codex {
         if state.diff.len > 0 { try emit{ event = proto::Event::turn_diff{ turn = state.turn, diff = list::items{ list = state.diff } } } }
         if let text = why { try emit{ event = proto::Event::error{ text } } }
         try finish_turn{ &state, end, emit }
+    }
+
+    // Another Codex thread's (a sub-agent's) item started or completed: a file change's input
+    // kept while it runs (`children`), for the approval that asks for it.
+    fn keep_child_change { mut state: State, method: []u8, params: json::Raw, mut scratch: arena::Arena } -> ! {
+        if method != "item/started" and method != "item/completed" { return }
+        let p = read_params{ params, &scratch, read = read_item_params } iferr { return }
+        let id = id_of{ item = p.item }
+        if let at = find_child{ state, id } {
+            let items = list::items{ list = state.children }
+            let mut o = items[at]
+            for i in at + 1..items.len { items[i - 1] = items[i] }
+            _ = list::pop{ list = &state.children }
+            free_open{ open = &o }
+        }
+        if method != "item/started" or not (p.item is fileChange) { return }
+        let tool = try make_tool_start{ item = p.item, &scratch } ifnull { return }
+        let mut o = Open{ id = list::new(u8){ realloc = heap::alloc, heap = state.heap }, item = 0, kind = Kind::tool, text = list::new(u8){ realloc = heap::alloc, heap = state.heap }, input = list::new(u8){ realloc = heap::alloc, heap = state.heap } }
+        try set_bytes{ list = &o.id, bytes = id }
+        try set_bytes{ list = &o.input, bytes = tool.input.text }
+        try list::push{ list = &state.children, item = o }
+    }
+
+    fn find_child { state: State, id: []u8 } -> ?usize {
+        for o at i in list::items{ list = state.children } { if list::items{ list = o.id } == id { return i } }
+        return null
     }
 
     fn find_open { state: State, id: []u8 } -> ?usize {

@@ -237,7 +237,7 @@ namespace agent {
                 if not a.busy or a.run == hub::Run::running { continue }
                 let agent = a.number
                 let turn = a.turn
-                try approval::cancel_all{ &value, &fs, &mem, thread = id, agent, time, write = false }
+                try approval::cancel_all{ &value, &fs, &mem, thread = id, agent, time, write = false, cancel = proto::Cancel::server_stopped }
                 _ = try hub::record{ &value, &fs, &mem, thread = id, agent, time, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
             }
         }
@@ -258,7 +258,7 @@ namespace agent {
                 if a.run != hub::Run::running { continue }
                 if a.busy {
                     let agent = a.number
-                    approval::stop{ &value, &fs, &mem, thread = id, agent, time } iferr {}
+                    approval::stop{ &value, &fs, &mem, thread = id, agent, time, cancel = proto::Cancel::server_stopped } iferr {}
                 } else {
                     a.link.closing = true
                 }
@@ -362,7 +362,7 @@ namespace agent {
     // again.
     fn settle { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, ran: Ran, failed: bool, retry_ns: u64 } -> !u64 {
         // What waits for an answer goes with the process.
-        try approval::cancel_all{ &value, &fs, &mem, thread, agent, time, write = false }
+        try approval::cancel_all{ &value, &fs, &mem, thread, agent, time, write = false, cancel = proto::Cancel::process_ended }
         let t = hub::find{ value, id = thread } ifnull { return 0 }
         let a = hub::get_agent{ t, agent } ifnull { return 0 }
         a.process = false
@@ -1269,7 +1269,7 @@ namespace agent {
             let a = hub::find_agent{ value, thread, agent } ifnull { return }
             if is_old{ a = a.* } { return }
         }
-        if event is turn_ended { try approval::cancel_all{ &value, &fs, &mem, thread, agent, time, write = false } }
+        if event is turn_ended { try approval::cancel_all{ &value, &fs, &mem, thread, agent, time, write = false, cancel = proto::Cancel::turn_ended } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event }
         if not (event is turn_started) { return }
         let a = hub::find_agent{ value, thread, agent } ifnull { return }
