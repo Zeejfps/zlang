@@ -67,7 +67,7 @@ namespace path {
         let mut d = os::dir_open{ &fs, path = if dir.len == 0 { "." } else { dir } } iferr { return null }
         defer os::dir_close{ &fs, dir = &d }
         while true {
-            let e = os::dir_next{ &fs, dir = &d } ifnull { break }
+            let e = os::dir_next{ &fs, dir = &d } iferr { return null } ifnull { break }
             if e.len <= into.len and ci::eq{ a = e, b = name } {
                 slice::copy(u8){ dst = into[..e.len], src = e }
                 return into[..e.len]

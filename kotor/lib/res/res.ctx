@@ -559,7 +559,7 @@ namespace res {
         defer os::dir_close{ &fs, &dir }
         let mut buf: [4096]u8
         while true {
-            let name = os::dir_next{ &fs, &dir } ifnull { break }
+            let name = try os::dir_next{ &fs, &dir } ifnull { break }
             let dot = text::find_byte{ s = name, c = '.' } ifnull { continue }
             if dot == 0 { continue }
             let end = if name.len - dot - 1 > 3 { dot + 4 } else { name.len }
@@ -853,7 +853,7 @@ namespace res {
         let mut d = os::dir_open{ &fs, path = dir } iferr { return null }
         defer os::dir_close{ &fs, dir = &d }
         while true {
-            let e = os::dir_next{ &fs, dir = &d } ifnull { break }
+            let e = try os::dir_next{ &fs, dir = &d } ifnull { break }
             if ci::eq{ a = e, b = name } { return try path::join{ realloc = heap::alloc, heap = h, dir, name = e } }
         }
         return null

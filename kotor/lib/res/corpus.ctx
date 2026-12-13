@@ -242,7 +242,7 @@ namespace corpus {
         let mut d = try os::dir_open{ &fs, path = dir }
         defer os::dir_close{ &fs, dir = &d }
         while true {
-            let n = os::dir_next{ &fs, dir = &d } ifnull { break }
+            let n = try os::dir_next{ &fs, dir = &d } ifnull { break }
             if slice::eq_bytes{ a = n, b = "." } or slice::eq_bytes{ a = n, b = ".." } { continue }
             try list::push{ list = &spans, item = res::Span{ start = @trunc(u32, pool.len), len = @trunc(u32, n.len) } }
             try le::put_bytes{ out = &pool, bytes = n }
