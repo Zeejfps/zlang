@@ -280,11 +280,62 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
 
 ### 4.4 Todo lists
 
-- A project has any number of todo lists. A list has groups; a group has items.
-- An item has text, a state (open, done, dropped), optional notes, and links to threads.
-- Changes are made one item at a time, so you and an agent editing at once don't overwrite each
-  other. Every change shows up live in every client.
-- Stored in the server's data folder.
+M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
+
+- A project has any number of todo lists, in the order they were made. A list has a name and
+  groups; a group has a name and items. A list's groups and a group's items each have an order.
+- An item has text, a state (open, done or dropped), notes (empty: none), the threads linked to it
+  (in the order they were linked), and who made its last change, and when: you (a client with the
+  server's local token), a paired device (its number), or an agent of a thread (the thread and
+  the agent's number; the tools of M5 step 3).
+- Lists, groups and items are numbered in their project, each kind from 1. A number is never
+  given again, a deleted one's neither. Numbers and versions go up to 2^53 - 1; a change past
+  that is refused.
+- A name is 1 to 1,000 bytes, an item's text 1 to 10,000, its notes at most 100,000. An item links
+  at most 100 threads.
+- **Changes**, each one request (`change_todos`): add, rename and delete a list; add, rename, move
+  and delete a group (a group moves within its list); add an item; edit its text or notes; set its
+  state; link and unlink a thread; move an item within its group or to another group, of any list;
+  delete an item. Deleting a list deletes its groups and their items; deleting a group, its items.
+  - An edit names the fields it changes, and the others stay: two edits of different fields of
+    one item both stay; of one field, the later wins.
+  - A place is a number from 0 among the group's items (a list's groups), without the one moved.
+    None, or one past the end, is the end.
+  - The server makes changes one at a time. A change to a list, group or item that was deleted is
+    refused, saying so ("item 7 was deleted"); one that never was, too ("the project has no item
+    7"). A change that changes nothing (a name, text, notes or state as it was, a link that is
+    there, an unlink of one that isn't, a move to where it is) works and is no change.
+  - A link names a thread of the project; any other thread is refused. A link stays when its
+    thread is archived or no longer listed; a client shows which from the thread list.
+  - The reply to an add says what it made (`made`), and core keeps it by the request's number.
+- **Versions:** each change is a record (`proto::TodoRecord`): its number, one past the last (the
+  lists' version), when, who, and the change with the ids and places the server gave it.
+- **Live:** a client follows a project's lists with `subscribe_todos{project, after}`. With `after`
+  0, or a version the server can't go on from, it is sent the lists whole first (`todos`, in pieces
+  of about 1 MiB: the lists, then the groups, then the items, each in its order), then every
+  record as it is made (`todo_changes`), as is every other client that follows the project. The
+  server keeps the records since it started, at most 16 MiB of them; a client that follows from a
+  version among them is sent only the records after it. The project list doesn't carry the lists.
+- **core** follows every project the server lists and keeps its lists (`client::ProjectTodos`),
+  making each record as the server made it. On a new connection it follows them again from the
+  version it has; a record that doesn't follow on from that version, it asks for them whole again.
+  `ask_change_todos` makes a change and gives its request's number; `take_made_todo` of that
+  number is what an add made.
+- **Stored** in `projects/<id>/todos.json`: the lists whole, their version and each kind's next
+  number, written to a new file and renamed over the old after each change, before any client is
+  sent it. Everything else a change needs is made first (the lists as they will be, as a copy,
+  the file's text, the record and room for it), so a change whose file can't be written leaves
+  the lists, their version and next numbers as they were, and one whose file is written is sent.
+  A server that stops while it writes leaves the file as the change before left it.
+  - A file is held to the limits a change is. One that can't be read is kept as `todos.json.bad`,
+    and the project's lists start empty, their numbers past every number written in it, and their
+    version 2^32 past those. An entry that doesn't fit (a number given twice or past the most, a
+    group of no list, an item of no group or of no state the server knows, a name, text or notes
+    too long, more than 100 links) is left out, its number used up, the version one past the
+    file's, and the file kept as `todos.json.bad` too. Either way every client is behind the
+    version, and is sent the lists whole. The server says so as it starts, and starts.
+- The zultree tools (M5 step 3) make the same changes (`todo::change`, the agent as who) and read
+  the same lists (`todo::find_todos`).
 
 ### 4.5 zultree tools
 
@@ -314,6 +365,7 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
   - **Checkpoints:** a turn's checkpoint, with the files it changed; the files reverted.
   - **Approvals:** approval asked, approval answered.
   - **Plan:** an agent's to-do list changed.
+- A project's todo lists have records of their own (§4.4), not a thread's events.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
 - When a streamed item finishes, its final event holds the whole text. Loading old history can
   skip the pieces.
@@ -330,12 +382,13 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
   - `meta.json`: the project, agent 1's program and the mode it starts in, and where the thread
     works. Its agents, and any change of agent 1, are the log's: a thread from before several
     agents loads as one with agent 1, its log unchanged.
-- Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists and
-  roles.
+- Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists
+  (`todos.json`, §4.4) and roles.
 - The project list and the slots of each project's pool live in `state.json`.
 - Scripts' output goes to `server.log`; a server started on its own (§5.1) writes its output to
   `start.log`.
-- Files that are replaced whole are written to a new file, then renamed.
+- Files that are replaced whole are written to a new file, then renamed. std can't flush a file to
+  the disk (no fsync), so none is: a power cut can lose what the system hadn't written out yet.
 - Each event is written to disk before it is sent to anyone.
 - On start, a half-written last line is cut off.
 - Only one server may use a data folder (a lock file). A second one ends at once, with exit code 3.
@@ -588,10 +641,10 @@ Every agent has a mode, and the mode can change between turns:
 - To read older history: `history{thread, before_turn, count}`, which sends whole turns, with
   finished items only (no streamed pieces).
 - On connect, the client gets the thread list with title, status, agents, last activity and any
-  waiting approval, the project's todo lists, and the models each agent offers (Codex's come once
-  a Codex process has started).
+  waiting approval, and the models each agent offers (Codex's come once a Codex process has
+  started). It follows each project's todo lists (`subscribe_todos`, §4.4).
 - Messages that change things (new thread, add, change or take out an agent, send message, answer
-  approval, stop, archive, revert, change mode, edit todo item) get a reply saying whether they
+  approval, stop, archive, revert, change mode, change a todo list) get a reply saying whether they
   worked. A message to an agent, its Stop and its mode name it by its number.
 - A reply can carry a question (a pool that is full, a slot with changes to throw away, a revert).
   The client asks the user, and sends the request again with the answer.
@@ -883,7 +936,7 @@ The live tests: `kotor/tools/ctxc test zultree/server live_claude -- claude` and
 ### M5: Building blocks
 
 - [x] 1. Several agents in a thread, catching an agent up, switching model or provider.
-- [ ] 2. Todo lists.
+- [x] 2. Todo lists.
 - [ ] 3. The zultree tools over MCP, with thread tokens and device tokens.
 - [ ] 4. Roles: saving, versions, copying, and the research step for a new role.
 

@@ -120,6 +120,10 @@ namespace pool_tests {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
         for m in list::items{ list = value.outbox } {
+            // The follows of each project's todo lists, which take_inbox sends, aside.
+            let text: []u8 = m
+            let todos: []u8 = "{\"type\":\"subscribe_todos\""
+            if text.len >= todos.len and text[..todos.len] == todos { continue }
             for c in m { try list::push{ list = &out, item = c } }
             try list::push{ list = &out, item = '\n' }
         }

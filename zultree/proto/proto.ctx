@@ -19,8 +19,8 @@ namespace proto {
     // be resumed, and removing a waiting message (§4.1). 7: the paired devices listed and revoked,
     // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2). 8:
     // several agents in a thread, each with its model and effort, catching an agent up, and
-    // changing an agent's model or program (§4.2).
-    const VERSION: u32 = 8
+    // changing an agent's model or program (§4.2). 9: todo lists (§4.4).
+    const VERSION: u32 = 9
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -112,6 +112,14 @@ namespace proto {
         // Stops the server, as Ctrl-C would (PLAN.md §4.1). Only a client with the local token,
         // the server's own machine, may: a paired device is refused.
         stop_server{ request: u32 },
+        // Follows the project's todo lists (PLAN.md §4.4): their changes after version `after`,
+        // as `todo_changes`, then each new one; with `after` 0, or a version the server can't go
+        // on from, first the lists whole, as `todos`. A project that isn't there is ignored.
+        subscribe_todos{ project: u32, after: u64 },
+        // One change to the project's todo lists (TodoChange): answered with a reply, its `made`
+        // what an add made (a list's, a group's or an item's id). A change that changes nothing
+        // (a name or a state as it was) works and makes no record.
+        change_todos{ request: u32, project: u32, change: TodoChange },
         unknown,
     }
 
@@ -145,7 +153,8 @@ namespace proto {
         // when it worked; `project`, `thread` and `agent` are what it made (add_agent's: the new
         // agent's number). `question`: what to ask before the request is sent again with its
         // answer (new_thread's and unarchive's `more`, remove_slot's `discard`).
-        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64, question: ?Question, agent: ?u32 },
+        // `made`: the todo list, group or item a change_todos added.
+        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64, question: ?Question, agent: ?u32, made: ?u64 },
         // The answer to get_settings: the project's settings.
         settings{ request: u32, project: u32, settings: Settings },
         // Every project, on connecting and when one is added.
@@ -165,8 +174,71 @@ namespace proto {
         file_diff{ request: u32, thread: u64, path: []u8, text: []u8, size: u64, binary: bool },
         // The answer to `devices`: the paired devices, in the order they paired.
         devices{ request: u32, devices: []Device },
+        // A project's todo lists whole, as they are at `version`, in pieces of at most about
+        // 1 MiB: the lists, then the groups, then the items, each in its order, cut anywhere.
+        // `first`: the piece that starts them (the client's lists of the project are emptied);
+        // `last`: the piece that ends them.
+        todos{ project: u32, version: u64, lists: []TodoList, groups: []TodoGroup, items: []TodoItem, first: bool, last: bool },
+        // Changes to a project's todo lists, in order, each numbered by the version it makes.
+        todo_changes{ project: u32, records: []TodoRecord },
         unknown,
     }
+
+    // ---- todo lists (PLAN.md §4.4)
+
+    // A todo list of a project: its id (numbered in the project from 1, never used again), its
+    // name.
+    #json_gen::codec
+    struct TodoList { id: u64, name: []u8 }
+
+    // A group of a list: its id (numbered in the project), its list, its name.
+    #json_gen::codec
+    struct TodoGroup { id: u64, list: u64, name: []u8 }
+
+    // An item of a group: its id (numbered in the project), its group, its text, its state, its
+    // notes ("": none), the threads linked to it (thread ids, in the order they were linked),
+    // and who made its last change, when (milliseconds since 1970-01-01 UTC).
+    #json_gen::codec
+    struct TodoItem { id: u64, group: u64, text: []u8, state: TodoState, notes: []u8 = "", threads: []u64 = slice::empty(u64){}, by: By, time: u64 }
+
+    #json_gen::codec
+    enum TodoState: u8 { open, done, dropped, unknown }
+
+    // Who made a change: you (a client with the server's local token, on its own machine), a
+    // paired device, or an agent of a thread (its number in the thread).
+    #json_gen::codec
+    union By { you, device{ device: u32 }, agent{ thread: u64, agent: u32 }, unknown }
+
+    // One change to a project's todo lists. In a request an add's `id` is null and `at` may be
+    // null (the end); in a record the server fills them: the id it gave, and the place it went
+    // to. An item's `notes` null are none.
+    // A place (`at`) is from 0, among the group's items or the list's groups without the one
+    // moved, and past the last is the end. An edit names the fields it changes: an
+    // `edit_item`'s null field is kept. Deleting a list deletes its groups, a group its items.
+    // A link names a thread of the project.
+    #json_gen::codec
+    union TodoChange {
+        add_list{ name: []u8, id: ?u64 },
+        rename_list{ list: u64, name: []u8 },
+        delete_list{ list: u64 },
+        add_group{ list: u64, name: []u8, at: ?u32, id: ?u64 },
+        rename_group{ group: u64, name: []u8 },
+        move_group{ group: u64, at: ?u32 },
+        delete_group{ group: u64 },
+        add_item{ group: u64, text: []u8, notes: ?[]u8, at: ?u32, id: ?u64 },
+        edit_item{ item: u64, text: ?[]u8, notes: ?[]u8 },
+        set_state{ item: u64, state: TodoState },
+        link{ item: u64, thread: u64 },
+        unlink{ item: u64, thread: u64 },
+        move_item{ item: u64, group: u64, at: ?u32 },
+        delete_item{ item: u64 },
+        unknown,
+    }
+
+    // A change made: the version of the project's lists it makes (1, 2, 3...: one past the
+    // version before), when, by whom, and the change, its ids and places filled.
+    #json_gen::codec
+    struct TodoRecord { n: u64, time: u64, by: By, change: TodoChange }
 
     // A paired device (PLAN.md §5.2): its number, its name (sent when it paired), when it paired
     // and when it last said hello (milliseconds since 1970-01-01 UTC; `seen` 0: never since it

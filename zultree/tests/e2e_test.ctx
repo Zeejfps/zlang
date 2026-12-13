@@ -11,7 +11,9 @@
 // message; the first client's answer after it is refused, and both see the answer. A server
 // that dies with a turn running leaves no process behind, and the next one ends the turn
 // interrupted (PLAN.md §4.1, M4 step 5). A thread with a Claude and a Codex agent shows the
-// catch-up Codex was given, and each entry's agent (PLAN.md §4.2, M5 step 1).
+// catch-up Codex was given, and each entry's agent (PLAN.md §4.2, M5 step 1). Two clients edit a
+// project's todo lists at once, each seeing the other's changes, and a third finds them as they
+// were after the server starts again (PLAN.md §4.4, M5 step 2).
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -745,5 +747,184 @@ namespace e2e_tests {
         if part.len > text.len { return false }
         for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
         return false
+    }
+
+    // ---- todo lists (PLAN.md §4.4, M5 step 2)
+
+    // The project's todo lists as the client has them, whole.
+    fn todos_of { c: client::Client } -> ?*mut client::ProjectTodos from c {
+        if c.projects.len == 0 { return null }
+        let p = client::find_todos{ client = c, project = list::items{ list = c.projects }[0].id } ifnull { return null }
+        if not p.ready { return null }
+        return p
+    }
+
+    fn has_todos { c: client::Client } -> bool { return todos_of{ c } != null }
+    fn has_made_todo { c: client::Client, request: u32 } -> bool {
+        for m in list::items{ list = c.made_todos } { if m.request == request { return true } }
+        return false
+    }
+    fn todo_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::change_todos }.done }
+    fn count_items { c: client::Client } -> usize {
+        let p = todos_of{ c } ifnull { return 0 }
+        return p.model.items.len
+    }
+    fn has_list { c: client::Client } -> bool {
+        let p = todos_of{ c } ifnull { return false }
+        return p.model.lists.len == 1 and p.model.groups.len == 1
+    }
+    fn has_two_items { c: client::Client } -> bool { return count_items{ c } == 2 }
+    fn has_one_item { c: client::Client } -> bool { return count_items{ c } == 1 }
+
+    // Item `id` as the client has it: its text "one, better" and done.
+    fn is_edited { c: client::Client, id: u64 } -> bool {
+        let p = todos_of{ c } ifnull { return false }
+        let i = todos::find_item{ model = p.model, id } ifnull { return false }
+        let text: []u8 = list::items{ list = i.text }
+        return text == "one, better" and i.state == proto::TodoState::done
+    }
+
+    // The texts of the client's items, in order, each followed by a comma.
+    fn write_items { c: client::Client, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let p = todos_of{ c } ifnull { return }
+        for i in list::items{ list = p.model.items } { try utf8::push_fmt{ &b, text = @fmt("{},", list::items{ list = i.text }) } }
+    }
+
+    // Two clients follow a project's todo lists: what one makes shows up in the other; both add
+    // an item at once, and both end with the two in the same order; one edits an item's text
+    // while the other marks it done, and both changes stay; an edit of an item the other deleted
+    // is refused, saying so. The server started again, a new client finds the lists as they were,
+    // at the same version.
+    #test
+    fn two_clients_edit_a_todo_list_at_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let has_git = proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { -1 }
+        if has_git != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "e2e_todo_data" }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "e2e_todo_repo" }
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = repo }
+        defer remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+
+        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let mut version: u64 = 0
+        let mut items = utf8::builder{ realloc = heap::alloc, heap = &h }
+        {
+            let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+            defer {
+                _ = proc::kill{ &proc, child } iferr {}
+                _ = proc::wait{ &proc, &child } iferr {}
+            }
+            let out = child.stdout ifnull { return no_ready_line }
+            let mut line: [4096]u8
+            let address = try read_address{ &proc, out, into = line[..] }
+            let mut token: [64]u8
+            try client::read_local_token{ &fs, data, into = &token }
+            let mut wakes = sync::atomic(u32){ value = 0 }
+            let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mut c = client::new_client{ heap = &h }
+            let mut link: task::Task(!)
+            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            defer _ = task::cancel{ &threads, task = &link }
+            let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+            let mut c2 = client::new_client{ heap = &h }
+            let mut link2: task::Task(!)
+            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            defer _ = task::cancel{ &threads, task = &link2 }
+
+            try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_todos })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_todos })
+            let project = list::items{ list = c.projects }[0].id
+
+            let adding = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_list{ name = "Release", id = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = adding, _ } })
+            let list_id = client::take_made_todo{ client = &c, request = adding } ifnull { return no_ready_line }
+            let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ list = list_id, name = "Now", at = null, id = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = grouping, _ } })
+            let group = client::take_made_todo{ client = &c, request = grouping } ifnull { return no_ready_line }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_list })
+
+            // Both add an item at the top at once.
+            _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_item{ group, text = "one", notes = null, at = 0, id = null } }
+            _ = try client::ask_change_todos{ client = &c2, mailbox = &mailbox2, &mem, project, change = proto::TodoChange::add_item{ group, text = "two", notes = null, at = 0, id = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_items })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_two_items })
+            let mut b1 = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try write_items{ c, b = &b1 }
+            let mut b2 = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try write_items{ c = c2, b = &b2 }
+            let one_order = utf8::view{ b = b1 }.bytes
+            @expect(&t, one_order == utf8::view{ b = b2 }.bytes)
+            @expect(&t, one_order == "one,two," or one_order == "two,one,")
+            let p = todos_of{ c } ifnull { return no_ready_line }
+            let mut one: u64 = 0
+            let mut two: u64 = 0
+            for i in list::items{ list = p.model.items } {
+                let text: []u8 = list::items{ list = i.text }
+                if text == "one" { one = i.id } else { two = i.id }
+                @expect(&t, i.by is you)
+            }
+            @require(&t, one != 0 and two != 0)
+
+            // One edits the text while the other marks it done.
+            _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::edit_item{ item = one, text = "one, better", notes = null } }
+            _ = try client::ask_change_todos{ client = &c2, mailbox = &mailbox2, &mem, project, change = proto::TodoChange::set_state{ item = one, state = proto::TodoState::done } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_edited{ id = one, _ } })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = is_edited{ id = one, _ } })
+
+            // One deletes an item; the other's edit of it after is refused.
+            _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::delete_item{ item = two } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_one_item })
+            _ = try client::ask_change_todos{ client = &c2, mailbox = &mailbox2, &mem, project, change = proto::TodoChange::edit_item{ item = two, text = "too late", notes = null } }
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = todo_done })
+            let refused: []u8 = list::items{ list = client::get_answer{ client = c2, asked = client::Asked::change_todos }.error }
+            let mut wb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try utf8::push_fmt{ b = &wb, text = @fmt("item {} was deleted", two) }
+            @expect(&t, refused == utf8::view{ b = wb }.bytes)
+            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_one_item })
+            let q = todos_of{ c } ifnull { return no_ready_line }
+            let q2 = todos_of{ c = c2 } ifnull { return no_ready_line }
+            @expect(&t, q.model.version == q2.model.version and q.model.version == 7)
+            version = q.model.version
+            try write_items{ c, b = &items }
+        }
+
+        // The server again, on the same data folder: a new client finds the lists as they were.
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_todos })
+        let p = todos_of{ c } ifnull { return no_ready_line }
+        @expect(&t, p.model.version == version)
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try write_items{ c, &b }
+        @expect(&t, utf8::view{ b }.bytes == utf8::view{ b = items }.bytes)
+        @expect(&t, utf8::view{ b }.bytes == "one, better,")
     }
 }

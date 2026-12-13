@@ -1,0 +1,339 @@
+// A project's todo lists (PLAN.md §4.4), as the server keeps them and a client copies them: its
+// lists, its groups and its items, each kind in a list of its own. A list's groups are the groups
+// of that list in the order they come, and a group's items the same; lists are in the order they
+// were added. `version` counts the changes made (proto::TodoRecord's `n`).
+//
+// The server checks a change and fills its ids and places (server/src/todo.ctx); `apply` then
+// makes it, on the server and on each client the same, so their lists stay alike. Every list and
+// text here is from the model's heap.
+
+use std::{heap, list}
+
+namespace todos {
+    struct List { id: u64, name: list::List(u8, heap::Heap) }
+
+    struct Group { id: u64, list: u64, name: list::List(u8, heap::Heap) }
+
+    // An item: its group, text, state, notes, the threads linked to it, and who made its last
+    // change, when.
+    struct Item {
+        id: u64, group: u64, text: list::List(u8, heap::Heap), state: proto::TodoState, notes: list::List(u8, heap::Heap),
+        threads: list::List(u64, heap::Heap), by: proto::By, time: u64,
+    }
+
+    struct Model {
+        heap: *mut heap::Heap,
+        version: u64,
+        lists: list::List(List, heap::Heap),
+        groups: list::List(Group, heap::Heap),
+        items: list::List(Item, heap::Heap),
+    }
+
+    fn new_model { heap: *mut heap::Heap } -> Model {
+        return Model{
+            heap, version = 0,
+            lists = list::new(List){ realloc = heap::alloc, heap },
+            groups = list::new(Group){ realloc = heap::alloc, heap },
+            items = list::new(Item){ realloc = heap::alloc, heap },
+        }
+    }
+
+    // Every list, group and item gone; the version is kept.
+    fn clear { mut model: Model } {
+        for &l in list::items{ list = model.lists } { list::free{ list = &l.name } }
+        list::clear{ list = &model.lists }
+        for &g in list::items{ list = model.groups } { list::free{ list = &g.name } }
+        list::clear{ list = &model.groups }
+        for &i in list::items{ list = model.items } { free_item{ item = &i } }
+        list::clear{ list = &model.items }
+    }
+
+    fn free_model { mut model: Model } {
+        clear{ &model }
+        list::free{ list = &model.lists }
+        list::free{ list = &model.groups }
+        list::free{ list = &model.items }
+    }
+
+    fn free_item { mut item: Item } {
+        list::free{ list = &item.text }
+        list::free{ list = &item.notes }
+        list::free{ list = &item.threads }
+    }
+
+    fn find_list { model: Model, id: u64 } -> ?*mut List from model {
+        for &l in list::items{ list = model.lists } { if l.id == id { return &l } }
+        return null
+    }
+
+    fn find_group { model: Model, id: u64 } -> ?*mut Group from model {
+        for &g in list::items{ list = model.groups } { if g.id == id { return &g } }
+        return null
+    }
+
+    fn find_item { model: Model, id: u64 } -> ?*mut Item from model {
+        for &i in list::items{ list = model.items } { if i.id == id { return &i } }
+        return null
+    }
+
+    // How many groups the list has.
+    fn count_groups { model: Model, list: u64 } -> u32 {
+        let mut n: u32 = 0
+        for g in list::items{ list = model.groups } { if g.list == list { n = n + 1 } }
+        return n
+    }
+
+    // How many items the group has.
+    fn count_items { model: Model, group: u64 } -> u32 {
+        let mut n: u32 = 0
+        for i in list::items{ list = model.items } { if i.group == group { n = n + 1 } }
+        return n
+    }
+
+    // Whether thread `thread` is linked to the item.
+    fn has_thread { item: Item, thread: u64 } -> bool {
+        for t in list::items{ list = item.threads } { if t == thread { return true } }
+        return false
+    }
+
+    fn copy_text { model: Model, bytes: []u8 } -> !list::List(u8, heap::Heap) {
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = model.heap }
+        try set_text{ &text, bytes }
+        return text
+    }
+
+    fn set_text { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        list::clear{ list = &text }
+        try list::reserve{ list = &text, extra = bytes.len }
+        for c in bytes { try list::push{ list = &text, item = c } }
+    }
+
+    // Copies the lists, groups and items of `from` into `into`, which is empty, and its version.
+    // Fails with alloc::out_of_memory, leaving in `into` what it copied, for free_model.
+    fn copy_model { mut into: Model, from: Model } -> ! {
+        into.version = from.version
+        try list::reserve{ list = &into.lists, extra = from.lists.len }
+        for l in list::items{ list = from.lists } { try list::push{ list = &into.lists, item = List{ id = l.id, name = try copy_text{ model = into, bytes = list::items{ list = l.name } } } } }
+        try list::reserve{ list = &into.groups, extra = from.groups.len }
+        for g in list::items{ list = from.groups } { try list::push{ list = &into.groups, item = Group{ id = g.id, list = g.list, name = try copy_text{ model = into, bytes = list::items{ list = g.name } } } } }
+        try list::reserve{ list = &into.items, extra = from.items.len }
+        for i in list::items{ list = from.items } {
+            let mut text = try copy_text{ model = into, bytes = list::items{ list = i.text } }
+            let notes = copy_text{ model = into, bytes = list::items{ list = i.notes } } iferr err{ error } {
+                list::free{ list = &text }
+                return error
+            }
+            let mut item = Item{ id = i.id, group = i.group, text, state = i.state, notes, threads = list::new(u64){ realloc = heap::alloc, heap = into.heap }, by = i.by, time = i.time }
+            let room = list::reserve{ list = &item.threads, extra = i.threads.len }
+            if room is err{ error } {
+                free_item{ &item }
+                return error
+            }
+            for th in list::items{ list = i.threads } { try list::push{ list = &item.threads, item = th } }
+            try list::push{ list = &into.items, item }
+        }
+    }
+
+    // ---- the lists whole (proto::ToClient's `todos`, the server's todos.json), in order
+
+    fn push_list { mut model: Model, from: proto::TodoList } -> ! {
+        try list::push{ list = &model.lists, item = List{ id = from.id, name = try copy_text{ model, bytes = from.name } } }
+    }
+
+    fn push_group { mut model: Model, from: proto::TodoGroup } -> ! {
+        try list::push{ list = &model.groups, item = Group{ id = from.id, list = from.list, name = try copy_text{ model, bytes = from.name } } }
+    }
+
+    fn push_item { mut model: Model, from: proto::TodoItem } -> ! {
+        let mut threads = list::new(u64){ realloc = heap::alloc, heap = model.heap }
+        for t in from.threads { try list::push{ list = &threads, item = t } }
+        try list::push{ list = &model.items, item = Item{
+            id = from.id, group = from.group, text = try copy_text{ model, bytes = from.text }, state = from.state,
+            notes = try copy_text{ model, bytes = from.notes }, threads, by = from.by, time = from.time,
+        } }
+    }
+
+    // ---- changes
+
+    // Makes the change `record` holds, its ids and places filled as the server fills them; the
+    // version is then the record's. What it names and isn't there is skipped: the server checked
+    // it.
+    fn apply { mut model: Model, record: proto::TodoRecord } -> ! {
+        model.version = record.n
+        let by = record.by
+        let time = record.time
+        match record.change {
+            add_list{ name, id } => {
+                try list::push{ list = &model.lists, item = List{ id = id ifnull 0, name = try copy_text{ model, bytes = name } } }
+            }
+            rename_list{ list = id, name } => {
+                let l = find_list{ model, id } ifnull { return }
+                try set_text{ text = &l.name, bytes = name }
+            }
+            delete_list{ list = id } => {
+                let lists = list::items{ list = model.lists }
+                for l at i in lists {
+                    if l.id != id { continue }
+                    let gone = remove_at(List){ list = &model.lists, at = i }
+                    let mut name = gone.name
+                    list::free{ list = &name }
+                    break
+                }
+                while true {
+                    let k = find_group_of{ model, list = id } ifnull { break }
+                    remove_group{ &model, at = k }
+                }
+            }
+            add_group{ list = parent, name, at, id } => {
+                let place = place_group{ model, list = parent, at = at ifnull 4294967295 }
+                try insert_at(Group){ list = &model.groups, item = Group{ id = id ifnull 0, list = parent, name = try copy_text{ model, bytes = name } }, at = place }
+            }
+            rename_group{ group = id, name } => {
+                let g = find_group{ model, id } ifnull { return }
+                try set_text{ text = &g.name, bytes = name }
+            }
+            move_group{ group = id, at } => {
+                let k = index_of_group{ model, id } ifnull { return }
+                let g = remove_at(Group){ list = &model.groups, at = k }
+                try insert_at(Group){ list = &model.groups, item = g, at = place_group{ model, list = g.list, at = at ifnull 4294967295 } }
+            }
+            delete_group{ group = id } => {
+                let k = index_of_group{ model, id } ifnull { return }
+                remove_group{ &model, at = k }
+            }
+            add_item{ group, text, notes, at, id } => {
+                let item = Item{
+                    id = id ifnull 0, group, text = try copy_text{ model, bytes = text }, state = proto::TodoState::open,
+                    notes = try copy_text{ model, bytes = notes ifnull "" }, threads = list::new(u64){ realloc = heap::alloc, heap = model.heap }, by, time,
+                }
+                try insert_at(Item){ list = &model.items, item, at = place_item{ model, group, at = at ifnull 4294967295 } }
+            }
+            edit_item{ item = id, text, notes } => {
+                let i = find_item{ model, id } ifnull { return }
+                if let t = text { try set_text{ text = &i.text, bytes = t } }
+                if let n = notes { try set_text{ text = &i.notes, bytes = n } }
+                i.by = by
+                i.time = time
+            }
+            set_state{ item = id, state } => {
+                let i = find_item{ model, id } ifnull { return }
+                i.state = state
+                i.by = by
+                i.time = time
+            }
+            link{ item = id, thread } => {
+                let i = find_item{ model, id } ifnull { return }
+                if not has_thread{ item = i.*, thread } { try list::push{ list = &i.threads, item = thread } }
+                i.by = by
+                i.time = time
+            }
+            unlink{ item = id, thread } => {
+                let i = find_item{ model, id } ifnull { return }
+                let threads = list::items{ list = i.threads }
+                for t at k in threads {
+                    if t != thread { continue }
+                    _ = remove_at(u64){ list = &i.threads, at = k }
+                    break
+                }
+                i.by = by
+                i.time = time
+            }
+            move_item{ item = id, group, at } => {
+                let k = index_of_item{ model, id } ifnull { return }
+                let mut i = remove_at(Item){ list = &model.items, at = k }
+                i.group = group
+                i.by = by
+                i.time = time
+                try insert_at(Item){ list = &model.items, item = i, at = place_item{ model, group, at = at ifnull 4294967295 } }
+            }
+            delete_item{ item = id } => {
+                let k = index_of_item{ model, id } ifnull { return }
+                let mut gone = remove_at(Item){ list = &model.items, at = k }
+                free_item{ item = &gone }
+            }
+            unknown => {}
+        }
+    }
+
+    // Group `at` of the model's groups out, with its items.
+    fn remove_group { mut model: Model, at: usize } {
+        let mut gone = remove_at(Group){ list = &model.groups, at }
+        list::free{ list = &gone.name }
+        let items = list::items{ list = model.items }
+        let mut kept: usize = 0
+        for &i in items {
+            if i.group == gone.id {
+                free_item{ item = &i }
+                continue
+            }
+            items[kept] = i
+            kept = kept + 1
+        }
+        while model.items.len > kept { _ = list::pop{ list = &model.items } }
+    }
+
+    fn find_group_of { model: Model, list: u64 } -> ?usize {
+        for g at i in list::items{ list = model.groups } { if g.list == list { return i } }
+        return null
+    }
+
+    fn index_of_group { model: Model, id: u64 } -> ?usize {
+        for g at i in list::items{ list = model.groups } { if g.id == id { return i } }
+        return null
+    }
+
+    fn index_of_item { model: Model, id: u64 } -> ?usize {
+        for i at k in list::items{ list = model.items } { if i.id == id { return k } }
+        return null
+    }
+
+    // Where in the model's groups a group goes to be the list's group `at` (from 0; past the
+    // last: after the last).
+    fn place_group { model: Model, list: u64, at: u32 } -> usize {
+        let groups = list::items{ list = model.groups }
+        let mut k: u32 = 0
+        let mut after: ?usize = null
+        for g at i in groups {
+            if g.list != list { continue }
+            if k == at { return i }
+            k = k + 1
+            after = i + 1
+        }
+        return after ifnull groups.len
+    }
+
+    // Where in the model's items an item goes to be the group's item `at`, as place_group.
+    fn place_item { model: Model, group: u64, at: u32 } -> usize {
+        let items = list::items{ list = model.items }
+        let mut k: u32 = 0
+        let mut after: ?usize = null
+        for i at n in items {
+            if i.group != group { continue }
+            if k == at { return n }
+            k = k + 1
+            after = n + 1
+        }
+        return after ifnull items.len
+    }
+
+    // `item` into `list` at index `at`, those from `at` on moved up one.
+    fn insert_at(T) { mut list: list::List(T, heap::Heap), item: T, at: usize } -> ! {
+        try list::push{ &list, item }
+        let items = list::items{ list }
+        let mut i = items.len - 1
+        while i > at {
+            items[i] = items[i - 1]
+            i = i - 1
+        }
+        items[at] = item
+    }
+
+    // The element at index `at` out of `list`, those after it moved down one.
+    fn remove_at(T) { mut list: list::List(T, heap::Heap), at: usize } -> T {
+        let items = list::items{ list }
+        let gone = items[at]
+        for k in at + 1..items.len { items[k - 1] = items[k] }
+        _ = list::pop{ &list }
+        return gone
+    }
+}

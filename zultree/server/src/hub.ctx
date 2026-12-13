@@ -145,7 +145,8 @@ namespace hub {
     // as JSON (proto::Settings, "{}" for the defaults), and what the server reads of them often:
     // the pool's folder, the free slots kept ready and the most slots, the variables (each
     // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), the
-    // mode a new thread's agent starts in, and the most a catch-up holds, in tokens (§4.2).
+    // mode a new thread's agent starts in, and the most a catch-up holds, in tokens (§4.2). And
+    // its todo lists (§4.4, todo.ctx).
     struct Project {
         id: u32,
         repo: []mut u8,
@@ -159,6 +160,7 @@ namespace hub {
         mode: proto::Mode,
         catch_up: u32,
         slots: list::List(Slot, heap::Heap),
+        todos: todo::Todos,
     }
 
     struct Thread {
@@ -200,10 +202,15 @@ namespace hub {
     // A thread a connection follows, and the number of the last of its events it was sent.
     struct Sub { thread: u64, sent: u64 }
 
+    // A project's todo lists a connection follows: the version it was last sent, and whether it
+    // is to be sent them whole first (`whole`).
+    struct TodoSub { project: u32, sent: u64, whole: bool }
+
     // A client's connection: the versions of the lists and of the models it was sent, the threads
-    // it follows, the paired device it is (0: the local token's, this machine's), and whether
-    // that device was revoked since (its sending task then says so and closes it).
-    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), device: u32 = 0, revoked: bool = false }
+    // it follows, the projects whose todo lists it follows, the paired device it is (0: the
+    // local token's, this machine's), and whether that device was revoked since (its sending
+    // task then says so and closes it).
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false }
 
     // A paired device (pair.ctx): its name, its token, when it paired and when it last said hello
     // (milliseconds since 1970; 0: never since it paired).
@@ -283,7 +290,7 @@ namespace hub {
         try list::push{ list = &value.projects, item = Project{
             id, repo = r, settings = try copy{ value, bytes = "{}" }, pool = try copy{ value, bytes = "" }, ready = 1, most = 4,
             env = try copy{ value, bytes = "" }, claude = try copy{ value, bytes = "" }, codex = try copy{ value, bytes = "" }, mode = proto::Mode::auto_edit,
-            catch_up = 16000, slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap },
+            catch_up = 16000, slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap }, todos = todo::new_todos{ heap = value.heap },
         } }
         value.next_project = id + 1
         try set_settings{ &value, project = id, settings = proto::Settings{ .. }, text = "{}" }

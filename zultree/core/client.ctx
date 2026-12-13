@@ -11,6 +11,10 @@
 // nothing here. `received` is the number of the last event taken, from which a reconnect
 // follows the thread again.
 //
+// Every project's todo lists (PLAN.md §4.4) are kept live: the client follows each project the
+// server lists, gets its lists whole, then each change as it is made (todos.ctx makes it), and
+// on a new connection follows them again from the version it has.
+//
 // Every list and text here is from the client's heap, which outlives it.
 
 use std::{Mem, alloc, arena, heap, json, list, mem, slice, sync, utf8}
@@ -97,8 +101,8 @@ namespace client {
     // What a request asked for, to act on its reply, and what it was sent with, to send it again
     // with a question's answer: the project, the thread, the slot, the agent, and a new thread's
     // base branch (`base`, if `has_base`); the device to revoke.
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent }
-    const ASKED_COUNT: usize = 20
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos }
+    const ASKED_COUNT: usize = 21
     struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0 }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
@@ -145,6 +149,16 @@ namespace client {
     // device was revoked since (`stale`: a window showing them asks again).
     struct Devices { have: bool, stale: bool, list: list::List(Device, heap::Heap) }
 
+    // A project's todo lists, as the server last sent them: whether they are whole (`ready`: the
+    // last piece of the lists whole came, and every change since), and whether they are to be
+    // asked for whole again (`lost`: a change came that doesn't follow the version the client
+    // has). `model.version` counts their changes, so a window redoes only what changed.
+    struct ProjectTodos { project: u32, model: todos::Model, ready: bool = false, lost: bool = false }
+
+    // What a change_todos request added: the request's number, and the list's, group's or item's
+    // id.
+    struct Made { request: u32, id: u64 }
+
     struct Settings {
         project: u32, have: bool,
         pool: list::List(u8, heap::Heap), ready: u32, most: u32,
@@ -176,6 +190,8 @@ namespace client {
         devices: Devices,                       // the paired devices, as the last ask_devices had them
         listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
+        todos: list::List(ProjectTodos, heap::Heap),    // each listed project's todo lists
+        made_todos: list::List(Made, heap::Heap),       // what change_todos requests added, each until it is taken
     }
 
     fn new_client { heap: *mut heap::Heap } -> Client {
@@ -210,6 +226,8 @@ namespace client {
             devices = Devices{ have = false, stale = false, list = list::new(Device){ realloc = heap::alloc, heap } },
             listings = 0,
             changed = true,
+            todos = list::new(ProjectTodos){ realloc = heap::alloc, heap },
+            made_todos = list::new(Made){ realloc = heap::alloc, heap },
         }
     }
 
@@ -253,9 +271,18 @@ namespace client {
                 try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
                 for e in list::items{ list = tr.entries } { if let a = e.approval { a.sent = false } }
             }
+            // And each project's todo lists, from the version it has whole.
+            for &p in list::items{ list = client.todos } {
+                let after = if p.ready { p.model.version } else { 0 }
+                if not p.ready { p.lost = false }
+                try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = p.project, after } }
+            }
         }
         let items = list::items{ list = taken }
-        if items.len == 0 { return changed }
+        if items.len == 0 {
+            try follow_todos{ &client, &mailbox, &mem }
+            return changed
+        }
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -266,7 +293,43 @@ namespace client {
             if read is ok{ value } { try apply{ &client, message = value } }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
         }
+        try follow_todos{ &client, &mailbox, &mem }
         return true
+    }
+
+    // Follows the todo lists of each project the server lists that the client doesn't follow
+    // yet, and asks again for those whose changes stopped following on: whole, either way. A
+    // project no longer listed is dropped.
+    fn follow_todos { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
+        let kept = list::items{ list = client.todos }
+        let mut n: usize = 0
+        for &p in kept {
+            let mut listed = false
+            for q in list::items{ list = client.projects } { if q.id == p.project { listed = true } }
+            if not listed {
+                todos::free_model{ model = &p.model }
+                continue
+            }
+            kept[n] = p
+            n = n + 1
+        }
+        while client.todos.len > n { _ = list::pop{ list = &client.todos } }
+        for q in list::items{ list = client.projects } {
+            if find_todos{ client, project = q.id } != null { continue }
+            try list::push{ list = &client.todos, item = ProjectTodos{ project = q.id, model = todos::new_model{ heap = client.heap }, .. } }
+            try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = q.id, after = 0 } }
+        }
+        for &p in list::items{ list = client.todos } {
+            if not p.lost { continue }
+            p.lost = false
+            try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = p.project, after = 0 } }
+        }
+    }
+
+    // The project's todo lists, as the client has them; null for a project it doesn't follow.
+    fn find_todos { client: Client, project: u32 } -> ?*mut ProjectTodos from client {
+        for &p in list::items{ list = client.todos } { if p.project == project { return &p } }
+        return null
     }
 
     // The inbox's messages, copied into `into` from std's heap (the caller frees them) and freed
@@ -404,7 +467,36 @@ namespace client {
                 answer.done = true
                 try set_devices{ &client, devices }
             }
-            reply{ request, error, thread, question, agent } => {
+            todos{ project, version, lists, groups, items, first, last } => {
+                let p = find_todos{ client, project } ifnull { return }
+                if first {
+                    todos::clear{ model = &p.model }
+                    p.ready = false
+                }
+                for l in lists { try todos::push_list{ model = &p.model, from = l } }
+                for g in groups { try todos::push_group{ model = &p.model, from = g } }
+                for i in items { try todos::push_item{ model = &p.model, from = i } }
+                if last {
+                    p.model.version = version
+                    p.ready = true
+                    p.lost = false
+                }
+            }
+            todo_changes{ project, records } => {
+                let p = find_todos{ client, project } ifnull { return }
+                if not p.ready { return }
+                for r in records {
+                    if r.n <= p.model.version { continue }     // sent before, on another connection
+                    if r.n != p.model.version + 1 {
+                        // A change missed: the lists whole again.
+                        p.ready = false
+                        p.lost = true
+                        return
+                    }
+                    try todos::apply{ model = &p.model, record = r }
+                }
+            }
+            reply{ request, error, thread, question, agent, made } => {
                 let pending = take_pending{ &client, request } ifnull { return }
                 let asked = pending.asked
                 let answer = &client.answers[@as(u8, asked)]
@@ -438,6 +530,7 @@ namespace client {
                         answer => " (answering an approval)", set_mode => " (changing the mode)", remove_message => " (removing a message)",
                         devices => " (listing the devices)", revoke => " (revoking a device)",
                         add_agent => " (adding an agent)", remove_agent => " (taking an agent out)", change_agent => " (changing an agent)",
+                        change_todos => " (changing a todo list)",
                     } }
                 } else {
                     list::clear{ list = &client.note }
@@ -447,6 +540,9 @@ namespace client {
                     }
                     if asked == Asked::add_agent {
                         if let number = agent { client.made_agent = number }
+                    }
+                    if asked == Asked::change_todos {
+                        if let id = made { try list::push{ list = &client.made_todos, item = Made{ request, id } } }
                     }
                 }
             }
@@ -1194,6 +1290,29 @@ namespace client {
         }
         try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap }, live_after, bounded } }
         try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
+    }
+
+    // Makes `change` to the project's todo lists (proto::TodoChange; an add's `id` null, its `at`
+    // null for the end): the request's number. The change comes back as the server makes it, to
+    // this client and every other that follows the project; what an add added comes back for
+    // take_made_todo, and why the last change was refused in the reply (get_answer).
+    fn ask_change_todos { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, change: proto::TodoChange } -> !u32 {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::change_todos, project, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::change_todos{ request, project, change } }
+        return request
+    }
+
+    // The list, group or item change_todos request `request` added, once; null before its reply,
+    // and for a request that failed or added nothing.
+    fn take_made_todo { mut client: Client, request: u32 } -> ?u64 {
+        let made = list::items{ list = client.made_todos }
+        for m at i in made {
+            if m.request != request { continue }
+            for k in i + 1..made.len { made[k - 1] = made[k] }
+            _ = list::pop{ list = &client.made_todos }
+            return m.id
+        }
+        return null
     }
 
     // The new thread the last new_thread made, once.

@@ -290,7 +290,8 @@ namespace lifecycle_tests {
         try utf8::push_fmt{ b = &cb, text = @fmt("\"{}\" --beat beat.txt\n", program) }
         let run = slot::Run{ repo = dir, data, name = "stopped", settings = proto::Settings{ .. }, .. }
         let mut said: slot::Said
-        let ran = task::run_within{ cancel = &threads, nanoseconds = SECOND, run = slot::run_script{ &proc, &fs, &mem, slot = dir, run, script = "setup", text = utf8::view{ b = cb }.bytes, &said, _ } }
+        // 3 seconds: under a full test run, starting the shell and fakeagent can take over 1.
+        let ran = task::run_within{ cancel = &threads, nanoseconds = 3 * SECOND, run = slot::run_script{ &proc, &fs, &mem, slot = dir, run, script = "setup", text = utf8::view{ b = cb }.bytes, &said, _ } }
         @expect(&t, ran is task::deadline_passed)
         @expect(&t, try idle_tests::is_ended_beat{ &fs, &threads, &mem, dir })
         // Killed, but not waited for (its wait was stopped too): its group's record stays, for the

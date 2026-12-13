@@ -43,6 +43,8 @@ namespace conn_tests {
             changes => kind == "changes",
             file_diff => kind == "file_diff",
             devices => kind == "devices",
+            todos => kind == "todos",
+            todo_changes => kind == "todo_changes",
             unknown => false,
         }
     }

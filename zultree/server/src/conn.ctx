@@ -8,9 +8,10 @@
 //   closes. A paired device's hello is its last seen (devices.json).
 // - Then two tasks (§4.10): this one reads the client's messages and answers each request with
 //   a `reply`; the sending task sends the project and thread lists and Codex's models whenever
-//   they change, and the events of the threads the client follows, each after the last it was
-//   sent. It waits for
-//   either in the hub (sync::when), and sends outside the lock.
+//   they change, the events of the threads the client follows, each after the last it was sent,
+//   and the records of the todo lists of the projects it follows (whole first where it asked so,
+//   or can't go on from its version: todo.ctx). It waits for them in the hub (sync::when), and
+//   sends outside the lock.
 // - A device revoked (pair::revoke_device) has its connections marked: each one's sending task
 //   sends `refused` with the reason `revoked`, closes it and shuts its socket, which ends the
 //   reading task's wait too; a message read after the mark isn't handled.
@@ -211,7 +212,7 @@ namespace conn {
             add_agent{ request, thread, agent = kind, mode, model, effort, name } => {
                 let time = agent::read_time{ &clock }
                 match sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread, kind, mode, model = model ifnull "", effort = effort ifnull "", name = name ifnull "", time, _ } } {
-                    ok{ value } => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = null, agent = value } } }
+                    ok{ value } => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = null, agent = value, made = null } } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
@@ -342,7 +343,7 @@ namespace conn {
                     ok{ value } => {
                         // Not sure yet: the client asks, and sends it again.
                         let question: ?proto::Question = if value { null } else { proto::Question::revert{ turn } }
-                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question, agent = null } }
+                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question, agent = null, made = null } }
                     }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
@@ -355,7 +356,7 @@ namespace conn {
             revoke{ request, device = gone, sure } => {
                 // A device revoking itself is asked first.
                 if gone == device and not sure {
-                    try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone }, agent = null } }
+                    try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone }, agent = null, made = null } }
                     return
                 }
                 match sync::with{ guarded = &hub, run = revoke_device{ &threads, &fs, &mem, data = server.data, id = gone, _ } } {
@@ -370,6 +371,18 @@ namespace conn {
                 }
                 try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null }
                 sync::with{ guarded = &hub, run = ask_stop{ _ } }
+            }
+            subscribe_todos{ project, after } => { try sync::with{ guarded = &hub, run = subscribe_todos{ conn, project, after, _ } } }
+            change_todos{ request, project, change } => {
+                let time = agent::read_time{ &clock }
+                let by = if device == 0 { proto::By::you } else { proto::By::device{ device } }
+                match sync::with{ guarded = &hub, run = todo::change{ &threads, &fs, &mem, data = server.data, project, by, time, change, _ } } {
+                    ok{ value } => {
+                        let made: ?u64 = if value == 0 { null } else { value }
+                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project, thread = null, question = null, agent = null, made } }
+                    }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = todo::write_failure{ error, into = why[..] } } }
+                }
             }
             hello => {}
             pair => {}
@@ -444,9 +457,9 @@ namespace conn {
         } else {
             let n = slot::write_why{ error, said, into = why[..] }
             if error is slot::has_changes { question = proto::Question::discard{ why = why[..n], changes = said.hash } }
-            return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question, agent = null } }
+            return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question, agent = null, made = null } }
         }
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question, agent = null } }
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question, agent = null, made = null } }
     }
 
     // Why a request about an agent was refused, in words, into `into` (empty: the error's name).
@@ -486,7 +499,7 @@ namespace conn {
     }
 
     fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null, agent = null } }
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null, agent = null, made = null } }
     }
 
     // A reply that a request failed: `why` if there is one, otherwise the error's name.
@@ -529,7 +542,7 @@ namespace conn {
     fn add_conn { mut value: hub::Hub, device: u32 } -> !u64 {
         let id = value.next_conn
         value.next_conn = id + 1
-        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, seen_models = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap }, device, .. } }
+        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, seen_models = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap }, todo_subs = list::new(hub::TodoSub){ realloc = heap::alloc, heap = value.heap }, device, .. } }
         return id
     }
 
@@ -555,6 +568,8 @@ namespace conn {
     fn var_free { c: hub::Conn } {
         let mut subs = c.subs
         list::free{ list = &subs }
+        let mut todo_subs = c.todo_subs
+        list::free{ list = &todo_subs }
     }
 
     fn find_conn { value: hub::Hub, conn: u64 } -> ?*mut hub::Conn from value {
@@ -576,6 +591,21 @@ namespace conn {
         try list::push{ list = &c.subs, item = hub::Sub{ thread, sent } }
     }
 
+    // The client follows `project`'s todo lists from version `after` (0: whole); a project that
+    // isn't there is ignored.
+    fn subscribe_todos { mut value: hub::Hub, conn: u64, project: u32, after: u64 } -> ! {
+        let c = find_conn{ value, conn } ifnull { return }
+        if todo::find_todos{ value, project } == null { return }
+        for &s in list::items{ list = c.todo_subs } {
+            if s.project == project {
+                s.sent = after
+                s.whole = after == 0
+                return
+            }
+        }
+        try list::push{ list = &c.todo_subs, item = hub::TodoSub{ project, sent = after, whole = after == 0 } }
+    }
+
     // Whether the connection has something to send, or is gone.
     fn has_work { value: hub::Hub, conn: u64 } -> bool {
         for c in list::items{ list = value.conns } {
@@ -588,14 +618,28 @@ namespace conn {
                     if t.id == s.thread and log::count{ lines = t.lines } > s.sent { return true }
                 }
             }
+            for s in list::items{ list = c.todo_subs } {
+                let t = todo::find_todos{ value, project = s.project } ifnull { continue }
+                if s.whole or s.sent != t.model.version { return true }
+            }
             return false
         }
         return true
     }
 
-    // A message for a connection, in memory from std's heap that the caller frees; `last`: it
-    // says the connection's device was revoked, and the connection then closes.
-    struct Took { bytes: []mut u8, last: bool }
+    // Messages for a connection, in memory from std's heap that the caller frees (free_took):
+    // one, or several where `ends` says where each ends (a project's todo lists whole); `last`:
+    // it says the connection's device was revoked, and the connection then closes.
+    struct Took { bytes: []mut u8, ends: []mut usize, last: bool }
+
+    fn free_took { mut mem: Mem, took: Took } {
+        todo::free_pieces{ &mem, pieces = todo::Pieces{ bytes = took.bytes, ends = took.ends } }
+    }
+
+    fn make_ends { mut mem: Mem } -> ![]mut usize {
+        let mut h = heap::new{ &mem }
+        return try alloc::make(usize, heap::Heap){ realloc = heap::alloc, heap = &h, count = 0 }
+    }
 
     // The next message to send the connection; null once the connection is gone. A connection
     // whose device was revoked is taken out of the hub, and told why.
@@ -607,12 +651,33 @@ namespace conn {
         if c.revoked {
             remove_conn{ &value, conn }
             try proto::write_to_client{ &writer, value = proto::ToClient::refused{ reason = proto::Refusal::revoked, version = proto::VERSION } }
-            return Took{ bytes = try copy{ &mem, bytes = json::view{ writer } }, last = true }
+            return Took{ bytes = try copy{ &mem, bytes = json::view{ writer } }, ends = try make_ends{ &mem }, last = true }
         }
-        return Took{ bytes = try take_bytes{ value, &mem, &writer, c }, last = false }
+        if let pieces = try take_todos{ value, &mem, c } { return Took{ bytes = pieces.bytes, ends = pieces.ends, last = false } }
+        return Took{ bytes = try take_bytes{ value, &mem, &writer, c }, ends = try make_ends{ &mem }, last = false }
     }
 
-    // take_one's message of the lists, the models or the events, empty for none.
+    // take_one's message of a project's todo lists whole, when one is to be sent them; null for
+    // none.
+    fn take_todos { value: hub::Hub, mut mem: Mem, c: *mut hub::Conn } -> !?todo::Pieces {
+        for &s in list::items{ list = c.todo_subs } {
+            let t = todo::find_todos{ value, project = s.project } ifnull { continue }
+            if not is_whole_due{ t = t.*, s } { continue }
+            s.whole = false
+            s.sent = t.model.version
+            return try todo::write_pieces{ t = t.*, project = s.project, &mem }
+        }
+        return null
+    }
+
+    // Whether a client following the lists from `s` is to be sent them whole: it asked so, or
+    // its version isn't one whose records the server has kept.
+    fn is_whole_due { t: todo::Todos, s: hub::TodoSub } -> bool {
+        return s.whole or s.sent < t.base or s.sent > t.model.version
+    }
+
+    // take_one's message of the lists, the models, the events or a project's todo changes, empty
+    // for none.
     fn take_bytes { value: hub::Hub, mut mem: Mem, mut writer: json::Writer(heap::Heap), c: *mut hub::Conn } -> ![]mut u8 {
         if c.seen_projects < value.projects_version {
             c.seen_projects = value.projects_version
@@ -633,6 +698,14 @@ namespace conn {
             let count = log::count{ lines = t.lines }
             if count <= s.sent { continue }
             return try write_events{ &mem, t, &s, count }
+        }
+        for &s in list::items{ list = c.todo_subs } {
+            let t = todo::find_todos{ value, project = s.project } ifnull { continue }
+            if s.sent == t.model.version { continue }
+            let mut h = heap::new{ &mem }
+            let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+            s.sent = try todo::write_changes{ t = t.*, project = s.project, sent = s.sent, &mem, into = &out }
+            return try list::take{ list = &out }
         }
         return try copy{ &mem, bytes = "" }
     }
@@ -735,14 +808,21 @@ namespace conn {
     // (a revoke's and the close within CLOSE_NS), or a send that fails, ends the connection: as
     // this task ends for any reason it shuts `tcp`, which ends the reading task's wait too.
     fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, tcp: net::Socket, conn: u64 } -> ! {
-        let mut h = heap::new{ &mem }
         defer _ = net::shutdown{ &net, socket = tcp, how = net::Shutdown::both } iferr {}
         while true {
             let took = try sync::when{ &threads, guarded = &hub, ready = has_work{ conn, _ }, run = take_one{ &mem, conn, _ } }
             let t = took ifnull { return }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = t.bytes, count = 0 }
+            defer free_took{ &mem, took = t }
             let within = if t.last { CLOSE_NS } else { SEND_NS }
-            if t.bytes.len > 0 { try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = t.bytes }, _ } } }
+            if t.ends.len == 0 {
+                if t.bytes.len > 0 { try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = t.bytes }, _ } } }
+            } else {
+                let mut from: usize = 0
+                for end in t.ends {
+                    try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = t.bytes[from..end] }, _ } }
+                    from = end
+                }
+            }
             if t.last {
                 _ = task::run_within{ cancel = &threads, nanoseconds = CLOSE_NS, run = websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "revoked" }, _ } } iferr {}
                 return
