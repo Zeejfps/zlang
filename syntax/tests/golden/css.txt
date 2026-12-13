@@ -1,0 +1,24 @@
+1: /* Styles */
+   comment `/* Styles */`
+2: @media (max-width: 600px) {
+   keyword `@media` | punctuation `(` | property `max-width` | punctuation `:` | number `600px` | punctuation `)` | punctuation `{`
+3:   .card > h1, #main:hover::before {
+   type_name `.card` | operator `>` | tag `h1` | punctuation `,` | type_name `#main` | keyword `:hover::before` | punctuation `{`
+4:     color: #ff0;
+   property `color` | punctuation `:` | number `#ff0` | punctuation `;`
+5:     margin: 0 auto 1.5em -2px;
+   property `margin` | punctuation `:` | number `0` | constant `auto` | number `1.5em` | number `-2px` | punctuation `;`
+6:     background: url("a.png") no-repeat !important;
+   property `background` | punctuation `:` | function `url` | punctuation `(` | string `"a.png"` | punctuation `)` | constant `no-repeat` | keyword `!important` | punctuation `;`
+7:     width: calc(100% - 10px);
+   property `width` | punctuation `:` | function `calc` | punctuation `(` | number `100%` | operator `-` | number `10px` | punctuation `);`
+8:   }
+   punctuation `}`
+9: }
+   punctuation `}`
+10: a[href^="http"] { font-family: "Fira Code", monospace; }
+   tag `a` | punctuation `[` | property `href` | operator `^=` | string `"http"` | punctuation `]` | punctuation `{` | property `font-family` | punctuation `:` | string `"Fira Code"` | punctuation `,` | constant `monospace` | punctuation `;` | punctuation `}`
+11: p { content: "a\
+   tag `p` | punctuation `{` | property `content` | punctuation `:` | string `"a\`
+12: b"; color: red }
+   string `b"` | punctuation `;` | property `color` | punctuation `:` | constant `red` | punctuation `}`

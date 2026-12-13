@@ -1,0 +1,115 @@
+// Each language's sample (samples/NAME.txt) read line by line, written as its spans: a source
+// line, then its spans, `kind `bytes``, ` | ` between them. golden/NAME.txt is what it must be:
+// written from the samples and read line by line against what each language has. A run with
+// `-- --update-goldens` rewrites the goldens; a mismatch writes NAME.actual.txt beside the golden.
+
+use std::{Fs, Io, Mem, Test, fs, heap, io, list, test, utf8}
+
+namespace syntax_tests {
+    const UPDATE_ARGUMENT: []u8 = "--update-goldens"
+
+    // Every language and its sample's name.
+    struct Sample { lang: syntax::Lang, name: []u8 }
+    const SAMPLES: []Sample = [
+        Sample{ lang = syntax::Lang::plain, name = "plain" }, Sample{ lang = syntax::Lang::ctxlang, name = "ctxlang" },
+        Sample{ lang = syntax::Lang::c, name = "c" }, Sample{ lang = syntax::Lang::cpp, name = "cpp" },
+        Sample{ lang = syntax::Lang::csharp, name = "csharp" }, Sample{ lang = syntax::Lang::rust, name = "rust" },
+        Sample{ lang = syntax::Lang::go, name = "go" }, Sample{ lang = syntax::Lang::python, name = "python" },
+        Sample{ lang = syntax::Lang::javascript, name = "javascript" }, Sample{ lang = syntax::Lang::typescript, name = "typescript" },
+        Sample{ lang = syntax::Lang::json, name = "json" }, Sample{ lang = syntax::Lang::toml, name = "toml" },
+        Sample{ lang = syntax::Lang::yaml, name = "yaml" }, Sample{ lang = syntax::Lang::shell, name = "shell" },
+        Sample{ lang = syntax::Lang::powershell, name = "powershell" }, Sample{ lang = syntax::Lang::sql, name = "sql" },
+        Sample{ lang = syntax::Lang::html, name = "html" }, Sample{ lang = syntax::Lang::xml, name = "xml" },
+        Sample{ lang = syntax::Lang::css, name = "css" }, Sample{ lang = syntax::Lang::diff, name = "diff" },
+    ]
+
+    // `test::dir/rel/name.suffix`.
+    fn make_path { mut t: Test, heap: *mut heap::Heap, rel: []u8, name: []u8, suffix: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}/{}{}", test::dir{ &t }, rel, name, suffix) }
+        return utf8::view{ b }.bytes
+    }
+
+    // A file read whole, carriage returns left out.
+    fn read_file { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ![]u8 {
+        let file = try fs::open{ &fs, path, mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        let mut chunk: [4096]u8
+        while true {
+            let got = try fs::read{ &fs, file, into = chunk[..] }
+            if got == 0 { break }
+            for c in chunk[..got] { if c != '\r' { try list::push{ list = &out, item = c } } }
+        }
+        return list::items{ list = out }
+    }
+
+    // `text`'s lines read as `lang`, written as the golden's are.
+    fn write_dump { heap: *mut heap::Heap, lang: syntax::Lang, text: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        let mut spans = list::new(syntax::Span){ realloc = heap::alloc, heap }
+        let mut state = syntax::State{ .. }
+        let mut start: usize = 0
+        let mut number: usize = 1
+        // The lines but the empty one after the last line feed.
+        while start < text.len {
+            let mut end = start
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line = text[start..end]
+            state = try syntax::collect_spans(heap::Heap){ lang, line, state, out = &spans }
+            try utf8::push_fmt{ &b, text = @fmt("{}: {}\n", number, line) }
+            if spans.len > 0 {
+                try utf8::push_fmt{ &b, text = @fmt("   ") }
+                for s at k in list::items{ list = spans } {
+                    let sep: []u8 = if k > 0 { " | " } else { "" }
+                    try utf8::push_fmt{ &b, text = @fmt("{}{} `{}`", sep, syntax::get_kind_name{ kind = s.kind }, line[s.start..s.end]) }
+                }
+                try utf8::push_fmt{ &b, text = @fmt("\n") }
+            }
+            start = end + 1
+            number = number + 1
+        }
+        return utf8::view{ b }.bytes
+    }
+
+    // Whether `actual` is golden/NAME.txt; on a mismatch says where and writes NAME.actual.txt
+    // beside it; with --update-goldens writes the golden.
+    fn compare_golden { mut t: Test, mut io: Io, mut fs: Fs, heap: *mut heap::Heap, name: []u8, actual: []u8 } -> !bool {
+        let golden_path = try make_path{ &t, heap, rel = "golden", name, suffix = ".txt" }
+        let actual_path = try make_path{ &t, heap, rel = "golden", name, suffix = ".actual.txt" }
+        for a in test::args{ &t } {
+            if a == UPDATE_ARGUMENT {
+                _ = try fs::write_all{ &fs, path = golden_path, bytes = actual }
+                return true
+            }
+        }
+        let golden = read_file{ &fs, heap, path = golden_path } iferr {
+            io::println_fmt{ &io, text = @fmt("no golden {} (run with `-- --update-goldens`)", golden_path) }
+            _ = fs::write_all{ &fs, path = actual_path, bytes = actual } iferr { return false }
+            return false
+        }
+        if golden == actual {
+            _ = fs::remove{ &fs, path = actual_path } iferr {}
+            return true
+        }
+        let mut i: usize = 0
+        while i < golden.len and i < actual.len and golden[i] == actual[i] { i = i + 1 }
+        let mut line: usize = 1
+        for c in golden[..i] { if c == '\n' { line = line + 1 } }
+        io::println_fmt{ &io, text = @fmt("{} differs from the golden at line {}; the actual dump is {}", golden_path, line, actual_path) }
+        _ = try fs::write_all{ &fs, path = actual_path, bytes = actual }
+        return false
+    }
+
+    #test
+    fn reads_every_sample_as_its_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        for s in SAMPLES {
+            let path = try make_path{ &t, heap = &heap, rel = "samples", name = s.name, suffix = ".txt" }
+            let text = try read_file{ &fs, heap = &heap, path }
+            let dump = try write_dump{ heap = &heap, lang = s.lang, text }
+            // The language's sample reads as its golden says.
+            @expect(&t, try compare_golden{ &t, &io, &fs, heap = &heap, name = s.name, actual = dump })
+        }
+    }
+}

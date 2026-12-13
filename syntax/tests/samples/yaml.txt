@@ -1,0 +1,27 @@
+%YAML 1.2
+---
+# A document
+name: zultree
+version: 1.5
+enabled: yes
+anchors:
+  base: &base { a: 1, b: "two" }
+  copy: *base
+tags: !!set
+  ? one
+list:
+  - "quoted\ttext"
+  - 'it''s'
+  - plain text here # comment
+script: |
+  echo "a block scalar"
+  exit 0
+after: ~
+long: "a string
+  over lines"
+- msg: |
+    hello
+  count: 1
+items: [
+  true, false]
+...

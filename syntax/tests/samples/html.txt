@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- a comment
+     over lines -->
+<head>
+  <style>
+    body { color: #333; margin: 0 auto; }
+  </style>
+  <script>
+    const x = "</p>"; let y = `a
+    b`;
+  </script>
+</head>
+<body class="main"
+      data-id=42>
+  <p>Text &amp; more &#x3A9;</p>
+</body>
+</html>
+<script>const s = "</scripture>"; let n = 1;</script>
+<script>const t = `a${`b${
+1}c`}d`;
+let ok = 1;</script>

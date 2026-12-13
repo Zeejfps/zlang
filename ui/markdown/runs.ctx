@@ -2,7 +2,7 @@
 // text breaker (ui::text::wrap_runs) and placed as pieces in pixels (`place_line`); code blocks a
 // line a source line, never wrapped; HTML blocks as text; tables as rows of wrapped cells.
 
-use std::list
+use std::{heap, list}
 
 namespace ui_md {
     const SPACE: []u8 = " "
@@ -246,7 +246,8 @@ namespace ui_md {
 
     // A code block: its box (`x`, `w` wide), and in it a line a source line in the monospace face,
     // never wrapped, cut into pieces at tabs (to the next stop, four spaces) and every CODE_PIECE
-    // bytes; with a Doc's colours, each line's state at its start.
+    // bytes; with a Doc's colours, each line's colouring (kept from the last layout when its bytes
+    // and its start state are as they were).
     fn lay_code { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, block: u32, x: i32, w: i32, y: i64 } -> !i64 {
         let blk = list::items{ list = doc.md.blocks }[block]
         let font = m.fonts[4]
@@ -257,12 +258,8 @@ namespace ui_md {
         try list::push{ list = &doc.frames, item = Frame{ kind = FrameKind::code, x, w, y0 = y, y1 = y, block, line_lo = @as(u32, doc.lines.len), .. } }
         let mut at = y + @as(i64, m.code_pad)
         let mut inner: i32 = 0
-        let mut state: u32 = 0
+        let mut state = ui::CodeState{ .. }
         let info = md::get_info{ block = blk, text }
-        if doc.spans.len < 256 {
-            try list::reserve{ list = &doc.spans, extra = 256 - doc.spans.len }
-            doc.spans.len = 256
-        }
         let lines = md::get_lines{ doc = doc.md, block = blk }
         for l in lines {
             let piece_lo = @as(u32, doc.pieces.len)
@@ -292,11 +289,14 @@ namespace ui_md {
                 i = e
             }
             inner = @max(inner, ui::ceil_pixels{ v = px })
-            try list::push{ list = &doc.lines, item = Line{ y = at, h = lb.height, base = lb.ascent, kind = LineKind::code, piece_lo, piece_hi = @as(u32, doc.pieces.len),
-                frame = f, src_lo = l.lo, src_hi = l.hi, block, state, .. } }
+            // Its colours, kept with the layout.
+            let mut color = NONE
             if let colors = doc.colors {
-                state = colors{ info, line = text[l.lo..l.hi], state, theme = ui.theme, out = list::items{ list = doc.spans } }.state
+                color = @as(u32, doc.color_next)
+                state = try color_code_line{ &doc, colors, info, text, lo = l.lo, hi = l.hi, start = state }
             }
+            try list::push{ list = &doc.lines, item = Line{ y = at, h = lb.height, base = lb.ascent, kind = LineKind::code, piece_lo, piece_hi = @as(u32, doc.pieces.len),
+                frame = f, src_lo = l.lo, src_hi = l.hi, block, color, .. } }
             at = at + @as(i64, lb.height)
         }
         // An empty block shows one empty line.
@@ -312,6 +312,37 @@ namespace ui_md {
         frames[f].bar = bar
         frames[f].line_hi = @as(u32, doc.lines.len)
         return at
+    }
+
+    // Code line `lo..hi`'s colouring at `doc.color_next`: the one kept there when it is this line's
+    // from the same start state, else (the kept ones from there dropped) the hook's, its spans
+    // pushed. The state the next line starts in.
+    fn color_code_line { mut doc: Doc, colors: Colors, info: []u8, text: []u8, lo: u32, hi: u32, start: ui::CodeState } -> !ui::CodeState {
+        let k = doc.color_next
+        if k < doc.colorings.len {
+            let kept = list::items{ list = doc.colorings }[k]
+            if kept.src_lo == lo and kept.src_hi == hi and kept.start == start {
+                doc.color_next = k + 1
+                doc.span_next = @as(usize, kept.span_hi)
+                return kept.end
+            }
+            doc.colorings.len = k
+            doc.code_spans.len = doc.span_next
+        }
+        let span_lo = @as(u32, doc.code_spans.len)
+        let mut failed = false
+        let end = colors{ info, line = text[lo..hi], state = start, put = push_code_span{ spans = &doc.code_spans, &failed, _ } }
+        if failed { return no_memory }
+        try list::push{ list = &doc.colorings, item = Coloring{ src_lo = lo, src_hi = hi, start, end, span_lo, span_hi = @as(u32, doc.code_spans.len) } }
+        doc.color_next = k + 1
+        doc.span_next = doc.code_spans.len
+        doc.colored = doc.colored +% 1
+        return end
+    }
+
+    // The hook's `put`: a span onto the Doc's; `failed` when there was no memory.
+    fn push_code_span { mut spans: list::List(ui::CodeSpan, heap::Heap), mut failed: bool, span: ui::CodeSpan } {
+        list::push{ list = &spans, item = span } iferr { failed = true }
     }
 
     // A table: its columns as wide as their widest cell on one line (at most `max_col`, then

@@ -1,0 +1,43 @@
+1: // A comment, and /* a block */ in it
+   comment `// A comment, and /* a block */ in it`
+2: use std::{Io, io}
+   keyword `use` | punctuation `::{` | type_name `Io` | punctuation `,` | punctuation `}`
+3: 
+4: namespace demo {
+   keyword `namespace` | punctuation `{`
+5:     #test
+   attribute `#test`
+6:     struct Point { x: i32 = 0, y: i32 = 0 }
+   keyword `struct` | type_name `Point` | punctuation `{` | punctuation `:` | type_name `i32` | operator `=` | number `0` | punctuation `,` | punctuation `:` | type_name `i32` | operator `=` | number `0` | punctuation `}`
+7:     const LIMIT: u32 = 0xFF_FF
+   keyword `const` | constant `LIMIT` | punctuation `:` | type_name `u32` | operator `=` | number `0xFF_FF`
+8:     error too_far{ at: usize }
+   keyword `error` | type_name `too_far` | punctuation `{` | punctuation `:` | type_name `usize` | punctuation `}`
+9: 
+10:     fn walk { p: Point, at: usize } -> !Point {
+   keyword `fn` | function `walk` | punctuation `{` | punctuation `:` | type_name `Point` | punctuation `,` | punctuation `:` | type_name `usize` | punctuation `}` | operator `->` | operator `!` | type_name `Point` | punctuation `{`
+11:         let mut q = Point{ x = p.x + 1, .. }
+   keyword `let` | keyword `mut` | operator `=` | type_name `Point` | punctuation `{` | operator `=` | punctuation `.` | operator `+` | number `1` | punctuation `,` | punctuation `..` | punctuation `}`
+12:         for c at i in "a\tb" { if c == 'a' { break } }
+   keyword `for` | keyword `at` | keyword `in` | string `"a` | escape `\t` | string `b"` | punctuation `{` | keyword `if` | operator `==` | string `'a'` | punctuation `{` | keyword `break` | punctuation `}` | punctuation `}`
+13:         if at > 3 { return too_far{ at } }
+   keyword `if` | operator `>` | number `3` | punctuation `{` | keyword `return` | function `too_far` | punctuation `{` | punctuation `}` | punctuation `}`
+14:         let n = @as(u32, q.x) ifnull 0
+   keyword `let` | operator `=` | function `@as` | punctuation `(` | type_name `u32` | punctuation `,` | punctuation `.` | punctuation `)` | keyword `ifnull` | number `0`
+15:         return q
+   keyword `return`
+16:     }
+   punctuation `}`
+17: }
+   punctuation `}`
+18: 
+19: const SHADER: cstr =
+   keyword `const` | constant `SHADER` | punctuation `:` | type_name `cstr` | operator `=`
+20:     \\#version 410 core
+   string `\\#version 410 core`
+21:     \\void main() {}
+   string `\\void main() {}`
+22: /* a block comment
+   comment `/* a block comment`
+23:    over two lines */
+   comment `   over two lines */`

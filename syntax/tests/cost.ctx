@@ -1,0 +1,65 @@
+// What a megabyte costs: each language's sample, repeated to a megabyte, read whole as a Text
+// (every line's spans kept); then a megabyte streaming in, 100 bytes at a time, read again from its
+// last line each time. The times are printed; the checks are generous bounds (a test build is not
+// optimized) and the lines each growth read.
+
+use std::{Clock, Fs, Io, Mem, Test, clock, heap, io, list}
+
+namespace syntax_tests {
+    const MEGABYTE: usize = 1048576
+
+    #test
+    fn reads_a_megabyte_of_each_language { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut worst: u64 = 0
+        for s in SAMPLES {
+            let path = try make_path{ &t, heap = &heap, rel = "samples", name = s.name, suffix = ".txt" }
+            let sample = try read_file{ &fs, heap = &heap, path }
+            let mut big = list::new(u8){ realloc = heap::alloc, heap = &heap }
+            try list::reserve{ list = &big, extra = MEGABYTE + sample.len }
+            while big.len < MEGABYTE { for c in sample { try list::push{ list = &big, item = c } } }
+            let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = s.lang }
+            let start = clock::read_monotonic{ &clock }
+            try syntax::set_text(heap::Heap){ &text, bytes = list::items{ list = big } }
+            let us = (clock::read_monotonic{ &clock } - start) / 1000
+            worst = @max(worst, us)
+            io::println_fmt{ &io, text = @fmt("{:<12} {} lines, {} spans, {} ms", s.name, syntax::count_lines(heap::Heap){ text }, text.spans.len, us / 1000) }
+            // Every line was read once.
+            @expect(&t, text.lexed == @as(u64, syntax::count_lines(heap::Heap){ text }))
+            syntax::free_text(heap::Heap){ &text }
+            list::free{ list = &big }
+        }
+        // A megabyte of any language reads in under half a second in a test build.
+        @expect(&t, worst < 500000)
+    }
+
+    #test
+    fn streams_a_megabyte_from_its_last_line { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut heap = heap::new{ &mem }
+        let path = try make_path{ &t, heap = &heap, rel = "samples", name = "rust", suffix = ".txt" }
+        let sample = try read_file{ &fs, heap = &heap, path }
+        let mut big = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        try list::reserve{ list = &big, extra = MEGABYTE + sample.len }
+        while big.len < MEGABYTE { for c in sample { try list::push{ list = &big, item = c } } }
+        let all = list::items{ list = big }
+        let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::rust }
+        try syntax::set_text(heap::Heap){ &text, bytes = all[..MEGABYTE - 2000] }
+        let start = clock::read_monotonic{ &clock }
+        let mut most: u64 = 0
+        let mut at = MEGABYTE - 2000
+        while at < MEGABYTE {
+            at = at + 100
+            try syntax::grow_text(heap::Heap){ &text, bytes = all[..at] }
+            most = @max(most, text.lexed)
+        }
+        let us = (clock::read_monotonic{ &clock } - start) / 1000 / 20
+        io::println_fmt{ &io, text = @fmt("a megabyte grown by 100 bytes: {} us a growth, at most {} lines read", us, most) }
+        // A growth reads its last line and the lines it added: a hundred bytes are a few lines.
+        @expect(&t, most <= 8)
+        let mut whole = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::rust }
+        try syntax::set_text(heap::Heap){ text = &whole, bytes = all[..at] }
+        @expect(&t, is_same_text{ a = text, b = whole })
+        // Well under a millisecond a growth (a whole read is tens of them).
+        @expect(&t, us < 1000)
+    }
+}

@@ -1,0 +1,15 @@
+#pragma once
+namespace geo {
+template <typename T>
+class Box final : public Shape {
+public:
+    explicit Box(T w) noexcept : w_(w) {}
+    auto area() const -> T override { return w_ * w_; }
+private:
+    T w_ = T{};
+};
+}
+const char* raw = R"sql(SELECT ")" x
+FROM t)sql";
+auto p = std::make_unique<geo::Box<int>>(3);
+bool ok = p != nullptr && 1'000'000 > 0;

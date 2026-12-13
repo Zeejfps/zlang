@@ -88,12 +88,16 @@ namespace ui_md {
             }
             doc.version = version
         }
-        let key = hash_layout{ m, line_breaks = doc.line_breaks }
+        let key = hash_layout{ m, line_breaks = doc.line_breaks, colors = if doc.colors != null { doc.colors_version } else { 0 } }
         let same_look = doc.ready and doc.width == width and doc.key == key
         if same_look and doc.parses == doc.md.parses { return }
         let from = if same_look { doc.md.top_from } else { 0 }
+        // Code lines' colourings are kept for lines that come again as they were: the text is the
+        // one laid out, or it only grew, and the hook is the one they were made with.
+        let same_text = doc.parses == doc.md.parses or (doc.md.grown and doc.parses +% 1 == doc.md.parses)
+        let keep_colors = doc.ready and same_text and doc.laid_colors == doc.colors_version
         doc.ready = false
-        lay_out{ &ui, &doc, text, m, width, from } iferr {
+        lay_out{ &ui, &doc, text, m, width, from, keep_colors } iferr {
             ui::report_drop{ &ui, kind = ui::ProblemKind::text_full }
             doc.height = 0
             doc.lines.len = 0
@@ -103,6 +107,7 @@ namespace ui_md {
         }
         doc.width = width
         doc.key = key
+        doc.laid_colors = doc.colors_version
         doc.parses = doc.md.parses
         doc.ready = true
     }
@@ -352,8 +357,8 @@ namespace ui_md {
             }
             let color = get_ink{ theme = t, ink = p.ink }
             if shown.len > 0 {
-                if line.kind == LineKind::code and doc.colors != null {
-                    draw_colored{ &ui, doc, text, line, p, font, x, y, shown }
+                if line.kind == LineKind::code and line.color != NONE {
+                    draw_colored{ &ui, doc, line, p, font, x = sx, y, shown, from = p.src_lo - line.src_lo + @as(u32, cut.start) }
                 } else {
                     ui::paint_text{ &ui, font, size = p.size, x = sx, y, text = shown, color }
                 }
@@ -371,34 +376,43 @@ namespace ui_md {
         }
     }
 
-    // A code piece in the Doc's colours: its line's spans (from the line's state) cut it into
-    // texts of their colours, the rest in the theme's text.
-    fn draw_colored { mut ui: ui::Ui, doc: Doc, text: []u8, line: Line, p: Piece, font: ui::Font, x: i32, y: i32, shown: []u8 } {
-        let colors = doc.colors ifnull { return }
-        let blk = list::items{ list = doc.md.blocks }[line.block]
-        let info = md::get_info{ block = blk, text }
-        let spans = list::items{ list = doc.spans }
-        let got = colors{ info, line = text[line.src_lo..line.src_hi], state = line.state, theme = ui.theme, out = spans }
-        let n = @min(@as(usize, got.count), spans.len)
-        let base = p.src_lo - line.src_lo
-        let end = base + (p.src_hi - p.src_lo)
+    // What is drawn of a code piece (`shown`, from byte `from` of its line, at `x`) in its line's
+    // colours, kept with the layout: its line's spans cut it into texts of their roles' colours in
+    // the theme, the rest in the theme's text; each part put where the piece shaped whole puts
+    // its first character (`locate_caret` of the whole), so a kerned pair across two colours
+    // keeps the layout's places.
+    fn draw_colored { mut ui: ui::Ui, doc: Doc, line: Line, p: Piece, font: ui::Font, x: i32, y: i32, shown: []u8, from: u32 } {
+        let c = list::items{ list = doc.colorings }[line.color]
+        let spans = list::items{ list = doc.code_spans }[c.span_lo..c.span_hi]
+        let n = spans.len
+        let base = from
+        let end = base + @as(u32, shown.len)
         let mut at = base
-        let mut pen: f32 = 0.0
+        // The first span that reaches past the piece's start, by halving (a long line has many).
         let mut k: usize = 0
+        let mut hi = n
+        while k < hi {
+            let mid = (k + hi) / 2
+            if spans[mid].end <= base { k = mid + 1 } else { hi = mid }
+        }
         while at < end {
-            // The next span that reaches past `at`.
             while k < n and spans[k].end <= at { k = k + 1 }
             let mut stop = end
             let mut color = ui.theme.text
             if k < n and spans[k].start <= at {
                 stop = @min(end, spans[k].end)
-                color = spans[k].color
+                color = ui::get_code_color{ theme = ui.theme, role = spans[k].role }
             } else if k < n and spans[k].start < end {
                 stop = spans[k].start
             }
             let part = shown[at - base..stop - base]
-            ui::paint_text{ &ui, font, size = p.size, x = ui::add_pixels{ a = x, b = ui::round_pixels{ v = pen } }, y, text = part, color }
-            pen = pen + ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = part }
+            // Spaces between tokens show nothing: no text drawn for them.
+            let mut blank = true
+            for ch in part { if ch != ' ' { blank = false } }
+            if not blank {
+                let px = if at == base { 0 } else { ui::text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = p.size, text = shown, index = at - base } }
+                ui::paint_text{ &ui, font, size = p.size, x = ui::add_pixels{ a = x, b = px }, y, text = part, color }
+            }
             at = stop
         }
     }

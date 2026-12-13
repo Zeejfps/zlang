@@ -1,0 +1,248 @@
+// syntax: the languages' tables (table.ctx reads them), one a language in `Lang`'s order. The
+// languages written by hand (shell, PowerShell, HTML, XML, CSS, YAML, diff) have tables too, for
+// their words alone; plain has none.
+//
+// ctxlang's words are ctxlang/docs/spec.md's: section 1's keywords, its words that are keywords
+// in one place only (soft here), the types section 12 names, and its literals (section 11): `//`
+// and `/* */` (not nested), strings with escapes, characters, `\\` lines, `@` builtins and `#`
+// attributes. A call is `name{`, and `Name{` a struct's literal.
+
+namespace syntax {
+    const C_COMMENTS: [][]u8 = ["//"]
+    const C_DOCS: [][]u8 = ["///", "//!"]
+    // A line of slashes is a divider, no doc.
+    const C_PLAIN: [][]u8 = ["////"]
+    const C_BLOCKS: []Block = [Block{ open = "/**", close = "*/", kind = Kind::doc_comment, .. }, Block{ open = "/*", close = "*/", .. }]
+    const C_QUOTES: []Quote = [Quote{ open = "\"", close = "\"", .. }]
+
+    const CTX_RULES: Rules = Rules{
+        keywords = ["struct", "union", "enum", "const", "namespace", "let", "mut", "if", "else", "while", "for", "match", "return",
+            "defer", "and", "or", "not", "extern", "ifnull", "iferr", "ifoverflow", "try", "use"],
+        before_function = ["fn"],
+        before_type = ["type", "capability"],
+        before_label = ["break", "continue"],
+        types = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "f32", "f64", "bool", "cstr", "strlit", "intlit", "floatlit"],
+        constants = ["true", "false", "null"],
+        soft_before_type = ["error"],
+        soft = ["is", "distinct", "in", "at", "expose", "as", "static", "thread", "fresh", "from", "into", "captures", "alone", "ends"],
+        line_comments = C_COMMENTS, blocks = [Block{ open = "/*", close = "*/", .. }], quotes = C_QUOTES,
+        chars = true, capital_types = true, caps_constants = true, call = '{', attr = Attr::hash, builtins = true, backslash_lines = true,
+        ..
+    }
+
+    const C_KEYWORDS: [][]u8 = ["auto", "case", "const", "default", "do", "else", "extern", "for", "if", "inline", "register",
+        "restrict", "return", "sizeof", "static", "switch", "typedef", "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Generic",
+        "_Noreturn", "_Static_assert", "_Thread_local", "alignas", "alignof", "static_assert", "thread_local", "typeof"]
+    const C_TYPES: [][]u8 = ["void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "_Bool", "_Complex",
+        "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
+        "uint32_t", "uint64_t", "wchar_t", "char16_t", "char32_t", "FILE", "va_list"]
+
+    const C_RULES: Rules = Rules{
+        keywords = C_KEYWORDS, types = C_TYPES, constants = ["NULL", "true", "false", "nullptr"],
+        before_type = ["struct", "union", "enum"], before_label = ["goto", "break", "continue"],
+        line_comments = C_COMMENTS, doc_comments = C_DOCS, plain_comments = C_PLAIN, blocks = C_BLOCKS, quotes = C_QUOTES,
+        prefixes = [Prefix{ text = "u8", .. }, Prefix{ text = "l", .. }, Prefix{ text = "u", .. }],
+        chars = true, caps_constants = true, preprocessor = true,
+        ..
+    }
+
+    const CPP_RULES: Rules = Rules{
+        keywords = ["auto", "case", "const", "default", "do", "else", "extern", "for", "if", "inline", "register", "return", "sizeof",
+            "static", "switch", "typedef", "volatile", "while", "alignas", "alignof", "static_assert", "thread_local", "typename",
+            "template", "public", "private", "protected", "virtual", "override", "final", "new", "delete", "throw", "try",
+            "catch", "using", "operator", "friend", "explicit", "constexpr", "consteval", "constinit", "noexcept", "decltype",
+            "mutable", "static_cast", "dynamic_cast", "const_cast", "reinterpret_cast", "co_await", "co_return", "co_yield",
+            "concept", "requires", "export", "import", "and", "or", "not", "xor", "bitand", "bitor", "compl"],
+        types = ["void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "size_t", "ptrdiff_t",
+            "intptr_t", "uintptr_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+            "wchar_t", "char8_t", "char16_t", "char32_t"],
+        constants = ["nullptr", "true", "false", "NULL"],
+        values = ["this"],
+        before_type = ["struct", "union", "enum", "class", "namespace"], before_label = ["goto", "break", "continue"],
+        soft = ["module"],
+        line_comments = C_COMMENTS, doc_comments = C_DOCS, plain_comments = C_PLAIN, blocks = C_BLOCKS, quotes = C_QUOTES,
+        prefixes = [Prefix{ text = "u8r", delimited = true, .. }, Prefix{ text = "lr", delimited = true, .. }, Prefix{ text = "ur", delimited = true, .. },
+            Prefix{ text = "r", delimited = true, .. }, Prefix{ text = "u8", .. }, Prefix{ text = "l", .. }, Prefix{ text = "u", .. }],
+        chars = true, capital_types = true, caps_constants = true, preprocessor = true,
+        ..
+    }
+
+    const CSHARP_RULES: Rules = Rules{
+        keywords = ["abstract", "as", "case", "catch", "checked", "const", "default", "delegate", "do", "else", "event",
+            "explicit", "extern", "finally", "fixed", "for", "foreach", "if", "implicit", "in", "internal", "is", "lock", "new",
+            "operator", "out", "override", "params", "private", "protected", "public", "readonly", "ref", "return", "sealed", "sizeof",
+            "stackalloc", "static", "switch", "throw", "try", "typeof", "unchecked", "unsafe", "using", "virtual", "volatile",
+            "while"],
+        before_type = ["class", "struct", "interface", "enum", "namespace"], before_label = ["goto", "break", "continue"],
+        types = ["bool", "byte", "char", "decimal", "double", "float", "int", "long", "object", "sbyte", "short", "string", "uint",
+            "ulong", "ushort", "void", "nint", "nuint", "dynamic"],
+        constants = ["true", "false", "null"],
+        soft = ["add", "alias", "async", "await", "by", "descending", "ascending", "equals", "from", "get", "global", "group", "init",
+            "into", "join", "let", "nameof", "notnull", "on", "orderby", "partial", "remove", "required", "select", "set", "value",
+            "var", "when", "where", "with", "yield", "file", "scoped", "and", "or", "not"],
+        soft_before_type = ["record"],
+        values = ["this", "base"],
+        line_comments = C_COMMENTS, doc_comments = ["///"], plain_comments = C_PLAIN, blocks = C_BLOCKS,
+        quotes = [Quote{ open = "\"\"\"", close = "\"\"\"", escape = Esc::none, lines = true, .. }, Quote{ open = "\"", close = "\"", .. }],
+        prefixes = [Prefix{ text = "$@", interp = true, verbatim = true, single = true, .. }, Prefix{ text = "@$", interp = true, verbatim = true, single = true, .. },
+            Prefix{ text = "@", verbatim = true, single = true, .. }, Prefix{ text = "$", interp = true, .. }],
+        chars = true, capital_types = true, preprocessor = true,
+        ..
+    }
+
+    const RUST_RULES: Rules = Rules{
+        keywords = ["as", "async", "await", "const", "crate", "dyn", "else", "extern", "for", "if", "impl", "in", "let", "loop",
+            "match", "mod", "move", "mut", "pub", "ref", "return", "static", "unsafe", "use", "where", "while", "yield",
+            "box", "macro_rules"],
+        before_function = ["fn"], before_type = ["struct", "enum", "trait", "type"], before_label = ["break", "continue"],
+        soft = ["union"],
+        values = ["self", "super"],
+        types = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool",
+            "char", "str", "Self"],
+        constants = ["true", "false", "Some", "None", "Ok", "Err"],
+        line_comments = C_COMMENTS, doc_comments = C_DOCS, plain_comments = C_PLAIN,
+        blocks = [Block{ open = "/**", close = "*/", kind = Kind::doc_comment, nests = true, inner = "/*" },
+            Block{ open = "/*!", close = "*/", kind = Kind::doc_comment, nests = true, inner = "/*" }, Block{ open = "/*", close = "*/", nests = true, .. }],
+        quotes = [Quote{ open = "\"", close = "\"", lines = true, .. }],
+        prefixes = [Prefix{ text = "br", hashes = true, .. }, Prefix{ text = "cr", hashes = true, .. }, Prefix{ text = "r", hashes = true, .. },
+            Prefix{ text = "b", .. }, Prefix{ text = "c", .. }],
+        chars = true, lifetimes = true, capital_types = true, caps_constants = true, macros = true, attr = Attr::hash_bracket,
+        ..
+    }
+
+    const GO_RULES: Rules = Rules{
+        keywords = ["case", "chan", "const", "default", "defer", "else", "fallthrough", "for", "go", "if", "import", "map",
+            "package", "range", "return", "select", "switch", "var"],
+        before_function = ["func"], before_type = ["type", "struct", "interface"], before_label = ["break", "continue", "goto"],
+        types = ["bool", "byte", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
+            "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable"],
+        constants = ["true", "false", "nil", "iota"],
+        line_comments = C_COMMENTS, blocks = [Block{ open = "/*", close = "*/", .. }],
+        quotes = [Quote{ open = "\"", close = "\"", .. }, Quote{ open = "`", close = "`", escape = Esc::none, lines = true, .. }],
+        chars = true,
+        ..
+    }
+
+    const PYTHON_RULES: Rules = Rules{
+        keywords = ["and", "as", "assert", "async", "await", "del", "elif", "else", "except", "finally", "for", "from", "global",
+            "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"],
+        before_function = ["def"], before_type = ["class"], before_label = ["break", "continue"],
+        soft = ["match", "case"], soft_before_type = ["type"],
+        types = ["int", "float", "str", "bool", "bytes", "list", "dict", "set", "tuple", "object", "complex", "frozenset", "bytearray"],
+        constants = ["True", "False", "None", "NotImplemented", "Ellipsis", "__name__", "__file__"],
+        line_comments = ["#"],
+        quotes = [Quote{ open = "\"\"\"", close = "\"\"\"", lines = true, .. }, Quote{ open = "'''", close = "'''", lines = true, .. },
+            Quote{ open = "\"", close = "\"", .. }, Quote{ open = "'", close = "'", .. }],
+        prefixes = [Prefix{ text = "rb", raw = true, .. }, Prefix{ text = "br", raw = true, .. }, Prefix{ text = "fr", raw = true, interp = true, .. },
+            Prefix{ text = "rf", raw = true, interp = true, .. }, Prefix{ text = "r", raw = true, .. }, Prefix{ text = "f", interp = true, .. },
+            Prefix{ text = "b", .. }, Prefix{ text = "u", .. }],
+        capital_types = true, caps_constants = true, attr = Attr::at,
+        ..
+    }
+
+    const JS_QUOTES: []Quote = [Quote{ open = "\"", close = "\"", .. }, Quote{ open = "'", close = "'", .. },
+        Quote{ open = "`", close = "`", lines = true, interp = Interp::dollar_brace, .. }]
+
+    const JS_RULES: Rules = Rules{
+        keywords = ["case", "catch", "const", "debugger", "default", "delete", "do", "else", "export", "extends", "finally",
+            "for", "if", "import", "in", "instanceof", "let", "new", "return", "switch", "throw", "try", "typeof", "var",
+            "void", "while", "with", "yield", "await"],
+        before_function = ["function"], before_type = ["class"], before_label = ["break", "continue"],
+        soft = ["async", "static", "get", "set", "of", "from", "as"],
+        values = ["this", "super"],
+        constants = ["true", "false", "null", "undefined", "NaN", "Infinity"],
+        line_comments = C_COMMENTS, blocks = C_BLOCKS, quotes = JS_QUOTES,
+        ident_extra = "$", capital_types = true, caps_constants = true, attr = Attr::at, regex = true,
+        ..
+    }
+
+    const TS_RULES: Rules = Rules{
+        keywords = ["case", "catch", "const", "debugger", "default", "delete", "do", "else", "export", "extends", "finally",
+            "for", "if", "import", "in", "instanceof", "let", "new", "return", "switch", "throw", "try", "typeof", "var",
+            "void", "while", "with", "yield", "await", "implements", "private", "protected", "public"],
+        before_function = ["function"], before_type = ["class", "interface", "enum"], before_label = ["break", "continue"],
+        soft = ["async", "static", "get", "set", "of", "from", "as", "declare", "abstract", "readonly", "keyof", "infer", "is",
+            "asserts", "satisfies", "override", "module", "unique"],
+        soft_before_type = ["type", "namespace"],
+        values = ["this", "super"],
+        types = ["string", "number", "boolean", "any", "unknown", "never", "object", "symbol", "bigint"],
+        constants = ["true", "false", "null", "undefined", "NaN", "Infinity"],
+        line_comments = C_COMMENTS, blocks = C_BLOCKS, quotes = JS_QUOTES,
+        ident_extra = "$", capital_types = true, caps_constants = true, attr = Attr::at, regex = true,
+        ..
+    }
+
+    const JSON_RULES: Rules = Rules{
+        constants = ["true", "false", "null"],
+        line_comments = C_COMMENTS, blocks = [Block{ open = "/*", close = "*/", .. }], quotes = C_QUOTES, keys = ':',
+        ..
+    }
+
+    const TOML_RULES: Rules = Rules{
+        constants = ["true", "false", "inf", "nan"],
+        line_comments = ["#"],
+        quotes = [Quote{ open = "\"\"\"", close = "\"\"\"", lines = true, .. }, Quote{ open = "'''", close = "'''", escape = Esc::none, lines = true, .. },
+            Quote{ open = "\"", close = "\"", .. }, Quote{ open = "'", close = "'", escape = Esc::none, .. }],
+        ident_extra = "-", keys = '=', sections = true, dates = true, call = 0,
+        ..
+    }
+
+    // YAML's words (yaml.ctx reads the rest): a plain value that is one is a constant.
+    const YAML_RULES: Rules = Rules{
+        constants = ["true", "false", "yes", "no", "on", "off", "null", "~", ".inf", "-.inf", ".nan"],
+        fold = true,
+        ..
+    }
+
+    // The shell's (shell.ctx): its reserved words and the builtins that are keywords.
+    const SHELL_RULES: Rules = Rules{
+        keywords = ["if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "do", "done", "in", "select",
+            "time", "coproc", "function", "return", "exit", "break", "continue", "local", "export", "readonly", "declare",
+            "typeset", "unset", "shift", "source", "alias", "unalias", "set", "trap", "eval", "exec", "let"],
+        constants = ["true", "false"],
+        ..
+    }
+
+    // PowerShell's (shell.ctx), in any case.
+    const POWERSHELL_RULES: Rules = Rules{
+        keywords = ["begin", "break", "catch", "class", "continue", "data", "define", "do", "dynamicparam", "else", "elseif",
+            "end", "enum", "exit", "filter", "finally", "for", "foreach", "from", "function", "if", "in", "param", "process",
+            "return", "switch", "throw", "trap", "try", "until", "using", "var", "while", "workflow", "parallel", "sequence"],
+        constants = ["$true", "$false", "$null"],
+        soft = ["-eq", "-ne", "-gt", "-ge", "-lt", "-le", "-like", "-notlike", "-match", "-notmatch", "-contains", "-notcontains",
+            "-in", "-notin", "-replace", "-and", "-or", "-not", "-xor", "-band", "-bor", "-bxor", "-bnot", "-shl", "-shr", "-is",
+            "-isnot", "-as", "-f", "-split", "-join", "-ceq", "-cne", "-ieq", "-ine", "-clike", "-ilike", "-cmatch", "-imatch",
+            "-creplace", "-ireplace"],
+        fold = true,
+        ..
+    }
+
+    const SQL_RULES: Rules = Rules{
+        keywords = ["select", "from", "where", "and", "or", "not", "insert", "into", "values", "update", "set", "delete", "create",
+            "table", "drop", "alter", "add", "column", "index", "view", "primary", "key", "foreign", "references", "unique",
+            "constraint", "default", "check", "join", "inner", "left", "right", "full", "outer", "cross", "on", "using", "as",
+            "group", "by", "order", "having", "limit", "offset", "distinct", "all", "union", "intersect", "except", "case", "when",
+            "then", "else", "end", "in", "is", "like", "ilike", "between", "exists", "asc", "desc", "with", "recursive", "returning",
+            "begin", "commit", "rollback", "transaction", "if", "replace", "trigger", "procedure", "function", "returns", "declare",
+            "cascade", "grant", "revoke", "schema", "database", "temporary", "temp", "explain", "analyze", "vacuum", "pragma",
+            "conflict", "do", "nothing", "over", "partition", "window", "rows", "range", "filter", "fetch", "next", "only", "top",
+            "autoincrement", "auto_increment", "collate", "escape", "natural", "lateral", "materialized", "sequence", "language"],
+        types = ["int", "integer", "smallint", "bigint", "tinyint", "decimal", "numeric", "real", "float", "double", "precision",
+            "char", "varchar", "nvarchar", "nchar", "text", "blob", "bytea", "boolean", "bool", "date", "time", "timestamp",
+            "timestamptz", "interval", "uuid", "json", "jsonb", "serial", "bigserial", "money", "binary", "varbinary", "datetime"],
+        constants = ["null", "true", "false", "current_date", "current_time", "current_timestamp"],
+        fold = true,
+        line_comments = ["--"], blocks = [Block{ open = "/*", close = "*/", .. }],
+        quotes = [Quote{ open = "'", close = "'", escape = Esc::doubled, lines = true, .. },
+            Quote{ open = "\"", close = "\"", kind = Kind::plain, escape = Esc::doubled, lines = true, .. },
+            Quote{ open = "`", close = "`", kind = Kind::plain, escape = Esc::doubled, lines = true, .. }],
+        variables = "@$",
+        ..
+    }
+
+    // Every language's table, in Lang's order.
+    const RULES: [LANG_COUNT]Rules = [
+        Rules{ .. }, CTX_RULES, C_RULES, CPP_RULES, CSHARP_RULES, RUST_RULES, GO_RULES, PYTHON_RULES, JS_RULES, TS_RULES,
+        JSON_RULES, TOML_RULES, YAML_RULES, SHELL_RULES, POWERSHELL_RULES, SQL_RULES, Rules{ .. }, Rules{ .. }, Rules{ .. }, Rules{ .. },
+    ]
+}

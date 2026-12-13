@@ -1,0 +1,114 @@
+// syntax: a unified diff (git's, diff -u's), written by hand. A hunk's header (`@@ -a,b +c,d @@`)
+// says how many old and new lines its hunk has; those lines are counted off, `-` removed, `+`
+// added, ` ` (or an empty line, which some tools leave for an empty context line) both, `\` a
+// note (`\ No newline at end of file`), so a removed line that starts `--- ` is still removed.
+// Outside a hunk: a file's header lines (`diff `, `index `, `--- `, `+++ `, `new file`, `rename`,
+// mode and similarity lines, `Binary files`) are meta, and a `+` or `-` line added or removed (a
+// part of a diff without its headers). A hunk's header is meta to its second `@@`; what follows
+// (the function it is in) is plain.
+//
+// The state's `own`: bit 0 inside a hunk, its old lines to go in bits 4 to 33 and its new lines in
+// bits 34 to 63 (a hunk of more than a thousand million lines is counted as that many). A line is
+// one span: nothing in it is read past its first bytes and a header's `@@` (LOOKAHEAD bytes).
+//
+// Combined diffs (`@@@`, git's merge diffs, two columns of signs) are not counted: their header is
+// meta and their lines are read as outside a hunk. Agents write and show unified diffs.
+
+namespace syntax {
+    const DIFF_COUNT_MASK: u64 = 0x3FFFFFFF
+
+    // A line of a diff from `state`: the next line's state.
+    fn run_diff { mut lx: Lex, state: State, put: &fn{ span: Span } } -> State {
+        let mut st = state
+        st.own = lex_diff_line{ &lx, state = state.own, put }
+        lx.i = lx.n
+        return st
+    }
+
+    fn lex_diff_line { mut lx: Lex, state: u64, put: &fn{ span: Span } } -> u64 {
+        let line = lx.line
+        let n = lx.n
+        let mut old = (state >> 4) & DIFF_COUNT_MASK
+        let mut new = (state >> 34) & DIFF_COUNT_MASK
+        if (state & 1) != 0 and (old > 0 or new > 0) {
+            let c = if n > 0 { line[0] } else { ' ' }
+            if c == '-' and old > 0 {
+                old = old - 1
+                emit{ &lx, put, start = 0, end = n, kind = Kind::removed }
+            } else if c == '+' and new > 0 {
+                new = new - 1
+                emit{ &lx, put, start = 0, end = n, kind = Kind::added }
+            } else if c == '\\' {
+                emit{ &lx, put, start = 0, end = n, kind = Kind::comment }
+            } else if c == ' ' or n == 0 or (n == 1 and line[0] == '\r') {
+                if old > 0 { old = old - 1 }
+                if new > 0 { new = new - 1 }
+            } else {
+                // Not a hunk's line: the hunk ended short; read the line as outside one.
+                old = 0
+                new = 0
+                return lex_diff_outside{ &lx, put }
+            }
+            if old > 0 or new > 0 { return 1 | (old << 4) | (new << 34) }
+            return 0
+        }
+        // After a hunk's last line, its `\ No newline` note.
+        if n > 0 and line[0] == '\\' {
+            emit{ &lx, put, start = 0, end = n, kind = Kind::comment }
+            return 0
+        }
+        return lex_diff_outside{ &lx, put }
+    }
+
+    const DIFF_HEADERS: [][]u8 = ["diff ", "index ", "--- ", "+++ ", "new file", "deleted file", "similarity ", "dissimilarity ",
+        "rename ", "copy ", "old mode", "new mode", "Binary files", "Only in "]
+
+    // A line outside a hunk: a hunk's header (and the state of its hunk), a file's header, a line
+    // added or removed.
+    fn lex_diff_outside { mut lx: Lex, put: &fn{ span: Span } } -> u64 {
+        let line = lx.line
+        let n = lx.n
+        if has_at{ line, at = 0, s = "@@ " } {
+            // To the second `@@`.
+            let most = @min(n, LOOKAHEAD)
+            let mut e = 3
+            while e + 1 < most and not (line[e] == '@' and line[e + 1] == '@') { e = e + 1 }
+            let end = if e + 1 < most { e + 2 } else { n }
+            emit{ &lx, put, start = 0, end, kind = Kind::meta }
+            let old = read_hunk_count{ line = line[..end], sign = '-' }
+            let new = read_hunk_count{ line = line[..end], sign = '+' }
+            if old > 0 or new > 0 { return 1 | (@min(old, DIFF_COUNT_MASK) << 4) | (@min(new, DIFF_COUNT_MASK) << 34) }
+            return 0
+        }
+        if has_at{ line, at = 0, s = "@@@" } {
+            emit{ &lx, put, start = 0, end = n, kind = Kind::meta }
+            return 0
+        }
+        for h in DIFF_HEADERS {
+            if has_at{ line, at = 0, s = h } {
+                emit{ &lx, put, start = 0, end = n, kind = Kind::meta }
+                return 0
+            }
+        }
+        if n > 0 and line[0] == '+' { emit{ &lx, put, start = 0, end = n, kind = Kind::added } }
+        if n > 0 and line[0] == '-' { emit{ &lx, put, start = 0, end = n, kind = Kind::removed } }
+        return 0
+    }
+
+    // A hunk header's count after `sign` (`-a,b` gives b; `-a` alone is one line).
+    fn read_hunk_count { line: []u8, sign: u8 } -> u64 {
+        let mut i: usize = 2
+        while i < line.len and line[i] != sign { i = i + 1 }
+        if i >= line.len { return 0 }
+        i = i + 1
+        while i < line.len and is_digit{ c = line[i] } { i = i + 1 }
+        if i >= line.len or line[i] != ',' { return 1 }
+        i = i + 1
+        let mut v: u64 = 0
+        while i < line.len and is_digit{ c = line[i] } {
+            v = @min(v *% 10 +% @as(u64, line[i] - '0'), DIFF_COUNT_MASK)
+            i = i + 1
+        }
+        return v
+    }
+}

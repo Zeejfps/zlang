@@ -1,0 +1,54 @@
+1: %YAML 1.2
+   preprocessor `%YAML 1.2`
+2: ---
+   meta `---`
+3: # A document
+   comment `# A document`
+4: name: zultree
+   property `name` | punctuation `:` | string `zultree`
+5: version: 1.5
+   property `version` | punctuation `:` | number `1.5`
+6: enabled: yes
+   property `enabled` | punctuation `:` | constant `yes`
+7: anchors:
+   property `anchors` | punctuation `:`
+8:   base: &base { a: 1, b: "two" }
+   property `base` | punctuation `:` | label `&base` | punctuation `{` | property `a` | punctuation `:` | number `1` | punctuation `,` | property `b` | punctuation `:` | string `"two"` | punctuation `}`
+9:   copy: *base
+   property `copy` | punctuation `:` | label `*base`
+10: tags: !!set
+   property `tags` | punctuation `:` | type_name `!!set`
+11:   ? one
+   punctuation `?` | string `one`
+12: list:
+   property `list` | punctuation `:`
+13:   - "quoted\ttext"
+   punctuation `-` | string `"quoted` | escape `\t` | string `text"`
+14:   - 'it''s'
+   punctuation `-` | string `'it` | escape `''` | string `s'`
+15:   - plain text here # comment
+   punctuation `-` | string `plain text here` | comment `# comment`
+16: script: |
+   property `script` | punctuation `:` | operator `|`
+17:   echo "a block scalar"
+   string `echo "a block scalar"`
+18:   exit 0
+   string `exit 0`
+19: after: ~
+   property `after` | punctuation `:` | constant `~`
+20: long: "a string
+   property `long` | punctuation `:` | string `"a string`
+21:   over lines"
+   string `over lines"`
+22: - msg: |
+   punctuation `-` | property `msg` | punctuation `:` | operator `|`
+23:     hello
+   string `hello`
+24:   count: 1
+   property `count` | punctuation `:` | number `1`
+25: items: [
+   property `items` | punctuation `:` | punctuation `[`
+26:   true, false]
+   constant `true` | punctuation `,` | constant `false` | punctuation `]`
+27: ...
+   meta `...`

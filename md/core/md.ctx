@@ -108,7 +108,9 @@ namespace md {
 
     // A parsed text, on the program's heap. `len` and `hash` are the text it was parsed from;
     // `from`, `top_from` and `inlines_from` what the last parse made anew (the top of this file);
-    // `parses` counts the parses, `whole` those that read the text from its start.
+    // `parses` counts the parses, `whole` those that read the text from its start; `grown` whether
+    // the last parse's text was the one before with more after it (a display may keep what it
+    // made of the bytes before, though md read the text whole).
     struct Doc {
         rules: Rules,
         blocks: list::List(Block, heap::Heap),
@@ -122,7 +124,7 @@ namespace md {
         work: Work,
         len: usize = 0, hash: u64 = 0, ready: bool = false,
         from: u32 = 0, top_from: u32 = 0, inlines_from: u32 = 0,
-        parses: u32 = 0, whole: u32 = 0,
+        parses: u32 = 0, whole: u32 = 0, grown: bool = false,
     }
 
     // An empty Doc on `heap`, which must outlive it, reading by `rules`.
@@ -172,6 +174,7 @@ namespace md {
         if not grown { kept_hash = HASH_START }
         doc.ready = false
         doc.parses = doc.parses +% 1
+        doc.grown = grown
         let keep = if grown { find_restart{ doc, text } } else { 0 }
         let mut at: usize = 0
         let mut line: u32 = 0

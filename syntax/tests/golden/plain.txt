@@ -1,0 +1,2 @@
+1: Plain text: nothing in it is coloured,
+2: "not even" this 42.

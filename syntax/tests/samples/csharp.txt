@@ -1,0 +1,23 @@
+using System;
+#region Demo
+/// <summary>A record.</summary>
+public record Person(string Name, int Age);
+namespace Demo {
+    [Serializable]
+    public class Greeter : IGreeter {
+        private readonly string name = "world";
+        public async Task<int> RunAsync(int count = 3) {
+            var path = @"C:\temp\""quoted""
+second line";
+            var text = $"Hello {name}, {count + 1} {{literal}}";
+            var raw = """
+                a raw "string"
+                """;
+            await Task.Delay(10);
+            return count > 0 ? count : -1;
+        }
+    }
+}
+#endregion
+var q = @"""";
+return q;

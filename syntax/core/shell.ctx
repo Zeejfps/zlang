@@ -1,0 +1,705 @@
+// syntax: the shell (bash, sh, zsh) and PowerShell, written by hand: a word's kind is its place
+// (a command's name where a command starts, `NAME=` an assignment whose value is no command),
+// strings hold expansions (`$x`, `${x}`, `$(...)` whose code is read as code again, in a frame of
+// its own), a backslash outside quotes escapes the character after it, and a heredoc takes the
+// lines after its own to its delimiter.
+//
+// The shell's frames (syntax.ctx): a string (form 0 "...", 1 '...', 2 $'...') and code (form 0
+// `$(...)` with the parentheses open inside it, 1 `` `...` ``). A heredoc (`<<EOF`, `<<-EOF`,
+// `<<'EOF'`, `<<\EOF`, `<<"A B"`: its delimiter with the shell's quotes removed) is `pending` on
+// its line and `special` on the lines after, its delimiter's length and hash and whether it is
+// quoted (nothing expanded) or dashed (tabs before the delimiter); the frames open around it (a
+// `$(` it is in) go on after its delimiter. A line that opens two heredocs (`cmd <<A <<B`) gives
+// its body to the first only: `special` holds one delimiter, and a line of two is a thing no
+// agent's script needs. `<<<` is a here-string, an operator.
+//
+// PowerShell's frames: a block comment `<# #>`, a string (form 0 "...", 1 '...', 2 a here-string
+// @"...", 3 @'...'; a here-string ends at a line that starts with its close), and code `$(...)`.
+// Its keywords and `-eq`-like operators are words in any case; a `[Type]` is a type, `$true`,
+// `$false` and `$null` constants, other `$names` variables, a command's name (`Get-ChildItem`)
+// a function. A backtick escapes the character after it, all its bytes.
+
+namespace syntax {
+    const SH_DQ: u8 = 0
+    const SH_SQ: u8 = 1
+    const SH_ANSI: u8 = 2
+    const SH_SUB: u8 = 0
+    const SH_TICK: u8 = 1
+
+    const HEREDOC_DASH: u64 = 16
+    const HEREDOC_QUOTED: u64 = 32
+    const HEREDOC_MASK: u64 = 0xFFFFFFFFFFFFF
+
+    // Bytes that end a shell word.
+    const SH_STOPS: []u8 = " \t\r|&;()<>\"'`$\\"
+
+    // What a shell line's tokens tell the next: whether a command's name comes next, what the
+    // next name is (a function's after `function`), whether an assignment's value is being read
+    // (its words are no command). Kept in `tok`, 0 at a line's start (a command's place).
+    struct Shell { cmd: bool = true, next: Next = Next::none, assign: bool = false }
+
+    fn pack_shell { sh: Shell } -> u64 {
+        return @as(u64, not sh.cmd) | (@as(u64, sh.next == Next::function) << 1) | (@as(u64, sh.assign) << 2)
+    }
+
+    fn unpack_shell { v: u64 } -> Shell {
+        return Shell{ cmd = (v & 1) == 0, next = if (v & 2) != 0 { Next::function } else { Next::none }, assign = (v & 4) != 0 }
+    }
+
+    // `lx.line[lx.i..lx.n]` of the shell from `state`: the next line's state.
+    fn run_shell { mut lx: Lex, state: State, put: &fn{ span: Span } } -> State {
+        let mut st = state
+        if (st.special & 15) == SPECIAL_HEREDOC {
+            lex_heredoc_line{ &lx, put, &st }
+            return st
+        }
+        let mut sh = unpack_shell{ v = st.tok }
+        while lx.i < lx.n and not lx.stop {
+            if can_resume{ lx } {
+                st.tok = pack_shell{ sh }
+                lx.cp = Resume{ at = lx.i, state = st }
+            }
+            let top = get_top{ state = st }
+            if top.mode == MODE_STRING {
+                lex_shell_string{ &lx, put, &st, &sh }
+            } else {
+                lex_shell_token{ &lx, put, &st, &sh }
+            }
+        }
+        st.tok = 0
+        if st.pending != 0 {
+            st.special = st.pending
+            st.pending = 0
+        }
+        return st
+    }
+
+    // A line of a heredoc's body: its delimiter (`special` cleared, the frames around it going
+    // on), or the body (expansions in it unless the heredoc is quoted).
+    fn lex_heredoc_line { mut lx: Lex, put: &fn{ span: Span }, mut st: State } {
+        let line = lx.line
+        let special = st.special
+        if lx.i == 0 {
+            let mut a: usize = 0
+            let mut z = lx.n
+            if (special & HEREDOC_DASH) != 0 { while a < z and line[a] == '\t' { a = a + 1 } }
+            if z > a and line[z - 1] == '\r' { z = z - 1 }
+            let len = @as(usize, (special >> 6) & 63)
+            if z - a == len and (hash_bytes{ s = line[a..z], fold = false } & HEREDOC_MASK) == (special >> 12) {
+                emit{ &lx, put, start = a, end = z, kind = Kind::string }
+                lx.i = lx.n
+                st.special = 0
+                return
+            }
+        }
+        while lx.i < lx.n {
+            if can_resume{ lx } { lx.cp = Resume{ at = lx.i, state = st } }
+            let i = lx.i
+            if line[i] == '$' and (special & HEREDOC_QUOTED) == 0 {
+                let e = find_dollar_end{ line, at = i, to = lx.n }
+                if e > i + 1 {
+                    emit{ &lx, put, start = i, end = e, kind = Kind::variable }
+                    lx.i = e
+                    continue
+                }
+            }
+            let most = @min(lx.n, i + CHUNK)
+            let mut e = i + 1
+            while e < most and line[e] != '$' { e = e + 1 }
+            emit{ &lx, put, start = i, end = e, kind = Kind::string }
+            lx.i = e
+        }
+    }
+
+    // The end of the expansion at `at` (a `$`): `${...}` to its brace (LOOKAHEAD bytes at most),
+    // `$name`, `$1`, `$?` and the other one-byte parameters; `at + 1` when it is none (`$(` is
+    // code, read by the caller).
+    fn find_dollar_end { line: []u8, at: usize, to: usize } -> usize {
+        let a = at + 1
+        if a >= to { return a }
+        let c = line[a]
+        if c == '{' {
+            let most = @min(to, a + LOOKAHEAD)
+            let mut e = a + 1
+            while e < most and line[e] != '}' { e = e + 1 }
+            return if e < most { e + 1 } else { most }
+        }
+        if is_word_start{ c, extra = "" } { return skip_word{ line, at = a, to, extra = "" } }
+        if is_digit{ c } or is_in{ c, set = "?@#$!*-_" } { return a + 1 }
+        return a
+    }
+
+    // Inside a shell string at `lx.i`: to its close, into a `$(` or a backquote's code, or CHUNK
+    // bytes on (a shell string spans lines).
+    fn lex_shell_string { mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut sh: Shell } {
+        let line = lx.line
+        let n = lx.n
+        let form = get_top{ state = st }.form
+        let mut start = lx.i
+        let mut i = lx.i
+        let most = @min(n, lx.i + CHUNK)
+        while i < most {
+            let c = line[i]
+            if form == SH_SQ {
+                if c == '\'' {
+                    emit{ &lx, put, start, end = i + 1, kind = Kind::string }
+                    pop_frame{ state = &st }
+                    lx.i = i + 1
+                    return
+                }
+                i = i + 1
+                continue
+            }
+            if c == '\\' {
+                // In "...", a backslash escapes only `$`, a backquote, `"`, a backslash.
+                if form == SH_ANSI or (i + 1 < n and is_in{ c = line[i + 1], set = "$`\"\\" }) {
+                    let e = if form == SH_ANSI { skip_escape{ line, at = i, to = n } } else { i + 2 }
+                    emit{ &lx, put, start, end = i, kind = Kind::string }
+                    emit{ &lx, put, start = i, end = e, kind = Kind::escape }
+                    i = e
+                    start = i
+                    continue
+                }
+                i = i + 1
+                continue
+            }
+            if (form == SH_ANSI and c == '\'') or (form == SH_DQ and c == '"') {
+                emit{ &lx, put, start, end = i + 1, kind = Kind::string }
+                pop_frame{ state = &st }
+                lx.i = i + 1
+                return
+            }
+            if form == SH_DQ and c == '$' {
+                if i + 1 < n and line[i + 1] == '(' {
+                    emit{ &lx, put, start, end = i, kind = Kind::string }
+                    if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = SH_SUB, aux = 0 } } { return }
+                    emit{ &lx, put, start = i, end = i + 2, kind = Kind::operator }
+                    lx.i = i + 2
+                    sh.cmd = true
+                    sh.assign = false
+                    return
+                }
+                let e = find_dollar_end{ line, at = i, to = n }
+                if e > i + 1 {
+                    emit{ &lx, put, start, end = i, kind = Kind::string }
+                    emit{ &lx, put, start = i, end = e, kind = Kind::variable }
+                    i = e
+                    start = e
+                    continue
+                }
+            }
+            if form == SH_DQ and c == '`' {
+                emit{ &lx, put, start, end = i, kind = Kind::string }
+                if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = SH_TICK, aux = 0 } } { return }
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+                lx.i = i + 1
+                sh.cmd = true
+                sh.assign = false
+                return
+            }
+            i = i + 1
+        }
+        let end = @min(i, n)
+        emit{ &lx, put, start, end, kind = Kind::string }
+        lx.i = end
+    }
+
+    // One token of shell code at `lx.i`.
+    fn lex_shell_token { mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut sh: Shell } {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        let c = line[i]
+        let top = get_top{ state = st }
+        if is_space{ c } {
+            sh.assign = false
+            lx.i = i + 1
+            return
+        }
+        // A comment starts a word.
+        if c == '#' and (i == 0 or is_in{ c = line[i - 1], set = " \t;|&(" }) {
+            emit{ &lx, put, start = i, end = n, kind = Kind::comment }
+            lx.i = n
+            return
+        }
+        if c == '\\' {
+            // A backslash outside quotes: the character after it is itself.
+            let e = skip_char{ line, at = @min(i + 1, n - 1), to = n }
+            emit{ &lx, put, start = i, end = @max(e, i + 1), kind = Kind::escape }
+            lx.i = @max(e, i + 1)
+            if not sh.assign { sh.cmd = false }
+            return
+        }
+        if c == '"' or c == '\'' or (c == '$' and i + 1 < n and line[i + 1] == '\'') {
+            let form = if c == '"' { SH_DQ } else if c == '\'' { SH_SQ } else { SH_ANSI }
+            let open = if c == '$' { 2 } else { 1 }
+            if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_STRING, form, aux = 0 } } { return }
+            emit{ &lx, put, start = i, end = i + open, kind = Kind::string }
+            lx.i = i + open
+            if not sh.assign { sh.cmd = false }
+            return
+        }
+        if c == '$' {
+            if i + 1 < n and line[i + 1] == '(' {
+                if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = SH_SUB, aux = 0 } } { return }
+                emit{ &lx, put, start = i, end = i + 2, kind = Kind::operator }
+                lx.i = i + 2
+                sh.cmd = true
+                sh.assign = false
+                return
+            }
+            let e = find_dollar_end{ line, at = i, to = n }
+            emit{ &lx, put, start = i, end = e, kind = Kind::variable }
+            lx.i = @max(e, i + 1)
+            if not sh.assign { sh.cmd = false }
+            return
+        }
+        if c == '`' {
+            if top.mode == MODE_CODE and top.form == SH_TICK {
+                pop_frame{ state = &st }
+                sh.cmd = false
+            } else {
+                if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = SH_TICK, aux = 0 } } { return }
+                sh.cmd = true
+            }
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+            lx.i = i + 1
+            return
+        }
+        if c == '(' or c == ')' {
+            if top.mode == MODE_CODE and top.form == SH_SUB {
+                if c == '(' {
+                    set_top_aux{ state = &st, aux = top.aux + 1 }
+                } else if top.aux == 0 {
+                    pop_frame{ state = &st }
+                    emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+                    lx.i = i + 1
+                    sh.cmd = false
+                    return
+                } else {
+                    set_top_aux{ state = &st, aux = top.aux - 1 }
+                }
+            }
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            lx.i = i + 1
+            sh.cmd = true
+            return
+        }
+        if has_at{ line, at = i, s = "<<<" } {
+            emit{ &lx, put, start = i, end = i + 3, kind = Kind::operator }
+            lx.i = i + 3
+            return
+        }
+        if has_at{ line, at = i, s = "<<" } {
+            lex_heredoc_start{ &lx, put, &st }
+            return
+        }
+        if is_in{ c, set = "|&;" } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+            lx.i = i + 1
+            sh.cmd = true
+            sh.assign = false
+            return
+        }
+        if is_in{ c, set = "<>=!" } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+            lx.i = i + 1
+            return
+        }
+        if is_in{ c, set = "{}[]" } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            lx.i = i + 1
+            // `{` starts a command; `[` is one (`test`), its arguments after it.
+            sh.cmd = c == '{'
+            return
+        }
+        // A word.
+        let mut e = i
+        while e < n and not is_in{ c = line[e], set = SH_STOPS } and not (line[e] == '=' and e > i and sh.cmd and not sh.assign and is_name{ s = line[i..e] }) { e = e + 1 }
+        if e == i {
+            lx.i = skip_char{ line, at = i, to = n }
+            return
+        }
+        let word = line[i..e]
+        lx.i = e
+        // An assignment's value: no command.
+        if sh.assign { return }
+        // An assignment: NAME= at a command's place, its value next, a command after it.
+        if sh.cmd and e < n and line[e] == '=' and is_name{ s = word } {
+            emit{ &lx, put, start = i, end = e, kind = Kind::variable }
+            emit{ &lx, put, start = e, end = e + 1, kind = Kind::operator }
+            lx.i = e + 1
+            sh.assign = true
+            return
+        }
+        if is_number_word{ s = word } {
+            emit{ &lx, put, start = i, end = e, kind = Kind::number }
+            sh.cmd = false
+            return
+        }
+        let next = sh.next
+        sh.next = Next::none
+        if next == Next::function {
+            emit{ &lx, put, start = i, end = e, kind = Kind::function }
+            sh.cmd = false
+            return
+        }
+        if let found = find_word{ lang = Lang::shell, r = SHELL_RULES, word } {
+            // Words that are keywords where a command starts, and `in` after `for` or `case`.
+            if sh.cmd or word == "in" or word == "do" or word == "then" {
+                emit{ &lx, put, start = i, end = e, kind = found.kind }
+                if word == "function" { sh.next = Next::function }
+                sh.cmd = is_in_words{ word, words = ["then", "do", "else", "elif", "if", "while", "until", "time", "!"] }
+                return
+            }
+        }
+        if sh.cmd {
+            emit{ &lx, put, start = i, end = e, kind = Kind::function }
+            sh.cmd = false
+            return
+        }
+        // An option or an argument: plain.
+    }
+
+    // `<<`, `<<-` and a delimiter, its quotes removed (`'EOF'`, `"A B"`, `\EOF`, `E"O"F`): the
+    // heredoc the next lines are, `pending` until the line's end.
+    fn lex_heredoc_start { mut lx: Lex, put: &fn{ span: Span }, mut st: State } {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        let mut a = i + 2
+        let dash = a < n and line[a] == '-'
+        if dash { a = a + 1 }
+        emit{ &lx, put, start = i, end = a, kind = Kind::operator }
+        let w = skip_spaces{ line, at = a, to = n }
+        let mut delim: [64]u8
+        let mut len: usize = 0
+        let mut quoted = false
+        let mut e = w
+        let most = @min(n, w + LOOKAHEAD)
+        while e < most and not is_space{ c = line[e] } and not is_in{ c = line[e], set = "|&;()<>" } {
+            let c = line[e]
+            if c == '\'' or c == '"' {
+                quoted = true
+                let mut z = e + 1
+                while z < most and line[z] != c {
+                    if len < delim.len { delim[len] = line[z] }
+                    len = len + 1
+                    z = z + 1
+                }
+                e = @min(z + 1, most)
+                continue
+            }
+            if c == '\\' and e + 1 < most {
+                quoted = true
+                if len < delim.len { delim[len] = line[e + 1] }
+                len = len + 1
+                e = e + 2
+                continue
+            }
+            if len < delim.len { delim[len] = c }
+            len = len + 1
+            e = e + 1
+        }
+        lx.i = @max(e, a)
+        if len == 0 or len > 63 { return }
+        emit{ &lx, put, start = w, end = e, kind = Kind::string }
+        if st.pending == 0 {
+            let flags = (if dash { HEREDOC_DASH } else { 0 }) | (if quoted { HEREDOC_QUOTED } else { 0 })
+            st.pending = SPECIAL_HEREDOC | flags | (@as(u64, len) << 6) | ((hash_bytes{ s = delim[..len], fold = false } & HEREDOC_MASK) << 12)
+        }
+    }
+
+    // Whether `s` is a variable's name: a letter or `_`, then letters, digits and `_`.
+    fn is_name { s: []u8 } -> bool {
+        if s.len == 0 or not is_word_start{ c = s[0], extra = "" } { return false }
+        for c in s { if not (is_letter{ c } or is_digit{ c } or c == '_') { return false } }
+        return true
+    }
+
+    // Whether `s` is a number: digits, with a point among them.
+    fn is_number_word { s: []u8 } -> bool {
+        if s.len == 0 or not is_digit{ c = s[0] } { return false }
+        for c in s { if not (is_digit{ c } or c == '.') { return false } }
+        return true
+    }
+
+    fn is_in_words { word: []u8, words: [][]u8 } -> bool {
+        for w in words { if w == word { return true } }
+        return false
+    }
+
+    // ---- PowerShell
+
+    const PS_DQ: u8 = 0
+    const PS_SQ: u8 = 1
+    const PS_HERE_DQ: u8 = 2
+    const PS_HERE_SQ: u8 = 3
+
+    // `lx.line[lx.i..lx.n]` of PowerShell from `state`: the next line's state. `tok`'s bit 0: no
+    // command's place (0 at a line's start).
+    fn run_powershell { mut lx: Lex, state: State, put: &fn{ span: Span } } -> State {
+        let line = lx.line
+        let mut st = state
+        let mut cmd = (st.tok & 1) == 0
+        while lx.i < lx.n and not lx.stop {
+            if can_resume{ lx } {
+                st.tok = if cmd { 0 } else { 1 }
+                lx.cp = Resume{ at = lx.i, state = st }
+            }
+            let top = get_top{ state = st }
+            if top.mode == MODE_BLOCK {
+                let most = @min(lx.n, lx.i + CHUNK)
+                let mut e = lx.i
+                while e < most and not has_at{ line, at = e, s = "#>" } { e = e + 1 }
+                if e < most {
+                    emit{ &lx, put, start = lx.i, end = e + 2, kind = Kind::comment }
+                    pop_frame{ state = &st }
+                    lx.i = e + 2
+                } else {
+                    emit{ &lx, put, start = lx.i, end = most, kind = Kind::comment }
+                    lx.i = most
+                }
+            } else if top.mode == MODE_STRING {
+                lex_powershell_string{ &lx, put, &st, &cmd }
+            } else {
+                lex_powershell_token{ &lx, put, &st, &cmd }
+            }
+        }
+        st.tok = 0
+        return st
+    }
+
+    // Inside a PowerShell string at `lx.i`: to its close, into a `$(` (in a "..."), or CHUNK bytes
+    // on; a here-string's close starts its line.
+    fn lex_powershell_string { mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut cmd: bool } {
+        let line = lx.line
+        let n = lx.n
+        let form = get_top{ state = st }.form
+        let here = form == PS_HERE_DQ or form == PS_HERE_SQ
+        let expands = form == PS_DQ or form == PS_HERE_DQ
+        if here and lx.i == 0 {
+            let close: []u8 = if form == PS_HERE_DQ { "\"@" } else { "'@" }
+            if has_at{ line, at = 0, s = close } {
+                emit{ &lx, put, start = 0, end = 2, kind = Kind::string }
+                pop_frame{ state = &st }
+                lx.i = 2
+                return
+            }
+        }
+        let quote: u8 = if expands { '"' } else { '\'' }
+        let mut start = lx.i
+        let mut i = lx.i
+        let most = @min(n, lx.i + CHUNK)
+        while i < most {
+            let c = line[i]
+            if not here and c == quote {
+                if i + 1 < n and line[i + 1] == quote {
+                    emit{ &lx, put, start, end = i, kind = Kind::string }
+                    emit{ &lx, put, start = i, end = i + 2, kind = Kind::escape }
+                    i = i + 2
+                    start = i
+                    continue
+                }
+                emit{ &lx, put, start, end = i + 1, kind = Kind::string }
+                pop_frame{ state = &st }
+                lx.i = i + 1
+                return
+            }
+            if expands and c == '`' and i + 1 < n {
+                let e = skip_char{ line, at = i + 1, to = n }
+                emit{ &lx, put, start, end = i, kind = Kind::string }
+                emit{ &lx, put, start = i, end = e, kind = Kind::escape }
+                i = e
+                start = i
+                continue
+            }
+            if expands and c == '$' {
+                if i + 1 < n and line[i + 1] == '(' {
+                    emit{ &lx, put, start, end = i, kind = Kind::string }
+                    if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = 0, aux = 0 } } { return }
+                    emit{ &lx, put, start = i, end = i + 2, kind = Kind::operator }
+                    lx.i = i + 2
+                    cmd = true
+                    return
+                }
+                let e = find_ps_variable_end{ line, at = i, to = n }
+                if e > i + 1 {
+                    emit{ &lx, put, start, end = i, kind = Kind::string }
+                    emit{ &lx, put, start = i, end = e, kind = Kind::variable }
+                    i = e
+                    start = e
+                    continue
+                }
+            }
+            i = i + 1
+        }
+        let end = @min(i, n)
+        emit{ &lx, put, start, end, kind = Kind::string }
+        lx.i = end
+    }
+
+    // The end of a PowerShell variable at `at` (a `$`): `${...}` (LOOKAHEAD bytes at most),
+    // `$name`, `$scope:name`, `$_`, `$?`, `$$`, `$^`; `at + 1` when none.
+    fn find_ps_variable_end { line: []u8, at: usize, to: usize } -> usize {
+        let a = at + 1
+        if a >= to { return a }
+        let c = line[a]
+        if c == '{' {
+            let most = @min(to, a + LOOKAHEAD)
+            let mut e = a + 1
+            while e < most and line[e] != '}' { e = e + 1 }
+            return if e < most { e + 1 } else { most }
+        }
+        if is_in{ c, set = "?$^_" } and not (c == '_' and a + 1 < to and is_word{ c = line[a + 1], extra = "" }) { return a + 1 }
+        if not is_word_start{ c, extra = "" } { return a }
+        let mut e = skip_word{ line, at = a, to, extra = "" }
+        // A scope or a drive: `$env:PATH`, `$script:count`.
+        if e + 1 < to and line[e] == ':' and is_word_start{ c = line[e + 1], extra = "" } { e = skip_word{ line, at = e + 1, to, extra = "" } }
+        return e
+    }
+
+    // One token of PowerShell at `lx.i`.
+    fn lex_powershell_token { mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut cmd: bool } {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        let c = line[i]
+        let top = get_top{ state = st }
+        if is_space{ c } {
+            lx.i = i + 1
+            return
+        }
+        if has_at{ line, at = i, s = "<#" } {
+            if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_BLOCK, .. } } { return }
+            emit{ &lx, put, start = i, end = i + 2, kind = Kind::comment }
+            lx.i = i + 2
+            return
+        }
+        if c == '#' {
+            emit{ &lx, put, start = i, end = n, kind = Kind::comment }
+            lx.i = n
+            return
+        }
+        if (has_at{ line, at = i, s = "@\"" } or has_at{ line, at = i, s = "@'" }) and skip_spaces{ line, at = i + 2, to = n } == n {
+            if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_STRING, form = if line[i + 1] == '"' { PS_HERE_DQ } else { PS_HERE_SQ }, aux = 0 } } { return }
+            emit{ &lx, put, start = i, end = n, kind = Kind::string }
+            lx.i = n
+            return
+        }
+        if c == '"' or c == '\'' {
+            if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_STRING, form = if c == '"' { PS_DQ } else { PS_SQ }, aux = 0 } } { return }
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::string }
+            lx.i = i + 1
+            cmd = false
+            return
+        }
+        if c == '$' {
+            if i + 1 < n and line[i + 1] == '(' {
+                if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = 0, aux = 0 } } { return }
+                emit{ &lx, put, start = i, end = i + 2, kind = Kind::operator }
+                lx.i = i + 2
+                cmd = true
+                return
+            }
+            let e = find_ps_variable_end{ line, at = i, to = n }
+            let kind = if find_word{ lang = Lang::powershell, r = POWERSHELL_RULES, word = line[i..e] } != null { Kind::constant } else { Kind::variable }
+            emit{ &lx, put, start = i, end = e, kind }
+            lx.i = @max(e, i + 1)
+            cmd = false
+            return
+        }
+        if c == '`' and i + 1 < n {
+            // A backtick escapes the character after it (at a line's end, the line break).
+            let e = skip_char{ line, at = i + 1, to = n }
+            emit{ &lx, put, start = i, end = e, kind = Kind::escape }
+            lx.i = e
+            return
+        }
+        if c == '[' {
+            // A type: [Name], [A.B.C], [int[]].
+            let a = i + 1
+            if a < n and is_word_start{ c = line[a], extra = "" } {
+                let most = @min(n, a + LOOKAHEAD)
+                let mut e = a
+                while e < most and (is_word{ c = line[e], extra = "" } or line[e] == '.') { e = e + 1 }
+                let name_end = e
+                while e + 1 < most and has_at{ line, at = e, s = "[]" } { e = e + 2 }
+                if e < most and line[e] == ']' {
+                    emit{ &lx, put, start = i, end = a, kind = Kind::punctuation }
+                    emit{ &lx, put, start = a, end = name_end, kind = Kind::type_name }
+                    emit{ &lx, put, start = name_end, end = e + 1, kind = Kind::punctuation }
+                    lx.i = e + 1
+                    return
+                }
+            }
+        }
+        if c == '(' or c == ')' {
+            if top.mode == MODE_CODE {
+                if c == '(' {
+                    set_top_aux{ state = &st, aux = top.aux + 1 }
+                } else if top.aux == 0 {
+                    pop_frame{ state = &st }
+                    emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+                    lx.i = i + 1
+                    cmd = false
+                    return
+                } else {
+                    set_top_aux{ state = &st, aux = top.aux - 1 }
+                }
+            }
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            lx.i = i + 1
+            cmd = c == '('
+            return
+        }
+        if c == '-' and i + 1 < n and is_letter{ c = line[i + 1] } {
+            let e = skip_word{ line, at = i + 1, to = n, extra = "" }
+            if find_word{ lang = Lang::powershell, r = POWERSHELL_RULES, word = line[i..e] } != null {
+                emit{ &lx, put, start = i, end = e, kind = Kind::operator }
+                cmd = false
+            }
+            // A parameter, `-Path`: plain.
+            lx.i = e
+            return
+        }
+        if is_digit{ c } {
+            let e = skip_number{ line, at = i, to = n }
+            emit{ &lx, put, start = i, end = e, kind = Kind::number }
+            lx.i = e
+            cmd = false
+            return
+        }
+        if is_word_start{ c, extra = "" } {
+            let mut e = i
+            while e < n and (is_word{ c = line[e], extra = "-" }) { e = e + 1 }
+            let word = line[i..e]
+            lx.i = e
+            if find_word{ lang = Lang::powershell, r = POWERSHELL_RULES, word } != null and not has_at{ line, at = i, s = "-" } {
+                emit{ &lx, put, start = i, end = e, kind = Kind::keyword }
+                cmd = false
+                return
+            }
+            if cmd or (e < n and line[e] == '(') {
+                emit{ &lx, put, start = i, end = e, kind = Kind::function }
+            }
+            cmd = false
+            return
+        }
+        if is_in{ c, set = "|;{=&" } {
+            emit{ &lx, put, start = i, end = i + 1, kind = if c == '{' or c == ';' { Kind::punctuation } else { Kind::operator } }
+            lx.i = i + 1
+            cmd = true
+            return
+        }
+        if is_in{ c, set = "}[],." } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            lx.i = i + 1
+            return
+        }
+        if is_in{ c, set = "+-*/%!<>@:" } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+        }
+        lx.i = skip_char{ line, at = i, to = n }
+    }
+}

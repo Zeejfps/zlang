@@ -1,0 +1,222 @@
+// Code coloured (plan section 12.15): a Doc with ui_code's hook colours its code blocks by their
+// fences' languages, inline code stays the text's colour. The goldens markdown-code-1x and -1.5x:
+// Rust (a keyword, a function, a string and its escape, a comment), C whose block comment goes on
+// over its lines, a diff's lines, a block of an unknown language (plain), inline code. The spans
+// are made with the layout: no frame colours a line again (a hook that refuses is never called
+// while frames are drawn, scrolled, in another theme), a growing block is coloured as whole, a
+// line far into a block is coloured from the state kept at its start.
+
+use std::{Fs, Io, Mem, Test, heap, io, list}
+
+const CODE_TEXT: []u8 =
+    \\Inline `let x = 1` stays plain.
+    \\
+    \\```rust
+    \\fn main() { let s = "hi\n"; } // done
+    \\```
+    \\
+    \\```c
+    \\/* a comment
+    \\   goes on */ int x;
+    \\```
+    \\
+    \\```diff
+    \\@@ -1 +1 @@
+    \\-old
+    \\+new
+    \\```
+    \\
+    \\```nosuchlanguage
+    \\fn plain() {}
+    \\```
+    \\
+
+fn make_colored_md { heap: *mut heap::Heap, text: []u8 } -> !Md {
+    let mut m = try make_md{ heap, text }
+    ui_md::set_colors{ doc = &m.doc, colors = ui_code::color_code_line }
+    return m
+}
+
+fn check_colored { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale, width = 420.0, height = 420.0 }
+    let mut m = try make_colored_md{ heap = &h, text = CODE_TEXT }
+    _ = settle{ &w, &m }
+    let mut dump = try make_dump{ heap = &arena }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    try write_frame{ &sink, ui = w.ui, name }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn colours_code_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try check_colored{ &t, &io, &fs, &mem, scale = 1.0, name = "markdown-code-1x" }
+}
+
+#test
+fn colours_code_as_the_golden_at_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try check_colored{ &t, &io, &fs, &mem, scale = 1.5, name = "markdown-code-1.5x" }
+}
+
+// A hook that must not be called: frames drawn after the layout colour nothing again.
+fn refuse_to_color { info: []u8, line: []u8, state: ui::CodeState, put: &fn{ span: ui::CodeSpan } } -> ui::CodeState {
+    _ = info
+    _ = line
+    _ = state
+    _ = put
+    @panic("a code line was coloured again while frames were drawn")
+}
+
+// The roles of a code line's kept spans, in order.
+fn get_line_roles { m: Md, line: ui_md::Line } -> []ui::CodeSpan from m {
+    if line.color == ui_md::NONE { return list::items{ list = m.doc.code_spans }[..0] }
+    let c = list::items{ list = m.doc.colorings }[line.color]
+    return list::items{ list = m.doc.code_spans }[c.span_lo..c.span_hi]
+}
+
+#test
+fn colours_each_line_once_with_the_layout { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 420.0, height = 200.0 }
+    let mut m = try make_colored_md{ heap = &h, text = CODE_TEXT }
+    _ = settle{ &w, &m }
+    let layouts = m.doc.layouts
+    // Frames scrolled down and back, in the light theme too, colour from what the layout kept
+    // (the hook swapped behind set_colors' back, which would lay the text out again).
+    m.doc.colors = refuse_to_color
+    for k in 0..12 {
+        if k == 6 { ui::set_theme{ ui = &w.ui, theme = ui::make_light_theme{} } }
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = if k < 3 or (k >= 6 and k < 9) { -3.0 } else { 3.0 } }
+        step{ &w, &m }
+    }
+    _ = settle{ &w, &m }
+    // Laid out no more: the theme's colours are taken as the spans are drawn.
+    @expect(&t, m.doc.layouts == layouts)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn colours_inline_code_as_text { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 420.0, height = 420.0 }
+    let mut m = try make_colored_md{ heap = &h, text = CODE_TEXT }
+    _ = settle{ &w, &m }
+    // Only code blocks' lines have spans: the paragraph's inline code has none.
+    let mut code_lines: u32 = 0
+    for l in list::items{ list = m.doc.lines } {
+        if l.kind != ui_md::LineKind::code { @expect(&t, l.color == ui_md::NONE) }
+        if l.kind == ui_md::LineKind::code { code_lines = code_lines + 1 }
+    }
+    @expect(&t, code_lines == 7)
+    // The unknown language's line is plain: no spans.
+    let plain = find_line_of{ m, at = find_bytes{ text = CODE_TEXT, needle = "fn plain" } }
+    @require(&t, plain != null)
+    @expect(&t, get_line_roles{ m, line = plain }.len == 0)
+}
+
+#test
+fn colours_a_line_from_the_state_kept_at_its_start { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 420.0, height = 200.0 }
+    // A comment of 300 lines, then code.
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    for c in "```c\n/* open\n" { try list::push{ list = &text, item = c } }
+    for _ in 0..300 { for c in "still\n" { try list::push{ list = &text, item = c } } }
+    for c in "*/ int x;\n```\n" { try list::push{ list = &text, item = c } }
+    let all = list::items{ list = text }
+    let mut m = try make_colored_md{ heap = &h, text = all }
+    _ = settle{ &w, &m }
+    let last = find_line_of{ m, at = find_bytes{ text = all, needle = "*/ int" } }
+    @require(&t, last != null)
+    // The line starts in the comment (a state not zero), its `*/` a comment and its `int` a type.
+    @expect(&t, list::items{ list = m.doc.colorings }[last.color].start != ui::CodeState{ .. })
+    let spans = get_line_roles{ m, line = last }
+    @require(&t, spans.len == 3)
+    @expect(&t, spans[0].role == ui::CodeRole::comment and spans[1].role == ui::CodeRole::type_name and spans[2].role == ui::CodeRole::punctuation)
+    // A line in the middle is all comment.
+    let mid = find_line_of{ m, at = 13 + 6 * 150 }
+    @require(&t, mid != null)
+    @expect(&t, get_line_roles{ m, line = mid }.len == 1 and get_line_roles{ m, line = mid }[0].role == ui::CodeRole::comment)
+}
+
+#test
+fn colours_a_growing_block_as_whole { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 420.0, height = 300.0 }
+    let mut m = try make_colored_md{ heap = &h, text = "" }
+    let mut at: usize = 0
+    let mut differ: u32 = 0
+    while at < CODE_TEXT.len {
+        at = @min(CODE_TEXT.len, at + 3 + (at * 7) % 11)
+        try set_md_text{ &m, text = CODE_TEXT[..at] }
+        _ = settle{ &w, &m }
+        let mut whole = try make_colored_md{ heap = &h, text = CODE_TEXT[..at] }
+        _ = settle{ &w, m = &whole }
+        if not is_same_layout{ a = m.doc, b = whole.doc } or list::items{ list = m.doc.code_spans } != list::items{ list = whole.doc.code_spans } {
+            differ = differ + 1
+            io::println_fmt{ &io, text = @fmt("{} bytes: coloured otherwise than whole", at) }
+        }
+        ui_md::free_doc{ doc = &whole.doc }
+    }
+    @expect(&t, differ == 0)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// (Review 1) A fence streaming in a line at a time colours each line about once: a layout made
+// again keeps the colourings of the lines that come again as they were (500,500 hook calls for
+// 1,000 lines without that).
+#test
+fn colours_a_streaming_fence_once_a_line { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 420.0, height = 300.0 }
+    let mut m = try make_colored_md{ heap = &h, text = "```js\n" }
+    _ = settle{ &w, &m }
+    for _ in 0..300 {
+        try add_md_text{ &m, text = "let x = foo(1, \"two\") / 3; // more\n" }
+        step{ &w, &m }
+    }
+    // Each line once when it came, and the last again as its line feed came: two a line at most.
+    @expect(&t, m.doc.colored <= 2 * 300 + 2)
+    // And as coloured as a fence read whole.
+    let mut whole = try make_colored_md{ heap = &h, text = list::items{ list = m.text } }
+    _ = settle{ &w, m = &whole }
+    @expect(&t, list::items{ list = m.doc.code_spans } == list::items{ list = whole.doc.code_spans })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// (Review 11) Another hook set lays the text out again in its colours: none of the old remains.
+fn color_all_keywords { info: []u8, line: []u8, state: ui::CodeState, put: &fn{ span: ui::CodeSpan } } -> ui::CodeState {
+    _ = info
+    if line.len > 0 { put{ span = ui::CodeSpan{ start = 0, end = @as(u32, line.len), role = ui::CodeRole::keyword } } }
+    return state
+}
+
+fn color_all_comments { info: []u8, line: []u8, state: ui::CodeState, put: &fn{ span: ui::CodeSpan } } -> ui::CodeState {
+    _ = info
+    if line.len > 0 { put{ span = ui::CodeSpan{ start = 0, end = @as(u32, line.len), role = ui::CodeRole::comment } } }
+    return state
+}
+
+#test
+fn recolours_with_another_hook { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0, width = 420.0, height = 300.0 }
+    let mut m = try make_md{ heap = &h, text = "```c\nint x;\n```\n" }
+    ui_md::set_colors{ doc = &m.doc, colors = color_all_keywords }
+    _ = settle{ &w, &m }
+    ui_md::set_colors{ doc = &m.doc, colors = color_all_comments }
+    _ = settle{ &w, &m }
+    try add_md_text{ &m, text = "\n```c\nint y;\n```\n" }
+    _ = settle{ &w, &m }
+    let spans = list::items{ list = m.doc.code_spans }
+    @require(&t, spans.len == 2)
+    @expect(&t, spans[0].role == ui::CodeRole::comment and spans[1].role == ui::CodeRole::comment)
+}

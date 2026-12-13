@@ -1,0 +1,36 @@
+== markdown-code-1.5x
+frame 630x630
+clip 1 12,54 606x45
+clip 2 12,115 606x64
+clip 3 12,195 606x83
+clip 4 12,294 606x45
+text 12,14 font=0 size=21 E4E7EDFF clip=0 "Inline "
+rect 86,16 96x19 fill=303641FF radius=3,3,3,3 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 91,16 font=5 size=19 E4E7EDFF clip=0 "let x = 1"
+text 181,14 font=0 size=21 E4E7EDFF clip=0 " stays plain."
+rect 12,54 606x45 fill=191C22FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 25,67 font=5 size=19 D08FE3FF clip=1 "fn"
+text 54,67 font=5 size=19 61AFEFFF clip=1 "main"
+text 92,67 font=5 size=19 ABB2BFFF clip=1 "()"
+text 120,67 font=5 size=19 ABB2BFFF clip=1 "{"
+text 139,67 font=5 size=19 D08FE3FF clip=1 "let"
+text 168,67 font=5 size=19 E4E7EDFF clip=1 " s "
+text 196,67 font=5 size=19 56B6C2FF clip=1 "="
+text 215,67 font=5 size=19 98C379FF clip=1 "\"hi"
+text 244,67 font=5 size=19 56B6C2FF clip=1 "\\n"
+text 263,67 font=5 size=19 98C379FF clip=1 "\""
+text 272,67 font=5 size=19 ABB2BFFF clip=1 ";"
+text 291,67 font=5 size=19 ABB2BFFF clip=1 "}"
+text 310,67 font=5 size=19 A2A8B1FF clip=1 "// done"
+rect 12,115 606x64 fill=191C22FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 25,128 font=5 size=19 A2A8B1FF clip=2 "/* a comment"
+text 25,147 font=5 size=19 A2A8B1FF clip=2 "   goes on */"
+text 158,147 font=5 size=19 E5C07BFF clip=2 "int"
+text 187,147 font=5 size=19 E4E7EDFF clip=2 " x"
+text 206,147 font=5 size=19 ABB2BFFF clip=2 ";"
+rect 12,195 606x83 fill=191C22FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 25,208 font=5 size=19 61AFEFFF clip=3 "@@ -1 +1 @@"
+text 25,227 font=5 size=19 FF9A9AFF clip=3 "-old"
+text 25,246 font=5 size=19 6CCB8CFF clip=3 "+new"
+rect 12,294 606x45 fill=191C22FF radius=6,6,6,6 border=2,2,2,2 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 25,307 font=5 size=19 E4E7EDFF clip=4 "fn plain() {}"

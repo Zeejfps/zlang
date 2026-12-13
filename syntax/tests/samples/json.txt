@@ -1,0 +1,9 @@
+{
+  // a comment (JSONC)
+  "name": "zultree",
+  "version": 1.5e2,
+  "tags": ["a", "b\n"],
+  "ok": true,
+  "nothing": null,
+  "nested": { "deep": -3 }
+}

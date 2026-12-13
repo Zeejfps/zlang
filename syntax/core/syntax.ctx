@@ -1,0 +1,354 @@
+// syntax: colours code, with no UI (zultree/PLAN.md §3). Small lexers for common languages turn a
+// line of text into spans (its bytes and a token's kind); a display gives each kind a colour.
+//
+// A line at a time. `lex_line{ lang, line, state, put }` reads one line (its line break left out)
+// starting in `state`, the state the line before it ended in (a zero State for a text's first
+// line), hands `put` its spans in order (a span of plain text is never handed: a byte in none is
+// plain), and returns the state the next line starts in: inside a block comment, a string that
+// goes on, a raw string and its delimiter, a heredoc, a tag's attributes. So a line is read again
+// alone from the state kept at its start (ui/markdown keeps a code line's), and a text that grew is
+// read again from its last line only (`Text`, text.ctx, keeps every line's spans and state for a
+// file: what a diff view draws from, a frame at a time, never reading the file again).
+//
+// A line read again from inside it. `lex_line_from` starts at a `Resume` (a place in the line and
+// the whole state there, the line's own token context too) and gives back, with the next line's
+// state, the last place it passed that a later read may start from: a place where lexing stops
+// between steps (a token, or a piece of at most CHUNK bytes of a string or a comment), at least
+// SPACING bytes after the one before, and at least LOOKAHEAD bytes before the line's end. No
+// decision looks further than LOOKAHEAD bytes past where it is made (a regular expression's
+// close, a key's separator, a soft keyword's next byte, a delimiter's search), so bytes added at
+// a line's end cannot change what was read before such a place: a line that grows (an agent's
+// minified output) is read from its last place, not from its first byte.
+//
+// The lexers. Most languages are one lexer driven by a table (table.ctx; the tables are
+// tables.ctx): its words (keywords, types, constants, words that are keywords only where no name
+// could be), comments (line, block, nested, doc), strings (quotes, prefixes, escapes, lines they
+// may span, a backslash before the line's end, `{}` and `${}` inside them read as code), numbers,
+// identifiers, and a few switches for what one language has: C's preprocessor lines, C++'s
+// `R"delim(...)delim"`, Rust's raw strings, lifetimes and macros, C#'s verbatim and interpolated
+// strings, JavaScript's template literals and regular expressions, Python's triple quotes,
+// prefixes and f-strings, ctxlang's `\\` lines, `@` builtins and `#` attributes, JSON's and TOML's
+// keys and TOML's tables. That covers ctxlang, C, C++, C#, Rust, Go, Python, JavaScript,
+// TypeScript, JSON, TOML and SQL. Written by hand, where a table cannot say it: shell and
+// PowerShell (shell.ctx: heredocs, here-strings, `$` expansions inside strings, commands by their
+// place), HTML and XML (markup.ctx: tags, attributes, comments, CDATA, and HTML's <script> and
+// <style> read as JavaScript and CSS), CSS (css.ctx), YAML (yaml.ctx: keys, block scalars by
+// indentation, flow collections over lines) and diff (diff.ctx: a hunk's lines counted by its
+// header). Which language a code block or a file is: langs.ctx.
+//
+// A State: the table lexer and the shell lexers keep a stack of what is open (a string, the code
+// inside its `${}`, a comment) as up to MAX_FRAMES frames; a thirty-third thing opened on a line
+// is not opened, and the rest of that line stays plain with the 32 kept (what a reader sees of
+// absurd nesting, predictably). `special` is a heredoc's or a C++ raw string's delimiter (its
+// length and a hash), `host` HTML's own place when a <script> or a <style> is read inside it (the
+// frames, `tok` and `own` then the JavaScript's or the CSS's), `own` a hand-written lexer's own
+// fields, `tok` what a line's tokens tell the next token (a JavaScript value before a `/`, the
+// shell's command place), `pending` a heredoc a line opened. Equal States are equal everywhere
+// (a frame popped is zeroed): a Text compares them to know where an edit's effect ends.
+
+use std::{alloc, list}
+
+namespace syntax {
+    // What a span of code is. `plain` is never handed to a span's `put`; `added`, `removed` and
+    // `meta` are a diff's lines (a hunk's header, a file's).
+    enum Kind: u8 {
+        plain, keyword, type_name, function, string, escape, number, comment, doc_comment, operator, punctuation,
+        constant, attribute, label, preprocessor, tag, property, variable, added, removed, meta,
+    }
+    const KIND_COUNT: usize = 21
+
+    // A token's bytes in its line, `start` to `end`, and what it is.
+    struct Span { start: u32 = 0, end: u32 = 0, kind: Kind = Kind::plain }
+
+    // The languages. `plain` colours nothing.
+    enum Lang: u8 {
+        plain, ctxlang, c, cpp, csharp, rust, go, python, javascript, typescript, json, toml, yaml, shell, powershell,
+        sql, html, xml, css, diff,
+    }
+    const LANG_COUNT: usize = 20
+
+    // The most things open at once (see the top), the most bytes a decision looks ahead, how far
+    // apart resume places are, and the most bytes of a string or a comment read in one step.
+    const MAX_FRAMES: usize = 32
+    const LOOKAHEAD: usize = 4096
+    const SPACING: usize = 1024
+    const CHUNK: usize = 1024
+    // The most bytes of a line that are read: a span's ends are u32s. Bytes past it are plain.
+    const MOST_LINE: usize = 4294967295
+
+    struct State {
+        host: u64 = 0, own: u64 = 0, special: u64 = 0, tok: u64 = 0, pending: u64 = 0,
+        n: u32 = 0, frames: [MAX_FRAMES]u16 = [0; MAX_FRAMES],
+    }
+
+    // A place in a line to read it again from: its byte and the whole state there.
+    struct Resume { at: usize = 0, state: State = State{ .. } }
+
+    // A line read: the next line's state and the last place a later read may start from.
+    struct Lexed { state: State = State{ .. }, resume: Resume = Resume{ .. } }
+
+    // The spans of `line`, a line of `lang` without its line break, read from `state` (the state
+    // the line before ended in), handed to `put` in order, never two that touch with one kind:
+    // the state the next line starts in.
+    fn lex_line { lang: Lang, line: []u8, state: State, put: &fn{ span: Span } } -> State {
+        return lex_line_from{ lang, line, from = Resume{ at = 0, state }, put }.state
+    }
+
+    // `line` read from `from` (0 and the line's start state, or a resume place an earlier read of
+    // the same bytes up to it gave): its spans from there, the next line's state, its last resume
+    // place.
+    fn lex_line_from { lang: Lang, line: []u8, from: Resume, put: &fn{ span: Span } } -> Lexed {
+        let n = @min(line.len, MOST_LINE)
+        let mut lx = Lex{ line = line[..n], i = @min(from.at, n), n, whole = n, cp = from, .. }
+        let s = from.state
+        let next = match lang {
+            plain => State{ .. },
+            shell => run_shell{ &lx, state = s, put },
+            powershell => run_powershell{ &lx, state = s, put },
+            html => run_markup{ &lx, state = s, html = true, put },
+            xml => run_markup{ &lx, state = s, html = false, put },
+            css => run_css{ &lx, state = s, put },
+            yaml => run_yaml{ &lx, state = s, put },
+            diff => run_diff{ &lx, state = s, put },
+            else => run_table{ lang, &lx, state = s, put },
+        }
+        flush{ &lx, put }
+        return Lexed{ state = next, resume = lx.cp }
+    }
+
+    // The spans of `line` in a list (`out` cleared first) and the next line's state: lex_line for
+    // a caller that keeps them, the list growing with the spans (never with the line).
+    fn collect_spans(S) { lang: Lang, line: []u8, state: State, mut out: list::List(Span, S) } -> !State {
+        out.len = 0
+        let mut failed = false
+        let next = lex_line{ lang, line, state, put = push_span(S){ &out, floor = 0, &failed, _ } }
+        if failed { return alloc::out_of_memory }
+        return next
+    }
+
+    // Pushes `span` onto `out`, joined to the last when that is one of this line's (at or past
+    // `floor`) and touches it with the same kind (a read resumed inside a line goes on from the
+    // spans kept before it); `failed` when there was no memory.
+    fn push_span(S) { mut out: list::List(Span, S), floor: usize, mut failed: bool, span: Span } {
+        if out.len > floor {
+            let items = list::items{ list = out }
+            let last = items[items.len - 1]
+            if last.kind == span.kind and last.end == span.start {
+                items[items.len - 1].end = span.end
+                return
+            }
+        }
+        list::push{ list = &out, item = span } iferr { failed = true }
+    }
+
+    // ---- what the lexers share
+
+    // A line being read: its bytes, where the reading is (`i`), where this lexer stops (`n`: the
+    // line's end, or a <script>'s close), the line's length (`whole`), the span not yet handed on
+    // (`pending`, which the next one of its kind that touches it extends), the last resume place
+    // (`cp`), and whether a thing could not be opened (`stop`: the rest of the line is plain).
+    struct Lex { line: []u8, i: usize = 0, n: usize = 0, whole: usize = 0, pending: Span = Span{ .. }, cp: Resume = Resume{ .. }, stop: bool = false }
+
+    // Whether `lx.i` may be a resume place: far enough from the last and from the line's end (a
+    // closing tag that bytes added complete is a few bytes before the old end: 64 more).
+    fn can_resume { lx: Lex } -> bool {
+        return lx.i + LOOKAHEAD + 64 <= lx.whole and lx.i >= lx.cp.at + SPACING
+    }
+
+    // A span of `kind` from `start` to `end`: joined to the one before when it touches it and is
+    // of its kind, else the one before is handed to `put`. Plain and empty spans are dropped.
+    fn emit { mut lx: Lex, put: &fn{ span: Span }, start: usize, end: usize, kind: Kind } {
+        if end <= start or kind == Kind::plain { return }
+        let p = lx.pending
+        if p.kind == kind and @as(usize, p.end) == start {
+            lx.pending.end = @as(u32, end)
+            return
+        }
+        if p.kind != Kind::plain { put{ span = p } }
+        lx.pending = Span{ start = @as(u32, start), end = @as(u32, end), kind }
+    }
+
+    // Hands on the span not yet handed: at a line's end.
+    fn flush { mut lx: Lex, put: &fn{ span: Span } } {
+        if lx.pending.kind != Kind::plain { put{ span = lx.pending } }
+        lx.pending = Span{ .. }
+    }
+
+    fn is_digit { c: u8 } -> bool { return c >= '0' and c <= '9' }
+    fn is_letter { c: u8 } -> bool { return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') }
+    fn is_upper { c: u8 } -> bool { return c >= 'A' and c <= 'Z' }
+    fn is_hex { c: u8 } -> bool { return is_digit{ c } or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F') }
+    fn is_space { c: u8 } -> bool { return c == ' ' or c == '\t' or c == '\r' or c == '\x0C' }
+    // A byte inside a UTF-8 character (not its first).
+    fn is_inner_byte { c: u8 } -> bool { return c >= 0x80 and c < 0xC0 }
+    // A byte of an identifier: a letter, a digit, `_`, a byte of a UTF-8 character past ASCII
+    // (JavaScript's, Python's, Go's and C#'s letters), or one of `extra`.
+    fn is_word { c: u8, extra: []u8 } -> bool {
+        if is_letter{ c } or is_digit{ c } or c == '_' or c >= 0x80 { return true }
+        for e in extra { if c == e { return true } }
+        return false
+    }
+    fn is_word_start { c: u8, extra: []u8 } -> bool { return is_word{ c, extra } and not is_digit{ c } }
+
+    fn to_lower { c: u8 } -> u8 { return if is_upper{ c } { c + 32 } else { c } }
+
+    // The end of the character that starts at `at` (all its UTF-8 bytes).
+    fn skip_char { line: []u8, at: usize, to: usize } -> usize {
+        let mut e = at + 1
+        while e < to and is_inner_byte{ c = line[e] } { e = e + 1 }
+        return @min(e, to)
+    }
+
+    // Whether `line` has `s` at `at`.
+    fn has_at { line: []u8, at: usize, s: []u8 } -> bool {
+        if s.len == 0 or at + s.len > line.len { return false }
+        return line[at..at + s.len] == s
+    }
+
+    // has_at in any case of ASCII letters (`s` written in lower case).
+    fn has_at_folded { line: []u8, at: usize, s: []u8 } -> bool {
+        if s.len == 0 or at + s.len > line.len { return false }
+        for c at k in s { if to_lower{ c = line[at + k] } != c { return false } }
+        return true
+    }
+
+    // The end of the identifier at `at`.
+    fn skip_word { line: []u8, at: usize, to: usize, extra: []u8 } -> usize {
+        let mut e = at
+        while e < to and is_word{ c = line[e], extra } { e = e + 1 }
+        return e
+    }
+
+    // Past the spaces at `at`, LOOKAHEAD bytes at most.
+    fn skip_spaces { line: []u8, at: usize, to: usize } -> usize {
+        let mut e = at
+        let most = @min(to, at + LOOKAHEAD)
+        while e < most and is_space{ c = line[e] } { e = e + 1 }
+        return e
+    }
+
+    // The first byte at or after `at` that is no space, or 0 at the end.
+    fn peek_after_spaces { line: []u8, at: usize, to: usize } -> u8 {
+        let e = skip_spaces{ line, at, to }
+        return if e < to { line[e] } else { 0 }
+    }
+
+    // A number from `at`: digits, letters (a base's, a suffix's, an exponent's), `_` and `'`
+    // between digits, a point before a digit (a hexadecimal one in a hexadecimal number; not
+    // `..`), and a sign after an exponent's `e` or `p` (not in hexadecimal, where `e` is a digit).
+    // Its end.
+    fn skip_number { line: []u8, at: usize, to: usize } -> usize {
+        let mut e = at
+        let hex = at + 1 < to and line[at] == '0' and (line[at + 1] == 'x' or line[at + 1] == 'X')
+        while e < to {
+            let c = line[e]
+            if is_letter{ c } or is_digit{ c } or c == '_' {
+                e = e + 1
+                continue
+            }
+            if c == '\'' and e + 1 < to and is_hex{ c = line[e + 1] } and e > at and is_hex{ c = line[e - 1] } {
+                e = e + 1
+                continue
+            }
+            if c == '.' and e + 1 < to and line[e + 1] != '.' and (is_digit{ c = line[e + 1] } or (hex and is_hex{ c = line[e + 1] })) {
+                e = e + 1
+                continue
+            }
+            if (c == '+' or c == '-') and e > at {
+                let before = line[e - 1]
+                let exp = if hex { before == 'p' or before == 'P' } else { before == 'e' or before == 'E' }
+                if exp and e + 1 < to and is_digit{ c = line[e + 1] } {
+                    e = e + 1
+                    continue
+                }
+            }
+            break
+        }
+        return e
+    }
+
+    // A 64-bit FNV-1a hash of `s`, ASCII letters folded to lower case when `fold`.
+    fn hash_bytes { s: []u8, fold: bool } -> u64 {
+        let mut h: u64 = 14695981039346656037
+        for c in s {
+            let b = if fold { to_lower{ c } } else { c }
+            h = (h ^ @as(u64, b)) *% 1099511628211
+        }
+        return h
+    }
+
+    // ---- frames: what is open
+
+    const MODE_BLOCK: u8 = 1
+    const MODE_STRING: u8 = 2
+    const MODE_CODE: u8 = 3
+    const MODE_RAW: u8 = 4
+
+    // `special`'s kinds, in its lowest four bits.
+    const SPECIAL_HEREDOC: u64 = 1
+    const SPECIAL_DELIMITED: u64 = 2
+
+    // A thing open: its mode, its form (which quote, which comment) and a small number (a
+    // comment's nesting, the brackets open in a `${}`, a raw string's hashes, a string's flags).
+    struct Frame { mode: u8 = 0, form: u8 = 0, aux: u8 = 0 }
+
+    fn pack_frame { f: Frame } -> u16 {
+        return @as(u16, f.mode & 15) | (@as(u16, f.form & 63) << 4) | (@as(u16, @min(f.aux, 63)) << 10)
+    }
+
+    fn unpack_frame { v: u16 } -> Frame {
+        return Frame{ mode = @trunc(u8, v & 15), form = @trunc(u8, (v >> 4) & 63), aux = @trunc(u8, (v >> 10) & 63) }
+    }
+
+    // The innermost frame (a zero frame, mode 0, when none is open: code).
+    fn get_top { state: State } -> Frame {
+        return if state.n > 0 { unpack_frame{ v = state.frames[state.n - 1] } } else { Frame{ .. } }
+    }
+
+    // Opens `f`: false, and nothing opened, when MAX_FRAMES are.
+    fn push_frame { mut state: State, f: Frame } -> bool {
+        if @as(usize, state.n) >= MAX_FRAMES { return false }
+        state.frames[state.n] = pack_frame{ f }
+        state.n = state.n + 1
+        return true
+    }
+
+    fn pop_frame { mut state: State } {
+        if state.n == 0 { return }
+        state.n = state.n - 1
+        state.frames[state.n] = 0
+    }
+
+    // Leaves the outermost `n` frames open.
+    fn cut_frames { mut state: State, n: u32 } {
+        while state.n > n { pop_frame{ &state } }
+    }
+
+    fn set_top_aux { mut state: State, aux: u8 } {
+        if state.n == 0 { return }
+        let mut f = get_top{ state }
+        f.aux = @min(aux, 63)
+        state.frames[state.n - 1] = pack_frame{ f }
+    }
+
+    // Opens `f`, or stops the line (its rest plain) when it cannot.
+    fn open_frame { mut lx: Lex, mut state: State, f: Frame } -> bool {
+        if push_frame{ &state, f } { return true }
+        lx.stop = true
+        lx.i = lx.n
+        return false
+    }
+}
+
+namespace syntax {
+    // A kind's name, as the enum spells it (a test's dump, a theme's list).
+    fn get_kind_name { kind: Kind } -> []u8 {
+        return match kind {
+            plain => "plain", keyword => "keyword", type_name => "type_name", function => "function", string => "string",
+            escape => "escape", number => "number", comment => "comment", doc_comment => "doc_comment", operator => "operator",
+            punctuation => "punctuation", constant => "constant", attribute => "attribute", label => "label",
+            preprocessor => "preprocessor", tag => "tag", property => "property", variable => "variable", added => "added",
+            removed => "removed", meta => "meta",
+        }
+    }
+}

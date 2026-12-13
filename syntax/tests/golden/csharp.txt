@@ -1,0 +1,46 @@
+1: using System;
+   keyword `using` | type_name `System` | punctuation `;`
+2: #region Demo
+   preprocessor `#region` | type_name `Demo`
+3: /// <summary>A record.</summary>
+   doc_comment `/// <summary>A record.</summary>`
+4: public record Person(string Name, int Age);
+   keyword `public` | keyword `record` | type_name `Person` | punctuation `(` | type_name `string` | type_name `Name` | punctuation `,` | type_name `int` | type_name `Age` | punctuation `);`
+5: namespace Demo {
+   keyword `namespace` | type_name `Demo` | punctuation `{`
+6:     [Serializable]
+   punctuation `[` | type_name `Serializable` | punctuation `]`
+7:     public class Greeter : IGreeter {
+   keyword `public` | keyword `class` | type_name `Greeter` | punctuation `:` | type_name `IGreeter` | punctuation `{`
+8:         private readonly string name = "world";
+   keyword `private` | keyword `readonly` | type_name `string` | operator `=` | string `"world"` | punctuation `;`
+9:         public async Task<int> RunAsync(int count = 3) {
+   keyword `public` | keyword `async` | type_name `Task` | operator `<` | type_name `int` | operator `>` | function `RunAsync` | punctuation `(` | type_name `int` | operator `=` | number `3` | punctuation `)` | punctuation `{`
+10:             var path = @"C:\temp\""quoted""
+   keyword `var` | operator `=` | string `@"C:\temp\` | escape `""` | string `quoted` | escape `""`
+11: second line";
+   string `second line"` | punctuation `;`
+12:             var text = $"Hello {name}, {count + 1} {{literal}}";
+   keyword `var` | operator `=` | string `$"Hello ` | punctuation `{` | punctuation `}` | string `, ` | punctuation `{` | operator `+` | number `1` | punctuation `}` | string ` ` | escape `{{` | string `literal` | escape `}}` | string `"` | punctuation `;`
+13:             var raw = """
+   keyword `var` | operator `=` | string `"""`
+14:                 a raw "string"
+   string `                a raw "string"`
+15:                 """;
+   string `                """` | punctuation `;`
+16:             await Task.Delay(10);
+   keyword `await` | type_name `Task` | punctuation `.` | function `Delay` | punctuation `(` | number `10` | punctuation `);`
+17:             return count > 0 ? count : -1;
+   keyword `return` | operator `>` | number `0` | operator `?` | punctuation `:` | operator `-` | number `1` | punctuation `;`
+18:         }
+   punctuation `}`
+19:     }
+   punctuation `}`
+20: }
+   punctuation `}`
+21: #endregion
+   preprocessor `#endregion`
+22: var q = @"""";
+   keyword `var` | operator `=` | string `@"` | escape `""` | string `"` | punctuation `;`
+23: return q;
+   keyword `return` | punctuation `;`

@@ -1,0 +1,27 @@
+1: diff --git a/main.c b/main.c
+   meta `diff --git a/main.c b/main.c`
+2: index 83db48f..bf269f4 100644
+   meta `index 83db48f..bf269f4 100644`
+3: --- a/main.c
+   meta `--- a/main.c`
+4: +++ b/main.c
+   meta `+++ b/main.c`
+5: @@ -1,4 +1,4 @@ int main(void)
+   meta `@@ -1,4 +1,4 @@`
+6:  #include <stdio.h>
+7: --- a removed line that looks like a header
+   removed `--- a removed line that looks like a header`
+8: +++ an added line that looks like a header
+   added `+++ an added line that looks like a header`
+9:  int x;
+10:  }
+11: @@ -10 +10,2 @@
+   meta `@@ -10 +10,2 @@`
+12: -old
+   removed `-old`
+13: +new
+   added `+new`
+14: +newer
+   added `+newer`
+15: \ No newline at end of file
+   comment `\ No newline at end of file`

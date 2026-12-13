@@ -1,0 +1,11 @@
+use build::Build
+
+// syntax's tests (`kotor/tools/ctxc test syntax/tests`): each language's sample read as its golden
+// token dump says (golden.ctx, samples/ and golden/), a line read alone from its kept state as
+// the whole text reads it, through random edits and growth (text.ctx), states carried across
+// lines (state.ctx), the names of languages (langs.ctx), and the cost of a megabyte (cost.ctx).
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "syntax_tests", root = "." }
+    build::add_sources{ &b, exe, dir = "../core" }
+    build::deny_unchecked{ &b, exe, except = [] }
+}

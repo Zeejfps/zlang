@@ -1,0 +1,202 @@
+// syntax: HTML and XML, written by hand. Text with its entities (`&amp;`), comments, CDATA,
+// declarations and processing instructions (`<!DOCTYPE html>`, `<?xml ...?>`), and tags: a tag's
+// name, its attributes' names (properties) and values (strings, quoted ones over any lines). In
+// HTML a <script>'s content is JavaScript and a <style>'s CSS, read by their lexers to the
+// closing tag (as a browser does: the first `</script` followed by a space, `/` or `>` ends it, in
+// a string too; `</scripture>` does not).
+//
+// The state: `host` holds HTML's own place (its lowest four bits: text, a comment, a tag, an
+// attribute's value in either quote, CDATA, a script's or a style's content, a declaration; bits
+// 4 and 5 which tag, a script or a style; bit 6 whether it is a closing one); the frames, `tok`,
+// `own` and `special` are the JavaScript's or the CSS's inside it, all of them.
+
+namespace syntax {
+    const MU_TEXT: u64 = 0
+    const MU_COMMENT: u64 = 1
+    const MU_TAG: u64 = 2
+    const MU_DQ: u64 = 3
+    const MU_SQ: u64 = 4
+    const MU_CDATA: u64 = 5
+    const MU_SCRIPT: u64 = 6
+    const MU_STYLE: u64 = 7
+    const MU_DECL: u64 = 8
+
+    const TAG_SCRIPT: u64 = 16
+    const TAG_STYLE: u64 = 32
+    const TAG_CLOSING: u64 = 64
+
+    // `lx.line[lx.i..]` of HTML (`html`) or XML from `state`: the next line's state.
+    fn run_markup { mut lx: Lex, state: State, html: bool, put: &fn{ span: Span } } -> State {
+        let line = lx.line
+        let n = lx.n
+        let mut st = state
+        let mut mode = st.host & 15
+        let mut tag = st.host & (TAG_SCRIPT | TAG_STYLE | TAG_CLOSING)
+        while lx.i < n and not lx.stop {
+            if can_resume{ lx } {
+                st.host = mode | tag
+                lx.cp = Resume{ at = lx.i, state = st }
+            }
+            let i = lx.i
+            if mode == MU_COMMENT or mode == MU_CDATA or mode == MU_DECL or mode == MU_DQ or mode == MU_SQ {
+                // To the close, CHUNK bytes a step.
+                let close: []u8 = match mode { 1 => "-->", 5 => "]]>", 8 => ">", 3 => "\"", else => "'" }
+                let most = @min(n, i + CHUNK)
+                let mut e = i
+                while e < most and not has_at{ line, at = e, s = close } { e = e + 1 }
+                let closed = e < most
+                let end = if closed { e + close.len } else { most }
+                let kind = match mode { 1 => Kind::comment, 8 => Kind::preprocessor, else => Kind::string }
+                if mode == MU_CDATA and closed {
+                    emit{ &lx, put, start = i, end = e, kind }
+                    emit{ &lx, put, start = e, end = end, kind = Kind::preprocessor }
+                } else {
+                    emit{ &lx, put, start = i, end, kind }
+                }
+                lx.i = end
+                if closed { mode = if mode == MU_DQ or mode == MU_SQ { MU_TAG } else { MU_TEXT } }
+                continue
+            }
+            if mode == MU_SCRIPT or mode == MU_STYLE {
+                let e = find_closing_tag{ line, at = i, to = n, name = if mode == MU_SCRIPT { "script" } else { "style" } }
+                // The content's spans, in order after what this line handed on, read by its own
+                // lexer to the closing tag.
+                st.host = mode | tag
+                lx.n = e
+                st = if mode == MU_SCRIPT { run_table{ lang = Lang::javascript, &lx, state = st, put } } else { run_css{ &lx, state = st, put } }
+                lx.n = n
+                if lx.stop { break }
+                lx.i = e
+                if e < n {
+                    mode = MU_TEXT
+                    st.n = 0
+                    st.frames = [0; MAX_FRAMES]
+                    st.tok = 0
+                    st.own = 0
+                    st.special = 0
+                }
+                continue
+            }
+            if mode == MU_TAG {
+                lex_tag_part{ &lx, put, &mode, tag }
+                continue
+            }
+            // Text.
+            let c = line[i]
+            if c == '&' {
+                let mut e = i + 1
+                while e < n and e - i < 32 and (is_word{ c = line[e], extra = "" } or line[e] == '#') { e = e + 1 }
+                if e < n and line[e] == ';' and e > i + 1 {
+                    emit{ &lx, put, start = i, end = e + 1, kind = Kind::escape }
+                    lx.i = e + 1
+                    continue
+                }
+                lx.i = i + 1
+                continue
+            }
+            if c != '<' {
+                let most = @min(n, i + CHUNK)
+                let mut e = i + 1
+                while e < most and line[e] != '<' and line[e] != '&' { e = e + 1 }
+                lx.i = e
+                continue
+            }
+            if has_at{ line, at = i, s = "<!--" } {
+                emit{ &lx, put, start = i, end = i + 4, kind = Kind::comment }
+                lx.i = i + 4
+                mode = MU_COMMENT
+                continue
+            }
+            if has_at{ line, at = i, s = "<![CDATA[" } {
+                emit{ &lx, put, start = i, end = i + 9, kind = Kind::preprocessor }
+                lx.i = i + 9
+                mode = MU_CDATA
+                continue
+            }
+            if has_at{ line, at = i, s = "<!" } or has_at{ line, at = i, s = "<?" } {
+                emit{ &lx, put, start = i, end = i + 2, kind = Kind::preprocessor }
+                lx.i = i + 2
+                mode = MU_DECL
+                continue
+            }
+            let closing = i + 1 < n and line[i + 1] == '/'
+            let a = if closing { i + 2 } else { i + 1 }
+            if a < n and (is_letter{ c = line[a] } or line[a] == '_' or line[a] == ':') {
+                let e = skip_word{ line, at = a, to = n, extra = "-:." }
+                emit{ &lx, put, start = i, end = a, kind = Kind::punctuation }
+                emit{ &lx, put, start = a, end = e, kind = Kind::tag }
+                lx.i = e
+                mode = MU_TAG
+                let name = line[a..e]
+                tag = if closing { TAG_CLOSING } else { 0 }
+                if html and not closing and name.len == 6 and has_at_folded{ line = name, at = 0, s = "script" } { tag = TAG_SCRIPT }
+                if html and not closing and name.len == 5 and has_at_folded{ line = name, at = 0, s = "style" } { tag = TAG_STYLE }
+                continue
+            }
+            lx.i = i + 1
+        }
+        if mode != MU_TAG and mode != MU_DQ and mode != MU_SQ { tag = 0 }
+        st.host = mode | tag
+        return st
+    }
+
+    // Where a <script>'s or a <style>'s content ends on its line: the first `</name` (in any
+    // case) followed by a space, `/`, `>` or the line's end; the line's end when none.
+    fn find_closing_tag { line: []u8, at: usize, to: usize, name: []u8 } -> usize {
+        let mut e = at
+        while e + 2 + name.len <= to {
+            if line[e] == '<' and line[e + 1] == '/' and has_at_folded{ line, at = e + 2, s = name } {
+                let z = e + 2 + name.len
+                if z >= to or is_space{ c = line[z] } or line[z] == '/' or line[z] == '>' { return e }
+            }
+            e = e + 1
+        }
+        return to
+    }
+
+    // Inside a tag at `lx.i`: its end (`>`, into a script's or a style's content after an opening
+    // one), an attribute's name, `=`, a value.
+    fn lex_tag_part { mut lx: Lex, put: &fn{ span: Span }, mut mode: u64, tag: u64 } {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        let c = line[i]
+        if is_space{ c } {
+            lx.i = i + 1
+            return
+        }
+        if c == '>' or has_at{ line, at = i, s = "/>" } or has_at{ line, at = i, s = "?>" } {
+            let e = if c == '>' { i + 1 } else { i + 2 }
+            emit{ &lx, put, start = i, end = e, kind = Kind::punctuation }
+            lx.i = e
+            mode = MU_TEXT
+            if c == '>' and (tag & TAG_SCRIPT) != 0 { mode = MU_SCRIPT }
+            if c == '>' and (tag & TAG_STYLE) != 0 { mode = MU_STYLE }
+            return
+        }
+        if c == '=' {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+            lx.i = i + 1
+            let a = skip_spaces{ line, at = i + 1, to = n }
+            // A value without quotes, to a space or the tag's end.
+            if a < n and line[a] != '"' and line[a] != '\'' {
+                let mut e = a
+                while e < n and not is_space{ c = line[e] } and line[e] != '>' { e = e + 1 }
+                emit{ &lx, put, start = a, end = e, kind = Kind::string }
+                lx.i = e
+            }
+            return
+        }
+        if c == '"' or c == '\'' {
+            mode = if c == '"' { MU_DQ } else { MU_SQ }
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::string }
+            lx.i = i + 1
+            return
+        }
+        let mut e = i
+        while e < n and not is_space{ c = line[e] } and not is_in{ c = line[e], set = "=>/\"'" } { e = e + 1 }
+        if e == i { e = skip_char{ line, at = i, to = n } }
+        emit{ &lx, put, start = i, end = e, kind = Kind::property }
+        lx.i = e
+    }
+}

@@ -1,0 +1,29 @@
+//! Crate docs.
+use std::collections::HashMap;
+
+/// A point.
+#[derive(Debug, Clone)]
+pub struct Point<'a> { name: &'a str, x: f64 }
+
+impl<'a> Point<'a> {
+    pub fn new(name: &'a str) -> Self {
+        let raw = r#"a "raw" string"#;
+        let bytes = b"bytes\n";
+        let c = '\u{1F600}';
+        println!("{} {}", raw, c);
+        /* nested /* comment */ still */
+        'outer: loop { break 'outer; }
+        Self { name, x: 1.5e3 }
+    }
+}
+const MAX: u32 = 0b1010_1010;
+let s = "a string
+that spans lines";
+let r = r##"raw "# still
+raw"##;
+/** outer /* inner */
+still outer */ fn f() {}
+/*! crate documentation */
+//// ordinary divider
+let c = 'é';
+for i in 0..10 {}

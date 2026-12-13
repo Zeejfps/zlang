@@ -119,3 +119,70 @@ fn count_low_contrast { mut io: Io, theme: ui::Theme, name: []u8 } -> usize {
     }
     return n
 }
+
+// Code's colours (plan section 12.15): every role of both palettes reads on the field, where code
+// is drawn, and so does every role a theme leaves unset, worked out.
+#test
+fn has_code_colours_that_read_on_the_field { mut t: Test, mut io: Io } {
+    for dark in [true, false] {
+        let theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
+        let mut least: f32 = 21.0
+        for r in 1..ui::CODE_ROLE_COUNT {
+            let role = ui::CODE_ROLES[r]
+            // contrast: a role the palette sets is its own colour, not worked out
+            @expect(&t, ui::find_code_role{ colors = theme.code, role } != null)
+            least = @min(least, ui::get_contrast{ a = ui::get_code_color{ theme, role }, b = theme.field })
+            // (Review 13) Selected code keeps its colours: on the selection too.
+            let selected = ui::get_seen_color{ front = theme.selection, back = theme.field }
+            least = @min(least, ui::get_contrast{ a = ui::get_code_color{ theme, role }, b = selected })
+        }
+        io::print_fmt{ &io, text = @fmt("{}: code's least contrast on the field and the selection {:.2}\n", if dark { "dark" } else { "light" }, least) }
+        // contrast: every code role has a text's contrast on the field and on the selection
+        @expect(&t, least >= 4.5)
+    }
+}
+
+#test
+fn works_out_unset_code_colours_with_a_texts_contrast { mut t: Test } {
+    // The palettes with their code roles unset, and a theme of the core's defaults (grey marks).
+    for k in 0..3 {
+        let mut theme = if k == 0 { ui::make_dark_theme{} } else if k == 1 { ui::make_light_theme{} } else { ui::Theme{ .. } }
+        theme.code = ui::CodeColors{ .. }
+        let derived = ui::derive_theme{ theme }
+        for r in 1..ui::CODE_ROLE_COUNT {
+            let role = ui::CODE_ROLES[r]
+            let c = ui::get_code_color{ theme, role }
+            // contrast: a worked-out code role reads on the field and the selection, opaque
+            @expect(&t, ui::get_contrast{ a = c, b = theme.field } >= 4.5)
+            @expect(&t, ui::get_contrast{ a = c, b = ui::get_seen_color{ front = theme.selection, back = theme.field } } >= 4.5)
+            @expect(&t, c.a == 255)
+            // derive_theme fills the role with what get_code_color works out
+            @expect(&t, ui::find_code_role{ colors = derived.code, role } == c)
+        }
+        // A keyword and a string are told apart where the marks are.
+        if k < 2 { @expect(&t, ui::get_code_color{ theme, role = ui::CodeRole::keyword } != ui::get_code_color{ theme, role = ui::CodeRole::string }) }
+    }
+    // The text's own colour for plain code.
+    let dark = ui::make_dark_theme{}
+    @expect(&t, ui::get_code_color{ theme = dark, role = ui::CodeRole::plain } == dark.text)
+}
+
+// (Review 14) A transparent mark gives no transparent code colour: it is seen over the field (the
+// field's colour) and moved to the text's contrast from there.
+#test
+fn works_out_no_invisible_code_colour { mut t: Test } {
+    let mut theme = ui::Theme{ .. }
+    theme.field = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+    theme.text = ui::Color{ r = 0, g = 0, b = 0, a = 255 }
+    theme.selection = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+    theme.marks[2] = ui::Mark{ color = ui::Color{ r = 0, g = 0, b = 0, a = 0 }, .. }
+    let k = ui::get_code_color{ theme, role = ui::CodeRole::keyword }
+    @expect(&t, k.a == 255)
+    @expect(&t, ui::get_contrast{ a = k, b = theme.field } >= 4.5)
+    // Its pair, as seen: no less.
+    let mut low: [ui::CONTRAST_PAIRS]ui::ContrastPair
+    let n = ui::list_contrast_pairs{ theme, out = low[..] }
+    for p in low[..n] {
+        if p.what == "code keyword on field" { @expect(&t, ui::get_contrast{ a = p.front, b = p.back } >= 4.5) }
+    }
+}

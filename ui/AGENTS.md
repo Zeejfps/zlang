@@ -117,6 +117,16 @@ What follows from it, and what a reviewer checks:
   a text that grew is read and laid out again from its last top-level block, never whole. A
   selectable markdown's bytes are its source, so a copy is the markdown selected. Bold, italic and
   monospace are faces the program registered (`Theme.styles`); ui never makes one.
+- Code is coloured by `syntax/core` (namespace `syntax`, outside `ui/`, no UI: lexers a line at a
+  time from a kept state, `syntax::Text` a whole text's spans) through `ui/code` (namespace
+  `ui_code`, PLAN.md section 12.15), the one package that names both: `ui/core` and `ui/widgets`
+  have only the theme's colours by role (`Theme.code`, `ui::CodeRole`, `get_code_color`). Spans
+  are made when the text is laid out or changes, never when a frame draws: a frame reads the kept
+  spans of the lines in view and takes their roles' colours from the theme as it is; a layout
+  made again keeps the colourings of lines that come again as they were. A program sets a hook with
+  `ui_md::set_colors`, never by writing `Doc.colors` (the layout's key counts it). Every code role
+  has a text's contrast (4.5) on the field and on the selection in each palette, seen opaque
+  (`list_contrast_pairs` lists them).
 - A Ui's per-frame buffers stay small and fixed; what may be large (a copy, a paste) starts at its
   `Capacity` and grows on the heap the program gives (`ui::give_heap`), never as a default the size
   of the largest use: a program makes ten Uis for its floating windows. Input is applied in the
@@ -189,7 +199,8 @@ kotor/tools/ctxc test ui/tests/select                  # 12.12: selectable text 
 kotor/tools/ctxc test ui/tests/edit                    # 12.13: the multi-line editor (every key and pointer action, undo, growth and its view, the menu, a megabyte typed after, splices as a whole break; goldens edit-1x, -1.5x, -en-XA; UTF-8 and CJK in real fonts, skipped without them)
 kotor/tools/ctxc test md/tests                         # 12.14: md (outside ui/): the CommonMark spec's examples (651 of 652; spec.ctx lists the one left out and why), GitHub's extensions, every node's source bytes, a text grown in random pieces read as whole
 kotor/tools/ctxc run md/tools/punct -- UnicodeData.txt 16.0.0   # 12.14: md/core/punct.ctx, Unicode's punctuation, from the UCD's file of that version
-kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown (ui/markdown): goldens markdown-1x, -1.5x, picks and copies across blocks, links, code blocks scrolled and copied, streaming laid out as whole, a megabyte's frames
+kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown (ui/markdown): goldens markdown-1x, -1.5x, picks and copies across blocks, links, code blocks scrolled and copied, streaming laid out as whole, a megabyte's frames; 12.15: code coloured (goldens markdown-code-1x, -1.5x, no frame colours again, a growing block as whole)
+kotor/tools/ctxc test syntax/tests                     # 12.15: syntax (outside ui/): each language's golden token dump, random edits and growth read as whole, states over lines, names, a megabyte of each
 kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
@@ -210,7 +221,7 @@ kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data -
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/samples/gallery/list.txt   # the row list (PLAN.md section 12.11): ui/out/gallery-List-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/samples/gallery/editor.txt   # the multi-line editor (PLAN.md section 12.13): ui/out/gallery-Editor-*.png
-kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # markdown (PLAN.md section 12.14): ui/out/gallery-Markdown-*.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # markdown and its code (PLAN.md sections 12.14, 12.15): ui/out/gallery-Markdown-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
@@ -427,7 +438,8 @@ ui/
     strings.ctx ui::tr: ui's words in every language, generated from ui/strings by l10n/tools/strings (do not edit)
     ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity (`copy`, `paste`: where those buffers start), give_heap and
                 grow_bytes (the copy and paste buffers grown on demand on the program's heap: a desk program gives one), Theme (its derivable roles `?Color`; `icons`, the icon font;
-                `styles`, FontStyles: the bold, italic, bold italic and monospace faces), FontStyle, get_style_font, Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
+                `styles`, FontStyles: the bold, italic, bold italic and monospace faces; `code`, CodeColors: code's colours by
+                role, 12.15), FontStyle, get_style_font, CodeRole, CODE_ROLE_COUNT, CodeSpan, CodeState, Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
                 report_drop; add_font, set_provider, measure_text, measure_line; the conversions (to_pixels,
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
@@ -503,7 +515,9 @@ ui/
                 the derived roles' get_* (get_control_hovered, get_success_surface, get_diff_added, get_mark_fill,
                 ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
-                find_low_contrast (PLAN.md section 12.1)
+                find_low_contrast (PLAN.md section 12.1); code's colours (12.15): DARK_CODE, LIGHT_CODE, CODE_ROLES,
+                get_code_color (a role's colour, worked out, opaque, and held to 4.5 on the field and the
+                selection when unset), get_seen_color, find_code_role, put_code_role, hold_contrast
     icons.ctx   paint_icon (pixels: an icon at a text size, centred), add_icon (an element; null keeps the room),
                 halve_down; the line marks drawn without an icon font (paint_icon_lines, get_mark_stroke)
     lucide.ctx  ui::lucide: a named Icon for each of Lucide's icons and COUNT (generated by ui/tools/lucide: do not edit)
@@ -560,7 +574,13 @@ ui/
                                    from the theme; lay_out from a top-level block; blocks, lists, marks),
                                    runs.ctx (a leaf's inlines as runs, place_line, code blocks, HTML blocks,
                                    tables), show.ctx (add_markdown, add_selectable_markdown, Shown: what is in
-                                   view drawn, picks, code blocks' and tables' regions, the copy button, links)
+                                   view drawn, picks, code blocks' and tables' regions, the copy button, links);
+                                   code lines' colours kept with the layout (Doc.colorings, code_spans,
+                                   12.15) by the program's hook (set_colors: Colors)
+  code/       namespace ui_code    code coloured (12.15), over syntax/core (outside ui/: lexers, no UI): code.ctx
+                                   (color_code_line, ui_md's hook by a fence's info string; to_code_role and
+                                   get_span_color, a syntax::Text's spans in the theme's colours;
+                                   to_code_state and from_code_state)
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
                                    page a file (page_basic.ctx shows the kinds, a diff and Lucide's icons), page_basic.ctx, page_text.ctx,
@@ -575,8 +595,9 @@ ui/
                                    a hundred-kilobyte document, the composer's configuration, a read-only
                                    note; its memory the host gives, give_editor_memory; editor.txt
                                    photographs it), page_markdown.ctx (12.14: a sample of every
-                                   block, the same streaming in, a megabyte; selectable; its memory
-                                   the host gives, give_markdown_memory; markdown.txt photographs it),
+                                   block, a code block in every language (12.15), the two streaming
+                                   in, a megabyte, a megabyte of code; selectable; its memory the
+                                   host gives, give_markdown_memory; markdown.txt photographs it),
                                    page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
@@ -697,7 +718,10 @@ ui/
                                    long.ctx (a megabyte typed after, its time a frame; splices against a whole
                                    break), review.ctx (a test a finding of the review), fonts.ctx (UTF-8 and CJK
                                    in real fonts; the package adds ui/fonts); widgets/editor.ctx has the kerned pair
-  tests/markdown/                  markdown shown (12.14): main.ctx (the scene: a selectable markdown in a region,
+  tests/markdown/                  markdown shown (12.14) and its code coloured (color.ctx, 12.15: goldens
+                                   golden/markdown-code-1x, -1.5x; no frame colours again; a growing block as
+                                   whole, once a line; another hook; adds ui/code and syntax/core),
+                                   fonts.ctx (a kerned pair across colours in a real font; adds ui/fonts): main.ctx (the scene: a selectable markdown in a region,
                                    each style a face of its own; faces, line feeds), golden.ctx (goldens
                                    golden/markdown-1x, markdown-1.5x: every kind of block), select.ctx (picks, a
                                    drag across blocks and its copy, Ctrl+A, words and paragraphs), links.ctx,
@@ -722,7 +746,7 @@ ui/
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; icons.ctx (12.8: ui::lucide's
                                    characters, an icon's size and place at scales 1 and 1.5, lines without an icon font); theme.ctx (12.1: derived
-                                   roles, set_theme, the built-in palettes' contrast); split.ctx (12.3: the splitter's
+                                   roles, set_theme, the built-in palettes' contrast, code's colours on the field, 12.15); split.ctx (12.3: the splitter's
                                    drags, resizes, scales, keys, double click, extremes; goldens golden/split-1x,
                                    split-1.5x); cursor.ctx (12.9: the look each widget asks for in each state, holds,
                                    busy); keys.ctx and data.ctx each draw a scene in en-XA (the menus' shortcuts,

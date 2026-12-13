@@ -1,0 +1,15 @@
+# A script
+<# A block
+   comment #>
+param([string]$Path = ".", [int]$Count = 3)
+$items = Get-ChildItem -Path $Path -Recurse
+foreach ($item in $items) {
+    if ($item.Length -gt 1kb -and $true) {
+        Write-Host "Big: $($item.Name) at $env:USERNAME `t done"
+    }
+}
+$text = @"
+Here-string with $Count
+"@
+[System.IO.File]::WriteAllText('out.txt', 'it''s')
+Write-Host "`é"

@@ -1,0 +1,44 @@
+1: // A module.
+   comment `// A module.`
+2: import { readFile } from 'fs';
+   keyword `import` | punctuation `{` | punctuation `}` | keyword `from` | string `'fs'` | punctuation `;`
+3: /** Docs. */
+   doc_comment `/** Docs. */`
+4: export async function load(path, opts = {}) {
+   keyword `export` | keyword `async` | keyword `function` | function `load` | punctuation `(` | punctuation `,` | operator `=` | punctuation `{})` | punctuation `{`
+5:   const re = /a+[/]b\/c/gi;
+   keyword `const` | operator `=` | string `/a+[/]b\/c/gi` | punctuation `;`
+6:   const ratio = total / count / 2;
+   keyword `const` | operator `=` | operator `/` | operator `/` | number `2` | punctuation `;`
+7:   const text = `Loading ${path} with ${opts.size ?? 10} bytes
+   keyword `const` | operator `=` | string ``Loading ` | punctuation `${` | punctuation `}` | string ` with ` | punctuation `${` | punctuation `.` | operator `??` | number `10` | punctuation `}` | string ` bytes`
+8: and ${`nested ${1 + 1}`} more`;
+   string `and ` | punctuation `${` | string ``nested ` | punctuation `${` | number `1` | operator `+` | number `1` | punctuation `}` | string ``` | punctuation `}` | string ` more`` | punctuation `;`
+9:   let $el = document.querySelector("#id");
+   keyword `let` | operator `=` | punctuation `.` | function `querySelector` | punctuation `(` | string `"#id"` | punctuation `);`
+10:   return new Promise((resolve) => resolve(text));
+   keyword `return` | keyword `new` | function `Promise` | punctuation `((` | punctuation `)` | operator `=>` | function `resolve` | punctuation `(` | punctuation `));`
+11: }
+   punctuation `}`
+12: class Widget extends Base { static count = 0; }
+   keyword `class` | type_name `Widget` | keyword `extends` | type_name `Base` | punctuation `{` | keyword `static` | operator `=` | number `0` | punctuation `;` | punctuation `}`
+13: console.log(typeof undefined, null, NaN, 0xff, 1e-3);
+   punctuation `.` | function `log` | punctuation `(` | keyword `typeof` | constant `undefined` | punctuation `,` | constant `null` | punctuation `,` | constant `NaN` | punctuation `,` | number `0xff` | punctuation `,` | number `1e-3` | punctuation `);`
+14: // The review's cases: a value keyword before a division, a regex starting a substitution,
+   comment `// The review's cases: a value keyword before a division, a regex starting a substitution,`
+15: // division over a line, a string carried by a backslash, templates nested five deep.
+   comment `// division over a line, a string carried by a backslash, templates nested five deep.`
+16: const q = this / [this / [1]];
+   keyword `const` | operator `=` | keyword `this` | operator `/` | punctuation `[` | keyword `this` | operator `/` | punctuation `[` | number `1` | punctuation `]];`
+17: const t = `${/}/.test(x)}`;
+   keyword `const` | operator `=` | string ``` | punctuation `${` | string `/}/` | punctuation `.` | function `test` | punctuation `(` | punctuation `)}` | string ``` | punctuation `;`
+18: let d = a
+   keyword `let` | operator `=`
+19: / b / c;
+   operator `/` | operator `/` | punctuation `;`
+20: let s = "a\
+   keyword `let` | operator `=` | string `"a` | escape `\`
+21: b"; f();
+   string `b"` | punctuation `;` | function `f` | punctuation `();`
+22: const deep = `a${`b${"c"}`}tail`;
+   keyword `const` | operator `=` | string ``a` | punctuation `${` | string ``b` | punctuation `${` | string `"c"` | punctuation `}` | string ``` | punctuation `}` | string `tail`` | punctuation `;`

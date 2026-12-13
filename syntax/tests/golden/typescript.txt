@@ -1,0 +1,24 @@
+1: import type { Config } from "./config";
+   keyword `import` | keyword `type` | punctuation `{` | type_name `Config` | punctuation `}` | keyword `from` | string `"./config"` | punctuation `;`
+2: export interface Shape { area(): number; readonly name: string }
+   keyword `export` | keyword `interface` | type_name `Shape` | punctuation `{` | function `area` | punctuation `():` | type_name `number` | punctuation `;` | keyword `readonly` | punctuation `:` | type_name `string` | punctuation `}`
+3: type Pair<T> = [T, T];
+   keyword `type` | type_name `Pair` | operator `<` | type_name `T` | operator `>` | operator `=` | punctuation `[` | type_name `T` | punctuation `,` | type_name `T` | punctuation `];`
+4: enum Color { Red = 1, Green }
+   keyword `enum` | type_name `Color` | punctuation `{` | type_name `Red` | operator `=` | number `1` | punctuation `,` | type_name `Green` | punctuation `}`
+5: @Component({ selector: "app" })
+   attribute `@Component` | punctuation `({` | punctuation `:` | string `"app"` | punctuation `})`
+6: export class Circle implements Shape {
+   keyword `export` | keyword `class` | type_name `Circle` | keyword `implements` | type_name `Shape` | punctuation `{`
+7:   private radius: number = 1;
+   keyword `private` | punctuation `:` | type_name `number` | operator `=` | number `1` | punctuation `;`
+8:   constructor(public readonly name: string) {}
+   function `constructor` | punctuation `(` | keyword `public` | keyword `readonly` | punctuation `:` | type_name `string` | punctuation `)` | punctuation `{}`
+9:   area(): number { return Math.PI * this.radius ** 2; }
+   function `area` | punctuation `():` | type_name `number` | punctuation `{` | keyword `return` | type_name `Math` | punctuation `.` | constant `PI` | operator `*` | keyword `this` | punctuation `.` | operator `**` | number `2` | punctuation `;` | punctuation `}`
+10: }
+   punctuation `}`
+11: function isCircle(s: unknown): s is Circle { return s instanceof Circle; }
+   keyword `function` | function `isCircle` | punctuation `(` | punctuation `:` | type_name `unknown` | punctuation `):` | keyword `is` | type_name `Circle` | punctuation `{` | keyword `return` | keyword `instanceof` | type_name `Circle` | punctuation `;` | punctuation `}`
+12: const p = <Pair<number>>[1, 2] as const;
+   keyword `const` | operator `=` | operator `<` | type_name `Pair` | operator `<` | type_name `number` | operator `>>` | punctuation `[` | number `1` | punctuation `,` | number `2` | punctuation `]` | keyword `as` | keyword `const` | punctuation `;`

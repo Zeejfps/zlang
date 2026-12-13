@@ -1,0 +1,23 @@
+// A comment, and /* a block */ in it
+use std::{Io, io}
+
+namespace demo {
+    #test
+    struct Point { x: i32 = 0, y: i32 = 0 }
+    const LIMIT: u32 = 0xFF_FF
+    error too_far{ at: usize }
+
+    fn walk { p: Point, at: usize } -> !Point {
+        let mut q = Point{ x = p.x + 1, .. }
+        for c at i in "a\tb" { if c == 'a' { break } }
+        if at > 3 { return too_far{ at } }
+        let n = @as(u32, q.x) ifnull 0
+        return q
+    }
+}
+
+const SHADER: cstr =
+    \\#version 410 core
+    \\void main() {}
+/* a block comment
+   over two lines */

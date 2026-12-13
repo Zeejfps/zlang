@@ -1,0 +1,56 @@
+1: //! Crate docs.
+   doc_comment `//! Crate docs.`
+2: use std::collections::HashMap;
+   keyword `use` | punctuation `::` | punctuation `::` | type_name `HashMap` | punctuation `;`
+3: 
+4: /// A point.
+   doc_comment `/// A point.`
+5: #[derive(Debug, Clone)]
+   attribute `#[derive` | punctuation `(` | type_name `Debug` | punctuation `,` | type_name `Clone` | punctuation `)]`
+6: pub struct Point<'a> { name: &'a str, x: f64 }
+   keyword `pub` | keyword `struct` | type_name `Point` | operator `<` | label `'a` | operator `>` | punctuation `{` | punctuation `:` | operator `&` | label `'a` | type_name `str` | punctuation `,` | punctuation `:` | type_name `f64` | punctuation `}`
+7: 
+8: impl<'a> Point<'a> {
+   keyword `impl` | operator `<` | label `'a` | operator `>` | type_name `Point` | operator `<` | label `'a` | operator `>` | punctuation `{`
+9:     pub fn new(name: &'a str) -> Self {
+   keyword `pub` | keyword `fn` | function `new` | punctuation `(` | punctuation `:` | operator `&` | label `'a` | type_name `str` | punctuation `)` | operator `->` | type_name `Self` | punctuation `{`
+10:         let raw = r#"a "raw" string"#;
+   keyword `let` | operator `=` | string `r#"a "raw" string"#` | punctuation `;`
+11:         let bytes = b"bytes\n";
+   keyword `let` | operator `=` | string `b"bytes` | escape `\n` | string `"` | punctuation `;`
+12:         let c = '\u{1F600}';
+   keyword `let` | operator `=` | string `'` | escape `\u{1F600}` | string `'` | punctuation `;`
+13:         println!("{} {}", raw, c);
+   attribute `println!` | punctuation `(` | string `"{} {}"` | punctuation `,` | punctuation `,` | punctuation `);`
+14:         /* nested /* comment */ still */
+   comment `/* nested /* comment */ still */`
+15:         'outer: loop { break 'outer; }
+   label `'outer` | punctuation `:` | keyword `loop` | punctuation `{` | keyword `break` | label `'outer` | punctuation `;` | punctuation `}`
+16:         Self { name, x: 1.5e3 }
+   type_name `Self` | punctuation `{` | punctuation `,` | punctuation `:` | number `1.5e3` | punctuation `}`
+17:     }
+   punctuation `}`
+18: }
+   punctuation `}`
+19: const MAX: u32 = 0b1010_1010;
+   keyword `const` | constant `MAX` | punctuation `:` | type_name `u32` | operator `=` | number `0b1010_1010` | punctuation `;`
+20: let s = "a string
+   keyword `let` | operator `=` | string `"a string`
+21: that spans lines";
+   string `that spans lines"` | punctuation `;`
+22: let r = r##"raw "# still
+   keyword `let` | operator `=` | string `r##"raw "# still`
+23: raw"##;
+   string `raw"##` | punctuation `;`
+24: /** outer /* inner */
+   doc_comment `/** outer /* inner */`
+25: still outer */ fn f() {}
+   doc_comment `still outer */` | keyword `fn` | function `f` | punctuation `()` | punctuation `{}`
+26: /*! crate documentation */
+   doc_comment `/*! crate documentation */`
+27: //// ordinary divider
+   comment `//// ordinary divider`
+28: let c = 'é';
+   keyword `let` | operator `=` | string `'é'` | punctuation `;`
+29: for i in 0..10 {}
+   keyword `for` | keyword `in` | number `0` | punctuation `..` | number `10` | punctuation `{}`

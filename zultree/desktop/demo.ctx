@@ -2,9 +2,11 @@
 // client does not know yet) and the panel's tests. The app's server, connected, has two projects:
 // zlang, its threads idle, running, and one an agent started that waits for an approval; and
 // kotor, folded, one of its threads running. With more servers, two more, folded: one connecting,
-// one down. No message goes anywhere: the data is the client's alone.
+// one down. Thread 9 has a short transcript, a question and an answer with code blocks
+// (`--demo 1 --thread 9`: its tab open, the code coloured; ui/PLAN.md §12.15). No message goes
+// anywhere: the data is the client's alone.
 
-use std::list
+use std::{heap, list}
 
 namespace desk {
     // A made-up thread: its id, project, title, state, the thread that started it, and how long
@@ -26,6 +28,11 @@ namespace desk {
         try add_demo_project{ c = &app.client, id = 1, path = "C:/dev/zlang" }
         try add_demo_project{ c = &app.client, id = 2, path = "C:/dev/kotor" }
         for d in DEMO_THREADS { try add_demo_thread{ c = &app.client, d, now = app.now } }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = DEMO_QUESTION }
+        try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = DEMO_ANSWER }
+        try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "$ ctxc test std/tests json\ntests: 41 run, 41 passed" }
+        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
         app.client.state = client::State::connected
         app.client.listings = 1
         let sh = hash_server{ address = app.server }
@@ -44,6 +51,32 @@ namespace desk {
         try list::push{ list = &app.others, item = OtherServer{ address = "10.0.0.5:7421", client = build } }
         _ = set_folded{ settings = &app.settings, server = hash_server{ address = "10.0.0.5:7421" }, project = 0, folded = true }
     }
+
+    const DEMO_QUESTION: []u8 = "How does the reader skip whitespace? Show me, and the test."
+    const DEMO_ANSWER: []u8 =
+        \\The reader skips whitespace in `skip_spaces`, before every value:
+        \\
+        \\```ctx
+        \\// The first byte at or after `at` that is no JSON whitespace.
+        \\fn skip_spaces { text: []u8, at: usize } -> usize {
+        \\    let mut i = at
+        \\    while i < text.len and (text[i] == ' ' or text[i] == '\n') { i = i + 1 }
+        \\    return i
+        \\}
+        \\```
+        \\
+        \\The change I made, and a test of it in Python's terms:
+        \\
+        \\```diff
+        \\@@ -12,2 +12,2 @@
+        \\-    while i < text.len and text[i] == ' ' { i = i + 1 }
+        \\+    while i < text.len and is_space{ c = text[i] } { i = i + 1 }
+        \\```
+        \\
+        \\```python
+        \\def test_spaces():
+        \\    assert json.loads(" \t[1, 2]\n") == [1, 2]  # tabs too
+        \\```
 
     fn add_demo_project { mut c: client::Client, id: u32, path: []u8 } -> ! {
         let mut text = client::new_text{ client = c }

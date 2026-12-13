@@ -1,0 +1,18 @@
+1: <?xml version="1.0" encoding="UTF-8"?>
+   preprocessor `<?xml version="1.0" encoding="UTF-8"?>`
+2: <project xmlns="http://maven.apache.org/POM/4.0.0">
+   punctuation `<` | tag `project` | property `xmlns` | operator `=` | string `"http://maven.apache.org/POM/4.0.0"` | punctuation `>`
+3:   <!-- dependencies -->
+   comment `<!-- dependencies -->`
+4:   <name>demo &lt;app&gt;</name>
+   punctuation `<` | tag `name` | punctuation `>` | escape `&lt;` | escape `&gt;` | punctuation `</` | tag `name` | punctuation `>`
+5:   <script>not code in XML</script>
+   punctuation `<` | tag `script` | punctuation `>` | punctuation `</` | tag `script` | punctuation `>`
+6:   <data><![CDATA[raw <text>
+   punctuation `<` | tag `data` | punctuation `>` | preprocessor `<![CDATA[` | string `raw <text>`
+7:   over lines]]></data>
+   string `  over lines` | preprocessor `]]>` | punctuation `</` | tag `data` | punctuation `>`
+8:   <empty attr='single' />
+   punctuation `<` | tag `empty` | property `attr` | operator `=` | string `'single'` | punctuation `/>`
+9: </project>
+   punctuation `</` | tag `project` | punctuation `>`

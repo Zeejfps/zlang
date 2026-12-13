@@ -1,0 +1,109 @@
+// States carried from line to line: what is open at a line's end is open at the next's start,
+// and closes where it closes. Each case is a text whose last line's first span is checked, read
+// line by line through collect_spans.
+
+use std::{Mem, Test, heap, list}
+
+namespace syntax_tests {
+    // The kind of the first span of `text`'s last line (plain when it has none), its lines read
+    // in order from state 0.
+    fn find_last_kind { heap: *mut heap::Heap, lang: syntax::Lang, text: []u8 } -> !syntax::Kind {
+        let mut spans = list::new(syntax::Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        let mut state = syntax::State{ .. }
+        let mut start: usize = 0
+        while true {
+            let mut end = start
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            state = try syntax::collect_spans(heap::Heap){ lang, line = text[start..end], state, out = &spans }
+            if end >= text.len { break }
+            start = end + 1
+        }
+        let items = list::items{ list = spans }
+        return if items.len > 0 { items[0].kind } else { syntax::Kind::plain }
+    }
+
+    #test
+    fn carries_comments_across_lines { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let h = &heap
+        // C's block comment goes on; after its close, code.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::c, text = "/* a\nb" } == syntax::Kind::comment)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::c, text = "/* a\n*/\nint" } == syntax::Kind::type_name)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::c, text = "/** doc\nmore" } == syntax::Kind::doc_comment)
+        // C's comments do not nest: the first close ends it.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::c, text = "/* /* a\n*/ int" } == syntax::Kind::comment)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::c, text = "/* /* a */\nint" } == syntax::Kind::type_name)
+        // Rust's nest: one close leaves the outer open.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::rust, text = "/* /* a */\nstill" } == syntax::Kind::comment)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::rust, text = "/* /* a */\n*/\nfn" } == syntax::Kind::keyword)
+        // HTML's and PowerShell's, CSS's, SQL's.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<!-- a\nb" } == syntax::Kind::comment)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::powershell, text = "<# a\nb" } == syntax::Kind::comment)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::css, text = "/* a\nb" } == syntax::Kind::comment)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::sql, text = "/* a\nselect" } == syntax::Kind::comment)
+        // A line comment ends with its line.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::go, text = "// a\nfunc" } == syntax::Kind::keyword)
+    }
+
+    #test
+    fn carries_strings_across_lines { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let h = &heap
+        // Python's triple quotes go on; its single quotes end with the line.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::python, text = "x = \"\"\"a\nb" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::python, text = "x = \"a\nif" } == syntax::Kind::keyword)
+        // JavaScript's template literal, and the code in its ${} over a line.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::javascript, text = "x = `a\nb" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::javascript, text = "x = `a ${\nreturn" } == syntax::Kind::keyword)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::javascript, text = "x = `a ${ {\n} }b" } == syntax::Kind::punctuation)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::javascript, text = "x = `a ${\n}b`" } == syntax::Kind::punctuation)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::javascript, text = "x = `a ${\n1}\nb" } == syntax::Kind::string)
+        // Rust's strings span lines; a raw string ends only at its hashes.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::rust, text = "let s = \"a\nb" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::rust, text = "r##\"a\n\"# b\nc" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::rust, text = "r##\"a\n\"## fn" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::rust, text = "r##\"a\n\"##\nfn" } == syntax::Kind::keyword)
+        // C++'s raw string ends at its own delimiter, not another.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::cpp, text = "R\"ab(x\n)ba\" y" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::cpp, text = "R\"ab(x\n)ab\"\nint" } == syntax::Kind::type_name)
+        // C#'s verbatim string spans lines; its doubled quote is no close.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::csharp, text = "@\"a\"\"\nb" } == syntax::Kind::string)
+        // Go's raw string, TOML's and YAML's multi-line strings.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::go, text = "`a\nb" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::toml, text = "a = '''\nb" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::yaml, text = "a: 'b\nc'" } == syntax::Kind::string)
+        // The shell's strings and PowerShell's here-strings.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "echo \"a\nb\"" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "echo \"$(\nls" } == syntax::Kind::function)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::powershell, text = "$a = @\"\nx\n\"@\n$b" } == syntax::Kind::variable)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::powershell, text = "$a = @'\n\"@\nx" } == syntax::Kind::string)
+        // HTML's attribute values and a tag over lines.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<a href=\"x\ny\">" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<a\nhref=1>" } == syntax::Kind::property)
+    }
+
+    #test
+    fn carries_heredocs_blocks_and_hunks { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let h = &heap
+        // A heredoc's body to its delimiter, a dashed one's after tabs, a quoted one unexpanded.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "cat <<EOF\nif x\nEOFX" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "cat <<EOF\nx\nEOF\nif" } == syntax::Kind::keyword)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "cat <<-END\nx\n\tEND\nif" } == syntax::Kind::keyword)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "cat <<'E'\n$x" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::shell, text = "cat <<E\n$x" } == syntax::Kind::variable)
+        // YAML's block scalar: its more indented lines, then a key.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::yaml, text = "a: |\n  b: c\n\n  d" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::yaml, text = "a: |\n  b\nc: d" } == syntax::Kind::property)
+        // HTML's script is JavaScript to its closing tag, a template literal over its lines too.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<script>\nlet x = `a\nb` </script>" } == syntax::Kind::string)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<script>\nreturn" } == syntax::Kind::keyword)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<script>\n</script>\nreturn" } == syntax::Kind::plain)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::html, text = "<style>\na { color: red }" } == syntax::Kind::tag)
+        // A hunk's lines counted: a removed line like a header is removed; past the count, a header.
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::diff, text = "@@ -1,2 +1 @@\n--- x" } == syntax::Kind::removed)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::diff, text = "@@ -1 +1 @@\n-a\n+b\n--- x" } == syntax::Kind::meta)
+        @expect(&t, try find_last_kind{ heap = h, lang = syntax::Lang::diff, text = "@@ -1,3 +1,3 @@\n a\n\n+++ b" } == syntax::Kind::added)
+    }
+}

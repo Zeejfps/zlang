@@ -1,0 +1,30 @@
+1: # A script
+   comment `# A script`
+2: <# A block
+   comment `<# A block`
+3:    comment #>
+   comment `   comment #>`
+4: param([string]$Path = ".", [int]$Count = 3)
+   keyword `param` | punctuation `([` | type_name `string` | punctuation `]` | variable `$Path` | operator `=` | string `"."` | punctuation `,` | punctuation `[` | type_name `int` | punctuation `]` | variable `$Count` | operator `=` | number `3` | punctuation `)`
+5: $items = Get-ChildItem -Path $Path -Recurse
+   variable `$items` | operator `=` | function `Get-ChildItem` | variable `$Path`
+6: foreach ($item in $items) {
+   keyword `foreach` | punctuation `(` | variable `$item` | keyword `in` | variable `$items` | punctuation `)` | punctuation `{`
+7:     if ($item.Length -gt 1kb -and $true) {
+   keyword `if` | punctuation `(` | variable `$item` | punctuation `.` | operator `-gt` | number `1kb` | operator `-and` | constant `$true` | punctuation `)` | punctuation `{`
+8:         Write-Host "Big: $($item.Name) at $env:USERNAME `t done"
+   function `Write-Host` | string `"Big: ` | operator `$(` | variable `$item` | punctuation `.` | operator `)` | string ` at ` | variable `$env:USERNAME` | string ` ` | escape ``t` | string ` done"`
+9:     }
+   punctuation `}`
+10: }
+   punctuation `}`
+11: $text = @"
+   variable `$text` | operator `=` | string `@"`
+12: Here-string with $Count
+   string `Here-string with ` | variable `$Count`
+13: "@
+   string `"@`
+14: [System.IO.File]::WriteAllText('out.txt', 'it''s')
+   punctuation `[` | type_name `System.IO.File` | punctuation `]` | operator `::` | function `WriteAllText` | punctuation `(` | string `'out.txt'` | punctuation `,` | string `'it` | escape `''` | string `s'` | punctuation `)`
+15: Write-Host "`é"
+   function `Write-Host` | string `"` | escape ``é` | string `"`

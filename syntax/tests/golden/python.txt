@@ -1,0 +1,42 @@
+1: #!/usr/bin/env python3
+   comment `#!/usr/bin/env python3`
+2: """A module's docstring,
+   string `"""A module's docstring,`
+3: over lines."""
+   string `over lines."""`
+4: import os
+   keyword `import`
+5: from typing import List
+   keyword `from` | keyword `import` | type_name `List`
+6: 
+7: @dataclass(frozen=True)
+   attribute `@dataclass` | punctuation `(` | operator `=` | constant `True` | punctuation `)`
+8: class Point(Base):
+   keyword `class` | type_name `Point` | punctuation `(` | type_name `Base` | punctuation `):`
+9:     x: int = 0
+   punctuation `:` | type_name `int` | operator `=` | number `0`
+10: 
+11:     def norm(self, scale: float = 1.0) -> float:
+   keyword `def` | function `norm` | punctuation `(` | punctuation `,` | punctuation `:` | type_name `float` | operator `=` | number `1.0` | punctuation `)` | operator `->` | type_name `float` | punctuation `:`
+12:         name = f"point {self.x!r:>4} and {{braces}}"
+   operator `=` | string `f"point ` | punctuation `{` | punctuation `.` | operator `!` | punctuation `:` | string `>4` | punctuation `}` | string ` and ` | escape `{{` | string `braces` | escape `}}` | string `"`
+13:         path = r"C:\temp\n"
+   operator `=` | string `r"C:\temp\n"`
+14:         data = b'\x00\xff'
+   operator `=` | string `b'` | escape `\x00\xff` | string `'`
+15:         match self.x:
+   keyword `match` | punctuation `.` | punctuation `:`
+16:             case 0:
+   keyword `case` | number `0` | punctuation `:`
+17:                 return None
+   keyword `return` | constant `None`
+18:         return (self.x ** 2) * scale  # a comment
+   keyword `return` | punctuation `(` | punctuation `.` | operator `**` | number `2` | punctuation `)` | operator `*` | comment `# a comment`
+19: MAX_SIZE = 1_000
+   constant `MAX_SIZE` | operator `=` | number `1_000`
+20: x = r"\"" # end
+   operator `=` | string `r"\""` | comment `# end`
+21: s = f"""{255:#04x}""" + str(1)
+   operator `=` | string `f"""` | punctuation `{` | number `255` | punctuation `:` | string `#04x` | punctuation `}` | string `"""` | operator `+` | type_name `str` | punctuation `(` | number `1` | punctuation `)`
+22: v = f"{a[1:2]}" + f"{d:=}"
+   operator `=` | string `f"` | punctuation `{` | punctuation `[` | number `1` | punctuation `:` | number `2` | punctuation `]}` | string `"` | operator `+` | string `f"` | punctuation `{` | punctuation `:` | operator `=` | punctuation `}` | string `"`

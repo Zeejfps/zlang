@@ -1,0 +1,12 @@
+/* Styles */
+@media (max-width: 600px) {
+  .card > h1, #main:hover::before {
+    color: #ff0;
+    margin: 0 auto 1.5em -2px;
+    background: url("a.png") no-repeat !important;
+    width: calc(100% - 10px);
+  }
+}
+a[href^="http"] { font-family: "Fira Code", monospace; }
+p { content: "a\
+b"; color: red }

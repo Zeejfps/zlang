@@ -180,6 +180,43 @@ fn shows_an_agent_entry_as_markdown { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
 }
 
+// An agent's code blocks are coloured by their fences' languages (ui/PLAN.md §12.15): a Rust
+// block's keyword in the theme's keyword colour, its string in the string colour; its inline code
+// and a tool's output stay the text's colours.
+#test
+fn colours_an_agents_code_blocks { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Run `let x`:\n\n```rust\nlet s = \"hi\";\n```" }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "let t = 1" }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    ui::set_theme{ &ui, theme = desk::make_zultree_dark{} }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    let keyword = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::keyword }
+    let string = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::string }
+    let mut block_keyword = false
+    let mut block_string = false
+    let mut inline_plain = false
+    let mut tool_plain = false
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ text = span, color } {
+            let s = ui::get_text{ ui, span }
+            if s == "let" and color == keyword { block_keyword = true }
+            if s == "\"hi\"" and color == string { block_string = true }
+            if s == "let x" and color == ui.theme.text { inline_plain = true }
+            if s == "let t = 1" and color != keyword { tool_plain = true }
+        }
+    }
+    @expect(&t, block_keyword)
+    @expect(&t, block_string)
+    @expect(&t, inline_plain)
+    @expect(&t, tool_plain)
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}
+
 // An agent's answer streaming in (its entry growing, its version moving) keeps the transcript
 // pinned to its end, and its last words in view.
 #test

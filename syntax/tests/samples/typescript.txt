@@ -1,0 +1,12 @@
+import type { Config } from "./config";
+export interface Shape { area(): number; readonly name: string }
+type Pair<T> = [T, T];
+enum Color { Red = 1, Green }
+@Component({ selector: "app" })
+export class Circle implements Shape {
+  private radius: number = 1;
+  constructor(public readonly name: string) {}
+  area(): number { return Math.PI * this.radius ** 2; }
+}
+function isCircle(s: unknown): s is Circle { return s instanceof Circle; }
+const p = <Pair<number>>[1, 2] as const;

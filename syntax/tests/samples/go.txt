@@ -1,0 +1,20 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Shape is a shape.
+type Shape interface {
+	Area() float64
+}
+
+func (r *Rect) Area() float64 { return r.w * r.h }
+
+func main() {
+	s := `a raw
+string`
+	var n int = 0x2A
+	fmt.Println(strings.ToUpper("hi\n"), s, n, 'x', nil)
+}

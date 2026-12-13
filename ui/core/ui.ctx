@@ -80,7 +80,8 @@ namespace ui {
     // `success`, `warning` and `info` are text and marks of their kind, each `_surface` the tinted
     // fill of a card or a row of that kind; `diff_added` and `diff_removed` a changed line's fill,
     // `diff_added_text` and `diff_removed_text` a count's colour; `marks` are distinct colours a
-    // program gives to things it tells apart (zultree's agents).
+    // program gives to things it tells apart (zultree's agents); `code` the colours of code's
+    // tokens by their role (plan section 12.15), drawn on `field`.
     struct Theme {
         font: Font = Font{ .. }, font_size: f32 = 16.0,
         icons: ?Font = null,            // the icon font (Lucide: ui/icons/lucide); null: the stock marks as lines
@@ -113,9 +114,37 @@ namespace ui {
         diff_added_text: ?Color = null,
         diff_removed_text: ?Color = null,
         marks: [MARK_COUNT]Mark = [Mark{ .. }; MARK_COUNT],
+        code: CodeColors = CodeColors{ .. },
         gap: f32 = 8.0, padding: f32 = 8.0, control_height: f32 = 28.0, row_height: f32 = 24.0,
         radius: f32 = 4.0, border_width: f32 = 1.0, scrollbar: f32 = 10.0, tip_delay: f32 = 0.6,
     }
+
+    // What a token of code is, for its colour (plan section 12.15): a lexer's kinds (syntax/'s,
+    // which ui does not name; ui/code maps one to the other). `plain` is the theme's text; `added`,
+    // `removed` and `meta` are a diff's lines and headers.
+    enum CodeRole: u8 {
+        plain, keyword, type_name, function, string, escape, number, comment, doc_comment, operator, punctuation,
+        constant, attribute, label, preprocessor, tag, property, variable, added, removed, meta,
+    }
+    const CODE_ROLE_COUNT: usize = 21
+
+    // The colours of code's tokens by role, each `?Color`: null is worked out from the theme's
+    // other roles (ui::get_code_color, ui/widgets/theme.ctx), held to a text's contrast on the
+    // code's ground (`field`).
+    struct CodeColors {
+        keyword: ?Color = null, type_name: ?Color = null, function: ?Color = null, string: ?Color = null, escape: ?Color = null,
+        number: ?Color = null, comment: ?Color = null, doc_comment: ?Color = null, operator: ?Color = null, punctuation: ?Color = null,
+        constant: ?Color = null, attribute: ?Color = null, label: ?Color = null, preprocessor: ?Color = null, tag: ?Color = null,
+        property: ?Color = null, variable: ?Color = null, added: ?Color = null, removed: ?Color = null, meta: ?Color = null,
+    }
+
+    // A code line's bytes `start` to `end` (from the line's start) in a role's colour.
+    struct CodeSpan { start: u32 = 0, end: u32 = 0, role: CodeRole = CodeRole::plain }
+    // What a colouring keeps from one line to the next (a comment that goes on, a string, the
+    // things open around them), opaque to ui: the colouring's own words (ui_code packs syntax/'s
+    // state in them). All zero: a text's first line.
+    const CODE_STATE_WORDS: usize = 14
+    struct CodeState { words: [CODE_STATE_WORDS]u64 = [0; CODE_STATE_WORDS] }
 
     // The faces of a theme's text in its other styles, as the program registered them (null: not
     // registered; the regular face stands in, get_style_font).

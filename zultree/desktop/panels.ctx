@@ -918,12 +918,15 @@ namespace desk {
         return false
     }
 
-    // Entry `at`'s markdown view (an agent's text), made the first time; null when no memory.
+    // Entry `at`'s markdown view (an agent's text), made the first time, its code blocks coloured
+    // by their languages (ui_code, over syntax/); null when no memory.
     fn find_entry_doc { mut view: TranscriptView, heap: *mut heap::Heap into view, at: usize } -> ?*mut ui_md::Doc from heap and view {
         while view.doc_of.len <= at { list::push{ list = &view.doc_of, item = NO_DOC } iferr { return null } }
         let mut k = list::items{ list = view.doc_of }[at]
         if k == NO_DOC {
-            list::push{ list = &view.docs, item = ui_md::make_doc{ heap } } iferr { return null }
+            let mut doc = ui_md::make_doc{ heap }
+            ui_md::set_colors{ &doc, colors = ui_code::color_code_line }
+            list::push{ list = &view.docs, item = doc } iferr { return null }
             k = @as(u32, view.docs.len - 1)
             list::items{ list = view.doc_of }[at] = k
         }

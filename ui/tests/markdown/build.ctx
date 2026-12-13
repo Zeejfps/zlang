@@ -10,10 +10,21 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../widgets" }
     build::add_sources{ &b, exe, dir = "../../markdown" }
     build::add_sources{ &b, exe, dir = "../../../md/core" }
+    build::add_sources{ &b, exe, dir = "../../code" }
+    build::add_sources{ &b, exe, dir = "../../../syntax/core" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }
     build::add_sources{ &b, exe, dir = "../support" }
     build::add_sources{ &b, exe, dir = "../scene" }
-    // The unchecked operations only in the bindings: libm's in core.
-    build::deny_unchecked{ &b, exe, except = ["../../core"] }
+    // A real font's kerning (fonts.ctx), skipped where the machine lacks one.
+    build::add_sources{ &b, exe, dir = "../../fonts" }
+    // The unchecked operations only in the bindings: libm's in core, FreeType's and HarfBuzz's here.
+    build::deny_unchecked{ &b, exe, except = ["../../core", "../../fonts"] }
+    match build::os{ &b } {
+        macos => { build::lib_path{ &b, exe, path = "/opt/homebrew/lib" } }
+        windows => {}
+        linux => {}
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
 }

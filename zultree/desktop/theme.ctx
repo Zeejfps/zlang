@@ -2,7 +2,9 @@
 // "zultree desktop wireframes", board Main), and the light one is made to match it role for role.
 // ui/ ships no program's palette, so they are the program's. Roles the wireframes do not give are
 // left null for `ui::set_theme` to derive; the contrast of every pair is checked by
-// theme_test.ctx through `ui::list_contrast_pairs`.
+// theme_test.ctx through `ui::list_contrast_pairs`. Code's colours (ui/PLAN.md §12.15) are ui's
+// built-in palettes' (One Dark's and One Light's hues), which these start from: every one has a
+// text's contrast on these fields and selections too (4.51 at least).
 
 namespace desk {
     fn make_zultree_dark {} -> ui::Theme {

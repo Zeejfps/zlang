@@ -1,0 +1,32 @@
+1: #include <stdio.h>
+   preprocessor `#include` | string `<stdio.h>`
+2: #define MAX(a, b) ((a) > (b) ? (a) : (b))
+   preprocessor `#define` | function `MAX` | punctuation `(` | punctuation `,` | punctuation `)` | punctuation `((` | punctuation `)` | operator `>` | punctuation `(` | punctuation `)` | operator `?` | punctuation `(` | punctuation `)` | punctuation `:` | punctuation `(` | punctuation `))`
+3: /** A doc comment. */
+   doc_comment `/** A doc comment. */`
+4: struct point { int x, y; };
+   keyword `struct` | type_name `point` | punctuation `{` | type_name `int` | punctuation `,` | punctuation `;` | punctuation `};`
+5: static const char *names[] = { "one\n", L"two", u8"three" };
+   keyword `static` | keyword `const` | type_name `char` | operator `*` | punctuation `[]` | operator `=` | punctuation `{` | string `"one` | escape `\n` | string `"` | punctuation `,` | string `L"two"` | punctuation `,` | string `u8"three"` | punctuation `};`
+6: int main(int argc, char **argv) {
+   type_name `int` | function `main` | punctuation `(` | type_name `int` | punctuation `,` | type_name `char` | operator `**` | punctuation `)` | punctuation `{`
+7:     unsigned long n = 0x1Fu + 1.5e-3f;
+   type_name `unsigned` | type_name `long` | operator `=` | number `0x1Fu` | operator `+` | number `1.5e-3f` | punctuation `;`
+8:     char c = '\'';
+   type_name `char` | operator `=` | string `'` | escape `\'` | string `'` | punctuation `;`
+9:     if (argc > 1) goto done;
+   keyword `if` | punctuation `(` | operator `>` | number `1` | punctuation `)` | keyword `goto` | label `done` | punctuation `;`
+10:     printf("%d\n", MAX(argc, 2)); // a comment
+   function `printf` | punctuation `(` | string `"%d` | escape `\n` | string `"` | punctuation `,` | function `MAX` | punctuation `(` | punctuation `,` | number `2` | punctuation `));` | comment `// a comment`
+11: done:
+   punctuation `:`
+12:     return NULL == argv ? 1 : 0;
+   keyword `return` | constant `NULL` | operator `==` | operator `?` | number `1` | punctuation `:` | number `0` | punctuation `;`
+13: }
+   punctuation `}`
+14: double h = 0x1.fp+2;
+   type_name `double` | operator `=` | number `0x1.fp+2` | punctuation `;`
+15: const char *s = "a\
+   keyword `const` | type_name `char` | operator `*` | operator `=` | string `"a` | escape `\`
+16: b"; int after;
+   string `b"` | punctuation `;` | type_name `int` | punctuation `;`

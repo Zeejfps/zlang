@@ -1,0 +1,26 @@
+1: -- Users and their posts
+   comment `-- Users and their posts`
+2: CREATE TABLE users (
+   keyword `CREATE` | keyword `TABLE` | punctuation `(`
+3:   id INTEGER PRIMARY KEY,
+   type_name `INTEGER` | keyword `PRIMARY` | keyword `KEY` | punctuation `,`
+4:   name VARCHAR(100) NOT NULL DEFAULT 'it''s'
+   type_name `VARCHAR` | punctuation `(` | number `100` | punctuation `)` | keyword `NOT` | constant `NULL` | keyword `DEFAULT` | string `'it` | escape `''` | string `s'`
+5: );
+   punctuation `);`
+6: /* a block
+   comment `/* a block`
+7:    comment */
+   comment `   comment */`
+8: SELECT u.name, COUNT(*) AS posts
+   keyword `SELECT` | punctuation `.` | punctuation `,` | function `COUNT` | punctuation `(` | operator `*` | punctuation `)` | keyword `AS`
+9: FROM users u LEFT JOIN posts p ON p.user_id = u.id
+   keyword `FROM` | keyword `LEFT` | keyword `JOIN` | keyword `ON` | punctuation `.` | operator `=` | punctuation `.`
+10: WHERE u.created > @since AND "u"."flag" IS NULL
+   keyword `WHERE` | punctuation `.` | operator `>` | variable `@since` | keyword `AND` | punctuation `.` | keyword `IS` | constant `NULL`
+11: GROUP BY u.name ORDER BY posts DESC LIMIT 10;
+   keyword `GROUP` | keyword `BY` | punctuation `.` | keyword `ORDER` | keyword `BY` | keyword `DESC` | keyword `LIMIT` | number `10` | punctuation `;`
+12: SELECT "a
+   keyword `SELECT`
+13: b" FROM t;
+   keyword `FROM` | punctuation `;`

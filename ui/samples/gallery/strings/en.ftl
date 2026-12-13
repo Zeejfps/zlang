@@ -370,11 +370,14 @@ editor-read-only = Read only
 editor-note-text = A read-only editor: the caret moves, its text is selected and copied, and nothing changes it. Its lines wrap as any editor's do.
 editor-no-memory = This page keeps its texts in memory its program gives it, and this program gave none.
 
-## The markdown page: markdown as ui/markdown shows it (ui/PLAN.md section 12.14).
-# The three documents to pick from.
+## The markdown page: markdown as ui/markdown shows it (ui/PLAN.md sections 12.14 and 12.15).
+# The five documents to pick from: the sample, a code block in every language, the two streaming
+# in, a megabyte of the sample, a megabyte of code.
 markdown-sample = Sample
+markdown-code = Code
 markdown-stream = Streaming
 markdown-megabyte = A megabyte
+markdown-big-code = A megabyte of code
 # Starts the stream again from nothing.
 markdown-stream-again = Stream again
 # The document shown: its size, its lines as laid out, and how many times it was laid out.

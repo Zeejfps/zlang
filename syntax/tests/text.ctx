@@ -1,0 +1,193 @@
+// A Text changed in pieces reads as one read whole: every language's sample, edited at random
+// (pieces inserted, ranges deleted, the end grown, now and then by kilobytes on one line, so a
+// line grows from its resume places), each piece one of the sample's own bytes or something that
+// opens or closes what spans lines or decides a token (a quote, a comment, a heredoc, a raw
+// string's end, a hunk's header, nested templates, a division or a regular expression, a
+// backslash before a line feed, a YAML block or flow, a TOML array, a closing tag's prefix, a
+// character past ASCII). After each change every line's start, state and spans, and the state
+// after the last, are those of a Text read whole; each line read alone from its kept state gives
+// its kept spans; and no span's end falls inside a UTF-8 character.
+
+use std::{Io, Mem, Test, heap, io, list}
+
+namespace syntax_tests {
+    struct Rng { s: u64 }
+
+    fn next_random { mut rng: Rng } -> u64 {
+        rng.s = rng.s ^ (rng.s <<% 13)
+        rng.s = rng.s ^ (rng.s >> 7)
+        rng.s = rng.s ^ (rng.s <<% 17)
+        return rng.s
+    }
+
+    fn pick { mut rng: Rng, n: u64 } -> u64 {
+        return if n == 0 { 0 } else { next_random{ &rng } % n }
+    }
+
+    // What opens or closes a thing over lines in some language.
+    const PIECES: [][]u8 = ["\"", "'", "`", "/*", "*/", "/**", "\"\"\"", "'''", "${", "}", "{", "(", ")", "\n", "\n\n", "<<EOF\n", "EOF\n",
+        "<<-'END'\n", "\tEND\n", "<!--", "-->", "<script>", "</script>", "<style>", "</style>", "<a href=\"", "@@ -1,2 +1,3 @@\n", "+x\n", "-y\n",
+        " z\n", "r#\"", "\"#", "R\"x(", ")x\"", "@\"", "$\"", "\"@", "@'", "'@", "<#", "#>", "|\n", "  - a\n", "key: |\n", "f\"{", "\\", "#[", "//", "# ",
+        "--", "[[t]]\n", "'''\n", "$(", "é", "`a${`b${", "}`}", "this / [", "/x[/]y/g", "a\n/ b /", "\\\n", "<<'E F'\n", "E F\n", "<<<w\n",
+        "<<\\EOF\n", "  - k: |\n", "    v\n", "[\n", "]\n", "{ a: [", "\n  [1, 2],\n", "$(cat <<EOF\n", "<script>let t = `", "</scripture>", "</script>",
+        "<style>a { b: \"", "'é'", "0..10", "0x1.fp+2", "/*! ", "////", "@\"\"\"\"", "r\"\\\"\"", "f\"{x:#4}\"", "MODE=x ", "`é"]
+
+    // Whether `s` is UTF-8: each lead byte followed by as many inner bytes as it says.
+    fn is_utf8 { s: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < s.len {
+            let c = s[i]
+            let more: usize = if c < 0x80 { 0 } else if c >= 0xF0 { 3 } else if c >= 0xE0 { 2 } else if c >= 0xC0 { 1 } else { return false }
+            for k in 1..more + 1 { if i + k >= s.len or not syntax::is_inner_byte{ c = s[i + k] } { return false } }
+            i = i + more + 1
+        }
+        return true
+    }
+
+    // Whether two Texts hold the same lines, states and spans.
+    fn is_same_text { a: syntax::Text(heap::Heap), b: syntax::Text(heap::Heap) } -> bool {
+        if syntax::count_lines(heap::Heap){ text = a } != syntax::count_lines(heap::Heap){ text = b } { return false }
+        if a.end_state != b.end_state { return false }
+        if list::items{ list = a.starts } != list::items{ list = b.starts } { return false }
+        if list::items{ list = a.states } != list::items{ list = b.states } { return false }
+        for k in 0..syntax::count_lines(heap::Heap){ text = a } {
+            if syntax::get_spans(heap::Heap){ text = a, index = k } != syntax::get_spans(heap::Heap){ text = b, index = k } { return false }
+        }
+        return true
+    }
+
+    // Whether each line of `text` read alone from its kept state gives its kept spans and the next
+    // line's state.
+    fn reads_each_line_alone { text: syntax::Text(heap::Heap), bytes: []u8, heap: *mut heap::Heap } -> !bool {
+        return try find_line_alone_fault{ text, bytes, heap } == 0
+    }
+
+    // The first line (plus one) read alone otherwise than kept, or whose span ends inside a
+    // character; 0 when none.
+    fn find_line_alone_fault { text: syntax::Text(heap::Heap), bytes: []u8, heap: *mut heap::Heap } -> !usize {
+        let mut spans = list::new(syntax::Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        let n = syntax::count_lines(heap::Heap){ text }
+        for k in 0..n {
+            let r = syntax::get_line_range(heap::Heap){ text, index = k }
+            let next = try syntax::collect_spans(heap::Heap){ lang = text.lang, line = bytes[@as(usize, r.start)..@as(usize, r.end)], state = syntax::get_line_state(heap::Heap){ text, index = k }, out = &spans }
+            if list::items{ list = spans } != syntax::get_spans(heap::Heap){ text, index = k } { return k + 1 }
+            // No span's end inside a character (of a line that is UTF-8: random cuts make some not).
+            let line = bytes[@as(usize, r.start)..@as(usize, r.end)]
+            if is_utf8{ s = line } { for sp in list::items{ list = spans } {
+                if @as(usize, sp.start) < line.len and syntax::is_inner_byte{ c = line[sp.start] } { return k + 1 }
+                if @as(usize, sp.end) < line.len and syntax::is_inner_byte{ c = line[sp.end] } { return k + 1 }
+            } }
+            if next != syntax::get_line_state(heap::Heap){ text, index = k + 1 } { return k + 1 }
+        }
+        return 0
+    }
+
+    #test
+    fn reads_edits_and_growth_as_whole { mut t: Test, mut io: Io, mut fs: std::Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut rng = Rng{ s = 0x9E3779B97F4A7C15 }
+        let mut converged: u64 = 0
+        let mut edits: u64 = 0
+        for s in SAMPLES {
+            let path = try make_path{ &t, heap = &heap, rel = "samples", name = s.name, suffix = ".txt" }
+            let sample = try read_file{ &fs, heap = &heap, path }
+            let mut bytes = list::new(u8){ realloc = heap::alloc, heap = &heap }
+            for c in sample { try list::push{ list = &bytes, item = c } }
+            let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = s.lang }
+            let mut whole = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = s.lang }
+            try syntax::set_text(heap::Heap){ &text, bytes = list::items{ list = bytes } }
+            let mut failed = false
+            for step in 0..300 {
+                let len = @as(u64, bytes.len)
+                let what = pick{ &rng, n = 10 }
+                // The piece: one of PIECES, or a run of the sample.
+                let mut piece: []u8 = PIECES[pick{ &rng, n = @as(u64, PIECES.len) }]
+                if pick{ &rng, n = 2 } == 0 {
+                    let a = pick{ &rng, n = @as(u64, sample.len) }
+                    let z = @min(@as(u64, sample.len), a + 1 + pick{ &rng, n = 40 })
+                    piece = sample[@as(usize, a)..@as(usize, z)]
+                }
+                if what == 0 and pick{ &rng, n = 4 } == 0 {
+                    // Grown by kilobytes on its last line: the sample's bytes, line feeds as spaces.
+                    let more = 2000 + pick{ &rng, n = 6000 }
+                    for _ in 0..more {
+                        let c = sample[@as(usize, pick{ &rng, n = @as(u64, sample.len) })]
+                        try list::push{ list = &bytes, item = if c == '\n' { ' ' } else { c } }
+                    }
+                    try syntax::grow_text(heap::Heap){ &text, bytes = list::items{ list = bytes } }
+                } else if what < 3 {
+                    // Grown at its end.
+                    for c in piece { try list::push{ list = &bytes, item = c } }
+                    try syntax::grow_text(heap::Heap){ &text, bytes = list::items{ list = bytes } }
+                } else {
+                    let at = pick{ &rng, n = len + 1 }
+                    let removed = if what < 6 { 0 } else { @min(len - at, pick{ &rng, n = 30 }) }
+                    let added: []u8 = if what >= 8 { "" } else { piece }
+                    // The bytes after the change.
+                    let mut next = list::new(u8){ realloc = heap::alloc, heap = &heap }
+                    let old = list::items{ list = bytes }
+                    for c in old[..@as(usize, at)] { try list::push{ list = &next, item = c } }
+                    for c in added { try list::push{ list = &next, item = c } }
+                    for c in old[@as(usize, at + removed)..] { try list::push{ list = &next, item = c } }
+                    list::free{ list = &bytes }
+                    bytes = next
+                    try syntax::edit_text(heap::Heap){ &text, bytes = list::items{ list = bytes }, at, removed, added = @as(u64, added.len) }
+                    edits = edits + 1
+                    if text.lexed < @as(u64, syntax::count_lines(heap::Heap){ text }) { converged = converged + 1 }
+                }
+                try syntax::set_text(heap::Heap){ text = &whole, bytes = list::items{ list = bytes } }
+                if not is_same_text{ a = text, b = whole } or not try reads_each_line_alone{ text, bytes = list::items{ list = bytes }, heap = &heap } {
+                    let fault = try find_line_alone_fault{ text, bytes = list::items{ list = bytes }, heap = &heap }
+                    io::println_fmt{ &io, text = @fmt("{}: differs from a whole read after step {} (what {}): same {}, line {}", s.name, step, what, is_same_text{ a = text, b = whole }, fault) }
+                    if fault > 0 {
+                        let r = syntax::get_line_range(heap::Heap){ text, index = fault - 1 }
+                        let line = list::items{ list = bytes }[@as(usize, r.start)..@as(usize, r.end)]
+                        io::println_fmt{ &io, text = @fmt("  [{}]", line[..@min(line.len, 300)]) }
+                        for sp in syntax::get_spans(heap::Heap){ text, index = fault - 1 } { io::print_fmt{ &io, text = @fmt("{}-{} {} | ", sp.start, sp.end, syntax::get_kind_name{ kind = sp.kind }) } }
+                        io::println_fmt{ &io, text = @fmt("") }
+                    }
+                    for k in 0..@min(syntax::count_lines(heap::Heap){ text = whole }, syntax::count_lines(heap::Heap){ text }) {
+                        let x = syntax::get_spans(heap::Heap){ text, index = k }
+                        let y = syntax::get_spans(heap::Heap){ text = whole, index = k }
+                        let sx = syntax::get_line_state(heap::Heap){ text, index = k }
+                        let sy = syntax::get_line_state(heap::Heap){ text = whole, index = k }
+                        if x != y or sx != sy {
+                            let r = syntax::get_line_range(heap::Heap){ text = whole, index = k }
+                            io::println_fmt{ &io, text = @fmt("line {} ({} bytes) spans {} vs {}; state {:?}\n vs {:?}", k, r.end - r.start, x.len, y.len, sx, sy) }
+                            break
+                        }
+                    }
+                    failed = true
+                    break
+                }
+                // Kept from growing past a few thousand bytes.
+                if bytes.len > 40000 {
+                    bytes.len = 3000
+                    try syntax::set_text(heap::Heap){ &text, bytes = list::items{ list = bytes } }
+                }
+            }
+            // The language's Text, changed in 300 pieces, reads as whole after each.
+            @expect(&t, not failed)
+            syntax::free_text(heap::Heap){ &text }
+            syntax::free_text(heap::Heap){ text = &whole }
+        }
+        io::println_fmt{ &io, text = @fmt("{} edits, {} of them read fewer lines than the whole", edits, converged) }
+        // Most edits read again only the lines they touched.
+        @expect(&t, converged * 2 > edits)
+    }
+
+    #test
+    fn reads_a_grown_text_from_its_last_line { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::rust }
+        let all: []u8 = "fn a() {}\n/* open\nstill\n*/ let x = \"s\";\nfn b"
+        try syntax::set_text(heap::Heap){ &text, bytes = all[..20] }
+        try syntax::grow_text(heap::Heap){ &text, bytes = all }
+        // Grown from its last line ("st", line 2): lines 2 to 4 read, none before.
+        @expect(&t, text.lexed == 3)
+        let mut whole = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::rust }
+        try syntax::set_text(heap::Heap){ text = &whole, bytes = all }
+        @expect(&t, is_same_text{ a = text, b = whole })
+    }
+}

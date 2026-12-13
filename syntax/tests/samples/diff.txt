@@ -1,0 +1,15 @@
+diff --git a/main.c b/main.c
+index 83db48f..bf269f4 100644
+--- a/main.c
++++ b/main.c
+@@ -1,4 +1,4 @@ int main(void)
+ #include <stdio.h>
+--- a removed line that looks like a header
++++ an added line that looks like a header
+ int x;
+ }
+@@ -10 +10,2 @@
+-old
++new
++newer
+\ No newline at end of file

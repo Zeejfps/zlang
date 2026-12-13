@@ -1,0 +1,129 @@
+// A test a finding of the review (its number in the review's list), each failing without its fix:
+// the nesting limit (4), a line too long for a span's ends (10), a change that finds no memory
+// (9), an edit that keeps the sizes (6), a long line that grows (7), the spans' memory (8), and
+// UTF-8 never split by a span's end (3). The lexers' own findings (2, 5, 16 to 36) are lines of
+// the samples (samples/*.txt, golden/*.txt) and cases of state.ctx.
+
+use std::{Mem, Test, alloc, arena, heap, list, mem, test}
+
+namespace syntax_tests {
+    // (4) Thirty-three things opened on one line: the thirty-third is not, the rest of the line is
+    // plain, and the 32 open are what the next line starts in.
+    #test
+    fn stops_a_line_past_the_frames_it_keeps { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut line = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        for _ in 0..40 { for c in "`${" { try list::push{ list = &line, item = c } } }
+        for c in " tail" { try list::push{ list = &line, item = c } }
+        let mut spans = list::new(syntax::Span){ realloc = heap::alloc, heap = &heap }
+        let next = try syntax::collect_spans(heap::Heap){ lang = syntax::Lang::javascript, line = list::items{ list = line }, state = syntax::State{ .. }, out = &spans }
+        @expect(&t, next.n == 32)
+        // Sixteen templates and their `${` are open; nothing past the sixteenth `${` is coloured.
+        let items = list::items{ list = spans }
+        @require(&t, items.len > 0)
+        @expect(&t, items[items.len - 1].end == 16 * 3)
+    }
+
+    // (10) A line of more than 4 GiB: its spans end at the last byte a u32 holds.
+    #test
+    fn reads_a_line_longer_than_a_spans_ends { mut t: Test, mut mem: Mem } -> ! {
+        let size: usize = 4294967296 + 16
+        let buf = mem::reserve{ &mem, size = size + 65536 } ifnull {
+            test::skip{ &t, why = "no 4 GiB of address space" }
+            return
+        }
+        let mut a = arena::new{ buf }
+        let bytes = alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &a, count = size } iferr {
+            test::skip{ &t, why = "no 4 GiB to commit" }
+            return
+        }
+        bytes[0] = '/'
+        bytes[1] = '/'
+        let mut heap = heap::new{ &mem }
+        let mut spans = list::new(syntax::Span){ realloc = heap::alloc, heap = &heap }
+        _ = try syntax::collect_spans(heap::Heap){ lang = syntax::Lang::c, line = bytes, state = syntax::State{ .. }, out = &spans }
+        @require(&t, spans.len == 1)
+        @expect(&t, list::items{ list = spans }[0].end == 4294967295)
+    }
+
+    // (9) A change that finds no memory leaves the Text empty, its calls safe.
+    #test
+    fn stays_readable_when_memory_runs_out { mut t: Test, mut mem: Mem } -> ! {
+        let buf = mem::pages{ &mem, size = 65536 } ifnull { return }
+        let mut a = arena::new{ buf }
+        let mut text = syntax::make_text(arena::Arena){ realloc = arena::alloc, heap = &a, lang = syntax::Lang::json }
+        try syntax::set_text(arena::Arena){ &text, bytes = "a" }
+        let mut heap = heap::new{ &mem }
+        let mut big = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        try list::push{ list = &big, item = 'a' }
+        let mut failed = false
+        while big.len < 600000 and not failed {
+            for c in "\"k\": 1, " { try list::push{ list = &big, item = c } }
+            syntax::grow_text(arena::Arena){ &text, bytes = list::items{ list = big } } iferr { failed = true }
+        }
+        @require(&t, failed)
+        // Empty, and every call answers.
+        @expect(&t, syntax::count_lines(arena::Arena){ text } == 0)
+        @expect(&t, syntax::get_spans(arena::Arena){ text, index = 0 }.len == 0)
+        _ = syntax::get_line_state(arena::Arena){ text, index = 0 }
+        _ = syntax::get_line_range(arena::Arena){ text, index = 0 }
+    }
+
+    // (6) An edit that keeps every size moves nothing kept: a million-line text, one byte changed.
+    #test
+    fn moves_nothing_for_an_edit_of_the_same_size { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut bytes = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        for _ in 0..100000 { for c in "let x = 1;\n" { try list::push{ list = &bytes, item = c } } }
+        let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::javascript }
+        try syntax::set_text(heap::Heap){ &text, bytes = list::items{ list = bytes } }
+        list::items{ list = bytes }[4] = 'y'
+        try syntax::edit_text(heap::Heap){ &text, bytes = list::items{ list = bytes }, at = 4, removed = 1, added = 1 }
+        @expect(&t, text.lexed == 1)
+        @expect(&t, text.moved == 0)
+        // One byte more moves the starts after its line (every other line's), and nothing else.
+        let mut more = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        for c in list::items{ list = bytes }[..4] { try list::push{ list = &more, item = c } }
+        try list::push{ list = &more, item = 'z' }
+        for c in list::items{ list = bytes }[4..] { try list::push{ list = &more, item = c } }
+        try syntax::edit_text(heap::Heap){ &text, bytes = list::items{ list = more }, at = 4, removed = 0, added = 1 }
+        @expect(&t, text.moved == @as(u64, syntax::count_lines(heap::Heap){ text } - 1))
+    }
+
+    // (7) A megabyte on one line, growing: each growth reads a few kilobytes, not the line.
+    #test
+    fn grows_a_long_line_from_its_last_resume_place { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut big = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        while big.len < 1048576 { for c in "{\"key\": [1, 2.5, \"text\\n\", true], \"k2\": null}, " { try list::push{ list = &big, item = c } } }
+        let all = list::items{ list = big }
+        let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::json }
+        try syntax::set_text(heap::Heap){ &text, bytes = all[..100] }
+        let mut most: u64 = 0
+        let mut at: usize = 100
+        while at + 1000 <= all.len {
+            at = at + 1000
+            try syntax::grow_text(heap::Heap){ &text, bytes = all[..at] }
+            most = @max(most, text.lexed_bytes)
+        }
+        // The added 1,000 bytes, the lookahead and a resume place's spacing at most.
+        @expect(&t, most <= 1000 + syntax::LOOKAHEAD + 64 + 2 * syntax::SPACING)
+        let mut whole = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang = syntax::Lang::json }
+        try syntax::set_text(heap::Heap){ text = &whole, bytes = all[..at] }
+        @expect(&t, is_same_text{ a = text, b = whole })
+    }
+
+    // (8) A megabyte on one line that has no span keeps no room for spans.
+    #test
+    fn keeps_room_for_the_spans_not_the_line { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut big = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        while big.len < 1048576 { try list::push{ list = &big, item = 'x' } }
+        for lang in [syntax::Lang::plain, syntax::Lang::c] {
+            let mut text = syntax::make_text(heap::Heap){ realloc = heap::alloc, heap = &heap, lang }
+            try syntax::set_text(heap::Heap){ &text, bytes = list::items{ list = big } }
+            @expect(&t, text.spans.items.len <= 16)
+            syntax::free_text(heap::Heap){ &text }
+        }
+    }
+}

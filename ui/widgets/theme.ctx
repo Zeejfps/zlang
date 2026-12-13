@@ -16,6 +16,11 @@
 //    `get_*` fn, which is the one rule for it: `derive_theme` fills the nulls through them, and a
 //    widget reads such a role through them, so a program that puts null in `ui.theme` in the middle
 //    of a frame still gets the derived colour.
+//  - Code's colours (`Theme.code`, plan section 12.15) are a role each, a token's kind (a keyword, a
+//    string, a comment): the built-in palettes set every one (One Dark's hues on the dark one, One
+//    Light's deepened on the light one, all to a text's contrast on the field and the selection);
+//    a role left null is a mark's colour, the muted text or a diff's, by `get_code_color`, seen
+//    opaque over the field and held to a text's contrast (4.5) there and on the selection.
 //  - `set_theme{ &ui, theme }` is how a program assigns a theme: it derives the nulls, once, and
 //    keeps the font the program set. It is the only place `derive_theme` runs.
 //  - `font` is not set by either palette: the program registers its font and assigns it
@@ -78,7 +83,108 @@ namespace ui {
             let m = theme.marks[i]
             t.marks[i] = Mark{ color = m.color, fill = get_mark_fill{ theme, mark = m }, border = get_mark_border{ theme, mark = m }, text = get_mark_text{ theme, mark = m } }
         }
+        for r in 1..CODE_ROLE_COUNT {
+            let role = CODE_ROLES[r]
+            put_code_role{ colors = &t.code, role, color = get_code_color{ theme, role } }
+        }
         return t
+    }
+
+    // ---- code's colours
+
+    // Every role, in CodeRole's order.
+    const CODE_ROLES: [CODE_ROLE_COUNT]CodeRole = [
+        CodeRole::plain, CodeRole::keyword, CodeRole::type_name, CodeRole::function, CodeRole::string, CodeRole::escape, CodeRole::number,
+        CodeRole::comment, CodeRole::doc_comment, CodeRole::operator, CodeRole::punctuation, CodeRole::constant, CodeRole::attribute,
+        CodeRole::label, CodeRole::preprocessor, CodeRole::tag, CodeRole::property, CodeRole::variable, CodeRole::added, CodeRole::removed,
+        CodeRole::meta,
+    ]
+
+    // A role's colour as the theme sets it (null: unset; plain is the text's).
+    fn find_code_role { colors: CodeColors, role: CodeRole } -> ?Color {
+        let c = colors
+        return match role {
+            plain => null, keyword => c.keyword, type_name => c.type_name, function => c.function, string => c.string, escape => c.escape,
+            number => c.number, comment => c.comment, doc_comment => c.doc_comment, operator => c.operator, punctuation => c.punctuation,
+            constant => c.constant, attribute => c.attribute, label => c.label, preprocessor => c.preprocessor, tag => c.tag,
+            property => c.property, variable => c.variable, added => c.added, removed => c.removed, meta => c.meta,
+        }
+    }
+
+    fn put_code_role { mut colors: CodeColors, role: CodeRole, color: Color } {
+        match role {
+            plain => {}
+            keyword => { colors.keyword = color }
+            type_name => { colors.type_name = color }
+            function => { colors.function = color }
+            string => { colors.string = color }
+            escape => { colors.escape = color }
+            number => { colors.number = color }
+            comment => { colors.comment = color }
+            doc_comment => { colors.doc_comment = color }
+            operator => { colors.operator = color }
+            punctuation => { colors.punctuation = color }
+            constant => { colors.constant = color }
+            attribute => { colors.attribute = color }
+            label => { colors.label = color }
+            preprocessor => { colors.preprocessor = color }
+            tag => { colors.tag = color }
+            property => { colors.property = color }
+            variable => { colors.variable = color }
+            added => { colors.added = color }
+            removed => { colors.removed = color }
+            meta => { colors.meta = color }
+        }
+    }
+
+    // A code token's colour: the theme's for its role, or, unset, worked out: keywords and
+    // preprocessor lines the violet mark, types and attributes the gold, functions the blue,
+    // strings the green, escapes, operators and labels the teal, numbers and constants the
+    // orange, tags and variables the red, properties the pink, comments the muted text (a doc
+    // comment a little towards the green), punctuation between the text and the muted text, a
+    // diff's lines its counts' colours and its headers the info colour; each held to a text's
+    // contrast on the field and on the selection (selected code keeps its colours): made opaque
+    // over the field first (a transparent mark's colour is the field's, no colour at all), then
+    // moved towards the text until it has it. Plain is the text.
+    fn get_code_color { theme: Theme, role: CodeRole } -> Color {
+        if role == CodeRole::plain { return theme.text }
+        if let set = find_code_role{ colors = theme.code, role } { return set }
+        let m = theme.marks
+        let base = match role {
+            keyword | preprocessor => m[2].color,
+            type_name | attribute => m[6].color,
+            function => m[5].color,
+            string => m[4].color,
+            escape | operator | label => m[1].color,
+            number | constant => m[0].color,
+            tag | variable => m[7].color,
+            property => m[3].color,
+            comment => theme.text_muted,
+            doc_comment => mix_color{ a = theme.text_muted, b = m[4].color, amount = 0.35 },
+            punctuation => mix_color{ a = theme.text, b = theme.text_muted, amount = 0.45 },
+            added => get_diff_added_text{ theme },
+            removed => get_diff_removed_text{ theme },
+            meta => theme.info,
+            else => theme.text,
+        }
+        let seen = get_seen_color{ front = base, back = theme.field }
+        return hold_contrast{ front = seen, field = theme.field, selection = get_seen_color{ front = theme.selection, back = theme.field }, toward = get_seen_color{ front = theme.text, back = theme.field } }
+    }
+
+    // `front` as seen over the opaque `back`: its alpha composited, opaque.
+    fn get_seen_color { front: Color, back: Color } -> Color {
+        let c = mix_color{ a = back, b = front, amount = @as(f32, front.a) / 255.0 }
+        return Color{ r = c.r, g = c.g, b = c.b, a = 255 }
+    }
+
+    // `front` moved towards `toward` a twentieth at a time until it has a text's contrast on the
+    // field and on the selection (`toward` itself when nothing short of it does).
+    fn hold_contrast { front: Color, field: Color, selection: Color, toward: Color } -> Color {
+        for k in 0..21 {
+            let c = mix_color{ a = front, b = toward, amount = @as(f32, k) * 0.05 }
+            if get_contrast{ a = c, b = field } >= TEXT_CONTRAST and get_contrast{ a = c, b = selection } >= TEXT_CONTRAST { return c }
+        }
+        return toward
     }
 
     // How far a kind's colour goes towards the background for its surface, and for a diff line's fill,
@@ -184,6 +290,34 @@ namespace ui {
         Mark{ color = Color{ r = 146, g = 108, b = 12, .. }, .. }, Mark{ color = Color{ r = 196, g = 52, b = 52, .. }, .. },
     ]
 
+    // Code's colours on the built-in palettes: One Dark's hues on the dark field (its comment,
+    // keyword, number and red lightened), One Light's deepened on the white one, each to a text's
+    // contrast on the field and on the selection, zultree's fields and selections too.
+    const DARK_CODE: CodeColors = CodeColors{
+        keyword = Color{ r = 208, g = 143, b = 227, .. }, type_name = Color{ r = 229, g = 192, b = 123, .. },
+        function = Color{ r = 97, g = 175, b = 239, .. }, string = Color{ r = 152, g = 195, b = 121, .. },
+        escape = Color{ r = 86, g = 182, b = 194, .. }, number = Color{ r = 210, g = 156, b = 105, .. },
+        comment = Color{ r = 162, g = 168, b = 177, .. }, doc_comment = Color{ r = 154, g = 173, b = 146, .. },
+        operator = Color{ r = 86, g = 182, b = 194, .. }, punctuation = Color{ r = 171, g = 178, b = 191, .. },
+        constant = Color{ r = 210, g = 156, b = 105, .. }, attribute = Color{ r = 229, g = 192, b = 123, .. },
+        label = Color{ r = 86, g = 182, b = 194, .. }, preprocessor = Color{ r = 208, g = 143, b = 227, .. },
+        tag = Color{ r = 231, g = 142, b = 149, .. }, property = Color{ r = 231, g = 142, b = 149, .. },
+        variable = Color{ r = 231, g = 142, b = 149, .. }, added = Color{ r = 108, g = 203, b = 140, .. },
+        removed = Color{ r = 255, g = 154, b = 154, .. }, meta = Color{ r = 97, g = 175, b = 239, .. },
+    }
+    const LIGHT_CODE: CodeColors = CodeColors{
+        keyword = Color{ r = 166, g = 38, b = 164, .. }, type_name = Color{ r = 138, g = 95, b = 1, .. },
+        function = Color{ r = 44, g = 97, b = 212, .. }, string = Color{ r = 52, g = 116, b = 52, .. },
+        escape = Color{ r = 1, g = 112, b = 149, .. }, number = Color{ r = 167, g = 78, b = 0, .. },
+        comment = Color{ r = 96, g = 105, b = 114, .. }, doc_comment = Color{ r = 74, g = 112, b = 84, .. },
+        operator = Color{ r = 1, g = 112, b = 149, .. }, punctuation = Color{ r = 80, g = 86, b = 98, .. },
+        constant = Color{ r = 167, g = 78, b = 0, .. }, attribute = Color{ r = 138, g = 95, b = 1, .. },
+        label = Color{ r = 1, g = 112, b = 149, .. }, preprocessor = Color{ r = 166, g = 38, b = 164, .. },
+        tag = Color{ r = 190, g = 53, b = 42, .. }, property = Color{ r = 190, g = 53, b = 42, .. },
+        variable = Color{ r = 190, g = 53, b = 42, .. }, added = Color{ r = 22, g = 112, b = 56, .. },
+        removed = Color{ r = 180, g = 35, b = 50, .. }, meta = Color{ r = 44, g = 97, b = 212, .. },
+    }
+
     fn make_dark_theme {} -> Theme {
         let mut t = Theme{
             background = Color{ r = 27, g = 30, b = 36, .. },
@@ -207,6 +341,7 @@ namespace ui {
             warning = Color{ r = 229, g = 184, b = 76, .. },
             info = Color{ r = 132, g = 176, b = 255, .. },
             marks = DARK_MARKS,
+            code = DARK_CODE,
             ..
         }
         set_stock_metrics{ theme = &t }
@@ -236,6 +371,7 @@ namespace ui {
             warning = Color{ r = 130, g = 88, b = 0, .. },
             info = Color{ r = 30, g = 88, b = 186, .. },
             marks = LIGHT_MARKS,
+            code = LIGHT_CODE,
             ..
         }
         set_stock_metrics{ theme = &t }
@@ -297,17 +433,18 @@ namespace ui {
 
     const TEXT_CONTRAST: f32 = 4.5
     const MARK_CONTRAST: f32 = 3.0
-    const CONTRAST_PAIRS: usize = 80
+    const CONTRAST_PAIRS: usize = 120
 
     // The pairs of `theme`'s roles that are drawn one on the other, with their derived roles worked
     // out as `derive_theme` does, into `out` (CONTRAST_PAIRS is room for all): how a program that
-    // ships a palette checks it. Not listed, and why: `text_disabled` (WCAG asks no contrast of an
-    // inactive control); the resting `border`, a mark's `border` and the rule colour (they set
-    // groups apart that their fills and spacing already tell apart; the outline a control shows
-    // when it answers, `get_border_strong`, is listed); `on_accent` on `accent_hovered` (a
-    // passing state; ZGF's dark palette, which stays as it is, lightens it to 4.1 with white on
-    // it); `accent` as text (the accent is a fill, and
-    // text of that kind is `info`); `scrim` (a veil, not something read).
+    // ships a palette checks it. Code's every role is text on the field, where code is drawn, and on
+    // the selection over it, as seen (alpha composited). Not
+    // listed, and why: `text_disabled` (WCAG asks no contrast of an inactive control); the resting
+    // `border`, a mark's `border` and the rule colour (they set groups apart that their fills and
+    // spacing already tell apart; the outline a control shows when it answers,
+    // `get_border_strong`, is listed); `on_accent` on `accent_hovered` (a passing state; ZGF's dark
+    // palette, which stays as it is, lightens it to 4.1 with white on it); `accent` as text (the
+    // accent is a fill, and text of that kind is `info`); `scrim` (a veil, not something read).
     fn list_contrast_pairs { theme: Theme, out: []mut ContrastPair } -> usize {
         let t = theme
         let mut n: usize = 0
@@ -338,6 +475,13 @@ namespace ui {
         n = put_pair{ out, n, pair = ContrastPair{ what = "focus_ring on field", front = t.focus_ring, back = t.field, least = MARK_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "border_strong on background", front = get_border_strong{ theme = t }, back = t.background, least = MARK_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "border_strong on field", front = get_border_strong{ theme = t }, back = t.field, least = MARK_CONTRAST, .. } }
+        // Code's roles as seen on the field and on the selection over it (alpha composited).
+        let selected = get_seen_color{ front = t.selection, back = t.field }
+        for r in 1..CODE_ROLE_COUNT {
+            let c = get_code_color{ theme = t, role = CODE_ROLES[r] }
+            n = put_pair{ out, n, pair = ContrastPair{ what = CODE_PAIR_NAMES[r], front = get_seen_color{ front = c, back = t.field }, back = t.field, least = TEXT_CONTRAST, .. } }
+            n = put_pair{ out, n, pair = ContrastPair{ what = CODE_SELECTED_NAMES[r], front = get_seen_color{ front = c, back = selected }, back = selected, least = TEXT_CONTRAST, .. } }
+        }
         for i in 0..MARK_COUNT {
             let m = t.marks[i]
             let fill = get_mark_fill{ theme = t, mark = m }
@@ -350,6 +494,24 @@ namespace ui {
         }
         return n
     }
+
+    // A code role's pair's name, in CodeRole's order.
+    const CODE_PAIR_NAMES: [CODE_ROLE_COUNT][]u8 = [
+        "code plain on field", "code keyword on field", "code type_name on field", "code function on field", "code string on field",
+        "code escape on field", "code number on field", "code comment on field", "code doc_comment on field", "code operator on field",
+        "code punctuation on field", "code constant on field", "code attribute on field", "code label on field",
+        "code preprocessor on field", "code tag on field", "code property on field", "code variable on field", "code added on field",
+        "code removed on field", "code meta on field",
+    ]
+
+    const CODE_SELECTED_NAMES: [CODE_ROLE_COUNT][]u8 = [
+        "code plain on selection", "code keyword on selection", "code type_name on selection", "code function on selection",
+        "code string on selection", "code escape on selection", "code number on selection", "code comment on selection",
+        "code doc_comment on selection", "code operator on selection", "code punctuation on selection", "code constant on selection",
+        "code attribute on selection", "code label on selection", "code preprocessor on selection", "code tag on selection",
+        "code property on selection", "code variable on selection", "code added on selection", "code removed on selection",
+        "code meta on selection",
+    ]
 
     // The pairs of `theme` with less contrast than they need, into `out`: how many there are, none
     // for a palette that passes (a program's test of its palette prints them).

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""A module's docstring,
+over lines."""
+import os
+from typing import List
+
+@dataclass(frozen=True)
+class Point(Base):
+    x: int = 0
+
+    def norm(self, scale: float = 1.0) -> float:
+        name = f"point {self.x!r:>4} and {{braces}}"
+        path = r"C:\temp\n"
+        data = b'\x00\xff'
+        match self.x:
+            case 0:
+                return None
+        return (self.x ** 2) * scale  # a comment
+MAX_SIZE = 1_000
+x = r"\"" # end
+s = f"""{255:#04x}""" + str(1)
+v = f"{a[1:2]}" + f"{d:=}"

@@ -1,0 +1,60 @@
+1: #!/bin/bash
+   comment `#!/bin/bash`
+2: # Build and test.
+   comment `# Build and test.`
+3: set -euo pipefail
+   keyword `set`
+4: NAME="world"
+   variable `NAME` | operator `=` | string `"world"`
+5: if [ -n "$NAME" ]; then
+   keyword `if` | punctuation `[` | string `"` | variable `$NAME` | string `"` | punctuation `]` | operator `;` | keyword `then`
+6:   echo "Hello, ${NAME}! $(date +%Y) and `whoami`"
+   function `echo` | string `"Hello, ` | variable `${NAME}` | string `! ` | operator `$(` | function `date` | operator `)` | string ` and ` | operator ``` | function `whoami` | operator ``` | string `"`
+7: fi
+   keyword `fi`
+8: for f in *.txt; do cat "$f" | grep -c 'x' > /dev/null; done
+   keyword `for` | keyword `in` | operator `;` | keyword `do` | function `cat` | string `"` | variable `$f` | string `"` | operator `|` | function `grep` | string `'x'` | operator `>` | operator `;` | keyword `done`
+9: cat <<EOF
+   function `cat` | operator `<<` | string `EOF`
+10: Dear $NAME,
+   string `Dear ` | variable `$NAME` | string `,`
+11:   a heredoc
+   string `  a heredoc`
+12: EOF
+   string `EOF`
+13: printf $'tab\there\n'
+   function `printf` | string `$'tab` | escape `\t` | string `here` | escape `\n` | string `'`
+14: function greet { local n=$1; return 0; }
+   keyword `function` | function `greet` | punctuation `{` | keyword `local` | variable `$1` | operator `;` | keyword `return` | number `0` | operator `;` | punctuation `}`
+15: echo \"
+   function `echo` | escape `\"`
+16: printf done
+   function `printf`
+17: cat <<<word
+   function `cat` | operator `<<<`
+18: printf done
+   function `printf`
+19: cat <<\EOF
+   function `cat` | operator `<<` | string `\EOF`
+20: body
+   string `body`
+21: EOF
+   string `EOF`
+22: printf done
+   function `printf`
+23: cat <<'END TEXT'
+   function `cat` | operator `<<` | string `'END TEXT'`
+24: $x
+   string `$x`
+25: END TEXT
+   string `END TEXT`
+26: v=$(cat <<EOF
+   variable `v` | operator `=$(` | function `cat` | operator `<<` | string `EOF`
+27: if true
+   string `if true`
+28: EOF
+   string `EOF`
+29: )
+   operator `)`
+30: MODE=test printf ok
+   variable `MODE` | operator `=` | function `printf`

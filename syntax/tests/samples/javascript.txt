@@ -1,0 +1,22 @@
+// A module.
+import { readFile } from 'fs';
+/** Docs. */
+export async function load(path, opts = {}) {
+  const re = /a+[/]b\/c/gi;
+  const ratio = total / count / 2;
+  const text = `Loading ${path} with ${opts.size ?? 10} bytes
+and ${`nested ${1 + 1}`} more`;
+  let $el = document.querySelector("#id");
+  return new Promise((resolve) => resolve(text));
+}
+class Widget extends Base { static count = 0; }
+console.log(typeof undefined, null, NaN, 0xff, 1e-3);
+// The review's cases: a value keyword before a division, a regex starting a substitution,
+// division over a line, a string carried by a backslash, templates nested five deep.
+const q = this / [this / [1]];
+const t = `${/}/.test(x)}`;
+let d = a
+/ b / c;
+let s = "a\
+b"; f();
+const deep = `a${`b${"c"}`}tail`;

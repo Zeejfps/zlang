@@ -81,7 +81,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
 | Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
-| A web view, and HTML laid out as a page | No consumer needs a browser. Markdown, which zultree's transcript shows, is section 12.14 (ui/markdown over the md package); the HTML in it shows as text, and rich text is its runs of styled text broken as one (`ui::text::wrap_runs`). (Docking is section 12.4, selectable text 12.12, the multi-line editor 12.13.) |
+| A web view, and HTML laid out as a page | No consumer needs a browser. Markdown, which zultree's transcript shows, is section 12.14 (ui/markdown over the md package), its code coloured by section 12.15 (ui/code over the syntax package); the HTML in it shows as text, and rich text is its runs of styled text broken as one (`ui::text::wrap_runs`). (Docking is section 12.4, selectable text 12.12, the multi-line editor 12.13.) |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
 | Curves, dashes and line gradients | The ported line shader can draw them, but no widget does, so the seam does not expose them. |
 | Gamepad and touch devices | kotor has no gamepad input path [read: only an init constant]. Navigation is already device-neutral (keys and designer links, section 2.5), so a device is a host mapping onto existing events. |
@@ -345,8 +345,12 @@ ui/tests/support  namespace ui_check  what the `#test` fns share and no program 
                                   machine lacks                                         needs: core
 ui/markdown  namespace ui_md      markdown laid out and drawn (section 12.14)          needs: core, widgets, md/core
 md/core      namespace md         (outside ui/) markdown read into a tree, no UI        needs: std
+ui/code      namespace ui_code    code coloured: syntax/'s kinds as the theme's code
+                                  roles, ui_md's colouring hook (section 12.15)         needs: core, widgets, syntax/core
+syntax/core  namespace syntax     (outside ui/) lexers: code into spans of token kinds,
+                                  a text's spans kept line by line, no UI               needs: std
 ui/samples/gallery   namespace gallery   one UI that shows every widget (no main)       needs: core, widgets,
-                                                                                        markdown, md/core
+                                                                                        markdown, md/core, code, syntax/core
 ui/samples/demo_gl                       program: the gallery on OpenGL (demo_vulkan: section 4.4)
 ui/samples/tasks                         program: a desktop application
 ui/tests/<name>                          `#test` packages run by `ctxc test`, one per area (section 6)
@@ -1859,6 +1863,7 @@ binding.
 | 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `reveal_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page; widgets: `TreeGuides`, `add_tree_guides` (a tree drawn as rows: zultree's Threads) |
 | 12.13 | core, widgets, sdl, gallery | the multi-line editor: `TextEdit` (the program's: `make_text_edit`, `free_text_edit`, `get_edit_text`, `set_edit_text`, `insert_edit_text`, `select_edit_text`, `clear_edit_history`; `most`, `history_most`), `EditorRules` (`EnterKey`, `TabKey`), `add_text_editor` (`Editing`: `submitted`, `changed`, `up_at_top`, `down_at_end`), its context menu; core: `text::Change`, `note_change`, `text::find_line`, `splice_text_lines`, `break_long_text`, `add_edited_text` (`EditMarks`), `find_text_line`, `locate_text_caret` (`TextCaret`), `pick_text_line`, `get_hover`, `get_hot`, `count_typed`, `count_paste`, `get_typed`, `get_paste`, `carry_input`, `Capacity.paste`, `give_heap` (copy and paste buffers grown on demand), `copy_text` into the copy buffer, `copy_whole_text`; sdl: a paste of any length; the gallery's editor page |
 | 12.14 | core, widgets, fonts, desk, sdl, markdown, gallery | markdown: `ui_md::Doc` (`make_doc`, `free_doc`; `colors`, `line_breaks`), `add_markdown`, `add_selectable_markdown` (`Shown`: `link`, `copied`), `Colors` (the colouring hook); core: `FontStyles`, `FontStyle`, `get_style_font`, `Theme.styles`, `text::Run`, `RunLine`, `Spot`, `Breaker`, `feed_unit`, `wrap_runs`, `LongPlace`, `LongView`, `find_long_place`, `begin_long_view`, `end_long_view`, `DrawnText`, `DrawnPoint`, `DrawnPick`, `begin_drawn_text`, `get_drawn_point`, `pick_drawn_text`, `take_drawn_range`, `add_drawn_part`, `end_drawn_text`; ui_fonts: `StyleFaces`, `add_style_faces`, `make_text_ui`'s `styles`; ui_desk: `add_styles`; ui_sdl: `open_url`; the gallery's markdown page |
+| 12.15 | core, widgets, markdown, code, gallery | coloured code: `ui::CodeRole`, `CodeColors` (`Theme.code`), `CodeSpan`, `CodeState`, `get_code_color`, `get_seen_color`, `find_code_role`, `CODE_ROLES`, the code pairs of `list_contrast_pairs` (field and selection); ui_md: `Colors`, `set_colors`, `Coloring` (kept with the layout: `Line.color`, `Doc.colorings`, `Doc.code_spans`, `Doc.colored`); ui_code: `color_code_line`, `to_code_role`, `get_span_color`, `to_code_state`, `from_code_state`; md: `Doc.grown`; syntax (outside ui/): `Kind`, `Span`, `Lang`, `State`, `Resume`, `Lexed`, `lex_line`, `lex_line_from`, `collect_spans`, `find_lang`, `find_lang_for_path`, `get_kind_name`, `Text(S)` (`make_text`, `set_text`, `grow_text`, `edit_text`, `get_spans`, `get_line_range`, `get_line_state`, `count_lines`, `find_line_of`, `free_text`; `lexed`, `lexed_bytes`, `moved`); the gallery's markdown page's code |
 | 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
@@ -1962,13 +1967,14 @@ kotor/tools/ctxc test ui/tests/input                   # stage 7
 kotor/tools/ctxc test ui/tests/layers                  # stage 8
 kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12
 kotor/tools/ctxc test md/tests                         # 12.14: md, the CommonMark spec's examples, GitHub's extensions, streaming
-kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown: goldens, selection, links, code blocks, streaming, a megabyte
+kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown: goldens, selection, links, code blocks, streaming, a megabyte; 12.15: code coloured
+kotor/tools/ctxc test syntax/tests                     # 12.15: syntax (outside ui/): golden token dumps, edits read as whole, states over lines, names, a megabyte
 kotor/tools/ctxc test ui/tests/widgets field_          # only the tests whose names contain a filter
 kotor/tools/ctxc test ui/tests/widgets -- --update-goldens   # rewrite goldens after an intended change
 kotor/tools/ctxc check ui/tests/widgets                # every error of a package from the front end alone, nothing built
 kotor/tools/ctxc run ui/samples/demo_gl                # the gallery, interactive
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
-kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # 12.14: ui/out/gallery-Markdown-*.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # 12.14, 12.15: ui/out/gallery-Markdown-*.png
 kotor/tools/ctxc run ui/samples/tasks                  # stage 13: the desktop application
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --out kotor/out/uispike.png   # stage 15: the gallery through kotor's renderer, console font
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --shot ui/out/gallery-basic.png
@@ -2831,7 +2837,7 @@ What a desktop program of several panels needs of the library: zultree's desktop
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
 12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
-selectable text, 12.13, the multi-line editor, and 12.14, markdown, came after them. Each follows the
+selectable text, 12.13, the multi-line editor, 12.14, markdown, and 12.15, coloured code, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -4328,11 +4334,12 @@ monospace face and leaves the hook it fills.
   ui's caret calls in the piece's face; a piece that shows other bytes than its source (an escape,
   an entity) gives its start or its end. The selected bytes of each piece in view are drawn behind
   it in the selection's colour.
-- **The colouring hook.** `Doc.colors: ?ui_md::Colors`, `fn{ info, line, state, theme, out } ->
-  ColoredLine`: a code line's spans (bytes and a colour), the state its next line starts in (a
-  comment that goes on). The layout keeps each code line's state at its start, so a line drawn far
-  into a block is coloured from its own state; without one, code is the theme's text. `syntax/`
-  (step 13) gives one.
+- **The colouring hook.** `Doc.colors: ?ui_md::Colors`: a code line's spans and the state its
+  next line starts in (a comment that goes on). The layout keeps each code line's state at its
+  start, so a line drawn far into a block is coloured from its own state; without one, code is the
+  theme's text. `syntax/` (step 13) gives one; 12.15 made the hook's spans roles of the theme's
+  code colours, kept with the layout (`fn{ info, line, state: u64, out: []mut ui::CodeSpan } ->
+  ui::CodeLine`; its review made it `put` spans and carry a `ui::CodeState`, 12.15).
 - **zultree**: an agent's entry is markdown (a `ui_md::Doc` an entry, made when the entry is first
   shown, freed with the view); a person's message is shown as typed, plain (what they wrote is not a
   document: a `*` they typed is a `*`); a tool's output in the monospace face, plain. A link clicked
@@ -4393,6 +4400,193 @@ monospace face and leaves the hook it fills.
   the local server: a thread's transcript with Claude's answers as markdown (inline code on its
   box, an answer of eighty lines one a line), pinned at its end (`ui/out/zultree-markdown-thread.png`).
   Not run here: macOS's and Linux's style faces, and SDL_OpenURL there.
+
+### 12.15 Coloured code
+
+zultree's transcript shows an agent's code blocks coloured by their fences' languages
+(`zultree/PLAN.md` M6 step 13, the hook 12.14 left); its diff view (M7: "Lines coloured as
+added, removed or unchanged, with code colouring", "Handles very long diffs without slowing
+down") colours a file's lines the same way, a frame at a time, from spans it keeps.
+
+- **Two packages, and ui knows no lexer.** `syntax/core` (namespace `syntax`, a top-level package
+  beside `ui/` and `md/`, std only, no UI) turns a line of code into spans (its bytes and a token's
+  `syntax::Kind`) and keeps a whole text's spans (`syntax::Text`); `ui/code` (namespace `ui_code`)
+  is the one place the two meet: a kind as the theme's role (`to_code_role`, `get_span_color`) and
+  ui/markdown's colouring hook (`color_code_line`). What the core gained is neutral: code's colours
+  by role (`ui::CodeRole`, `ui::CodeColors` in `Theme.code`, `ui::get_code_color`), a span of a
+  line in a role (`ui::CodeSpan`) and the state a colouring carries, opaque (`ui::CodeState`). A program that
+  colours code adds `ui/code` and `syntax/core`. Considered and refused: the lexers in
+  `ui/markdown` (a diff view would need markdown to colour a file); one enum of kinds for both
+  (syntax would need ui, or ui syntax); syntax sharing md's code (md reads markdown, syntax reads
+  everything else: nothing they do is the same).
+- **A line at a time, its state carried.** `syntax::lex_line{ lang, line, state, put }` reads one
+  line (its line feed left out) from `state`, the state the line before it ended in (a zero
+  `syntax::State` at a text's start), hands `put` its spans in order (never a plain one, never two
+  that touch with one kind, never an end inside a UTF-8 character) and returns the state the next
+  line starts in. A `State` (112 bytes): for the table lexer and the shell lexers a stack of what is
+  open (a string, the code in its `${}` or `{}` and the brackets in it, a block comment and its
+  nesting, a Rust raw string and its hashes, a `$(...)` and its parentheses), up to 32 frames of
+  16 bits (a thirty-third opened on a line is not: the rest of that line is plain and the 32 are
+  kept, a predictable end to absurd nesting); `special`, a heredoc's delimiter (its length, a
+  52-bit hash, quoted or dashed) or a C++ raw string's (its length, a 54-bit hash); `host`, HTML's
+  own place when a <script> or a <style> is read in it (the frames and the rest are then the
+  JavaScript's or the CSS's, all of them); `own`, a hand-written lexer's fields (CSS's braces, value
+  and open string; YAML's block scalar's node column and its flow brackets; a diff hunk's lines to
+  go); `tok`, what a line's tokens tell the next (JavaScript's last value, carried over lines, so
+  `a` then `/ b /` on the next line is division; TOML's open arrays); `pending`, a heredoc a line
+  opened (in a `$(` too). Equal States are equal everywhere (popped frames zeroed). `collect_spans`
+  is lex_line into a list that grows with the spans, not the line.
+- **A long line read again from inside it.** `lex_line_from{ lang, line, from: Resume, put }`
+  starts at a `Resume` (a byte and the whole State there) and gives back, with the next line's
+  state, the last resume place it passed: a step's start (a token, or a string's or a comment's
+  CHUNK of 1,024 bytes), SPACING (1,024) bytes after the last and LOOKAHEAD (4,096) plus 64 before
+  the line's end. No decision looks further than LOOKAHEAD (a regular expression's close, 512 at
+  most; a key's separator; a soft keyword's next byte; a `<file.h>`; a YAML key's `: `, past which a
+  plain value is read in pieces), so bytes added at a line's end change nothing read before that
+  place (the 64: a `</script` the added bytes complete). A megabyte grown on one line reads a few
+  kilobytes a growth.
+- **One lexer, a table a language.** Most languages are `lex_table` over their `syntax::Rules`
+  (`syntax/core/tables.ctx`): words by kind (keywords; types; constants; soft keywords, a keyword
+  only where a name could not be: not after a `.`, and followed by a name, a number, a string or
+  `& * [ { $ @`, so ctxlang's `for c at i in xs` has two keywords and `at = 22` none; the keywords
+  a function's, a type's or a label's name follows: `fn`, `struct`, `break`), found by a hash table
+  made while compiling (`WORD_SLOTS`), in any case where the language folds (SQL, PowerShell);
+  line, doc and block comments (nested in Rust; `/**/` no doc); quotes (escapes by a backslash or
+  doubled, over lines or not, `{}` or `${}` code inside, a kind: SQL's "name" is plain); prefixes
+  before a quote that make it raw, interpolated, verbatim, delimited (C++'s `R"x(...)x"`) or hashed
+  (Rust's `r#"..."#`); characters and Rust's lifetimes; numbers (bases, `_` and `'` separators,
+  exponents, suffixes; TOML's dates); a call's name (before `(`; ctxlang's before `{`, a capital's
+  there a struct's literal), a macro's (`name!`), constants in capitals, types with a capital;
+  attributes (`@name`, `#name`, `#[...]`), ctxlang's `@` builtins, SQL's `@` and `$` variables;
+  JavaScript's regular expressions where no value is before them; a line's start: a preprocessor
+  directive (and `<file.h>` a string), ctxlang's `\\` lines, a TOML table's header; JSON's and
+  TOML's keys before `:` or `=`. That is ctxlang (spec.md's keywords, the words keywords in one
+  place, its types and literal forms), C, C++, C#, Rust, Go, Python, JavaScript, TypeScript, JSON,
+  TOML and SQL. Written by hand where a table cannot say it: the shell (a word's kind by its place:
+  a command's name, `NAME=`, `$` expansions in "..." and heredocs, `$(...)` and backquotes read as
+  code, heredocs to their delimiter) and PowerShell (`<# #>`, here-strings, `$(...)` in "...",
+  `[Type]`, `-eq` and its kin, `$true`), sharing the frames with the table lexer; HTML and XML
+  (tags, attributes, entities, comments, CDATA, declarations; HTML's <script> as JavaScript and
+  <style> as CSS to their closing tags); CSS (selectors, at-rules, properties, values with units,
+  colours, functions, `!important`); YAML (keys, anchors, tags, plain values as strings, numbers or
+  constants, block scalars by indentation, quoted strings over lines); a unified diff (hunk headers
+  counted, so a removed line that starts `--- ` is removed).
+- **Names.** `syntax::find_lang{ info }` takes a fence's info string's first word (to a space, a
+  comma, a brace or a colon; `{.rust}` too), in any case: `ctx`/`ctxlang`, `c`/`h`,
+  `cpp`/`cc`/`cxx`/`hpp`/`hh`/`c++`, `cs`/`csharp`/`c#`, `rs`/`rust`, `go`/`golang`,
+  `py`/`python`/`python3`/`pyi`, `js`/`javascript`/`mjs`/`cjs`/`jsx`, `ts`/`typescript`/`tsx`/`mts`/`cts`,
+  `json`/`jsonc`, `toml`, `yml`/`yaml`, `sh`/`bash`/`shell`/`console`/`zsh`,
+  `ps1`/`powershell`/`pwsh`, `sql`, `html`/`htm`, `xml`/`svg`/`xsd`/`xsl`, `css`, `diff`/`patch`;
+  anything else is plain. `find_lang_for_path` is a file's extension in the same list.
+- **A text kept, a frame drawing from it.** `syntax::Text(S)` (on the program's allocator; the
+  bytes stay the program's) keeps every line's start, start state and spans: `set_text` reads it
+  whole, `grow_text` (it only grew) its last line from that line's last resume place, line feeds
+  looked for in the new bytes only, `edit_text` (bytes replaced) the lines the change touched and
+  then the lines after only until one starts in the state it had (a word typed reads one line, a
+  comment opened reads to where it closes), the rest moved by one splice of each list, nothing
+  moved when the counts stay and no start shifted when the bytes' count stays (`Text.moved`). A
+  change that finds no memory leaves the Text empty, its calls safe. `get_spans` is a line's spans:
+  what the diff view draws its lines in view from. A megabyte of any language reads in 1 to 31 ms
+  in a test build; a megabyte on one line grown 1,000 bytes at a time took 8.4 s before the
+  resume places and takes 0.14 s (at most 1,000 + 6,208 bytes read a growth).
+- **Colours: the theme's roles.** `Theme.code` holds a colour a role (keyword, type, function,
+  string, escape, number, comment, doc comment, operator, punctuation, constant, attribute, label,
+  preprocessor, tag, property, variable, a diff's added, removed and meta), each `?Color`; plain is
+  the text. The built-in palettes set every one: One Dark's hues on the dark (its comment lightened
+  to a text's contrast), One Light's deepened to it on the light; zultree's palettes start from
+  them. A role left null is worked out (`get_code_color`, which `derive_theme` fills the nulls
+  with): keywords and preprocessor lines the violet mark, types and attributes the gold, functions
+  the blue, strings the green, escapes, operators and labels the teal, numbers and constants the
+  orange, tags and variables the red, properties the pink, comments the muted text, a diff's lines
+  its counts' colours, each moved towards the text a tenth at a time until it has 4.5 on the field.
+  A colour is seen opaque over the field first (a transparent mark gives the field's colour, then
+  the text's contrast), and held on the selection too, which selected code keeps its colours on.
+  `list_contrast_pairs` lists every role on the field and on the selection over it, as seen (alpha
+  composited), so a palette's test checks them; the built-in palettes' colours (One Dark's comment,
+  keyword, number and red lightened, One Light's deepened) pass on both, theirs and zultree's: 4.51
+  at least.
+- **Drawn without reading the code again.** ui/markdown's hook (`ui_md::Colors`, `fn{ info,
+  line, state: ui::CodeState, put: &fn{ span: ui::CodeSpan } } -> ui::CodeState`; `CodeState` is
+  14 opaque words, ui_code packs syntax's State in them) is called when a code block is laid out,
+  never when it is drawn. Each code line keeps a `Coloring` (`Line.color` into `Doc.colorings`: its
+  bytes, its start and end states, its spans in `Doc.code_spans`); a layout made again (from a
+  block, or whole when md read a grown text whole) keeps the colourings of the lines that come
+  again with the same bytes and start state, so a fence streaming in colours each line about once
+  (`Doc.colored` counts the hook's calls): streaming a 1,000-line fence a line a frame took 609 ms
+  and takes 300 ms in the test build (147 uncoloured; the rest is drawing parts in their colours).
+  `ui_md::set_colors` sets the hook and counts it in the layout's key, so another hook colours the
+  text anew. A frame draws the pieces in view in their spans' roles' colours in the theme as it is
+  (another palette needs no layout); a piece is cut at its spans (found by halving), each part put
+  where the piece shaped whole puts its first character (`text::locate_caret`), so a kerned pair
+  across two colours keeps the layout's, the selection's and the hits' places; spaces between
+  tokens drawn as nothing. Inline code stays the text's colour.
+- **zultree**: an agent's entry's Doc colours its code (`ui_md::set_colors{ &doc, colors =
+  ui_code::color_code_line }`);
+  a person's message stays plain, and so does a tool's output, a diff in it too: tool output is
+  a selectable long text drawn a line at a time (12.11), and a diff the agent made is the M7 diff
+  view's, coloured from the files as diffs; telling a diff from a command's text by its look
+  (lines that start with `+` and `-`) would colour test output and logs that are not one. The
+  demo (`--demo 1 --thread 9`) has a transcript with code blocks.
+- **Review.** Codex's review found 36 issues; each is fixed with a test that fails without its fix:
+  `syntax/tests/review.ctx` (32 frames then a plain rest, a line past 4 GiB, a Text out of memory,
+  an equal-size edit moving nothing, a long line grown from its resume place, spans' memory with
+  the spans), the samples' new lines and their goldens (a value keyword before `/`, a regular
+  expression opening a `${}`, division over a line, strings carried by a backslash in JavaScript,
+  C and CSS, templates five deep, Rust's nested doc comments, `/*!` and `////`, `'é'`, `0..10`, a
+  hexadecimal float, C#'s `@""""`, Python's raw `r"\""` and an f-string's `{255:#04x}`, the shell's
+  `\"`, `<<<`, quoted and backslashed delimiters, a heredoc in `$(`, `MODE=x cmd`, PowerShell's
+  backtick before `é`, `</scripture>`, four frames of a script's JavaScript over a line, a YAML
+  block in a sequence and a flow over lines, a TOML array of arrays, SQL's quoted name over lines),
+  the property test's new pieces and long lines (with no span ending inside a character),
+  `ui/tests/markdown/color.ctx` (a fence streaming once a line, another hook), `fonts.ctx` (a
+  kerned `T.` in a real font), `ui/tests/widgets/theme.ctx` (the selection, a transparent mark).
+  md reads a single-block text whole; `md::Doc.grown` now says the text only grew, so ui_md keeps
+  its colourings then.
+- **Excluded, with the reason.** Colouring by meaning (a name's declaration, a type checked): a
+  lexer colours tokens, and that would be a compiler a language. Code inside code other than
+  HTML's <script> and <style> (SQL in a string, CSS in JavaScript, a shell's heredoc as the program
+  it feeds, markdown in code): nothing marks it but the reader's guess. C#'s `[Attr]` attributes
+  (not told from an index without parsing), Python's docstrings as doc comments (a string's place
+  in a body), labels but after `break`, `continue` and `goto` and Rust's lifetimes (a `name:` is a
+  key as often). More than four things open at a line's end (a string in a `${}` in a string in a
+  `${}`... 33 deep: the rest of the line is plain), a Rust raw string of more than 63 hashes, a
+  second heredoc on one line, combined diffs (`@@@`, git's merge diffs): none is in an agent's
+  code. A colour scheme the person picks: the theme's roles are the program's, as every colour.
+- **Files.** `syntax/core/{syntax.ctx, langs.ctx, table.ctx, tables.ctx, shell.ctx, markup.ctx,
+  css.ctx, yaml.ctx, diff.ctx, text.ctx}` (new), `syntax/tests/{build.ctx, golden.ctx, text.ctx,
+  state.ctx, langs.ctx, cost.ctx, review.ctx, samples/, golden/}` (new), `syntax/.gitignore`;
+  `ui/code/code.ctx` (new); `md/core/md.ctx` (`Doc.grown`); `ui/core/ui.ctx` (CodeRole,
+  CodeColors, Theme.code, CodeSpan, CodeState),
+  `ui/widgets/theme.ctx` (the palettes' code colours, get_code_color, find_code_role,
+  put_code_role, hold_contrast, the code pairs); `ui/markdown/{doc.ctx, runs.ctx, show.ctx}` (the
+  hook, the spans kept, drawn from them); the gallery's markdown page (`page_markdown.ctx`: the
+  code and the megabyte of code, the stream with code; its words; `markdown.txt`; `gallery.ctx`'s
+  comment), demo_gl's build;
+  outside ui: `kotor/tools/uispike/build.ctx` and `engine/trials/ui_demo/build.ctx` (the gallery
+  needs ui/code and syntax); tests `ui/tests/markdown/{color.ctx, fonts.ctx, build.ctx}` and the
+  goldens,
+  `ui/tests/widgets/theme.ctx`; zultree's `desktop/{panels.ctx, build.ctx, theme.ctx, demo.ctx,
+  transcript_test.ctx}`.
+- **Acceptance, as run.** `syntax/tests` (17 tests, 3 s; review.ctx's six): every language's sample as its golden
+  token dump (`golden/*.txt`, read line by line); every language's sample changed 300 times at
+  random (pieces of itself and openers and closers of everything that spans lines inserted, ranges
+  deleted, the end grown), after each the Text equal to one read whole and every line read alone
+  from its kept state giving its kept spans (most edits read fewer lines than the whole); states
+  over lines (block comments nested and not, triple quotes, template literals and the code in their
+  `${}`, raw strings by their hashes and their delimiters, verbatim strings, heredocs dashed and
+  quoted, here-strings, a YAML block scalar, HTML's script and attributes, a hunk counted); the
+  names and extensions; a megabyte of each language, and one streaming in. `ui/tests/markdown`
+  (36 tests, 9 new): goldens `markdown-code-1x` and `markdown-code-1.5x` (Rust, C's comment over
+  two lines, a diff, an unknown language plain, inline code plain); frames scrolled and in the
+  light theme with a hook that panics if called, laid out no more; a line 300 lines into a block
+  comment coloured from its kept state; a block growing a few bytes a frame coloured as whole at
+  every step. `ui/tests/widgets/theme.ctx`: every code role of both palettes at 4.5 or more on the
+  field, and every role worked out, for both palettes cleared and the core's grey defaults.
+  zultree's `transcript_test.ctx`: an agent's Rust block's keyword and string in their roles'
+  colours, its inline code and a tool's output plain; `theme_test.ctx` checks zultree's palettes'
+  code pairs. The gallery's markdown page (`ui/out/gallery-Markdown-languages*.png`, `-megacode*`,
+  `-streamed-code` from `markdown.txt`; `--scale 1.5 --theme light`); zultree's demo thread
+  (`ui/out/zultree-code-thread.png`, `-light`).
 
 ---
 

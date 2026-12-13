@@ -1,0 +1,36 @@
+1: package main
+   keyword `package`
+2: 
+3: import (
+   keyword `import` | punctuation `(`
+4: 	"fmt"
+   string `"fmt"`
+5: 	"strings"
+   string `"strings"`
+6: )
+   punctuation `)`
+7: 
+8: // Shape is a shape.
+   comment `// Shape is a shape.`
+9: type Shape interface {
+   keyword `type` | type_name `Shape` | keyword `interface` | punctuation `{`
+10: 	Area() float64
+   function `Area` | punctuation `()` | type_name `float64`
+11: }
+   punctuation `}`
+12: 
+13: func (r *Rect) Area() float64 { return r.w * r.h }
+   keyword `func` | punctuation `(` | operator `*` | punctuation `)` | function `Area` | punctuation `()` | type_name `float64` | punctuation `{` | keyword `return` | punctuation `.` | operator `*` | punctuation `.` | punctuation `}`
+14: 
+15: func main() {
+   keyword `func` | function `main` | punctuation `()` | punctuation `{`
+16: 	s := `a raw
+   punctuation `:` | operator `=` | string ``a raw`
+17: string`
+   string `string``
+18: 	var n int = 0x2A
+   keyword `var` | type_name `int` | operator `=` | number `0x2A`
+19: 	fmt.Println(strings.ToUpper("hi\n"), s, n, 'x', nil)
+   punctuation `.` | function `Println` | punctuation `(` | punctuation `.` | function `ToUpper` | punctuation `(` | string `"hi` | escape `\n` | string `"` | punctuation `),` | punctuation `,` | punctuation `,` | string `'x'` | punctuation `,` | constant `nil` | punctuation `)`
+20: }
+   punctuation `}`

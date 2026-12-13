@@ -1,0 +1,925 @@
+// syntax: the lexer most languages share, driven by a language's table (`Rules`, tables.ctx).
+//
+// A line is read step by step in whatever is open at its start (the frames of its state,
+// syntax.ctx): code, a block comment (nested where the language nests them, any of its openers
+// counted), a string (its escapes, its doubled quotes, a backslash at the line's end that carries
+// it to the next line, the code inside its `{}` or `${}`, which is a frame of its own, so a string
+// in that code is one more; a `{}`'s format after its `:`), a Rust raw string by its hashes, a C++
+// raw string by its delimiter. A string or a comment is read CHUNK bytes a step. In code, a token
+// a step: comments (doc ones first; `////` is no doc), strings (a prefix's letters before a quote
+// change what it takes: raw, interpolated, verbatim, hashes, a delimiter), characters and then
+// lifetimes, numbers (a point after a point is no number's), identifiers (a word of the table;
+// the name after a word that names a function, a type or a label; a call's name; a macro's; a
+// constant in capitals; a type in a capital), attributes and builtins, regular expressions where a
+// value cannot be (JavaScript's rule: after an operator, an open bracket, a keyword that is no
+// value, or nothing; the last token's being a value carries over lines), operators and
+// punctuation. At a line's start, before anything: a preprocessor line's directive, a `\\` line,
+// a TOML table's header (not inside an array that goes over lines). A string that may not span
+// lines ends with its line.
+
+namespace syntax {
+    // How a string's quote is written inside it: after a backslash, or twice (SQL's `''`, C#'s
+    // verbatim `""`).
+    enum Esc: u8 { none, backslash, doubled }
+    // Code inside a string: in `{}` (Python's f-strings, C#'s `$""`) or `${}` (JavaScript's
+    // template literals).
+    enum Interp: u8 { none, brace, dollar_brace }
+    // What the name after a word is: a function's (`fn`, `def`, `func`), a type's (`struct`,
+    // `class`), a label's (`break`, `goto`).
+    enum Next: u8 { none, function, type_name, label }
+    // How a language marks an attribute: `@name` (Python's decorators, TypeScript's), `#name`
+    // (ctxlang's), `#[...]` (Rust's).
+    enum Attr: u8 { none, at, hash, hash_bracket }
+
+    // A word of a language as found: its kind, whether it is soft (a keyword only where a name
+    // could not be: not after a `.`, and followed by a name, a number, a string or `& * [ { $ @`;
+    // ctxlang's `at` and `from`, Python's `match`, C#'s `var`), whether it is a value (`this`: no
+    // regular expression after it), and what the name after it is.
+    struct Word { kind: Kind = Kind::keyword, soft: bool = false, value: bool = false, next: Next = Next::none }
+
+    // A string's quotes and what is inside: its escapes, whether it may go on past its line, the
+    // code inside it, and its kind (a quoted name, SQL's "x", is plain).
+    struct Quote { open: []u8, close: []u8, kind: Kind = Kind::string, escape: Esc = Esc::backslash, lines: bool = false, interp: Interp = Interp::none }
+
+    // Letters before a quote that change the string: raw (a backslash escapes nothing, though the
+    // quote after it does not close: Python's), interpolated (`{}`), verbatim (doubled quotes, any
+    // lines), C++'s delimited raw string, Rust's raw string by its hashes; `single`: only the
+    // one-quote form (C#'s `@""""` is a verbatim string of one quote, not a raw one).
+    struct Prefix { text: []u8, raw: bool = false, interp: bool = false, verbatim: bool = false, delimited: bool = false, hashes: bool = false, single: bool = false }
+
+    // A block comment's ends; whether it nests (Rust's), and what opens a nested one (`/*`, for
+    // the doc forms too); a doc comment's kind (`/**`, `/*!`, listed before `/*`).
+    struct Block { open: []u8, close: []u8, kind: Kind = Kind::comment, nests: bool = false, inner: []u8 = "" }
+
+    // A language's table. Its words by what they are: keywords, types, constants, soft keywords,
+    // the keywords a function's name follows (`fn`, `def`), a type's (`struct`, `class`; and soft
+    // ones, TypeScript's `type`) and a label's (`break`, `goto`), and keywords that are values
+    // (`this`). `fold`: its words in any case (SQL, PowerShell). `call`: the bracket after a call's
+    // name (`(`; ctxlang's `{`). `keys`: a name or a string before this byte is a key, a property
+    // (JSON's `:`, TOML's `=`). `variables`: bytes that start a variable's name (SQL's `@`).
+    // `ident_extra`: bytes a name takes beside letters, digits and `_`. `plain_comments`: line
+    // comment openings that are no doc though a doc's opening starts them (Rust's `////`).
+    struct Rules {
+        keywords: [][]u8 = [], types: [][]u8 = [], constants: [][]u8 = [], soft: [][]u8 = [],
+        before_function: [][]u8 = [], before_type: [][]u8 = [], before_label: [][]u8 = [], soft_before_type: [][]u8 = [],
+        values: [][]u8 = [],
+        fold: bool = false,
+        line_comments: [][]u8 = [], doc_comments: [][]u8 = [], plain_comments: [][]u8 = [], blocks: []Block = [],
+        quotes: []Quote = [], prefixes: []Prefix = [],
+        chars: bool = false, lifetimes: bool = false, ident_extra: []u8 = "",
+        capital_types: bool = false, caps_constants: bool = false, call: u8 = '(',
+        macros: bool = false, attr: Attr = Attr::none, builtins: bool = false,
+        preprocessor: bool = false, regex: bool = false, keys: u8 = 0, sections: bool = false, dates: bool = false,
+        backslash_lines: bool = false, variables: []u8 = "",
+    }
+
+    // ---- words, found by a hash made while compiling
+
+    const SLOT_COUNT: usize = 512
+
+    // The longest word a table holds, in bytes: a longer name is no word.
+    const MAX_WORD: usize = 32
+
+    // A table's lists of words, by number: what make_word_slots and find_word go through.
+    const WORD_LISTS: usize = 9
+
+    fn get_word_list { r: Rules, k: usize } -> [][]u8 from r {
+        return match k {
+            0 => r.keywords, 1 => r.types, 2 => r.constants, 3 => r.soft,
+            4 => r.before_function, 5 => r.before_type, 6 => r.before_label, 7 => r.soft_before_type,
+            else => r.values,
+        }
+    }
+
+    // What a word of list `k` is.
+    fn make_word { k: usize } -> Word {
+        return match k {
+            1 => Word{ kind = Kind::type_name, value = true, .. },
+            2 => Word{ kind = Kind::constant, value = true, .. },
+            3 => Word{ soft = true, .. },
+            4 => Word{ next = Next::function, .. },
+            5 => Word{ next = Next::type_name, .. },
+            6 => Word{ next = Next::label, .. },
+            7 => Word{ soft = true, next = Next::type_name, .. },
+            8 => Word{ value = true, .. },
+            else => Word{ .. },
+        }
+    }
+
+    // For each language, its words in an open-addressed table of SLOT_COUNT slots by their hash
+    // (folded where the language folds): a slot holds its word's list times 4096 plus its index
+    // in it plus one; 0 is none.
+    fn make_word_slots { rules: []Rules } -> [LANG_COUNT][SLOT_COUNT]u16 {
+        let mut all: [LANG_COUNT][SLOT_COUNT]u16 = [[0; SLOT_COUNT]; LANG_COUNT]
+        for r at l in rules {
+            for list_k in 0..WORD_LISTS {
+                for w at i in get_word_list{ r, k = list_k } {
+                    let mut k = @as(usize, hash_bytes{ s = w, fold = r.fold } & @as(u64, SLOT_COUNT - 1))
+                    while all[l][k] != 0 { k = (k + 1) & (SLOT_COUNT - 1) }
+                    all[l][k] = @as(u16, list_k * 4096 + i + 1)
+                }
+            }
+        }
+        return all
+    }
+
+    const WORD_SLOTS: [LANG_COUNT][SLOT_COUNT]u16 = make_word_slots{ rules = RULES[..] }
+
+    // `word` among `lang`'s words (`r` its table), or null.
+    fn find_word { lang: Lang, r: Rules, word: []u8 } -> ?Word {
+        if word.len == 0 or word.len > MAX_WORD { return null }
+        let l = @as(usize, @as(u8, lang))
+        let mut k = @as(usize, hash_bytes{ s = word, fold = r.fold } & @as(u64, SLOT_COUNT - 1))
+        while WORD_SLOTS[l][k] != 0 {
+            let slot = @as(usize, WORD_SLOTS[l][k])
+            let list_k = slot / 4096
+            let w = get_word_list{ r, k = list_k }[slot % 4096 - 1]
+            if w.len == word.len {
+                if r.fold {
+                    if has_at_folded{ line = word, at = 0, s = w } { return make_word{ k = list_k } }
+                } else if w == word {
+                    return make_word{ k = list_k }
+                }
+            }
+            k = (k + 1) & (SLOT_COUNT - 1)
+        }
+        return null
+    }
+
+    // ---- the lexer
+
+    // What a line's tokens tell the next: whether the last was a value (no regular expression
+    // follows one; kept over lines where the language has them), what the next name is (a word
+    // named it), the brackets open (TOML's arrays, kept over lines: no table header inside one).
+    struct Tok { value: bool = false, next: Next = Next::none, depth: u8 = 0 }
+
+    fn pack_tok { t: Tok } -> u64 {
+        return @as(u64, t.value) | (@as(u64, @as(u8, t.next)) << 1) | (@as(u64, t.depth) << 8)
+    }
+
+    fn unpack_tok { v: u64 } -> Tok {
+        let next = match (v >> 1) & 3 { 1 => Next::function, 2 => Next::type_name, 3 => Next::label, else => Next::none }
+        return Tok{ value = (v & 1) != 0, next, depth = @trunc(u8, (v >> 8) & 255) }
+    }
+
+    // Flags of a string's frame (its `aux`): raw, interpolated, verbatim, and carried over its
+    // line's end by a backslash.
+    const STR_RAW: u8 = 1
+    const STR_INTERP: u8 = 2
+    const STR_VERBATIM: u8 = 4
+    const STR_CONT: u8 = 8
+
+    // The code frames' forms: in a `${}` or in a `{}` (which has a format after a `:`).
+    const CODE_DOLLAR: u8 = 0
+    const CODE_BRACE: u8 = 1
+
+    // The most bytes a regular expression is looked for over: a `/` with no close that near is
+    // division.
+    const REGEX_MOST: usize = 512
+
+    // `lx.line[lx.i..lx.n]` of `lang` read by its table from `state`: the state after it (the
+    // next line's when it read to the line's end). HTML reads a <script>'s code in a part of its
+    // line.
+    fn run_table { lang: Lang, mut lx: Lex, state: State, put: &fn{ span: Span } } -> State {
+        let r = RULES[@as(usize, @as(u8, lang))]
+        let mut st = state
+        let mut t = unpack_tok{ v = st.tok }
+        if lx.i == 0 {
+            // A line's start: the name a word named is on another line; a string a backslash
+            // carried here closes with this line unless it is carried again.
+            t.next = Next::none
+            for k in 0..@as(usize, st.n) {
+                let mut f = unpack_frame{ v = st.frames[k] }
+                if f.mode == MODE_STRING and (f.aux & STR_CONT) != 0 {
+                    f.aux = f.aux & ~STR_CONT
+                    st.frames[k] = pack_frame{ f }
+                }
+            }
+            if st.n == 0 and st.special == 0 and t.depth == 0 { lex_line_start{ r, &lx, put } }
+        }
+        while lx.i < lx.n and not lx.stop {
+            if can_resume{ lx } {
+                st.tok = pack_tok{ t }
+                lx.cp = Resume{ at = lx.i, state = st }
+            }
+            if (st.special & 15) == SPECIAL_DELIMITED {
+                lex_delimited{ &lx, put, &st }
+                continue
+            }
+            let top = get_top{ state = st }
+            if top.mode == MODE_BLOCK {
+                lex_block{ r, &lx, put, &st }
+            } else if top.mode == MODE_STRING {
+                lex_string{ r, &lx, put, &st, &t }
+            } else if top.mode == MODE_RAW {
+                lex_raw{ &lx, put, &st }
+            } else {
+                lex_token{ lang, r, &lx, put, &st, &t }
+            }
+        }
+        if lx.n == lx.whole {
+            end_line_strings{ r, state = &st }
+            t.next = Next::none
+            if not r.regex { t.value = false }
+            if not r.sections { t.depth = 0 }
+        }
+        st.tok = pack_tok{ t }
+        return st
+    }
+
+    // A string that may not go past its line ends there, with whatever is open inside it.
+    fn end_line_strings { r: Rules, mut state: State } {
+        for k in 0..@as(usize, state.n) {
+            let f = unpack_frame{ v = state.frames[k] }
+            if f.mode != MODE_STRING or @as(usize, f.form) >= r.quotes.len { continue }
+            if not r.quotes[f.form].lines and (f.aux & (STR_VERBATIM | STR_CONT)) == 0 {
+                cut_frames{ &state, n = @as(u32, k) }
+                return
+            }
+        }
+    }
+
+    // What only a line's start has: a `\\` line (ctxlang's multi-line literal), a preprocessor
+    // directive (`#include <a.h>`: the directive, and the file's name as a string), a TOML
+    // table's header.
+    fn lex_line_start { r: Rules, mut lx: Lex, put: &fn{ span: Span } } {
+        let line = lx.line
+        let n = lx.n
+        let j = skip_spaces{ line, at = lx.i, to = n }
+        if j >= n { return }
+        if r.backslash_lines and has_at{ line, at = j, s = "\\\\" } {
+            emit{ &lx, put, start = j, end = n, kind = Kind::string }
+            lx.i = n
+            return
+        }
+        if r.preprocessor and line[j] == '#' {
+            let w = skip_spaces{ line, at = j + 1, to = n }
+            let e = skip_word{ line, at = w, to = n, extra = "" }
+            emit{ &lx, put, start = j, end = e, kind = Kind::preprocessor }
+            lx.i = e
+            let word = line[w..e]
+            if word == "include" or word == "import" {
+                let a = skip_spaces{ line, at = e, to = n }
+                if a < n and line[a] == '<' {
+                    let most = @min(n, a + LOOKAHEAD)
+                    let mut z = a + 1
+                    while z < most and line[z] != '>' { z = z + 1 }
+                    if z < most {
+                        emit{ &lx, put, start = a, end = z + 1, kind = Kind::string }
+                        lx.i = z + 1
+                    }
+                }
+            }
+            return
+        }
+        if r.sections and line[j] == '[' {
+            // To the last `]` before a comment.
+            let most = @min(n, j + LOOKAHEAD)
+            let mut z = j
+            let mut last = j
+            while z < most and line[z] != '#' {
+                if line[z] == ']' { last = z }
+                z = z + 1
+            }
+            if last > j {
+                emit{ &lx, put, start = j, end = last + 1, kind = Kind::tag }
+                lx.i = last + 1
+            }
+        }
+    }
+
+    const PUNCTUATION: []u8 = "(){}[],;.:"
+    const OPERATORS: []u8 = "+-*/%=<>!&|^~?@"
+
+    fn is_in { c: u8, set: []u8 } -> bool {
+        for s in set { if c == s { return true } }
+        return false
+    }
+
+    // One token of code at `lx.i`.
+    fn lex_token { lang: Lang, r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut t: Tok } {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        let c = line[i]
+        if is_space{ c } {
+            lx.i = i + 1
+            return
+        }
+        // A `{}`'s format, after its `:` (`{x:#04x}`, `{v:N2}`): to the `}` that closes it.
+        let top = get_top{ state = st }
+        if top.mode == MODE_CODE and top.form == CODE_BRACE and top.aux == 0 and c == ':' and not (i + 1 < n and (line[i + 1] == ':' or line[i + 1] == '=')) {
+            let most = @min(n, i + LOOKAHEAD)
+            let mut e = i + 1
+            while e < most and line[e] != '}' { e = e + 1 }
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            emit{ &lx, put, start = i + 1, end = e, kind = Kind::string }
+            lx.i = e
+            return
+        }
+        // Comments.
+        for d in r.plain_comments {
+            if has_at{ line, at = i, s = d } {
+                emit{ &lx, put, start = i, end = n, kind = Kind::comment }
+                lx.i = n
+                return
+            }
+        }
+        for d in r.doc_comments {
+            if has_at{ line, at = i, s = d } {
+                emit{ &lx, put, start = i, end = n, kind = Kind::doc_comment }
+                lx.i = n
+                return
+            }
+        }
+        for d in r.line_comments {
+            if has_at{ line, at = i, s = d } {
+                emit{ &lx, put, start = i, end = n, kind = Kind::comment }
+                lx.i = n
+                return
+            }
+        }
+        for b at k in r.blocks {
+            if not has_at{ line, at = i, s = b.open } { continue }
+            // `/**/` is an empty comment, not a doc comment.
+            if b.kind == Kind::doc_comment and i + b.open.len < n and line[i + b.open.len] == '/' { continue }
+            if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_BLOCK, form = @as(u8, k), aux = 0 } } { return }
+            emit{ &lx, put, start = i, end = i + b.open.len, kind = b.kind }
+            lx.i = i + b.open.len
+            return
+        }
+        // Strings: after a prefix, then plain quotes.
+        if lex_prefixed{ r, &lx, put, &st, &t } { return }
+        for q at k in r.quotes {
+            if has_at{ line, at = i, s = q.open } {
+                open_string{ r, &lx, put, &st, &t, form = k, flags = 0, start = i, after = i + q.open.len }
+                return
+            }
+        }
+        if c == '\'' and (r.chars or r.lifetimes) {
+            if lex_char{ r, &lx, put, &t, start = i, at = i } { return }
+        }
+        // Numbers (not a digit inside a name, which the name took; not a point after a point).
+        let point_number = c == '.' and i + 1 < n and is_digit{ c = line[i + 1] } and not (i > 0 and (line[i - 1] == '.' or is_word{ c = line[i - 1], extra = r.ident_extra }))
+        if is_digit{ c } or point_number {
+            let mut e = skip_number{ line, at = i, to = n }
+            if r.dates { e = skip_date{ line, at = i, e, to = n } }
+            emit{ &lx, put, start = i, end = e, kind = Kind::number }
+            t.value = true
+            t.next = Next::none
+            lx.i = e
+            return
+        }
+        if is_word_start{ c, extra = r.ident_extra } {
+            lex_word{ lang, r, &lx, put, &t }
+            return
+        }
+        if c == '@' and i + 1 < n and is_word_start{ c = line[i + 1], extra = "" } {
+            if r.attr == Attr::at {
+                let e = skip_dotted{ line, at = i + 1, to = n }
+                emit{ &lx, put, start = i, end = e, kind = Kind::attribute }
+                lx.i = e
+                return
+            }
+            if r.builtins {
+                let e = skip_word{ line, at = i + 1, to = n, extra = "" }
+                emit{ &lx, put, start = i, end = e, kind = Kind::function }
+                t.value = true
+                lx.i = e
+                return
+            }
+        }
+        if is_in{ c, set = r.variables } and i + 1 < n and is_word{ c = line[i + 1], extra = "" } {
+            let e = skip_word{ line, at = i + 1, to = n, extra = "" }
+            emit{ &lx, put, start = i, end = e, kind = Kind::variable }
+            t.value = true
+            lx.i = e
+            return
+        }
+        if c == '#' {
+            if r.attr == Attr::hash and i + 1 < n and is_word_start{ c = line[i + 1], extra = "" } {
+                let e = skip_dotted{ line, at = i + 1, to = n }
+                emit{ &lx, put, start = i, end = e, kind = Kind::attribute }
+                lx.i = e
+                return
+            }
+            if r.attr == Attr::hash_bracket and (has_at{ line, at = i, s = "#[" } or has_at{ line, at = i, s = "#![" }) {
+                let open = if line[i + 1] == '!' { i + 3 } else { i + 2 }
+                let a = skip_spaces{ line, at = open, to = n }
+                let e = skip_dotted{ line, at = a, to = n }
+                emit{ &lx, put, start = i, end = open, kind = Kind::attribute }
+                emit{ &lx, put, start = a, end = e, kind = Kind::attribute }
+                lx.i = e
+                return
+            }
+        }
+        if c == '/' and r.regex and not t.value {
+            if lex_regex{ &lx, put, &t } { return }
+        }
+        // Brackets inside a string's code: counted, the last `}` closing it.
+        if top.mode == MODE_CODE {
+            if c == '{' or c == '(' or c == '[' {
+                set_top_aux{ state = &st, aux = top.aux + 1 }
+            } else if c == '}' and top.aux == 0 {
+                pop_frame{ state = &st }
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                t.value = true
+                lx.i = i + 1
+                return
+            } else if (c == '}' or c == ')' or c == ']') and top.aux > 0 {
+                set_top_aux{ state = &st, aux = top.aux - 1 }
+            }
+        }
+        if r.sections {
+            if c == '[' { t.depth = @min(t.depth + 1, 255) }
+            if c == ']' and t.depth > 0 { t.depth = t.depth - 1 }
+        }
+        if is_in{ c, set = PUNCTUATION } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            t.value = c == ')' or c == ']' or c == '}'
+            t.next = Next::none
+        } else if is_in{ c, set = OPERATORS } {
+            emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+            t.value = false
+            t.next = Next::none
+        }
+        lx.i = skip_char{ line, at = i, to = n }
+    }
+
+    // A dotted name from `at` (`a.b.c`): its end.
+    fn skip_dotted { line: []u8, at: usize, to: usize } -> usize {
+        let mut e = skip_word{ line, at, to, extra = "" }
+        while e + 1 < to and (line[e] == '.' or line[e] == ':') and is_word_start{ c = line[e + 1], extra = "" } {
+            e = skip_word{ line, at = e + 1, to, extra = "" }
+        }
+        while e + 2 < to and line[e] == ':' and line[e + 1] == ':' and is_word_start{ c = line[e + 2], extra = "" } {
+            e = skip_word{ line, at = e + 2, to, extra = "" }
+        }
+        return e
+    }
+
+    // TOML's dates and times, from a number at `at` that ended at `e`: four digits and a `-`
+    // (`1979-05-27T07:32:00Z`), or two and a `:` (`07:32:00.5`), go on through the date's bytes.
+    fn skip_date { line: []u8, at: usize, e: usize, to: usize } -> usize {
+        if e >= to { return e }
+        let date = e - at == 4 and line[e] == '-'
+        let time = e - at == 2 and line[e] == ':'
+        if not date and not time { return e }
+        let mut z = e
+        while z < to and (is_digit{ c = line[z] } or is_in{ c = line[z], set = "-:.TZtz+" }) { z = z + 1 }
+        return z
+    }
+
+    // A name at `lx.i`: a key, a word, or by its place (after a word that names it; before `!`, a
+    // macro's; before the call bracket; in capitals; with a capital).
+    fn lex_word { lang: Lang, r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut t: Tok } {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        let e = skip_word{ line, at = i, to = n, extra = r.ident_extra }
+        lx.i = e
+        let word = line[i..e]
+        if r.keys != 0 and is_key_after{ line, at = e, to = n, keys = r.keys } and find_word{ lang, r, word } == null {
+            emit{ &lx, put, start = i, end = e, kind = Kind::property }
+            t.value = true
+            return
+        }
+        if let w = find_word{ lang, r, word } {
+            if not w.soft or is_soft_keyword{ line, start = i, end = e, to = n } {
+                emit{ &lx, put, start = i, end = e, kind = w.kind }
+                t.next = if w.kind == Kind::keyword { w.next } else { Next::none }
+                t.value = w.value
+                return
+            }
+        }
+        let next = t.next
+        t.next = Next::none
+        t.value = true
+        let mut end = e
+        let after = if e < n { line[e] } else { 0 }
+        let first = line[i]
+        let mut kind = Kind::plain
+        if next == Next::function {
+            kind = Kind::function
+        } else if next == Next::type_name {
+            kind = Kind::type_name
+        } else if next == Next::label {
+            kind = Kind::label
+        } else if r.macros and after == '!' and not (e + 1 < n and line[e + 1] == '=') {
+            end = e + 1
+            kind = Kind::attribute
+        } else if r.call == '{' and after == '{' and is_upper{ c = first } {
+            kind = Kind::type_name
+        } else if r.call != 0 and after == r.call {
+            kind = Kind::function
+        } else if r.caps_constants and is_caps{ word } {
+            kind = Kind::constant
+        } else if r.capital_types and is_upper{ c = first } {
+            kind = Kind::type_name
+        }
+        emit{ &lx, put, start = i, end, kind }
+        lx.i = end
+    }
+
+    // Whether a name ending at `at` is a key: the key byte follows (not `::` nor `==`).
+    fn is_key_after { line: []u8, at: usize, to: usize, keys: u8 } -> bool {
+        let p = skip_spaces{ line, at, to }
+        if p >= to or line[p] != keys { return false }
+        if p + 1 < to and line[p + 1] == keys { return false }
+        return true
+    }
+
+    // Whether a name in capitals is a constant's: two bytes or more, a letter among them, every
+    // letter a capital.
+    fn is_caps { word: []u8 } -> bool {
+        if word.len < 2 { return false }
+        let mut letter = false
+        for c in word {
+            if c >= 'a' and c <= 'z' { return false }
+            if is_upper{ c } { letter = true }
+        }
+        return letter
+    }
+
+    // Whether a soft word at `start..end` is a keyword here: not a field (after `.`), and
+    // something that a keyword takes follows it on its line (a name, a number, a string, `&`,
+    // `*`, `[`, `{`, `$`, `@`), not what follows a name (`=`, `:`, `,`, `(`, `>`, a bracket's close).
+    fn is_soft_keyword { line: []u8, start: usize, end: usize, to: usize } -> bool {
+        let mut b = start
+        let least = if start > LOOKAHEAD { start - LOOKAHEAD } else { 0 }
+        while b > least and is_space{ c = line[b - 1] } { b = b - 1 }
+        if b > 0 and line[b - 1] == '.' { return false }
+        let p = skip_spaces{ line, at = end, to }
+        if p >= to { return false }
+        let c = line[p]
+        return is_word_start{ c, extra = "" } or is_digit{ c } or is_in{ c, set = "\"'`&*[{$@" }
+    }
+
+    // A string after a prefix at `lx.i`: true when one was read (its start, the prefix's letters
+    // too, in the string's kind).
+    fn lex_prefixed { r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut t: Tok } -> bool {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        for p in r.prefixes {
+            if not has_at_folded{ line, at = i, s = p.text } { continue }
+            let a = i + p.text.len
+            if a >= n { continue }
+            if p.hashes {
+                let mut h = a
+                while h < n and line[h] == '#' and h - a < 64 { h = h + 1 }
+                if h >= n or line[h] != '"' { continue }
+                if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_RAW, form = 0, aux = @as(u8, @min(h - a, 63)) } } { return true }
+                emit{ &lx, put, start = i, end = h + 1, kind = Kind::string }
+                lx.i = h + 1
+                t.value = true
+                return true
+            }
+            if p.delimited {
+                if line[a] != '"' { continue }
+                // The delimiter: up to 16 bytes before a `(`, no space, `)` or backslash.
+                let mut d = a + 1
+                while d < n and d - (a + 1) <= 16 and line[d] != '(' and line[d] != ')' and line[d] != '\\' and not is_space{ c = line[d] } { d = d + 1 }
+                if d >= n or line[d] != '(' or d - (a + 1) > 16 { continue }
+                let delim = line[a + 1..d]
+                emit{ &lx, put, start = i, end = d + 1, kind = Kind::string }
+                lx.i = d + 1
+                st.special = SPECIAL_DELIMITED | (@as(u64, delim.len) << 4) | ((hash_bytes{ s = delim, fold = false } & DELIM_MASK) << 10)
+                t.value = true
+                return true
+            }
+            if r.chars and line[a] == '\'' {
+                if lex_char{ r, &lx, put, &t, start = i, at = a } { return true }
+                continue
+            }
+            for q at k in r.quotes {
+                if p.single and q.open.len > 1 { continue }
+                if not has_at{ line, at = a, s = q.open } { continue }
+                let mut flags: u8 = 0
+                if p.raw { flags = flags | STR_RAW }
+                if p.interp { flags = flags | STR_INTERP }
+                if p.verbatim { flags = flags | STR_VERBATIM }
+                open_string{ r, &lx, put, &st, &t, form = k, flags, start = i, after = a + q.open.len }
+                return true
+            }
+        }
+        return false
+    }
+
+    // 54 bits of a C++ raw string's delimiter's hash, kept in `special` with its length.
+    const DELIM_MASK: u64 = 0x3FFFFFFFFFFFFF
+
+    // In a C++ raw string at `lx.i`: to its `)delim"` (`special` cleared), or CHUNK bytes on.
+    fn lex_delimited { mut lx: Lex, put: &fn{ span: Span }, mut st: State } {
+        let line = lx.line
+        let n = lx.n
+        let len = @as(usize, (st.special >> 4) & 63)
+        let hash = (st.special >> 10) & DELIM_MASK
+        let start = lx.i
+        let most = @min(n, start + CHUNK)
+        let mut i = start
+        while i < most {
+            if line[i] == ')' and i + 1 + len < n and line[i + 1 + len] == '"'
+                and (hash_bytes{ s = line[i + 1..i + 1 + len], fold = false } & DELIM_MASK) == hash {
+                emit{ &lx, put, start, end = i + 2 + len, kind = Kind::string }
+                lx.i = i + 2 + len
+                st.special = 0
+                return
+            }
+            i = i + 1
+        }
+        emit{ &lx, put, start, end = most, kind = Kind::string }
+        lx.i = most
+    }
+
+    // A string of quote `form` from `start` (its prefix), its content from `after`: a key when
+    // the language has keys and a key byte follows it on its line, else its frame opened.
+    fn open_string { r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut t: Tok, form: usize, flags: u8, start: usize, after: usize } {
+        let q = r.quotes[form]
+        t.value = true
+        t.next = Next::none
+        if r.keys != 0 and flags == 0 and not q.lines {
+            let e = find_string_end{ line = lx.line, at = after, to = lx.n, q }
+            if e > 0 and is_key_after{ line = lx.line, at = e, to = lx.n, keys = r.keys } {
+                emit{ &lx, put, start, end = e, kind = Kind::property }
+                lx.i = e
+                return
+            }
+        }
+        if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_STRING, form = @as(u8, form), aux = flags } } { return }
+        emit{ &lx, put, start, end = after, kind = q.kind }
+        lx.i = after
+    }
+
+    // Where a string of `q` whose content starts at `at` ends on its line (past its close), or 0;
+    // LOOKAHEAD bytes looked at most.
+    fn find_string_end { line: []u8, at: usize, to: usize, q: Quote } -> usize {
+        let most = @min(to, at + LOOKAHEAD)
+        let mut i = at
+        while i < most {
+            if q.escape == Esc::backslash and line[i] == '\\' {
+                i = i + 2
+                continue
+            }
+            if has_at{ line, at = i, s = q.close } { return i + q.close.len }
+            i = i + 1
+        }
+        return 0
+    }
+
+    // The end of the escape at `at` (a backslash): `\xHH`, `\uHHHH`, `\u{H...}`, `\UHHHHHHHH`,
+    // `\ooo`, or the one character after it.
+    fn skip_escape { line: []u8, at: usize, to: usize } -> usize {
+        let a = at + 1
+        if a >= to { return to }
+        let c = line[a]
+        let mut most: usize = 0
+        if c == 'x' { most = 2 }
+        if c == 'u' {
+            if a + 1 < to and line[a + 1] == '{' {
+                let mut e = a + 2
+                while e < to and line[e] != '}' and e - a < 10 { e = e + 1 }
+                return if e < to and line[e] == '}' { e + 1 } else { a + 1 }
+            }
+            most = 4
+        }
+        if c == 'U' { most = 8 }
+        if most > 0 {
+            let mut e = a + 1
+            while e < to and e - (a + 1) < most and is_hex{ c = line[e] } { e = e + 1 }
+            return e
+        }
+        if c >= '0' and c <= '7' {
+            let mut e = a + 1
+            while e < to and e - a < 3 and line[e] >= '0' and line[e] <= '7' { e = e + 1 }
+            return e
+        }
+        return skip_char{ line, at = a, to }
+    }
+
+    // Whether a backslash at `at` ends its line (a `\r` after it aside): it carries a string on.
+    fn is_line_end_backslash { line: []u8, at: usize, to: usize } -> bool {
+        return at + 1 >= to or (at + 2 == to and line[at + 1] == '\r')
+    }
+
+    // Inside a string at `lx.i`: to its close (popping its frame), into the code of a `{` or a
+    // `${` (a frame pushed), or CHUNK bytes on; escapes as escapes.
+    fn lex_string { r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut st: State, mut t: Tok } {
+        let line = lx.line
+        let n = lx.n
+        let f = get_top{ state = st }
+        if @as(usize, f.form) >= r.quotes.len {
+            pop_frame{ state = &st }
+            return
+        }
+        let q = r.quotes[f.form]
+        let raw = (f.aux & STR_RAW) != 0
+        let esc = if (f.aux & STR_VERBATIM) != 0 { Esc::doubled } else if raw { Esc::none } else { q.escape }
+        let interp = if q.interp != Interp::none { q.interp } else if (f.aux & STR_INTERP) != 0 { Interp::brace } else { Interp::none }
+        let mut start = lx.i
+        let mut i = lx.i
+        let most = @min(n, lx.i + CHUNK)
+        while i < most {
+            if has_at{ line, at = i, s = q.close } {
+                if esc == Esc::doubled and has_at{ line, at = i + q.close.len, s = q.close } {
+                    emit{ &lx, put, start, end = i, kind = q.kind }
+                    emit{ &lx, put, start = i, end = i + 2 * q.close.len, kind = Kind::escape }
+                    i = i + 2 * q.close.len
+                    start = i
+                    continue
+                }
+                emit{ &lx, put, start, end = i + q.close.len, kind = q.kind }
+                pop_frame{ state = &st }
+                lx.i = i + q.close.len
+                return
+            }
+            let c = line[i]
+            if c == '\\' and (esc == Esc::backslash or (raw and q.escape == Esc::backslash)) {
+                if is_line_end_backslash{ line, at = i, to = n } and lx.n == lx.whole {
+                    // The line's end escaped: the string goes on.
+                    set_flag{ state = &st, flag = STR_CONT }
+                }
+                let e = if raw { skip_char{ line, at = @min(i + 1, n - 1), to = n } } else { skip_escape{ line, at = i, to = n } }
+                if not raw {
+                    emit{ &lx, put, start, end = i, kind = q.kind }
+                    emit{ &lx, put, start = i, end = e, kind = Kind::escape }
+                    start = e
+                }
+                i = @max(e, i + 1)
+                continue
+            }
+            if interp == Interp::brace and (c == '{' or c == '}') {
+                if i + 1 < n and line[i + 1] == c {
+                    emit{ &lx, put, start, end = i, kind = q.kind }
+                    emit{ &lx, put, start = i, end = i + 2, kind = Kind::escape }
+                    i = i + 2
+                    start = i
+                    continue
+                }
+                if c == '{' {
+                    emit{ &lx, put, start, end = i, kind = q.kind }
+                    if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = CODE_BRACE, .. } } { return }
+                    emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                    t.value = false
+                    t.next = Next::none
+                    lx.i = i + 1
+                    return
+                }
+            }
+            if interp == Interp::dollar_brace and c == '$' and i + 1 < n and line[i + 1] == '{' {
+                emit{ &lx, put, start, end = i, kind = q.kind }
+                if not open_frame{ &lx, state = &st, f = Frame{ mode = MODE_CODE, form = CODE_DOLLAR, .. } } { return }
+                emit{ &lx, put, start = i, end = i + 2, kind = Kind::punctuation }
+                t.value = false
+                t.next = Next::none
+                lx.i = i + 2
+                return
+            }
+            i = i + 1
+        }
+        let end = @min(i, n)
+        emit{ &lx, put, start, end, kind = q.kind }
+        lx.i = end
+    }
+
+    // Sets `flag` in the innermost frame's aux.
+    fn set_flag { mut state: State, flag: u8 } {
+        set_top_aux{ &state, aux = get_top{ state }.aux | flag }
+    }
+
+    // Inside a block comment at `lx.i`: to its close (popping it; a nested one's close only its
+    // own), or CHUNK bytes on.
+    fn lex_block { r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut st: State } {
+        let line = lx.line
+        let n = lx.n
+        let f = get_top{ state = st }
+        if @as(usize, f.form) >= r.blocks.len {
+            pop_frame{ state = &st }
+            return
+        }
+        let b = r.blocks[f.form]
+        let nested: []u8 = if b.inner.len > 0 { b.inner } else { b.open }
+        let start = lx.i
+        let mut depth = f.aux
+        let mut i = lx.i
+        let most = @min(n, lx.i + CHUNK)
+        while i < most {
+            if has_at{ line, at = i, s = b.close } {
+                i = i + b.close.len
+                if depth == 0 {
+                    emit{ &lx, put, start, end = i, kind = b.kind }
+                    pop_frame{ state = &st }
+                    lx.i = i
+                    return
+                }
+                depth = depth - 1
+                continue
+            }
+            if b.nests and has_at{ line, at = i, s = nested } {
+                depth = @min(depth + 1, 63)
+                i = i + nested.len
+                continue
+            }
+            i = i + 1
+        }
+        let end = @min(i, n)
+        set_top_aux{ state = &st, aux = depth }
+        emit{ &lx, put, start, end, kind = b.kind }
+        lx.i = end
+    }
+
+    // Inside a Rust raw string at `lx.i`: to a `"` and its hashes, or CHUNK bytes on.
+    fn lex_raw { mut lx: Lex, put: &fn{ span: Span }, mut st: State } {
+        let line = lx.line
+        let n = lx.n
+        let hashes = @as(usize, get_top{ state = st }.aux)
+        let mut i = lx.i
+        let most = @min(n, lx.i + CHUNK)
+        while i < most {
+            if line[i] == '"' and i + 1 + hashes <= n {
+                let mut all = true
+                for k in 0..hashes { if line[i + 1 + k] != '#' { all = false } }
+                if all {
+                    emit{ &lx, put, start = lx.i, end = i + 1 + hashes, kind = Kind::string }
+                    pop_frame{ state = &st }
+                    lx.i = i + 1 + hashes
+                    return
+                }
+            }
+            i = i + 1
+        }
+        emit{ &lx, put, start = lx.i, end = most, kind = Kind::string }
+        lx.i = most
+    }
+
+    // A character literal or a lifetime whose quote is at `at` (`start` its prefix's start): true
+    // when one was read. A character is a quote, one character (all its bytes) or an escape, a
+    // quote; else a lifetime is a quote and a name (`'a`, `'static`).
+    fn lex_char { r: Rules, mut lx: Lex, put: &fn{ span: Span }, mut t: Tok, start: usize, at: usize } -> bool {
+        let line = lx.line
+        let n = lx.n
+        let a = at + 1
+        if a >= n { return false }
+        if r.chars {
+            let mut e = a
+            let mut esc_end: usize = 0
+            if line[a] == '\\' {
+                e = skip_escape{ line, at = a, to = n }
+                esc_end = e
+            } else {
+                e = skip_char{ line, at = a, to = n }
+            }
+            if e < n and line[e] == '\'' and line[a] != '\'' {
+                if esc_end > 0 {
+                    emit{ &lx, put, start, end = a, kind = Kind::string }
+                    emit{ &lx, put, start = a, end = esc_end, kind = Kind::escape }
+                    emit{ &lx, put, start = esc_end, end = e + 1, kind = Kind::string }
+                } else {
+                    emit{ &lx, put, start, end = e + 1, kind = Kind::string }
+                }
+                lx.i = e + 1
+                t.value = true
+                return true
+            }
+        }
+        if r.lifetimes and is_word_start{ c = line[a], extra = "" } {
+            let e = skip_word{ line, at = a, to = n, extra = "" }
+            emit{ &lx, put, start, end = e, kind = Kind::label }
+            lx.i = e
+            t.value = true
+            return true
+        }
+        return false
+    }
+
+    // A regular expression at `lx.i` (a `/` where no value is before it): to its closing `/`
+    // (not one escaped or in a `[...]`), REGEX_MOST bytes at most, and its flags, true; false when
+    // there is no close that near.
+    fn lex_regex { mut lx: Lex, put: &fn{ span: Span }, mut t: Tok } -> bool {
+        let line = lx.line
+        let n = lx.n
+        let i = lx.i
+        if i + 1 < n and (line[i + 1] == '/' or line[i + 1] == '*') { return false }
+        let most = @min(n, i + REGEX_MOST)
+        let mut j = i + 1
+        let mut class = false
+        while j < most {
+            let c = line[j]
+            if c == '\\' {
+                j = j + 2
+                continue
+            }
+            if c == '[' { class = true }
+            if c == ']' { class = false }
+            if c == '/' and not class { break }
+            j = j + 1
+        }
+        if j >= most { return false }
+        let mut e = j + 1
+        while e < n and is_letter{ c = line[e] } { e = e + 1 }
+        emit{ &lx, put, start = i, end = e, kind = Kind::string }
+        lx.i = e
+        t.value = true
+        return true
+    }
+}

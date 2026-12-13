@@ -1,0 +1,75 @@
+// syntax: which language a code block or a file is. A markdown fence's info string names it by
+// its first word (```rust, ```ts title="x"), a file by its extension; both are looked up, in any
+// case, in one list of names. A name not in it is plain (nothing coloured).
+
+namespace syntax {
+    struct Alias { name: []u8, lang: Lang }
+
+    // Every name a language goes by: the fences' usual names and the files' extensions.
+    const ALIASES: []Alias = [
+        Alias{ name = "ctx", lang = Lang::ctxlang }, Alias{ name = "ctxlang", lang = Lang::ctxlang },
+        Alias{ name = "c", lang = Lang::c }, Alias{ name = "h", lang = Lang::c },
+        Alias{ name = "cpp", lang = Lang::cpp }, Alias{ name = "c++", lang = Lang::cpp }, Alias{ name = "cc", lang = Lang::cpp },
+        Alias{ name = "cxx", lang = Lang::cpp }, Alias{ name = "hpp", lang = Lang::cpp }, Alias{ name = "hh", lang = Lang::cpp },
+        Alias{ name = "hxx", lang = Lang::cpp }, Alias{ name = "h++", lang = Lang::cpp }, Alias{ name = "ipp", lang = Lang::cpp },
+        Alias{ name = "cs", lang = Lang::csharp }, Alias{ name = "csharp", lang = Lang::csharp }, Alias{ name = "c#", lang = Lang::csharp },
+        Alias{ name = "rs", lang = Lang::rust }, Alias{ name = "rust", lang = Lang::rust },
+        Alias{ name = "go", lang = Lang::go }, Alias{ name = "golang", lang = Lang::go },
+        Alias{ name = "py", lang = Lang::python }, Alias{ name = "python", lang = Lang::python }, Alias{ name = "python3", lang = Lang::python },
+        Alias{ name = "py3", lang = Lang::python }, Alias{ name = "pyi", lang = Lang::python }, Alias{ name = "pyw", lang = Lang::python },
+        Alias{ name = "js", lang = Lang::javascript }, Alias{ name = "javascript", lang = Lang::javascript }, Alias{ name = "mjs", lang = Lang::javascript },
+        Alias{ name = "cjs", lang = Lang::javascript }, Alias{ name = "jsx", lang = Lang::javascript }, Alias{ name = "node", lang = Lang::javascript },
+        Alias{ name = "ts", lang = Lang::typescript }, Alias{ name = "typescript", lang = Lang::typescript }, Alias{ name = "tsx", lang = Lang::typescript },
+        Alias{ name = "mts", lang = Lang::typescript }, Alias{ name = "cts", lang = Lang::typescript },
+        Alias{ name = "json", lang = Lang::json }, Alias{ name = "jsonc", lang = Lang::json }, Alias{ name = "jsonl", lang = Lang::json },
+        Alias{ name = "toml", lang = Lang::toml },
+        Alias{ name = "yml", lang = Lang::yaml }, Alias{ name = "yaml", lang = Lang::yaml },
+        Alias{ name = "sh", lang = Lang::shell }, Alias{ name = "bash", lang = Lang::shell }, Alias{ name = "shell", lang = Lang::shell },
+        Alias{ name = "console", lang = Lang::shell }, Alias{ name = "zsh", lang = Lang::shell }, Alias{ name = "ksh", lang = Lang::shell },
+        Alias{ name = "shellsession", lang = Lang::shell },
+        Alias{ name = "ps1", lang = Lang::powershell }, Alias{ name = "powershell", lang = Lang::powershell }, Alias{ name = "pwsh", lang = Lang::powershell },
+        Alias{ name = "ps", lang = Lang::powershell }, Alias{ name = "psm1", lang = Lang::powershell }, Alias{ name = "psd1", lang = Lang::powershell },
+        Alias{ name = "sql", lang = Lang::sql },
+        Alias{ name = "html", lang = Lang::html }, Alias{ name = "htm", lang = Lang::html }, Alias{ name = "xhtml", lang = Lang::html },
+        Alias{ name = "xml", lang = Lang::xml }, Alias{ name = "svg", lang = Lang::xml }, Alias{ name = "xsd", lang = Lang::xml },
+        Alias{ name = "xsl", lang = Lang::xml }, Alias{ name = "xslt", lang = Lang::xml }, Alias{ name = "plist", lang = Lang::xml },
+        Alias{ name = "csproj", lang = Lang::xml },
+        Alias{ name = "css", lang = Lang::css },
+        Alias{ name = "diff", lang = Lang::diff }, Alias{ name = "patch", lang = Lang::diff },
+        Alias{ name = "text", lang = Lang::plain }, Alias{ name = "txt", lang = Lang::plain }, Alias{ name = "plain", lang = Lang::plain },
+        Alias{ name = "plaintext", lang = Lang::plain },
+    ]
+
+    // The language a name stands for, in any case (`rs`, `Rust`, `TSX`); plain for one it does not.
+    fn find_lang_named { name: []u8 } -> Lang {
+        if name.len == 0 or name.len > 16 { return Lang::plain }
+        for a in ALIASES {
+            if a.name.len == name.len and has_at_folded{ line = name, at = 0, s = a.name } { return a.lang }
+        }
+        return Lang::plain
+    }
+
+    // The language of a fenced code block by its info string: its first word (to a space, a
+    // comma, a `{` or a `:`, as ```ts title="x", ```{.rust}, ```js,linenums and ```diff:a.c
+    // have it), without a leading `.` or `{`.
+    fn find_lang { info: []u8 } -> Lang {
+        let mut a: usize = 0
+        while a < info.len and (is_space{ c = info[a] } or info[a] == '{' or info[a] == '.') { a = a + 1 }
+        let mut e = a
+        while e < info.len and not is_space{ c = info[e] } and info[e] != ',' and info[e] != '{' and info[e] != '}' and info[e] != ':' { e = e + 1 }
+        return find_lang_named{ name = info[a..e] }
+    }
+
+    // The language of a file by its extension (`src/main.rs`, `A.TSX`); plain for a file with none
+    // known, or none.
+    fn find_lang_for_path { path: []u8 } -> Lang {
+        let mut k = path.len
+        while k > 0 {
+            let c = path[k - 1]
+            if c == '/' or c == '\\' { return Lang::plain }
+            if c == '.' { return find_lang_named{ name = path[k..] } }
+            k = k - 1
+        }
+        return Lang::plain
+    }
+}

@@ -1,0 +1,30 @@
+1: #pragma once
+   preprocessor `#pragma`
+2: namespace geo {
+   keyword `namespace` | type_name `geo` | punctuation `{`
+3: template <typename T>
+   keyword `template` | operator `<` | keyword `typename` | type_name `T` | operator `>`
+4: class Box final : public Shape {
+   keyword `class` | type_name `Box` | keyword `final` | punctuation `:` | keyword `public` | type_name `Shape` | punctuation `{`
+5: public:
+   keyword `public` | punctuation `:`
+6:     explicit Box(T w) noexcept : w_(w) {}
+   keyword `explicit` | function `Box` | punctuation `(` | type_name `T` | punctuation `)` | keyword `noexcept` | punctuation `:` | function `w_` | punctuation `(` | punctuation `)` | punctuation `{}`
+7:     auto area() const -> T override { return w_ * w_; }
+   keyword `auto` | function `area` | punctuation `()` | keyword `const` | operator `->` | type_name `T` | keyword `override` | punctuation `{` | keyword `return` | operator `*` | punctuation `;` | punctuation `}`
+8: private:
+   keyword `private` | punctuation `:`
+9:     T w_ = T{};
+   type_name `T` | operator `=` | type_name `T` | punctuation `{};`
+10: };
+   punctuation `};`
+11: }
+   punctuation `}`
+12: const char* raw = R"sql(SELECT ")" x
+   keyword `const` | type_name `char` | operator `*` | operator `=` | string `R"sql(SELECT ")" x`
+13: FROM t)sql";
+   string `FROM t)sql"` | punctuation `;`
+14: auto p = std::make_unique<geo::Box<int>>(3);
+   keyword `auto` | operator `=` | punctuation `::` | operator `<` | punctuation `::` | type_name `Box` | operator `<` | type_name `int` | operator `>>` | punctuation `(` | number `3` | punctuation `);`
+15: bool ok = p != nullptr && 1'000'000 > 0;
+   type_name `bool` | operator `=` | operator `!=` | constant `nullptr` | operator `&&` | number `1'000'000` | operator `>` | number `0` | punctuation `;`

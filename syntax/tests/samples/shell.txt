@@ -1,0 +1,30 @@
+#!/bin/bash
+# Build and test.
+set -euo pipefail
+NAME="world"
+if [ -n "$NAME" ]; then
+  echo "Hello, ${NAME}! $(date +%Y) and `whoami`"
+fi
+for f in *.txt; do cat "$f" | grep -c 'x' > /dev/null; done
+cat <<EOF
+Dear $NAME,
+  a heredoc
+EOF
+printf $'tab\there\n'
+function greet { local n=$1; return 0; }
+echo \"
+printf done
+cat <<<word
+printf done
+cat <<\EOF
+body
+EOF
+printf done
+cat <<'END TEXT'
+$x
+END TEXT
+v=$(cat <<EOF
+if true
+EOF
+)
+MODE=test printf ok

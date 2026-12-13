@@ -1,0 +1,44 @@
+1: <!DOCTYPE html>
+   preprocessor `<!DOCTYPE html>`
+2: <html lang="en">
+   punctuation `<` | tag `html` | property `lang` | operator `=` | string `"en"` | punctuation `>`
+3: <!-- a comment
+   comment `<!-- a comment`
+4:      over lines -->
+   comment `     over lines -->`
+5: <head>
+   punctuation `<` | tag `head` | punctuation `>`
+6:   <style>
+   punctuation `<` | tag `style` | punctuation `>`
+7:     body { color: #333; margin: 0 auto; }
+   tag `body` | punctuation `{` | property `color` | punctuation `:` | number `#333` | punctuation `;` | property `margin` | punctuation `:` | number `0` | constant `auto` | punctuation `;` | punctuation `}`
+8:   </style>
+   punctuation `</` | tag `style` | punctuation `>`
+9:   <script>
+   punctuation `<` | tag `script` | punctuation `>`
+10:     const x = "</p>"; let y = `a
+   keyword `const` | operator `=` | string `"</p>"` | punctuation `;` | keyword `let` | operator `=` | string ``a`
+11:     b`;
+   string `    b`` | punctuation `;`
+12:   </script>
+   punctuation `</` | tag `script` | punctuation `>`
+13: </head>
+   punctuation `</` | tag `head` | punctuation `>`
+14: <body class="main"
+   punctuation `<` | tag `body` | property `class` | operator `=` | string `"main"`
+15:       data-id=42>
+   property `data-id` | operator `=` | string `42` | punctuation `>`
+16:   <p>Text &amp; more &#x3A9;</p>
+   punctuation `<` | tag `p` | punctuation `>` | escape `&amp;` | escape `&#x3A9;` | punctuation `</` | tag `p` | punctuation `>`
+17: </body>
+   punctuation `</` | tag `body` | punctuation `>`
+18: </html>
+   punctuation `</` | tag `html` | punctuation `>`
+19: <script>const s = "</scripture>"; let n = 1;</script>
+   punctuation `<` | tag `script` | punctuation `>` | keyword `const` | operator `=` | string `"</scripture>"` | punctuation `;` | keyword `let` | operator `=` | number `1` | punctuation `;</` | tag `script` | punctuation `>`
+20: <script>const t = `a${`b${
+   punctuation `<` | tag `script` | punctuation `>` | keyword `const` | operator `=` | string ``a` | punctuation `${` | string ``b` | punctuation `${`
+21: 1}c`}d`;
+   number `1` | punctuation `}` | string `c`` | punctuation `}` | string `d`` | punctuation `;`
+22: let ok = 1;</script>
+   keyword `let` | operator `=` | number `1` | punctuation `;</` | tag `script` | punctuation `>`

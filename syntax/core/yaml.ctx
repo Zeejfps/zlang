@@ -1,0 +1,269 @@
+// syntax: YAML, written by hand. A key (a plain or quoted name before `: ` or a `:` at the line's
+// end) is a property; a plain value is a string, a number, or a constant (`true`, `null`, `~`:
+// YAML_RULES's words, in any case); `&anchor` and `*alias` are labels, `!tag` a type; `#` after a
+// space a comment; `---` and `...` a document's markers, `%` a directive; `- `, `? `, `: ` and
+// the flow brackets punctuation. A block scalar (`|`, `>`, with their modifiers) takes the lines
+// after it that are more indented than the node it is the value of (the key's column, or the
+// `-`'s) or blank, as a string; a quoted string goes on over lines to its close; a flow
+// collection (`[`, `{`) goes on over lines to its close, its plain values ending at `,`, `]`, `}`.
+//
+// The state's `own`: its lowest four bits (0 nothing open, 1 a block scalar, 2 a "..." string, 3
+// a '...' one), a block scalar's node's column from bit 4 (16 bits), the flow brackets open from
+// bit 20 (8 bits). Inside a line, `tok` holds its indentation (bits 0 to 19), the column of the
+// node a block scalar would belong to (20 to 39), whether a long plain value is being read (40),
+// the quote of a string being read (41, 42), and `pending` what the next line starts in.
+
+namespace syntax {
+    const YAML_BLOCK: u64 = 1
+    const YAML_DQ: u64 = 2
+    const YAML_SQ: u64 = 3
+
+    // What a YAML line's reading has: its indentation, the column of the node a `|` there would
+    // belong to, the flow brackets open, a long plain value being read, and what the next line
+    // starts in.
+    struct Yaml { indent: u64 = 0, node: u64 = 0, flow: u64 = 0, plain: bool = false, quote: u8 = 0, next: u64 = 0 }
+
+    fn pack_yaml_tok { y: Yaml } -> u64 {
+        let q: u64 = if y.quote == '"' { 1 } else if y.quote == '\'' { 2 } else { 0 }
+        return @min(y.indent, 0xFFFFF) | (@min(y.node, 0xFFFFF) << 20) | (@as(u64, y.plain) << 40) | (q << 41)
+    }
+
+    // A line of YAML from `state` (from `lx.i`, which is a resume place when it is not 0): the
+    // next line's state.
+    fn run_yaml { mut lx: Lex, state: State, put: &fn{ span: Span } } -> State {
+        let line = lx.line
+        let n = lx.n
+        let mut st = state
+        let mode = st.own & 15
+        let mut y = Yaml{ flow = (st.own >> 20) & 255, .. }
+        if lx.i > 0 {
+            y.indent = st.tok & 0xFFFFF
+            y.node = (st.tok >> 20) & 0xFFFFF
+            y.plain = ((st.tok >> 40) & 1) != 0
+            let q = (st.tok >> 41) & 3
+            y.quote = if q == 1 { '"' } else if q == 2 { '\'' } else { 0 }
+            y.next = st.pending
+        } else {
+            while y.indent < @as(u64, n) and line[y.indent] == ' ' { y.indent = y.indent + 1 }
+            y.node = y.indent
+            if mode == YAML_BLOCK {
+                let base = (st.own >> 4) & 0xFFFF
+                // A blank line, or one more indented than the block's node: the block's.
+                if skip_spaces{ line, at = 0, to = n } >= n or y.indent > base {
+                    if y.indent < @as(u64, n) { emit{ &lx, put, start = @as(usize, y.indent), end = n, kind = Kind::string } }
+                    lx.i = n
+                    return st
+                }
+            }
+            lx.i = @as(usize, y.indent)
+            if mode == YAML_DQ { y.quote = '"' }
+            if mode == YAML_SQ { y.quote = '\'' }
+            if lx.i == 0 and n > 0 and line[0] == '%' {
+                emit{ &lx, put, start = 0, end = n, kind = Kind::preprocessor }
+                lx.i = n
+            }
+            if lx.i == 0 and (has_at{ line, at = 0, s = "---" } or has_at{ line, at = 0, s = "..." }) and (n == 3 or is_space{ c = line[3] }) {
+                emit{ &lx, put, start = 0, end = 3, kind = Kind::meta }
+                lx.i = 3
+            }
+        }
+        while lx.i < n {
+            if can_resume{ lx } {
+                st.tok = pack_yaml_tok{ y }
+                st.pending = y.next
+                st.own = (st.own & ~(@as(u64, 255) << 20)) | (y.flow << 20)
+                lx.cp = Resume{ at = lx.i, state = st }
+            }
+            let i = lx.i
+            if y.quote != 0 {
+                if lex_yaml_quoted{ &lx, put, q = y.quote } { y.quote = 0 }
+                continue
+            }
+            if y.plain {
+                // A long plain value, CHUNK bytes a step, to ` #`, a flow's stop or the end.
+                let most = @min(n, i + CHUNK)
+                let mut e = i
+                while e < most and not (line[e] == '#' and e > 0 and is_space{ c = line[e - 1] }) and not (y.flow > 0 and is_in{ c = line[e], set = ",]}" }) { e = e + 1 }
+                emit{ &lx, put, start = i, end = e, kind = Kind::string }
+                lx.i = e
+                if e < most { y.plain = false }
+                continue
+            }
+            let c = line[i]
+            if is_space{ c } {
+                lx.i = i + 1
+                continue
+            }
+            if c == '#' and (i == 0 or is_space{ c = line[i - 1] }) {
+                emit{ &lx, put, start = i, end = n, kind = Kind::comment }
+                lx.i = n
+                continue
+            }
+            let alone = i + 1 >= n or is_space{ c = line[i + 1] }
+            if (c == '-' or c == '?' or c == ':') and alone {
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                // A sequence's entry: the node is the `-`.
+                if c == '-' { y.node = @as(u64, i) }
+                lx.i = i + 1
+                continue
+            }
+            if is_in{ c, set = "[]{}," } {
+                if c == '[' or c == '{' { y.flow = @min(y.flow + 1, 255) }
+                if (c == ']' or c == '}') and y.flow > 0 { y.flow = y.flow - 1 }
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                lx.i = i + 1
+                continue
+            }
+            if c == '"' or c == '\'' {
+                // A quoted key, closed on its line: a property.
+                let most = @min(n, i + LOOKAHEAD)
+                let mut e = i + 1
+                while e < most and line[e] != c {
+                    if c == '"' and line[e] == '\\' { e = e + 1 }
+                    e = e + 1
+                }
+                if e < most and is_yaml_key_after{ line, at = e + 1, to = n } {
+                    emit{ &lx, put, start = i, end = e + 1, kind = Kind::property }
+                    y.node = @as(u64, i)
+                    lx.i = e + 1
+                    continue
+                }
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::string }
+                lx.i = i + 1
+                y.quote = c
+                continue
+            }
+            if (c == '&' or c == '*') and i + 1 < n and not is_space{ c = line[i + 1] } {
+                let e = skip_yaml_word{ line, at = i + 1, to = n }
+                emit{ &lx, put, start = i, end = e, kind = Kind::label }
+                lx.i = e
+                continue
+            }
+            if c == '!' {
+                let e = skip_yaml_word{ line, at = i + 1, to = n }
+                emit{ &lx, put, start = i, end = e, kind = Kind::type_name }
+                lx.i = e
+                continue
+            }
+            if (c == '|' or c == '>') and y.flow == 0 {
+                let mut e = i + 1
+                while e < n and (is_digit{ c = line[e] } or line[e] == '+' or line[e] == '-') { e = e + 1 }
+                let rest = skip_spaces{ line, at = e, to = n }
+                if rest >= n or line[rest] == '#' {
+                    emit{ &lx, put, start = i, end = e, kind = Kind::operator }
+                    lx.i = e
+                    y.next = YAML_BLOCK | (@min(y.node, 0xFFFF) << 4)
+                    continue
+                }
+            }
+            // A plain scalar: to `: `, ` #`, the line's end, or in a flow a `,` or a bracket;
+            // looked for over LOOKAHEAD bytes, past which it is a long value read in pieces.
+            let most = @min(n, i + LOOKAHEAD)
+            let mut e = i
+            let mut key = false
+            while e < most {
+                let d = line[e]
+                if d == ':' and (e + 1 >= n or is_space{ c = line[e + 1] } or (y.flow > 0 and is_in{ c = line[e + 1], set = ",]}" })) {
+                    key = true
+                    break
+                }
+                if d == '#' and e > i and is_space{ c = line[e - 1] } { break }
+                if y.flow > 0 and is_in{ c = d, set = ",]}" } { break }
+                e = e + 1
+            }
+            if e >= most and most < n {
+                y.plain = true
+                continue
+            }
+            let mut z = e
+            while z > i and is_space{ c = line[z - 1] } { z = z - 1 }
+            let word = line[i..z]
+            let kind = if key {
+                Kind::property
+            } else if find_word{ lang = Lang::yaml, r = YAML_RULES, word } != null {
+                Kind::constant
+            } else if is_yaml_number{ s = word } {
+                Kind::number
+            } else {
+                Kind::string
+            }
+            emit{ &lx, put, start = i, end = z, kind }
+            if key {
+                y.node = @as(u64, i)
+                emit{ &lx, put, start = e, end = e + 1, kind = Kind::punctuation }
+                e = e + 1
+            }
+            lx.i = @max(e, i + 1)
+        }
+        if y.quote == '"' { y.next = YAML_DQ }
+        if y.quote == '\'' { y.next = YAML_SQ }
+        st.tok = 0
+        st.pending = 0
+        st.own = y.next | (y.flow << 20)
+        return st
+    }
+
+    // Inside a quoted YAML string at `lx.i`: to its close (true) or CHUNK bytes on (false); a
+    // "..." string's escapes, a '...' string's doubled quote.
+    fn lex_yaml_quoted { mut lx: Lex, put: &fn{ span: Span }, q: u8 } -> bool {
+        let line = lx.line
+        let n = lx.n
+        let mut from = lx.i
+        let mut i = lx.i
+        let most = @min(n, lx.i + CHUNK)
+        while i < most {
+            let c = line[i]
+            if q == '"' and c == '\\' {
+                let e = skip_escape{ line, at = i, to = n }
+                emit{ &lx, put, start = from, end = i, kind = Kind::string }
+                emit{ &lx, put, start = i, end = e, kind = Kind::escape }
+                i = e
+                from = e
+                continue
+            }
+            if c == q {
+                if q == '\'' and i + 1 < n and line[i + 1] == '\'' {
+                    emit{ &lx, put, start = from, end = i, kind = Kind::string }
+                    emit{ &lx, put, start = i, end = i + 2, kind = Kind::escape }
+                    i = i + 2
+                    from = i
+                    continue
+                }
+                emit{ &lx, put, start = from, end = i + 1, kind = Kind::string }
+                lx.i = i + 1
+                return true
+            }
+            i = i + 1
+        }
+        let end = @min(i, n)
+        emit{ &lx, put, start = from, end, kind = Kind::string }
+        lx.i = end
+        return false
+    }
+
+    fn is_yaml_key_after { line: []u8, at: usize, to: usize } -> bool {
+        let p = skip_spaces{ line, at, to }
+        return p < to and line[p] == ':' and (p + 1 >= to or is_space{ c = line[p + 1] })
+    }
+
+    // An anchor's, an alias's or a tag's name: to a space or a flow bracket.
+    fn skip_yaml_word { line: []u8, at: usize, to: usize } -> usize {
+        let mut e = at
+        while e < to and not is_space{ c = line[e] } and not is_in{ c = line[e], set = ",[]{}" } { e = e + 1 }
+        return e
+    }
+
+    // Whether a plain value is a number: digits with a sign, a point, an exponent, `0x`, `0o`,
+    // `_`, or a time's `:` (YAML 1.1's sexagesimal and dates are numbers to a reader).
+    fn is_yaml_number { s: []u8 } -> bool {
+        if s.len == 0 { return false }
+        let mut a: usize = 0
+        if s[0] == '-' or s[0] == '+' { a = 1 }
+        if a >= s.len { return false }
+        if not is_digit{ c = s[a] } and not (s[a] == '.' and a + 1 < s.len and is_digit{ c = s[a + 1] }) { return false }
+        for c in s[a..] {
+            if not (is_hex{ c } or is_in{ c, set = "._xXoO+-:" }) { return false }
+        }
+        return true
+    }
+}

@@ -1,0 +1,13 @@
+-- Users and their posts
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY,
+  name VARCHAR(100) NOT NULL DEFAULT 'it''s'
+);
+/* a block
+   comment */
+SELECT u.name, COUNT(*) AS posts
+FROM users u LEFT JOIN posts p ON p.user_id = u.id
+WHERE u.created > @since AND "u"."flag" IS NULL
+GROUP BY u.name ORDER BY posts DESC LIMIT 10;
+SELECT "a
+b" FROM t;

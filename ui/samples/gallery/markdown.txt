@@ -1,4 +1,4 @@
-# The markdown page (ui/PLAN.md section 12.14), photographed: run with --page Markdown.
+# The markdown page (ui/PLAN.md sections 12.14 and 12.15), photographed: run with --page Markdown.
 #   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt
 # Its pointer positions are pixels at scale 1. At scale 1.5, in the light theme and in the test language:
 #   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --scale 1.5 --shot ui/out/gallery-Markdown-1.5x.png
@@ -54,3 +54,37 @@ move 500 400
 wheel -400
 frames 4
 shot ui/out/gallery-Markdown-megabyte-down.png
+# The stream at its end: its code blocks coloured as they came.
+click stream
+move 500 400
+wheel -60
+frames 3
+shot ui/out/gallery-Markdown-streamed-code.png
+# A code block in every language (plan section 12.15), at its top, further down and at its end.
+click languages
+frames 3
+shot ui/out/gallery-Markdown-languages.png
+move 500 400
+wheel -8
+frames 3
+shot ui/out/gallery-Markdown-languages-down.png
+wheel -20
+frames 3
+shot ui/out/gallery-Markdown-languages-end.png
+# The same in the light theme.
+click Light
+frames 3
+shot ui/out/gallery-Markdown-languages-end-light.png
+move 500 400
+wheel 40
+frames 3
+shot ui/out/gallery-Markdown-languages-light.png
+click Dark
+# A megabyte of code in one block, at its top and far down.
+click megacode
+frames 3
+shot ui/out/gallery-Markdown-megacode.png
+move 500 400
+wheel -400
+frames 4
+shot ui/out/gallery-Markdown-megacode-down.png

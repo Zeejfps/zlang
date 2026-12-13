@@ -1,11 +1,13 @@
-// gallery: the markdown page (plan section 12.14): markdown as ui/markdown shows it. Three
-// documents, picked above them: a sample of every kind of block and inline; the same streaming
-// in, a few hundred bytes at a time as an agent writes it (laid out again only from its last
-// block); and a megabyte of it, drawn a view at a time. Each is selectable (Ctrl+A, Ctrl+C, the
-// context menu: the copy is the markdown selected) and a link clicked is said below (the gallery
-// opens nothing: a program asks its host, as zultree asks the OS). The documents are content, not
-// words of the gallery, and stay as written in every language. Their memory the host gives
-// (give_markdown_memory); markdown.txt photographs the page.
+// gallery: the markdown page (plan sections 12.14 and 12.15): markdown as ui/markdown shows it,
+// its code blocks coloured by their languages (ui_code over syntax/). Five documents, picked above
+// them: a sample of every kind of block and inline; a code block in every language colouring
+// knows (and one it does not, plain); the two streaming in, a few hundred bytes at a time as an
+// agent writes them (laid out and coloured again only from the last block); a megabyte of the
+// sample, and a megabyte of code in one block, each drawn a view at a time. Each is selectable
+// (Ctrl+A, Ctrl+C, the context menu: the copy is the markdown selected) and a link clicked is
+// said below (the gallery opens nothing: a program asks its host, as zultree asks the OS). The
+// documents are content, not words of the gallery, and stay as written in every language. Their
+// memory the host gives (give_markdown_memory); markdown.txt photographs the page.
 
 use std::{heap, list, utf8}
 
@@ -68,16 +70,147 @@ namespace gallery {
         \\Entities: &copy; &amp; &#x3A9; and an escaped \*star\*.
         \\
 
-    // Which document shows: the sample, the stream, the megabyte.
-    const MARKDOWN_SAMPLE_SHOWN: i32 = 0
-    const MARKDOWN_STREAM_SHOWN: i32 = 1
-    const MARKDOWN_MEGABYTE_SHOWN: i32 = 2
+    // A code block in every language syntax/ colours, and one it does not know.
+    const CODE_SAMPLE: []u8 =
+        \\# Code
+        \\
+        \\Each block is coloured by its fence's language; `inline code` is not.
+        \\
+        \\```ctx
+        \\// ctxlang
+        \\fn count_words { text: []u8 } -> usize {
+        \\    let mut n: usize = 0
+        \\    for c at i in text { if c == ' ' and i > 0 { n = n + 1 } }
+        \\    return n + @as(usize, text.len > 0)
+        \\}
+        \\```
+        \\
+        \\```c
+        \\#include <stdio.h>
+        \\/* Prints its arguments. */
+        \\int main(int argc, char **argv) {
+        \\    for (int i = 1; i < argc; i++) printf("%s\n", argv[i]);
+        \\    return 0;
+        \\}
+        \\```
+        \\
+        \\```cpp
+        \\template <typename T> class Stack final {
+        \\    std::vector<T> items;
+        \\public:
+        \\    void push(T x) { items.push_back(std::move(x)); }
+        \\};
+        \\auto raw = R"(a "raw" string)";
+        \\```
+        \\
+        \\```csharp
+        \\public record Point(int X, int Y);
+        \\var p = new Point(1, 2);
+        \\Console.WriteLine($"Point {p.X}, {p.Y}");
+        \\var path = @"C:\temp\file.txt";
+        \\```
+        \\
+        \\```rust
+        \\/// A point.
+        \\#[derive(Debug)]
+        \\struct Point<'a> { name: &'a str, x: f64 }
+        \\fn main() { println!("{:?}", r#"raw "text""#); }
+        \\```
+        \\
+        \\```go
+        \\func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
+        \\	fmt.Fprintf(w, "hello, %s\n", r.URL.Path)
+        \\}
+        \\```
+        \\
+        \\```python
+        \\@dataclass
+        \\class Point:
+        \\    x: int = 0
+        \\    def show(self) -> str:
+        \\        return f"Point({self.x})"  # formatted
+        \\```
+        \\
+        \\```js
+        \\export async function load(url) {
+        \\  const re = /^https?:\/\//i;
+        \\  return `${url} ${re.test(url) ? "ok" : "no"}`;
+        \\}
+        \\```
+        \\
+        \\```ts
+        \\interface Shape { area(): number }
+        \\type Pair<T> = [T, T];
+        \\const p: Pair<number> = [1, 2] as const;
+        \\```
+        \\
+        \\```json
+        \\{ "name": "zultree", "version": 2, "tags": ["ui", "agents"], "ok": true }
+        \\```
+        \\
+        \\```toml
+        \\[server]
+        \\host = "localhost"
+        \\port = 8080
+        \\```
+        \\
+        \\```yaml
+        \\name: build
+        \\on: [push]
+        \\steps:
+        \\  - run: |
+        \\      make test
+        \\```
+        \\
+        \\```sh
+        \\for f in *.txt; do
+        \\  echo "file: $f" | grep -c "$(whoami)"
+        \\done
+        \\```
+        \\
+        \\```powershell
+        \\Get-ChildItem -Path $HOME | Where-Object { $_.Length -gt 1kb }
+        \\```
+        \\
+        \\```sql
+        \\SELECT name, COUNT(*) FROM users WHERE created > '2026-01-01' GROUP BY name;
+        \\```
+        \\
+        \\```html
+        \\<p class="note">Text &amp; <b>bold</b></p>
+        \\<script>let x = 1;</script>
+        \\```
+        \\
+        \\```css
+        \\.note > b { color: #c00; margin: 0 4px !important; }
+        \\```
+        \\
+        \\```diff
+        \\@@ -1,2 +1,2 @@
+        \\ unchanged
+        \\-removed
+        \\+added
+        \\```
+        \\
+        \\```brainfuck
+        \\++++[>++++<-]>.  an unknown language is plain
+        \\```
+        \\
 
-    // The documents' texts and the views of them, on the heap the host gives.
+    // Which document shows: the sample, the code, the stream, the megabyte, the megabyte of code.
+    const MARKDOWN_SAMPLE_SHOWN: i32 = 0
+    const MARKDOWN_CODE_SHOWN: i32 = 1
+    const MARKDOWN_STREAM_SHOWN: i32 = 2
+    const MARKDOWN_MEGABYTE_SHOWN: i32 = 3
+    const MARKDOWN_BIG_CODE_SHOWN: i32 = 4
+
+    // The documents' texts and the views of them, on the heap the host gives. The stream grows
+    // to `stream_source`, the sample and then the code.
     struct MarkdownMemory {
-        sample: ui_md::Doc, stream: ui_md::Doc, megabyte: ui_md::Doc,
+        sample: ui_md::Doc, code: ui_md::Doc, stream: ui_md::Doc, megabyte: ui_md::Doc, big_code: ui_md::Doc,
         stream_text: list::List(u8, heap::Heap), stream_version: u32, stream_at: f32,
-        big: list::List(u8, heap::Heap),
+        stream_source: list::List(u8, heap::Heap),
+        big: list::List(u8, heap::Heap), code_bytes: list::List(u8, heap::Heap),
         select: ui::TextSelection,
         opened: list::List(u8, heap::Heap),
     }
@@ -97,10 +230,24 @@ namespace gallery {
             part = part + 1
         }
         let big = b.bytes
+        let mut c = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ b = &c, text = @fmt("```ctx\n") }
+        let mut fn_k: u32 = 1
+        while c.bytes.len < MARKDOWN_MEGABYTE {
+            // A function of ctxlang, numbered: a comment, a string and its escapes, a block comment.
+            try utf8::push_fmt{ b = &c, text = @fmt("\n// Part {}: a function.\nfn walk_{} {{ text: []u8, at: usize }} -> !usize {{\n    let mut n: usize = 0x{:x}\n    /* counts the spaces */\n    for c in text[at..] {{ if c == ' ' {{ n = n + 1 }} }}\n    if n == 0 {{ return too_far{{ at }} }}\n    return @as(usize, n) + \"a\\tb\".len\n}}\n", fn_k, fn_k, fn_k * 7 % 4096) }
+            fn_k = fn_k + 1
+        }
+        try utf8::push_fmt{ b = &c, text = @fmt("```\n") }
+        let mut source = list::new(u8){ realloc = heap::alloc, heap }
+        for ch in MARKDOWN_SAMPLE { try list::push{ list = &source, item = ch } }
+        for ch in CODE_SAMPLE { try list::push{ list = &source, item = ch } }
+        let mut docs: [5]ui_md::Doc = [ui_md::make_doc{ heap }, ui_md::make_doc{ heap }, ui_md::make_doc{ heap }, ui_md::make_doc{ heap }, ui_md::make_doc{ heap }]
+        for &d in docs { ui_md::set_colors{ doc = &d, colors = ui_code::color_code_line } }
         page.memory = MarkdownMemory{
-            sample = ui_md::make_doc{ heap }, stream = ui_md::make_doc{ heap }, megabyte = ui_md::make_doc{ heap },
-            stream_text = list::new(u8){ realloc = heap::alloc, heap }, stream_version = 0, stream_at = 0.0,
-            big, select = ui::make_text_selection{}, opened = list::new(u8){ realloc = heap::alloc, heap },
+            sample = docs[0], code = docs[1], stream = docs[2], megabyte = docs[3], big_code = docs[4],
+            stream_text = list::new(u8){ realloc = heap::alloc, heap }, stream_version = 0, stream_at = 0.0, stream_source = source,
+            big, code_bytes = c.bytes, select = ui::make_text_selection{}, opened = list::new(u8){ realloc = heap::alloc, heap },
         }
     }
 
@@ -113,8 +260,10 @@ namespace gallery {
     }
 
     fn get_shown_markdown { page: MarkdownPage, m: MarkdownMemory } -> []u8 from m {
+        if page.shown == MARKDOWN_CODE_SHOWN { return CODE_SAMPLE }
         if page.shown == MARKDOWN_STREAM_SHOWN { return list::items{ list = m.stream_text } }
         if page.shown == MARKDOWN_MEGABYTE_SHOWN { return list::items{ list = m.big } }
+        if page.shown == MARKDOWN_BIG_CODE_SHOWN { return list::items{ list = m.code_bytes } }
         return MARKDOWN_SAMPLE
     }
 
@@ -132,8 +281,10 @@ namespace gallery {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
             let before = page.shown
             _ = ui::add_radio{ &ui, label = tr::markdown_sample{ lang }, value = &page.shown, choice = MARKDOWN_SAMPLE_SHOWN, opts = ui::Opts{ id = "sample", .. } }
+            _ = ui::add_radio{ &ui, label = tr::markdown_code{ lang }, value = &page.shown, choice = MARKDOWN_CODE_SHOWN, opts = ui::Opts{ id = "languages", .. } }
             _ = ui::add_radio{ &ui, label = tr::markdown_stream{ lang }, value = &page.shown, choice = MARKDOWN_STREAM_SHOWN, opts = ui::Opts{ id = "stream", .. } }
             _ = ui::add_radio{ &ui, label = tr::markdown_megabyte{ lang }, value = &page.shown, choice = MARKDOWN_MEGABYTE_SHOWN, opts = ui::Opts{ id = "megabyte", .. } }
+            _ = ui::add_radio{ &ui, label = tr::markdown_big_code{ lang }, value = &page.shown, choice = MARKDOWN_BIG_CODE_SHOWN, opts = ui::Opts{ id = "megacode", .. } }
             ui::add_spacer{ &ui }
             if page.shown == MARKDOWN_STREAM_SHOWN {
                 if ui::add_button{ &ui, label = tr::markdown_stream_again{ lang }, opts = ui::Opts{ id = "again", .. } } {
@@ -145,18 +296,20 @@ namespace gallery {
             if page.shown != before { ui::clear_selection{ select = &m.select } }
         }
         // The stream grows on the frame's time while it has more to come.
-        if page.shown == MARKDOWN_STREAM_SHOWN and m.stream_text.len < MARKDOWN_SAMPLE.len {
+        let source = list::items{ list = m.stream_source }
+        if page.shown == MARKDOWN_STREAM_SHOWN and m.stream_text.len < source.len {
             let now = ui::get_time{ ui }
             if now - m.stream_at >= MARKDOWN_STREAM_EVERY or now < m.stream_at {
-                let to = @min(MARKDOWN_SAMPLE.len, m.stream_text.len + MARKDOWN_STREAM_STEP + (m.stream_text.len * 7) % 61)
-                for c in MARKDOWN_SAMPLE[m.stream_text.len..to] { list::push{ list = &m.stream_text, item = c } iferr { break } }
+                let to = @min(source.len, m.stream_text.len + MARKDOWN_STREAM_STEP + (m.stream_text.len * 7) % 61)
+                for c in source[m.stream_text.len..to] { list::push{ list = &m.stream_text, item = c } iferr { break } }
                 m.stream_version = m.stream_version + 1
                 m.stream_at = now
             }
             ui::ask_wake{ &ui, after = MARKDOWN_STREAM_EVERY }
         }
         let text = get_shown_markdown{ page, m }
-        let doc: *mut ui_md::Doc = if page.shown == MARKDOWN_STREAM_SHOWN { &m.stream } else if page.shown == MARKDOWN_MEGABYTE_SHOWN { &m.megabyte } else { &m.sample }
+        let doc: *mut ui_md::Doc = if page.shown == MARKDOWN_STREAM_SHOWN { &m.stream } else if page.shown == MARKDOWN_MEGABYTE_SHOWN { &m.megabyte }
+            else if page.shown == MARKDOWN_CODE_SHOWN { &m.code } else if page.shown == MARKDOWN_BIG_CODE_SHOWN { &m.big_code } else { &m.sample }
         let version: u32 = if page.shown == MARKDOWN_STREAM_SHOWN { m.stream_version } else { 1 }
         // What it came to.
         ui::write_fmt{ &ui, text = tr::markdown_size{ lang, bytes = @as(i64, text.len), lines = @as(i64, doc.lines.len), layouts = @as(i64, doc.layouts), _ } }

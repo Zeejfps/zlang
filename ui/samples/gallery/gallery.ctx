@@ -1,7 +1,7 @@
 // gallery: one interface that shows every stock widget (plan sections 2.1 and 5), with no `main`, so
 // a program on any backend shows it: `ui/samples/demo_gl` on OpenGL, `demo_vulkan` on Vulkan, and
 // kotor's spike through its own renderer. It uses ui/core and ui/widgets, and for its markdown page
-// ui/markdown and md.
+// ui/markdown and md, and ui/code and syntax for the code's colours.
 //
 // The gallery is a page switcher over one page a file: page_basic.ctx (stage 9), page_text.ctx
 // (stage 10), page_windows.ctx (stage 11), page_data.ctx (stage 12), page_frames.ctx (9-slice
@@ -10,7 +10,7 @@
 // (the splitter, plan section 12.3), page_dock.ctx (docking, plan section 12.4), page_list.ctx (the
 // row list, plan section 12.11, whose memory the host gives: give_list_memory), page_editor.ctx (the
 // multi-line editor, plan section 12.13, whose memory the host gives too: give_editor_memory), page_markdown.ctx
-// (markdown as ui/markdown shows it, plan section 12.14, its memory the host's too: give_markdown_memory). Each page file declares its title, whether it is listed, its state and its `show_*` function; the switcher lists the pages
+// (markdown as ui/markdown shows it, its code coloured, plan sections 12.14 and 12.15, its memory the host's too: give_markdown_memory). Each page file declares its title, whether it is listed, its state and its `show_*` function; the switcher lists the pages
 // that are listed, so a page is added by its own file alone. Above the pages: the theme switch,
 // and in the corner what the last frame came to (shapes, drops, problems), which a well-formed
 // frame keeps at no drops and no problems (plan section 2.11).

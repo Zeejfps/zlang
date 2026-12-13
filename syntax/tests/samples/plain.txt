@@ -1,0 +1,2 @@
+Plain text: nothing in it is coloured,
+"not even" this 42.

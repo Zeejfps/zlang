@@ -383,8 +383,9 @@ Every agent has a mode, and the mode can change between turns:
   copy button, scrolled across when too wide; a line feed shows as a line break, as the agent's lines
   were written; a link clicked opens in the OS's browser. A person's message is shown as it was
   typed, plain (it is what they wrote, not a document), and a tool's output in the monospace face,
-  plain. A copy of selected markdown is its markdown source, as a chat app's is. The colours of the
-  code are M6 step 13.
+  plain. A copy of selected markdown is its markdown source, as a chat app's is. M6 step 13
+  colours an agent's code blocks by their language (`syntax/`, `ui/PLAN.md` §12.15); inline code,
+  a person's message and a tool's output stay plain.
 - Tool calls shown as collapsible blocks: title, status, input, output.
 - Approval cards with allow once, allow for this agent, and deny.
 - Text can be selected and copied anywhere in the transcript.
@@ -587,7 +588,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 10. Selectable text (`ui/PLAN.md` §12.12).
 - [x] 11. The multi-line editor (`ui/PLAN.md` §12.13).
 - [x] 12. `md/` and markdown display (`ui/PLAN.md` §12.14).
-- [ ] 13. `syntax/` and coloured code.
+- [x] 13. `syntax/` and coloured code (`ui/PLAN.md` §12.15).
 - [ ] 14. Images from the clipboard and dropped files.
 - [ ] 15. Desktop notifications.
 

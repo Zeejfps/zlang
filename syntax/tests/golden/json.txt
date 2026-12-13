@@ -1,0 +1,18 @@
+1: {
+   punctuation `{`
+2:   // a comment (JSONC)
+   comment `// a comment (JSONC)`
+3:   "name": "zultree",
+   property `"name"` | punctuation `:` | string `"zultree"` | punctuation `,`
+4:   "version": 1.5e2,
+   property `"version"` | punctuation `:` | number `1.5e2` | punctuation `,`
+5:   "tags": ["a", "b\n"],
+   property `"tags"` | punctuation `:` | punctuation `[` | string `"a"` | punctuation `,` | string `"b` | escape `\n` | string `"` | punctuation `],`
+6:   "ok": true,
+   property `"ok"` | punctuation `:` | constant `true` | punctuation `,`
+7:   "nothing": null,
+   property `"nothing"` | punctuation `:` | constant `null` | punctuation `,`
+8:   "nested": { "deep": -3 }
+   property `"nested"` | punctuation `:` | punctuation `{` | property `"deep"` | punctuation `:` | operator `-` | number `3` | punctuation `}`
+9: }
+   punctuation `}`

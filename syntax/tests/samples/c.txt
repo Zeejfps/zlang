@@ -1,0 +1,16 @@
+#include <stdio.h>
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+/** A doc comment. */
+struct point { int x, y; };
+static const char *names[] = { "one\n", L"two", u8"three" };
+int main(int argc, char **argv) {
+    unsigned long n = 0x1Fu + 1.5e-3f;
+    char c = '\'';
+    if (argc > 1) goto done;
+    printf("%d\n", MAX(argc, 2)); // a comment
+done:
+    return NULL == argv ? 1 : 0;
+}
+double h = 0x1.fp+2;
+const char *s = "a\
+b"; int after;

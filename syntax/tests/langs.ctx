@@ -1,0 +1,56 @@
+// The names of languages: a fence's info string (its first word, in any case) and a file's
+// extension; a name not known is plain.
+
+use std::Test
+
+namespace syntax_tests {
+    #test
+    fn finds_languages_by_their_names { mut t: Test } {
+        // Every alias the plan lists, by its language.
+        for name in ["js", "javascript", "mjs"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::javascript) }
+        for name in ["ts", "tsx"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::typescript) }
+        for name in ["sh", "bash", "shell", "console", "zsh"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::shell) }
+        for name in ["ps1", "powershell", "pwsh"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::powershell) }
+        for name in ["rs", "rust"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::rust) }
+        for name in ["py", "python"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::python) }
+        for name in ["cs", "csharp", "c#"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::csharp) }
+        for name in ["c", "h"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::c) }
+        for name in ["cpp", "cc", "hpp", "cxx", "c++"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::cpp) }
+        @expect(&t, syntax::find_lang{ info = "go" } == syntax::Lang::go)
+        for name in ["json", "jsonc"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::json) }
+        @expect(&t, syntax::find_lang{ info = "toml" } == syntax::Lang::toml)
+        for name in ["yml", "yaml"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::yaml) }
+        @expect(&t, syntax::find_lang{ info = "sql" } == syntax::Lang::sql)
+        @expect(&t, syntax::find_lang{ info = "html" } == syntax::Lang::html)
+        for name in ["xml", "svg"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::xml) }
+        @expect(&t, syntax::find_lang{ info = "css" } == syntax::Lang::css)
+        for name in ["diff", "patch"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::diff) }
+        for name in ["ctx", "ctxlang"] { @expect(&t, syntax::find_lang{ info = name } == syntax::Lang::ctxlang) }
+    }
+
+    #test
+    fn reads_an_info_strings_first_word_in_any_case { mut t: Test } {
+        @expect(&t, syntax::find_lang{ info = "Rust" } == syntax::Lang::rust)
+        @expect(&t, syntax::find_lang{ info = "TSX" } == syntax::Lang::typescript)
+        @expect(&t, syntax::find_lang{ info = "ts title=\"a.ts\"" } == syntax::Lang::typescript)
+        @expect(&t, syntax::find_lang{ info = "{.python}" } == syntax::Lang::python)
+        @expect(&t, syntax::find_lang{ info = "js,linenums" } == syntax::Lang::javascript)
+        @expect(&t, syntax::find_lang{ info = "diff:a.c" } == syntax::Lang::diff)
+        // Unknown, empty and plain names colour nothing.
+        @expect(&t, syntax::find_lang{ info = "brainfuck" } == syntax::Lang::plain)
+        @expect(&t, syntax::find_lang{ info = "" } == syntax::Lang::plain)
+        @expect(&t, syntax::find_lang{ info = "text" } == syntax::Lang::plain)
+        @expect(&t, syntax::find_lang{ info = "javascriptx" } == syntax::Lang::plain)
+    }
+
+    #test
+    fn finds_a_files_language_by_its_extension { mut t: Test } {
+        @expect(&t, syntax::find_lang_for_path{ path = "src/main.rs" } == syntax::Lang::rust)
+        @expect(&t, syntax::find_lang_for_path{ path = "C:\\x\\A.TSX" } == syntax::Lang::typescript)
+        @expect(&t, syntax::find_lang_for_path{ path = "ui/core/ui.ctx" } == syntax::Lang::ctxlang)
+        @expect(&t, syntax::find_lang_for_path{ path = "a.tar.gz" } == syntax::Lang::plain)
+        @expect(&t, syntax::find_lang_for_path{ path = "Makefile" } == syntax::Lang::plain)
+        @expect(&t, syntax::find_lang_for_path{ path = "dir.d/README" } == syntax::Lang::plain)
+        @expect(&t, syntax::find_lang_for_path{ path = "fix.patch" } == syntax::Lang::diff)
+    }
+}

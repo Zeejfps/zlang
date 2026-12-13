@@ -12,7 +12,7 @@ namespace gallery {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [696]l10n::Piece = [
+        const PIECES: [700]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "ui gallery", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦ûî ĝåļļéŕý ŏñé ţŵŏ ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Gallery", .. },
@@ -685,10 +685,14 @@ namespace gallery {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţĥîŝ þåĝé ķééþŝ îţŝ ţéẋţŝ îñ ɱéɱöŕý îţŝ þŕöĝŕåɱ ĝîṽéŝ îţ, åñð ţĥîŝ þŕöĝŕåɱ ĝåṽé ñöñé. ŏñé ţŵŏ ţĥŕéé ƒöûŕ ƒîṽé ŝîẋ ŝéṽéñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Sample", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝåɱþļé ŏñé ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Code", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöðé ŏñé⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Streaming", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝţŕéåɱîñĝ ŏñé ţŵŏŝ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "A megabyte", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Å ɱéĝåƀýţé ŏñé ţŵŏ ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "A megabyte of code", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Å ɱéĝåƀýţé öƒ çöðé ŏñé ţŵŏ ţĥŕééŝ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Stream again", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝţŕéåɱ åĝåîñ ŏñé ţŵŏ ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::number, arg = 0, opts = l10n::NumberOpts{ min_fraction = 0, max_fraction = 3, grouping = true }, .. },
@@ -2185,45 +2189,56 @@ namespace gallery {
         }
         const SPANS_283: [2]l10n::Span = [l10n::Span{ first = 668, count = 1, present = true }, l10n::Span{ first = 669, count = 1, present = true }]
 
-        // The three documents to pick from.
+        // The five documents to pick from: the sample, a code block in every language, the two streaming
+        // in, a megabyte of the sample, a megabyte of code.
         fn markdown_sample { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_284[..] }
         }
         const SPANS_284: [2]l10n::Span = [l10n::Span{ first = 670, count = 1, present = true }, l10n::Span{ first = 671, count = 1, present = true }]
 
-        fn markdown_stream { lang: l10n::Lang } -> []u8 {
+        fn markdown_code { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_285[..] }
         }
         const SPANS_285: [2]l10n::Span = [l10n::Span{ first = 672, count = 1, present = true }, l10n::Span{ first = 673, count = 1, present = true }]
 
-        fn markdown_megabyte { lang: l10n::Lang } -> []u8 {
+        fn markdown_stream { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_286[..] }
         }
         const SPANS_286: [2]l10n::Span = [l10n::Span{ first = 674, count = 1, present = true }, l10n::Span{ first = 675, count = 1, present = true }]
 
-        // Starts the stream again from nothing.
-        fn markdown_stream_again { lang: l10n::Lang } -> []u8 {
+        fn markdown_megabyte { lang: l10n::Lang } -> []u8 {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_287[..] }
         }
         const SPANS_287: [2]l10n::Span = [l10n::Span{ first = 676, count = 1, present = true }, l10n::Span{ first = 677, count = 1, present = true }]
 
+        fn markdown_big_code { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_288[..] }
+        }
+        const SPANS_288: [2]l10n::Span = [l10n::Span{ first = 678, count = 1, present = true }, l10n::Span{ first = 679, count = 1, present = true }]
+
+        // Starts the stream again from nothing.
+        fn markdown_stream_again { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_289[..] }
+        }
+        const SPANS_289: [2]l10n::Span = [l10n::Span{ first = 680, count = 1, present = true }, l10n::Span{ first = 681, count = 1, present = true }]
+
         // The document shown: its size, its lines as laid out, and how many times it was laid out.
         fn markdown_size(E: error) { put: fmt::Put(E), lang: l10n::Lang, bytes: i64, lines: i64, layouts: i64 } -> E! {
             let args: [3]l10n::Arg = [l10n::Arg::int{ v = bytes }, l10n::Arg::int{ v = lines }, l10n::Arg::int{ v = layouts }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_288[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_290[..], args = args[..] }
         }
-        const SPANS_288: [2]l10n::Span = [l10n::Span{ first = 678, count = 6, present = true }, l10n::Span{ first = 684, count = 6, present = true }]
+        const SPANS_290: [2]l10n::Span = [l10n::Span{ first = 682, count = 6, present = true }, l10n::Span{ first = 688, count = 6, present = true }]
 
         // A link clicked: the gallery opens nothing, it says what a program would be asked.
         fn markdown_link(E: error) { put: fmt::Put(E), lang: l10n::Lang, url: []u8 } -> E! {
             let args: [1]l10n::Arg = [l10n::Arg::text{ s = url }]
-            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_289[..], args = args[..] }
+            return l10n::write_message{ put, lang, strings = get_strings{}, spans = SPANS_291[..], args = args[..] }
         }
-        const SPANS_289: [2]l10n::Span = [l10n::Span{ first = 690, count = 2, present = true }, l10n::Span{ first = 692, count = 2, present = true }]
+        const SPANS_291: [2]l10n::Span = [l10n::Span{ first = 694, count = 2, present = true }, l10n::Span{ first = 696, count = 2, present = true }]
 
         fn markdown_no_memory { lang: l10n::Lang } -> []u8 {
-            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_290[..] }
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_292[..] }
         }
-        const SPANS_290: [2]l10n::Span = [l10n::Span{ first = 694, count = 1, present = true }, l10n::Span{ first = 695, count = 1, present = true }]
+        const SPANS_292: [2]l10n::Span = [l10n::Span{ first = 698, count = 1, present = true }, l10n::Span{ first = 699, count = 1, present = true }]
     }
 }

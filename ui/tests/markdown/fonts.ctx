@@ -1,0 +1,52 @@
+// (Review 15) Coloured code in a real font with kerning: each coloured part of a code piece is put
+// where the piece shaped whole puts its first character, so a kerned pair across two colours
+// (`T.` in a JavaScript fence, `T` a type, `.` punctuation) leaves every glyph where the layout,
+// the selection and the hits have it. Skipped without a Latin font (UI_FONT, else the platform's)
+// or when it does not kern `T.`.
+
+use std::{Fs, Mem, Proc, Test, arena, heap, list, test}
+
+const KERNED: []u8 = "T.foo T.foo T.foo T.foo T.foo T.foo"
+
+#test
+fn puts_coloured_parts_where_the_piece_shaped_whole_puts_them { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, heap = &arena, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let face = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, heap = &arena, face, icons = null, styles = ui_fonts::StyleFaces{ .. }, lang = l10n::Lang{ .. }, cap = get_small{} }
+    let size = ui::to_font_size{ ui, size = ui.theme.font_size * 0.9 }
+    let whole = ui::measure_text{ &ui, font = ui.theme.font, size, text = "T." }
+    let apart = ui::measure_text{ &ui, font = ui.theme.font, size, text = "T" } + ui::measure_text{ &ui, font = ui.theme.font, size, text = "." }
+    if whole == apart {
+        test::skip{ &t, why = "the font does not kern `T.`" }
+        return
+    }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, heap = &arena, width = 600, height = 200, scale = 1.0, dt = 0.125, clipboard = 256 }
+    let mut w = World{ ui, d }
+    let mut m = try make_md{ heap = &h, text = "```js\nT.foo T.foo T.foo T.foo T.foo T.foo\n```\n" }
+    ui_md::set_colors{ doc = &m.doc, colors = ui_code::color_code_line }
+    _ = settle{ &w, &m }
+    // The code's parts as drawn, in order: their x and their text.
+    let mut x0: i32 = -1
+    let mut from: usize = 0
+    let mut parts: u32 = 0
+    for c in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if c is text{ x, text = span } {
+            let s = ui::get_text{ ui = w.ui, span }
+            let mut at = from
+            while at + s.len <= KERNED.len and KERNED[at..at + s.len] != s { at = at + 1 }
+            if at + s.len > KERNED.len or s.len == 0 { continue }
+            if x0 < 0 { x0 = x }
+            let want = x0 + ui::text::locate_caret{ cache = &w.ui.cache, list = w.ui.draw, provider = w.ui.provider, font = w.ui.theme.font, size, text = KERNED, index = at }
+            // review: a part is where the whole piece puts its first character
+            @expect(&t, x == want)
+            from = at + s.len
+            parts = parts + 1
+        }
+    }
+    @expect(&t, parts >= 18)
+    _ = list::items{ list = m.text }
+}

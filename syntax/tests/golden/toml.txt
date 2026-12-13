@@ -1,0 +1,32 @@
+1: # A configuration
+   comment `# A configuration`
+2: title = "TOML \"example\""
+   property `title` | operator `=` | string `"TOML ` | escape `\"` | string `example` | escape `\"` | string `"`
+3: [owner]
+   tag `[owner]`
+4: name = 'Tom'
+   property `name` | operator `=` | string `'Tom'`
+5: dob = 1979-05-27T07:32:00-08:00
+   property `dob` | operator `=` | number `1979-05-27T07:32:00-08:00`
+6: [[servers]]
+   tag `[[servers]]`
+7: ip = "10.0.0.1"
+   property `ip` | operator `=` | string `"10.0.0.1"`
+8: ports = [ 8000, 8001 ]
+   property `ports` | operator `=` | punctuation `[` | number `8000` | punctuation `,` | number `8001` | punctuation `]`
+9: enabled = true
+   property `enabled` | operator `=` | constant `true`
+10: "quoted key" = 1
+   property `"quoted key"` | operator `=` | number `1`
+11: multi = """
+   property `multi` | operator `=` | string `"""`
+12: two lines
+   string `two lines`
+13: """
+   string `"""`
+14: grid = [
+   property `grid` | operator `=` | punctuation `[`
+15:   [1, 2],
+   punctuation `[` | number `1` | punctuation `,` | number `2` | punctuation `],`
+16: ]
+   punctuation `]`

@@ -1,0 +1,194 @@
+// syntax: CSS, written by hand. Outside braces a selector: tag names (tags), `.class` and `#id`
+// (types), `:hover` and `::before` (keywords), `[attr]` (properties); `@media` and the other
+// at-rules (keywords). Inside braces a declaration: a property's name before its `:`, then its
+// value to `;` or `}`: numbers with their units, `#rgb` colours (numbers), functions (`rgb(`),
+// `!important`, strings, and other words (constants). Comments `/* */` span lines, and so does a
+// string whose line ends in a backslash.
+//
+// The state's `own`: bit 0 inside a comment, bits 4 to 11 the braces open, bit 12 inside a value
+// (a value that goes on to the next line), bits 13 to 20 the parentheses open, bit 21 inside a
+// `[...]`, bits 22 and 23 a string open (1 "...", 2 '...').
+
+namespace syntax {
+    const CSS_COMMENT: u64 = 1
+    const CSS_VALUE: u64 = 4096
+    const CSS_BRACKET: u64 = 2097152
+
+    // What a CSS line is in, unpacked from `own`.
+    struct Css { comment: bool = false, depth: u64 = 0, value: bool = false, parens: u64 = 0, bracket: bool = false, quote: u8 = 0 }
+
+    fn pack_css { c: Css } -> u64 {
+        let q: u64 = if c.quote == '"' { 1 } else if c.quote == '\'' { 2 } else { 0 }
+        return (if c.comment { CSS_COMMENT } else { 0 }) | (c.depth << 4) | (if c.value { CSS_VALUE } else { 0 }) | (c.parens << 13)
+            | (if c.bracket { CSS_BRACKET } else { 0 }) | (q << 22)
+    }
+
+    fn unpack_css { v: u64 } -> Css {
+        let q = (v >> 22) & 3
+        return Css{ comment = (v & CSS_COMMENT) != 0, depth = (v >> 4) & 255, value = (v & CSS_VALUE) != 0, parens = (v >> 13) & 255,
+            bracket = (v & CSS_BRACKET) != 0, quote = if q == 1 { '"' } else if q == 2 { '\'' } else { 0 } }
+    }
+
+    // `lx.line[lx.i..lx.n]` of CSS from `state`: the state after it.
+    fn run_css { mut lx: Lex, state: State, put: &fn{ span: Span } } -> State {
+        let line = lx.line
+        let n = lx.n
+        let mut st = state
+        let mut s = unpack_css{ v = st.own }
+        while lx.i < n {
+            if can_resume{ lx } {
+                st.own = pack_css{ c = s }
+                lx.cp = Resume{ at = lx.i, state = st }
+            }
+            let i = lx.i
+            if s.comment {
+                let most = @min(n, i + CHUNK)
+                let mut e = i
+                while e < most and not has_at{ line, at = e, s = "*/" } { e = e + 1 }
+                if e < most {
+                    e = e + 2
+                    s.comment = false
+                }
+                emit{ &lx, put, start = i, end = e, kind = Kind::comment }
+                lx.i = e
+                continue
+            }
+            if s.quote != 0 {
+                lex_css_string{ &lx, put, &s }
+                continue
+            }
+            let c = line[i]
+            if is_space{ c } {
+                lx.i = i + 1
+                continue
+            }
+            if has_at{ line, at = i, s = "/*" } {
+                emit{ &lx, put, start = i, end = i + 2, kind = Kind::comment }
+                lx.i = i + 2
+                s.comment = true
+                continue
+            }
+            if c == '"' or c == '\'' {
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::string }
+                lx.i = i + 1
+                s.quote = c
+                continue
+            }
+            if c == '{' or c == '}' or c == ';' {
+                if c == '{' { s.depth = @min(s.depth + 1, 255) }
+                if c == '}' and s.depth > 0 { s.depth = s.depth - 1 }
+                s.value = false
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                lx.i = i + 1
+                continue
+            }
+            if c == '(' or c == ')' {
+                if c == '(' { s.parens = @min(s.parens + 1, 255) }
+                if c == ')' and s.parens > 0 { s.parens = s.parens - 1 }
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                lx.i = i + 1
+                continue
+            }
+            if c == '@' {
+                let e = skip_word{ line, at = i + 1, to = n, extra = "-" }
+                emit{ &lx, put, start = i, end = e, kind = Kind::keyword }
+                lx.i = @max(e, i + 1)
+                continue
+            }
+            if c == '!' and has_at_folded{ line, at = i + 1, s = "important" } {
+                emit{ &lx, put, start = i, end = i + 10, kind = Kind::keyword }
+                lx.i = i + 10
+                continue
+            }
+            if s.value and (c == '#') {
+                let e = skip_word{ line, at = i + 1, to = n, extra = "" }
+                emit{ &lx, put, start = i, end = e, kind = Kind::number }
+                lx.i = @max(e, i + 1)
+                continue
+            }
+            let number_start = is_digit{ c } or (c == '.' and i + 1 < n and is_digit{ c = line[i + 1] })
+                or ((c == '-' or c == '+') and s.value and i + 1 < n and (is_digit{ c = line[i + 1] } or line[i + 1] == '.'))
+            if number_start and (s.value or s.parens > 0 or s.bracket or s.depth == 0) {
+                let mut e = skip_number{ line, at = i + 1, to = n }
+                if e < n and line[e] == '%' { e = e + 1 }
+                emit{ &lx, put, start = i, end = e, kind = Kind::number }
+                lx.i = e
+                continue
+            }
+            if not s.value and (c == '.' or c == '#') and i + 1 < n and is_word_start{ c = line[i + 1], extra = "-" } {
+                let e = skip_word{ line, at = i + 1, to = n, extra = "-" }
+                emit{ &lx, put, start = i, end = e, kind = Kind::type_name }
+                lx.i = e
+                continue
+            }
+            if not s.value and c == ':' and i + 1 < n and (line[i + 1] == ':' or is_word_start{ c = line[i + 1], extra = "-" }) {
+                let a = if line[i + 1] == ':' { i + 2 } else { i + 1 }
+                let e = skip_word{ line, at = a, to = n, extra = "-" }
+                emit{ &lx, put, start = i, end = e, kind = Kind::keyword }
+                lx.i = @max(e, i + 1)
+                continue
+            }
+            if c == '[' or c == ']' {
+                s.bracket = c == '['
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+                lx.i = i + 1
+                continue
+            }
+            let dash_word = c != '-' or (i + 1 < n and (is_letter{ c = line[i + 1] } or line[i + 1] == '-' or line[i + 1] == '_'))
+            if is_word_start{ c, extra = "-" } and dash_word {
+                let e = skip_word{ line, at = i, to = n, extra = "-" }
+                let after = peek_after_spaces{ line, at = e, to = n }
+                let mut kind = Kind::tag
+                if s.value {
+                    kind = if e < n and line[e] == '(' { Kind::function } else { Kind::constant }
+                } else if s.bracket {
+                    kind = Kind::property
+                } else if after == ':' and (s.depth > 0 or s.parens > 0) {
+                    kind = Kind::property
+                    let colon = skip_spaces{ line, at = e, to = n }
+                    emit{ &lx, put, start = i, end = e, kind }
+                    emit{ &lx, put, start = colon, end = colon + 1, kind = Kind::punctuation }
+                    lx.i = colon + 1
+                    s.value = s.depth > 0
+                    continue
+                } else if e < n and line[e] == '(' {
+                    kind = Kind::function
+                }
+                emit{ &lx, put, start = i, end = e, kind }
+                lx.i = e
+                continue
+            }
+            if is_in{ c, set = ",:" } {
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::punctuation }
+            } else if is_in{ c, set = ">+~*=|^$/-" } {
+                emit{ &lx, put, start = i, end = i + 1, kind = Kind::operator }
+            }
+            lx.i = skip_char{ line, at = i, to = n }
+        }
+        // A string ends with its line unless a backslash carried it on.
+        if s.quote != 0 and lx.n == lx.whole and not (n > 0 and (line[n - 1] == '\\' or (n > 1 and line[n - 1] == '\r' and line[n - 2] == '\\'))) { s.quote = 0 }
+        st.own = pack_css{ c = s }
+        return st
+    }
+
+    // Inside a CSS string at `lx.i`: to its quote, or CHUNK bytes on; a backslash escapes the
+    // character after it.
+    fn lex_css_string { mut lx: Lex, put: &fn{ span: Span }, mut s: Css } {
+        let line = lx.line
+        let n = lx.n
+        let start = lx.i
+        let most = @min(n, start + CHUNK)
+        let mut e = start
+        while e < most and line[e] != s.quote {
+            if line[e] == '\\' { e = e + 1 }
+            e = e + 1
+        }
+        if e < most {
+            e = e + 1
+            s.quote = 0
+        }
+        e = @min(e, n)
+        emit{ &lx, put, start, end = e, kind = Kind::string }
+        lx.i = e
+    }
+}

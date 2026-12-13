@@ -1,0 +1,16 @@
+# A configuration
+title = "TOML \"example\""
+[owner]
+name = 'Tom'
+dob = 1979-05-27T07:32:00-08:00
+[[servers]]
+ip = "10.0.0.1"
+ports = [ 8000, 8001 ]
+enabled = true
+"quoted key" = 1
+multi = """
+two lines
+"""
+grid = [
+  [1, 2],
+]

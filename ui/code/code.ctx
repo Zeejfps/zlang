@@ -1,0 +1,64 @@
+// ui_code: code coloured by syntax/ in the theme's code colours (plan section 12.15). syntax/ (a
+// top-level package beside ui/, std only, no UI) reads code into spans of token kinds; ui's core
+// has the colours by role (`Theme.code`, `ui::CodeRole`, `ui::get_code_color`) and names no
+// lexer. This is the one place the two meet:
+//  - `color_code_line` is ui/markdown's colouring hook (`ui_md::Colors`): a code block's line by
+//    its fence's info string (`rust`, `ts`, `sh`: syntax::find_lang; an unknown one is plain).
+//    A program sets it with `ui_md::set_colors{ &doc, colors = ui_code::color_code_line }`.
+//  - `to_code_role` and `get_span_color` are what a view that keeps a syntax::Text (a diff view's
+//    file, a frame drawing its lines in view from the Text's kept spans) colours a span with.
+//  - `to_code_state` and `from_code_state`: syntax's State in ui's opaque CodeState and back.
+
+namespace ui_code {
+    // A token kind's role (the two enums list the same things in the same order).
+    fn to_code_role { kind: syntax::Kind } -> ui::CodeRole {
+        return match kind {
+            plain => ui::CodeRole::plain, keyword => ui::CodeRole::keyword, type_name => ui::CodeRole::type_name,
+            function => ui::CodeRole::function, string => ui::CodeRole::string, escape => ui::CodeRole::escape,
+            number => ui::CodeRole::number, comment => ui::CodeRole::comment, doc_comment => ui::CodeRole::doc_comment,
+            operator => ui::CodeRole::operator, punctuation => ui::CodeRole::punctuation, constant => ui::CodeRole::constant,
+            attribute => ui::CodeRole::attribute, label => ui::CodeRole::label, preprocessor => ui::CodeRole::preprocessor,
+            tag => ui::CodeRole::tag, property => ui::CodeRole::property, variable => ui::CodeRole::variable,
+            added => ui::CodeRole::added, removed => ui::CodeRole::removed, meta => ui::CodeRole::meta,
+        }
+    }
+
+    // A span's colour in `theme`.
+    fn get_span_color { theme: ui::Theme, span: syntax::Span } -> ui::Color {
+        return ui::get_code_color{ theme, role = to_code_role{ kind = span.kind } }
+    }
+
+    // syntax's State as CodeState's words: its five fields, its frame count, its frames four to a
+    // word.
+    fn to_code_state { state: syntax::State } -> ui::CodeState {
+        let mut c = ui::CodeState{ .. }
+        c.words[0] = state.host
+        c.words[1] = state.own
+        c.words[2] = state.special
+        c.words[3] = state.tok
+        c.words[4] = state.pending
+        c.words[5] = @as(u64, state.n)
+        for f at k in state.frames { c.words[6 + k / 4] = c.words[6 + k / 4] | (@as(u64, f) << @as(u64, 16 * (k % 4))) }
+        return c
+    }
+
+    fn from_code_state { code: ui::CodeState } -> syntax::State {
+        let w = code.words
+        let mut s = syntax::State{ host = w[0], own = w[1], special = w[2], tok = w[3], pending = w[4], n = @trunc(u32, w[5]), .. }
+        for k in 0..syntax::MAX_FRAMES { s.frames[k] = @trunc(u16, w[6 + k / 4] >> @as(u64, 16 * (k % 4))) }
+        return s
+    }
+
+    // Colours `line` of a code block whose info string is `info`, from `state`: its spans handed to
+    // `put`, the next line's state. ui/markdown's hook (ui_md::Colors).
+    fn color_code_line { info: []u8, line: []u8, state: ui::CodeState, put: &fn{ span: ui::CodeSpan } } -> ui::CodeState {
+        let lang = syntax::find_lang{ info }
+        if lang == syntax::Lang::plain { return ui::CodeState{ .. } }
+        let next = syntax::lex_line{ lang, line, state = from_code_state{ code = state }, put = put_code_span{ put, _ } }
+        return to_code_state{ state = next }
+    }
+
+    fn put_code_span { put: &fn{ span: ui::CodeSpan }, span: syntax::Span } {
+        put{ span = ui::CodeSpan{ start = span.start, end = span.end, role = to_code_role{ kind = span.kind } } }
+    }
+}

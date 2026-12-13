@@ -1,0 +1,315 @@
+// syntax: a whole text's spans, kept (a file a diff view shows, a log). `Text(S)` holds every
+// line's start, the state at its start and its spans (bytes from the line's start), on the
+// program's allocator; the text's bytes stay the program's, given to each call. A frame draws the
+// lines it shows from `get_spans`, never reading the text again.
+//
+// What a change reads again:
+//  - `set_text`: the whole text, once.
+//  - `grow_text` (the text only grew: an agent's output streaming in): its last line from the
+//    last resume place read in it (syntax.ctx: a few kilobytes before its old end, the line's
+//    start when it is short), and the lines after it; line feeds are looked for in the new bytes
+//    alone. A megabyte on one line grows at the cost of what was added.
+//  - `edit_text` (bytes replaced): the lines the change touched, then the lines after them only
+//    until one starts in the state it started in before (a comment opened reads on to where it
+//    closes; a word typed reads one line); a change that keeps the lines' and the spans' counts
+//    moves nothing, one that keeps the bytes' count moves no start.
+// `Text.lexed` is how many lines the last change read, `lexed_bytes` how many bytes, `moved` how
+// many kept entries an edit moved or shifted. A Text read
+// so equals one read whole (syntax/tests checks it with random edits and growth in every
+// language). A change that finds no memory leaves the Text empty (no line), never half made: its
+// calls stay safe, and the next set_text reads it whole.
+
+use std::{alloc, list}
+
+namespace syntax {
+    struct Text(S) {
+        lang: Lang,
+        starts: list::List(u64, S),
+        states: list::List(State, S),
+        first: list::List(u32, S),
+        spans: list::List(Span, S),
+        new_starts: list::List(u64, S),
+        new_states: list::List(State, S),
+        new_first: list::List(u32, S),
+        new_spans: list::List(Span, S),
+        len: u64 = 0, lexed: u64 = 0, lexed_bytes: u64 = 0, moved: u64 = 0, end_state: State = State{ .. },
+        tail: Resume = Resume{ .. },
+    }
+
+    // A Text of `lang` on `heap` (which must outlive it), of no text: no line until set_text.
+    fn make_text(S) { realloc: alloc::Fn(S), heap: *mut S, lang: Lang } -> Text(S) {
+        return Text(S){
+            lang,
+            starts = list::new(u64, S){ realloc, heap }, states = list::new(State, S){ realloc, heap },
+            first = list::new(u32, S){ realloc, heap }, spans = list::new(Span, S){ realloc, heap },
+            new_starts = list::new(u64, S){ realloc, heap }, new_states = list::new(State, S){ realloc, heap },
+            new_first = list::new(u32, S){ realloc, heap }, new_spans = list::new(Span, S){ realloc, heap },
+            ..
+        }
+    }
+
+    fn free_text(S) { mut text: Text(S) } {
+        list::free{ list = &text.starts }
+        list::free{ list = &text.states }
+        list::free{ list = &text.first }
+        list::free{ list = &text.spans }
+        list::free{ list = &text.new_starts }
+        list::free{ list = &text.new_states }
+        list::free{ list = &text.new_first }
+        list::free{ list = &text.new_spans }
+    }
+
+    // No line: what a change that found no memory leaves.
+    fn clear_text(S) { mut text: Text(S) } {
+        text.starts.len = 0
+        text.states.len = 0
+        text.first.len = 0
+        text.spans.len = 0
+        text.len = 0
+        text.end_state = State{ .. }
+        text.tail = Resume{ .. }
+    }
+
+    // The text's lines: one more than its line feeds (none before a set_text).
+    fn count_lines(S) { text: Text(S) } -> usize {
+        return @min(text.starts.len, text.states.len)
+    }
+
+    // Line `index`'s bytes in the text: from its start to its line feed (left out) or the end.
+    struct LineRange { start: u64 = 0, end: u64 = 0 }
+
+    fn get_line_range(S) { text: Text(S), index: usize } -> LineRange {
+        let starts = list::items{ list = text.starts }
+        if index >= starts.len { return LineRange{ start = text.len, end = text.len } }
+        let end = if index + 1 < starts.len { starts[index + 1] - 1 } else { text.len }
+        return LineRange{ start = starts[index], end }
+    }
+
+    // Line `index`'s spans, from its start; none past the last line.
+    fn get_spans(S) { text: Text(S), index: usize } -> []Span from text {
+        let first = list::items{ list = text.first }
+        if index >= count_lines(S){ text } or index + 1 >= first.len { return list::items{ list = text.spans }[..0] }
+        return list::items{ list = text.spans }[first[index]..first[index + 1]]
+    }
+
+    // The state line `index` starts in.
+    fn get_line_state(S) { text: Text(S), index: usize } -> State {
+        let states = list::items{ list = text.states }
+        return if index < states.len { states[index] } else { text.end_state }
+    }
+
+    // The line that holds byte `at` (a line feed is its line's).
+    fn find_line_of(S) { text: Text(S), at: u64 } -> usize {
+        let starts = list::items{ list = text.starts }
+        let mut lo: usize = 0
+        let mut hi = starts.len
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if starts[mid] <= at { lo = mid } else { hi = mid }
+        }
+        return lo
+    }
+
+    // Reads all of `bytes`.
+    fn set_text(S) { mut text: Text(S), bytes: []u8 } -> ! {
+        fill_text(S){ &text, bytes } iferr err{ error } {
+            clear_text(S){ &text }
+            return error
+        }
+    }
+
+    fn fill_text(S) { mut text: Text(S), bytes: []u8 } -> ! {
+        clear_text(S){ &text }
+        text.lexed = 0
+        text.lexed_bytes = 0
+        try list::push{ list = &text.starts, item = 0 }
+        try break_lines(S){ starts = &text.starts, bytes, from = 0, to = bytes.len }
+        text.len = @as(u64, bytes.len)
+        try list::push{ list = &text.first, item = 0 }
+        try lex_lines_from(S){ &text, bytes, line = 0, start = State{ .. }, from = Resume{ .. } }
+    }
+
+    // `bytes`, the text it was with more after it: its last line read from its last resume place,
+    // and what came after it.
+    fn grow_text(S) { mut text: Text(S), bytes: []u8 } -> ! {
+        if count_lines(S){ text } == 0 or @as(u64, bytes.len) < text.len { return try set_text(S){ &text, bytes } }
+        extend_text(S){ &text, bytes } iferr err{ error } {
+            clear_text(S){ &text }
+            return error
+        }
+    }
+
+    fn extend_text(S) { mut text: Text(S), bytes: []u8 } -> ! {
+        let last = text.starts.len - 1
+        let start = list::items{ list = text.states }[last]
+        let tail = text.tail
+        // The last line's spans before its resume place kept, one across it cut there.
+        let first = list::items{ list = text.first }
+        let lo = @as(usize, first[last])
+        let mut keep = lo
+        {
+            let spans = list::items{ list = text.spans }
+            while keep < spans.len and @as(usize, spans[keep].start) < tail.at { keep = keep + 1 }
+            if keep > lo and @as(usize, spans[keep - 1].end) > tail.at { spans[keep - 1].end = @as(u32, tail.at) }
+        }
+        text.spans.len = keep
+        text.first.len = last + 1
+        text.states.len = last
+        // Line feeds in the new bytes only: the old ones of the last line have none.
+        try break_lines(S){ starts = &text.starts, bytes, from = @as(usize, text.len), to = bytes.len }
+        text.len = @as(u64, bytes.len)
+        text.lexed = 0
+        text.lexed_bytes = 0
+        try lex_lines_from(S){ &text, bytes, line = last, start, from = tail }
+    }
+
+    // Line starts after each line feed in `bytes[from..to]`, pushed.
+    fn break_lines(S) { mut starts: list::List(u64, S), bytes: []u8, from: usize, to: usize } -> ! {
+        for k in from..to {
+            if bytes[k] == '\n' { try list::push{ list = &starts, item = @as(u64, k + 1) } }
+        }
+    }
+
+    // Reads lines `line` on, the first starting in `start` and read from `from` (its spans before
+    // `from.at` kept), their states, firsts and spans pushed (the lists hold the lines before it).
+    fn lex_lines_from(S) { mut text: Text(S), bytes: []u8, line: usize, start: State, from: Resume } -> ! {
+        let count = text.starts.len
+        let mut s = start
+        for k in line..count {
+            let lr = get_line_range(S){ text, index = k }
+            try list::push{ list = &text.states, item = s }
+            let r = if k == line { from } else { Resume{ at = 0, state = s } }
+            let lexed = try lex_into(S){ lang = text.lang, line = bytes[@as(usize, lr.start)..@as(usize, lr.end)], from = r, spans = &text.spans, floor = @as(usize, list::items{ list = text.first }[k]) }
+            try list::push{ list = &text.first, item = @as(u32, text.spans.len) }
+            text.lexed = text.lexed + 1
+            text.lexed_bytes = text.lexed_bytes + (lr.end - lr.start) - @as(u64, r.at)
+            s = lexed.state
+            if k + 1 == count { text.tail = lexed.resume }
+        }
+        text.end_state = s
+    }
+
+    // `line` read from `from`, its spans pushed onto `spans` (joined to this line's spans from
+    // `floor` on).
+    fn lex_into(S) { lang: Lang, line: []u8, from: Resume, mut spans: list::List(Span, S), floor: usize } -> !Lexed {
+        let mut failed = false
+        let lexed = lex_line_from{ lang, line, from, put = push_span(S){ out = &spans, floor, &failed, _ } }
+        if failed { return alloc::out_of_memory }
+        return lexed
+    }
+
+    // `bytes`, the text it was with `removed` bytes at `at` replaced by `added` bytes: the lines
+    // the change touched read again, and the lines after them until one starts in its old state.
+    fn edit_text(S) { mut text: Text(S), bytes: []u8, at: u64, removed: u64, added: u64 } -> ! {
+        if count_lines(S){ text } == 0 or at + removed > text.len or text.len - removed + added != @as(u64, bytes.len) {
+            return try set_text(S){ &text, bytes }
+        }
+        change_text(S){ &text, bytes, at, removed, added } iferr err{ error } {
+            clear_text(S){ &text }
+            return error
+        }
+    }
+
+    fn change_text(S) { mut text: Text(S), bytes: []u8, at: u64, removed: u64, added: u64 } -> ! {
+        let old_count = text.starts.len
+        let delta = @as(i64, added) - @as(i64, removed)
+        let from = find_line_of(S){ text, at }
+        let last = find_line_of(S){ text, at = at + removed }
+        let starts = list::items{ list = text.starts }
+        // The new lines from `from` to where the old line after `last` now starts.
+        text.new_starts.len = 0
+        text.new_states.len = 0
+        text.new_first.len = 0
+        text.new_spans.len = 0
+        try list::push{ list = &text.new_starts, item = starts[from] }
+        let tail = last + 1
+        let region_end = if tail < old_count { @as(usize, @as(i64, starts[tail]) + delta) - 1 } else { bytes.len }
+        try break_lines(S){ starts = &text.new_starts, bytes, from = @as(usize, starts[from]), to = region_end }
+        let fresh = text.new_starts.len
+        text.lexed = 0
+        text.lexed_bytes = 0
+        text.moved = 0
+        // Read them, then the old lines after them until one starts as it did.
+        let mut s = list::items{ list = text.states }[from]
+        let mut j = tail
+        let mut k: usize = 0
+        while true {
+            let mut lo: u64 = 0
+            let mut hi: u64 = 0
+            if k < fresh {
+                lo = list::items{ list = text.new_starts }[k]
+                hi = if k + 1 < fresh { list::items{ list = text.new_starts }[k + 1] - 1 } else if tail < old_count { @as(u64, region_end) } else { @as(u64, bytes.len) }
+            } else {
+                if j >= old_count { break }
+                if s == list::items{ list = text.states }[j] { break }
+                let old = list::items{ list = text.starts }
+                lo = @as(u64, @as(i64, old[j]) + delta)
+                hi = if j + 1 < old_count { @as(u64, @as(i64, old[j + 1]) + delta) - 1 } else { @as(u64, bytes.len) }
+                j = j + 1
+            }
+            try list::push{ list = &text.new_states, item = s }
+            try list::push{ list = &text.new_first, item = @as(u32, text.new_spans.len) }
+            let lexed = try lex_into(S){ lang = text.lang, line = bytes[@as(usize, lo)..@as(usize, hi)], from = Resume{ at = 0, state = s }, spans = &text.new_spans, floor = text.new_spans.len }
+            s = lexed.state
+            if (k < fresh and tail >= old_count and k + 1 == fresh) or (k >= fresh and j >= old_count) { text.tail = lexed.resume }
+            text.lexed = text.lexed + 1
+            text.lexed_bytes = text.lexed_bytes + (hi - lo)
+            k = k + 1
+        }
+        // Lines `from` to `j` (old) become the ones read; `j` on keep their spans and states, their
+        // starts moved by `delta`.
+        let read = text.new_states.len
+        {
+            let old = list::items{ list = text.starts }
+            for m in tail..j { try list::push{ list = &text.new_starts, item = @as(u64, @as(i64, old[m]) + delta) } }
+        }
+        text.moved = text.moved + try splice_items(u64, S){ list = &text.starts, at = from, remove = j - from, insert = list::items{ list = text.new_starts }[..read] }
+        if delta != 0 {
+            let moved = list::items{ list = text.starts }
+            for m in from + read..moved.len { moved[m] = @as(u64, @as(i64, moved[m]) + delta) }
+            text.moved = text.moved + @as(u64, moved.len - (from + read))
+        }
+        text.moved = text.moved + try splice_items(State, S){ list = &text.states, at = from, remove = j - from, insert = list::items{ list = text.new_states } }
+        let first = list::items{ list = text.first }
+        let span_lo = first[from]
+        let span_hi = first[j]
+        text.moved = text.moved + try splice_items(Span, S){ list = &text.spans, at = @as(usize, span_lo), remove = @as(usize, span_hi - span_lo), insert = list::items{ list = text.new_spans } }
+        {
+            let nf = list::items{ list = text.new_first }
+            for &f in nf { f = f + span_lo }
+        }
+        text.moved = text.moved + try splice_items(u32, S){ list = &text.first, at = from, remove = j - from, insert = list::items{ list = text.new_first } }
+        let shift = @as(i64, text.new_spans.len) - @as(i64, span_hi - span_lo)
+        if shift != 0 {
+            let firsts = list::items{ list = text.first }
+            for m in from + read..firsts.len { firsts[m] = @as(u32, @as(i64, firsts[m]) + shift) }
+            text.moved = text.moved + @as(u64, firsts.len - (from + read))
+        }
+        text.len = @as(u64, bytes.len)
+        if j >= old_count { text.end_state = s }
+    }
+
+    // `list[at..at + remove]` replaced by `insert`, what was after moved (nothing moved when the
+    // two are as long): how many were moved.
+    fn splice_items(T, S) { mut list: list::List(T, S), at: usize, remove: usize, insert: []T } -> !u64 {
+        let old_len = list.len
+        let tail = old_len - at - remove
+        if insert.len > remove {
+            try list::reserve{ list = &list, extra = insert.len - remove }
+            list.len = old_len + insert.len - remove
+            let items = list::items{ list }
+            let mut k = tail
+            while k > 0 {
+                k = k - 1
+                items[at + insert.len + k] = items[at + remove + k]
+            }
+        } else if insert.len < remove {
+            let items = list::items{ list }
+            for k in 0..tail { items[at + insert.len + k] = items[at + remove + k] }
+            list.len = old_len - remove + insert.len
+        }
+        let items = list::items{ list }
+        for x at k in insert { items[at + k] = x }
+        return if insert.len != remove { @as(u64, tail) } else { 0 }
+    }
+}

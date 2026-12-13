@@ -71,12 +71,18 @@ namespace ui_md {
     // A line `h` high at `y` from the text's top, its baseline `base` below its top; its pieces
     // `piece_lo` to `piece_hi`; `frame` the code block or table it is drawn in (NONE: the text's
     // element); the source bytes it covers (`src_lo` to `src_hi`: a pick past its ends); its md
-    // block; a code line's colouring state at its start; a table's header row.
+    // block; a code line's colouring, `colorings[color]` (NONE: none; made with the layout, so a
+    // frame never colours a line again); a table's header row.
     struct Line {
         y: i64 = 0, h: i32 = 0, base: i32 = 0, kind: LineKind = LineKind::text,
         piece_lo: u32 = 0, piece_hi: u32 = 0, frame: u32 = NONE,
-        src_lo: u32 = 0, src_hi: u32 = 0, block: u32 = 0, state: u32 = 0, head: bool = false,
+        src_lo: u32 = 0, src_hi: u32 = 0, block: u32 = 0, color: u32 = NONE, head: bool = false,
     }
+
+    // A code line's colours: its source bytes, the colouring's state at its start and its end, and
+    // its spans, `code_spans[span_lo..span_hi]`. A layout made again from a block keeps a line's
+    // whose bytes and start state are what they were (a growing fence colours only its new lines).
+    struct Coloring { src_lo: u32 = 0, src_hi: u32 = 0, start: ui::CodeState = ui::CodeState{ .. }, end: ui::CodeState = ui::CodeState{ .. }, span_lo: u32 = 0, span_hi: u32 = 0 }
 
     enum FrameKind: u8 { quote, code, table, rule }
 
@@ -95,17 +101,17 @@ namespace ui_md {
 
     // Where top-level block `k`'s layout begins in each list, and the height before it: what a
     // layout from that block on keeps.
-    struct TopMark { line: u32 = 0, piece: u32 = 0, frame: u32 = 0, link: u32 = 0, col: u32 = 0, mark: u32 = 0, y: i64 = 0 }
+    struct TopMark { line: u32 = 0, piece: u32 = 0, frame: u32 = 0, link: u32 = 0, col: u32 = 0, mark: u32 = 0, color: u32 = 0, span: u32 = 0, y: i64 = 0 }
 
-    // A code line's colours (the hook for syntax colouring, zultree/PLAN.md M6 step 13): spans of
-    // its bytes and their colour, in order; a byte in none is the theme's text.
-    struct ColorSpan { start: u32 = 0, end: u32 = 0, color: ui::Color = ui::Color{ .. } }
-    struct ColoredLine { count: u32 = 0, state: u32 = 0 }
-    // Colours `line`, a line of a code block whose info string is `info`, starting in `state` (the
-    // last line's answer; 0 for a block's first): its spans into `out`, how many, and the state the
-    // next line starts in (a comment or a string that goes on). A Doc without one draws code in
-    // the theme's text.
-    type Colors = fn{ info: []u8, line: []u8, state: u32, theme: ui::Theme, out: []mut ColorSpan } -> ColoredLine
+    // The hook for colouring code (plan section 12.15; ui_code::color_code_line is syntax/'s):
+    // colours `line`, a line of a code block whose info string is `info`, starting in `state` (the
+    // line before's answer; all zero for a block's first): its spans handed to `put` (in order, a
+    // byte in none the theme's text), and the state the next line starts in (a comment or a string
+    // that goes on). It is called when a code block is laid out, never when one is drawn: the spans
+    // are kept with the layout, and their roles take the theme's colours as they are drawn. A
+    // program sets it with `set_colors`, which the layout's key counts (another hook lays the text
+    // out again). A Doc without one draws code in the theme's text.
+    type Colors = fn{ info: []u8, line: []u8, state: ui::CodeState, put: &fn{ span: ui::CodeSpan } } -> ui::CodeState
 
     // A run being laid out: its source bytes, what it shows, and how.
     struct RunInfo {
@@ -138,9 +144,11 @@ namespace ui_md {
         infos: list::List(RunInfo, heap::Heap),
         broken: list::List(ui::text::RunLine, heap::Heap),
         styles: list::List(Style, heap::Heap),
-        spans: list::List(ColorSpan, heap::Heap),
+        colorings: list::List(Coloring, heap::Heap),
+        code_spans: list::List(ui::CodeSpan, heap::Heap),
         scratch: list::List(u8, heap::Heap),
-        colors: ?Colors = null, line_breaks: bool = true,
+        colors: ?Colors = null, colors_version: u32 = 0, laid_colors: u32 = 0, color_next: usize = 0, span_next: usize = 0, colored: u64 = 0,
+        line_breaks: bool = true,
         width: i32 = -1, key: u64 = 0, version: u32 = 0, parses: u32 = 0, height: i64 = 0, ready: bool = false,
         layouts: u32 = 0, laid_from: u32 = 0,
         copied: u32 = NONE, copied_at: f32 = 0.0,
@@ -156,7 +164,8 @@ namespace ui_md {
             marks = list::new(u8){ realloc = heap::alloc, heap }, tops = list::new(TopMark){ realloc = heap::alloc, heap },
             runs = list::new(ui::text::Run){ realloc = heap::alloc, heap }, infos = list::new(RunInfo){ realloc = heap::alloc, heap },
             broken = list::new(ui::text::RunLine){ realloc = heap::alloc, heap }, styles = list::new(Style){ realloc = heap::alloc, heap },
-            spans = list::new(ColorSpan){ realloc = heap::alloc, heap }, scratch = list::new(u8){ realloc = heap::alloc, heap },
+            colorings = list::new(Coloring){ realloc = heap::alloc, heap }, code_spans = list::new(ui::CodeSpan){ realloc = heap::alloc, heap },
+            scratch = list::new(u8){ realloc = heap::alloc, heap },
             ..
         }
     }
@@ -175,7 +184,8 @@ namespace ui_md {
         list::free{ list = &doc.infos }
         list::free{ list = &doc.broken }
         list::free{ list = &doc.styles }
-        list::free{ list = &doc.spans }
+        list::free{ list = &doc.colorings }
+        list::free{ list = &doc.code_spans }
         list::free{ list = &doc.scratch }
         doc.ready = false
     }
@@ -241,9 +251,19 @@ namespace ui_md {
         return h
     }
 
-    // What a layout is made with: the metrics, and whether line feeds break lines.
-    fn hash_layout { m: Metrics, line_breaks: bool } -> u64 {
-        return (hash_metrics{ m } ^ (if line_breaks { 0x9E37 } else { 0x79B9 })) *% 1099511628211
+    // What a layout is made with: the metrics, whether line feeds break lines, which colouring hook
+    // (set_colors' count of them; 0: none).
+    fn hash_layout { m: Metrics, line_breaks: bool, colors: u32 } -> u64 {
+        let h = (hash_metrics{ m } ^ (if line_breaks { 0x9E37 } else { 0x79B9 })) *% 1099511628211
+        return (h ^ @as(u64, colors)) *% 1099511628211
+    }
+
+    // Sets `doc`'s colouring hook (null: none): its layout is made again with it, the old one's
+    // colours forgotten.
+    fn set_colors { mut doc: Doc, colors: ?Colors } {
+        doc.colors = colors
+        doc.colors_version = doc.colors_version +% 1
+        if doc.colors_version == 0 { doc.colors_version = 1 }
     }
 
     fn get_font { m: Metrics, style: ui::FontStyle } -> ui::Font {
@@ -253,8 +273,10 @@ namespace ui_md {
     // ---- layout
 
     // Lays `doc` out at `width` pixels with `m`, from top-level block `from` (md's top_from; 0: the
-    // whole), keeping what came before it.
-    fn lay_out { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, width: i32, from: u32 } -> ! {
+    // whole), keeping what came before it; `keep_colors`: code lines' colourings may be kept for
+    // the lines that come again as they were (the text only grew, or is the same), a whole layout's
+    // too.
+    fn lay_out { mut ui: ui::Ui, mut doc: Doc, text: []u8, m: Metrics, width: i32, from: u32, keep_colors: bool } -> ! {
         let mut k = @as(usize, from)
         if k > doc.tops.len { k = 0 }
         let mut y: i64 = 0
@@ -266,6 +288,12 @@ namespace ui_md {
             doc.links.len = 0
             doc.cols.len = 0
             doc.marks.len = 0
+            if not keep_colors {
+                doc.colorings.len = 0
+                doc.code_spans.len = 0
+            }
+            doc.color_next = 0
+            doc.span_next = 0
             doc.tops.len = 0
             try list::push{ list = &doc.tops, item = TopMark{ .. } }
             doc.laid_from = 0
@@ -277,6 +305,9 @@ namespace ui_md {
             doc.links.len = @as(usize, t.link)
             doc.cols.len = @as(usize, t.col)
             doc.marks.len = @as(usize, t.mark)
+            // The colourings from here on are kept, for the lines that come again as they were.
+            doc.color_next = @as(usize, t.color)
+            doc.span_next = @as(usize, t.span)
             doc.tops.len = k
             y = t.y
             doc.laid_from = @as(u32, k)
@@ -296,12 +327,15 @@ namespace ui_md {
         while @as(usize, b) < doc.md.blocks.len {
             try list::push{ list = &doc.tops, item = TopMark{
                 line = @as(u32, doc.lines.len), piece = @as(u32, doc.pieces.len), frame = @as(u32, doc.frames.len), link = @as(u32, doc.links.len),
-                col = @as(u32, doc.cols.len), mark = @as(u32, doc.marks.len), y } }
+                col = @as(u32, doc.cols.len), mark = @as(u32, doc.marks.len), color = @as(u32, doc.color_next), span = @as(u32, doc.span_next), y } }
             let blk = list::items{ list = doc.md.blocks }[b]
             if doc.tops.len > 2 { y = y + @as(i64, get_gap{ m, kind = blk.kind, level = blk.level, tight = false }) }
             y = try lay_block{ &ui, &doc, text, m, b, x = 0, w = width, y, ink = Ink::text, depth = 0, tight = false }
             b = blk.close
         }
+        // The colourings the layout did not come to again are gone.
+        doc.colorings.len = @min(doc.colorings.len, doc.color_next)
+        doc.code_spans.len = @min(doc.code_spans.len, doc.span_next)
         doc.height = if y < @as(i64, ui::MAX_PIXELS) { y } else { @as(i64, ui::MAX_PIXELS) }
         try fill_reach{ &doc, from = reach_from }
     }

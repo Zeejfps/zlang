@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <!-- dependencies -->
+  <name>demo &lt;app&gt;</name>
+  <script>not code in XML</script>
+  <data><![CDATA[raw <text>
+  over lines]]></data>
+  <empty attr='single' />
+</project>
