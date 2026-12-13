@@ -1,13 +1,15 @@
-// What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects, in
-// state.json in the data folder, the paired devices in devices.json (pair.ctx), and each
-// thread's meta.json in its folder (its project, its agent, Claude or Codex, and where it
-// works), written when the thread is made. Each is written whole to a new file,
-// then renamed over the old.
+// What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects and the
+// slots of their pools, in state.json in the data folder; each project's settings in
+// projects/<id>/settings.json (none for the defaults); the paired devices in devices.json
+// (pair.ctx); and each thread's meta.json in its folder (its project, its agent, Claude or Codex,
+// and where it works), written when the thread is made and when it is unarchived. Each is written
+// whole to a new file, then renamed over the old.
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
 // rest: its title, its agent's session (Claude's session or Codex's thread, which a new process
-// resumes), its last item and turn. A project's slot is its newest
-// thread's.
+// resumes), its last item and turn, whether it is archived. A slot being made or removed as the
+// server stopped is saved broken. A state.json from before the pool (a project's one `slot`)
+// reads as slot 1, if it was made; then `reconcile` puts right what a stop part way left.
 
 use std::{Fs, Mem, alloc, arena, fixed, fs, heap, json, list, mem, slice, utf8}
 
@@ -16,7 +18,14 @@ namespace store {
     struct Saved { projects: []SavedProject }
 
     #json_gen::codec
-    struct SavedProject { id: u32, repo: []u8, slot: []u8 }
+    struct SavedProject { id: u32, repo: []u8, slot: []u8 = "", slots: []SavedSlot = slice::empty(SavedSlot){} }
+
+    // A slot: busy with `thread` (0: none), broken for `why` (empty: not broken).
+    #json_gen::codec
+    struct SavedSlot { n: u32, path: []u8, thread: u64 = 0, why: []u8 = "" }
+
+    const STOPPED_MAKING: []u8 = "the server stopped while the slot was being made"
+    const STOPPED_REMOVING: []u8 = "the server stopped while the slot was being removed"
 
     #json_gen::codec
     struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8 }
@@ -49,7 +58,25 @@ namespace store {
         let projects = list::items{ list = value.projects }
         let saved = try alloc::make(SavedProject, heap::Heap){ realloc = heap::alloc, heap = &h, count = projects.len }
         defer _ = alloc::resize(SavedProject, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
-        for p at i in projects { saved[i] = SavedProject{ id = p.id, repo = p.repo, slot = p.slot } }
+        let mut count: usize = 0
+        for p in projects { count = count + p.slots.len }
+        let all = try alloc::make(SavedSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        defer _ = alloc::resize(SavedSlot, heap::Heap){ realloc = heap::alloc, heap = &h, mem = all, count = 0 }
+        let mut at: usize = 0
+        for p at i in projects {
+            let from = at
+            for s in list::items{ list = p.slots } {
+                all[at] = match s.state {
+                    making => SavedSlot{ n = s.n, path = s.path, thread = 0, why = STOPPED_MAKING },
+                    busy => SavedSlot{ n = s.n, path = s.path, thread = s.thread, why = "" },
+                    broken => SavedSlot{ n = s.n, path = s.path, thread = 0, why = s.why },
+                    removing => SavedSlot{ n = s.n, path = s.path, thread = 0, why = STOPPED_REMOVING },
+                    else => SavedSlot{ n = s.n, path = s.path, thread = 0, why = "" },
+                }
+                at = at + 1
+            }
+            saved[i] = SavedProject{ id = p.id, repo = p.repo, slots = all[from..at], .. }
+        }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         try write_saved{ &writer, value = Saved{ projects = saved } }
@@ -71,6 +98,30 @@ namespace store {
         try json::end_line{ &writer }
         let mut buf: [4096]u8
         try replace{ &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
+    }
+
+    // Saves project `project`'s settings, `text` (JSON), to projects/<id>/settings.json.
+    fn save_settings { mut fs: Fs, data: []u8, project: u32, text: []u8 } -> ! {
+        let mut db: [4096]u8
+        let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/projects/{}", data, project) }
+        try data::make_dirs{ &fs, dir }
+        let mut buf: [4200]u8
+        try replace{ &fs, path = try data::join{ into = buf[..], dir, name = "settings.json" }, bytes = text }
+    }
+
+    // Reads project `project`'s settings from projects/<id>/settings.json into the hub, if there
+    // is one.
+    fn load_settings { mut value: hub::Hub, mut fs: Fs, mut scratch: arena::Arena, data: []u8, project: u32 } -> ! {
+        let mut pb: [4200]u8
+        let path = try slot::write_fmt{ into = pb[..], text = @fmt("{}/projects/{}/settings.json", data, project) }
+        if fs::size{ &fs, path } is fs::not_found { return }
+        let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path }
+        let mut reader = json::Reader{ input = text, .. }
+        let settings = proto::read_settings{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "settings.json" } }
+        // The text without its line feed, as the hub keeps it.
+        let mut end = text.len
+        while end > 0 and (text[end - 1] == '\n' or text[end - 1] == '\r') { end = end - 1 }
+        try hub::set_settings{ &value, project, settings, text = text[..end] }
     }
 
     // Writes thread `id`'s meta.json into its folder `dir`.
@@ -96,12 +147,22 @@ namespace store {
             let mut reader = json::Reader{ input = text, .. }
             let saved = read_saved{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "state.json" } }
             for p in saved.projects {
-                let id = try hub::add_project{ &value, repo = p.repo, slot = p.slot }
+                let id = try hub::add_project{ &value, repo = p.repo }
                 // add_project numbers projects as they come; the saved ids are kept.
                 let made = hub::find_project{ value, id } ifnull { continue }
                 made.id = p.id
                 value.next_project = @max(value.next_project, p.id + 1)
+                for s in p.slots {
+                    let state = if s.why.len > 0 { proto::SlotState::broken } else if s.thread != 0 { proto::SlotState::busy } else { proto::SlotState::free }
+                    try list::push{ list = &made.slots, item = hub::Slot{ n = s.n, path = try hub::copy{ value, bytes = s.path }, state, thread = s.thread, why = try hub::copy{ value, bytes = s.why } } }
+                }
+                // A project from before the pool: its one slot, if it was made.
+                if p.slots.len == 0 and p.slot.len > 0 and not (fs::size{ &fs, path = p.slot } is fs::not_found) {
+                    try list::push{ list = &made.slots, item = hub::Slot{ n = 1, path = try hub::copy{ value, bytes = p.slot }, state = proto::SlotState::free, thread = 0, why = try hub::copy{ value, bytes = "" } } }
+                }
             }
+            arena::reset{ heap = &scratch }
+            for p in list::items{ list = value.projects } { try load_settings{ &value, &fs, &scratch, data, project = p.id } }
         }
         arena::reset{ heap = &scratch }
 
@@ -127,8 +188,9 @@ namespace store {
         let mut tb: [4096]u8
         let threads_dir = try data::join{ into = tb[..], dir = data, name = "threads" }
         let names = fs::list{ &fs, heap = &scratch, realloc = arena::alloc, path = threads_dir } iferr err{ error } {
-            if error is fs::not_found { return }
-            return error
+            if not (error is fs::not_found) { return error }
+            if try reconcile{ &value, &fs, &mem } { try save_projects{ &value, &fs, &mem, data } }
+            return
         }
         // By id, oldest first: the folders list as their names sort (10 before 2), and the thread list
         // a client gets is in the hub's order.
@@ -147,6 +209,7 @@ namespace store {
             try load_thread{ &value, &fs, &mem, &scratch, threads_dir, name, id }
             arena::restore{ heap = &scratch, to = m }
         }
+        if try reconcile{ &value, &fs, &mem } { try save_projects{ &value, &fs, &mem, data } }
     }
 
     // Reads thread `id`, in folder `name` of `threads_dir`, into the hub.
@@ -193,9 +256,52 @@ namespace store {
         let u = hub::find{ value, id } ifnull { return }
         u.busy = false
         u.pending = 0
-        if meta.project != 0 {
-            if let p = hub::find_project{ value, id = meta.project } { p.holder = @max(p.holder, id) }
+    }
+
+    // What a server that stopped part way left, put right, and saved: a busy slot is held by a
+    // live thread working in it, else it is free (its archive's event was written; its thread's
+    // making stopped before the thread was: the thread's id isn't used again); and a live
+    // thread working in a slot of its project holds it, the newest first, where it is free; one
+    // whose slot another holds (two threads of a project from before the pool) is archived
+    // without work, and gets a slot of its own when it is unarchived. Whether anything changed.
+    fn reconcile { mut value: hub::Hub, mut fs: Fs, mut mem: Mem } -> !bool {
+        let mut changed = false
+        for &p in list::items{ list = value.projects } {
+            for &s in list::items{ list = p.slots } {
+                if s.state != proto::SlotState::busy { continue }
+                let path: []u8 = s.path
+                if let t = hub::find{ value, id = s.thread } {
+                    if not t.archived and slot::is_same_path{ a = t.cwd, b = path, windows = true } { continue }
+                } else {
+                    value.next_id = @max(value.next_id, s.thread + 1)
+                }
+                s.state = proto::SlotState::free
+                s.thread = 0
+                changed = true
+            }
         }
+        let threads = list::items{ list = value.threads }
+        let mut i = threads.len
+        while i > 0 {
+            i = i - 1
+            let t = list::items{ list = value.threads }[i]
+            if t.archived or t.project == 0 { continue }
+            let p = hub::find_project{ value, id = t.project } ifnull { continue }
+            for &s in list::items{ list = p.slots } {
+                if not slot::is_same_path{ a = s.path, b = t.cwd, windows = true } { continue }
+                if s.state == proto::SlotState::free {
+                    s.state = proto::SlotState::busy
+                    s.thread = t.id
+                    changed = true
+                } else if s.state == proto::SlotState::busy and s.thread != t.id {
+                    let mut bb: [64]u8
+                    let head = try slot::branch_of{ thread = t.id, into = bb[..] }
+                    _ = try hub::record{ &value, &fs, &mem, thread = t.id, agent = null, time = t.last_time, event = proto::Event::archived{ slot = t.cwd, files = 0, head, detached = false } }
+                    changed = true
+                }
+            }
+        }
+        return changed
     }
 }
 

@@ -65,8 +65,10 @@ namespace agent {
 
     // What an agent's process starts from, copied out of the hub into memory of its own, from
     // std's heap (free_start): the agent's program and mode, the thread's folder, where the agent
-    // works, the session it resumes (empty for a new one), the thread's last item and turn, and
-    // the model, role brief and tools when it has them (none yet: M5, M7).
+    // works, the session it resumes (empty for a new one), the thread's last item and turn, its
+    // project's variables (each NAME=VALUE and a line feed) and program for the agent (empty for
+    // the server's; PLAN.md §4.1), and the model, role brief and tools when it has them (none yet:
+    // M5, M7).
     struct Start {
         kind: proto::Agent,
         mode: Mode,
@@ -75,6 +77,8 @@ namespace agent {
         session: []mut u8,
         item: u32,
         turn: u32,
+        env: []mut u8 = slice::empty(u8){},
+        program: []mut u8 = slice::empty(u8){},
         model: ?[]u8 = null,
         brief: ?[]u8 = null,
         tools: ?Tools = null,
@@ -241,6 +245,14 @@ namespace agent {
         let dir = try copy{ &heap, bytes = t.dir }
         let cwd = try copy{ &heap, bytes = t.cwd }
         let session = try copy{ &heap, bytes = list::items{ list = t.session } }
+        let mut env = try copy{ &heap, bytes = "" }
+        let mut program = try copy{ &heap, bytes = "" }
+        if let p = hub::find_project{ value, id = t.project } {
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = env, count = 0 }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = program, count = 0 }
+            env = try copy{ &heap, bytes = p.env }
+            program = try copy{ &heap, bytes = if t.kind == proto::Agent::codex { p.codex } else { p.claude } }
+        }
         clear_link{ heap = value.heap, link = &t.link }
         // Claude takes messages as they come; Codex once its thread is open. Codex's opening
         // requests wait for their answers.
@@ -252,7 +264,7 @@ namespace agent {
                 try list::push{ list = &t.link.requests, item = hub::Message{ text } }
             }
         }
-        return Start{ kind = t.kind, mode = MODE, dir, cwd, session, item = t.item, turn = t.turn, .. }
+        return Start{ kind = t.kind, mode = MODE, dir, cwd, session, item = t.item, turn = t.turn, env, program, .. }
     }
 
     // Frees what read_start copied.
@@ -260,6 +272,8 @@ namespace agent {
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.dir, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.cwd, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.session, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.env, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.program, count = 0 }
     }
 
     fn copy { mut heap: heap::Heap, bytes: []u8 } -> ![]mut u8 {
@@ -298,9 +312,18 @@ namespace agent {
 
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &argv }
-        for a in program { try list::push{ list = &argv, item = a } }
+        // The project's program, where it names one, in place of the server's.
+        for a at i in program { try list::push{ list = &argv, item = if i == 0 and start.program.len > 0 { start.program } else { a } } }
         if start.kind == proto::Agent::codex { try codex::push_args{ &argv, start } } else { try claude::push_args{ &argv, start } }
-        let options = proc::Options{ dir = start.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, die_with_parent = true, .. }
+        let mut env = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &env }
+        let mut from: usize = 0
+        for c at i in start.env {
+            if c != '\n' { continue }
+            try list::push{ list = &env, item = start.env[from..i] }
+            from = i + 1
+        }
+        let options = proc::Options{ env = list::items{ list = env }, dir = start.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, die_with_parent = true, .. }
         let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
         let stdin = child.stdin ifnull { @panic("agent::run_process: no pipe to the agent's input") }
         let stdout = child.stdout ifnull { @panic("agent::run_process: no pipe from the agent's output") }

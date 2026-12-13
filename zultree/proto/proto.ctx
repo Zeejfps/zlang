@@ -9,12 +9,13 @@
 // a clear answer: refused, with the reason and the server's version, or the server goes on to
 // read the message and check its token or code.
 
-use std::{alloc, json}
+use std::{alloc, json, slice}
 
 namespace proto {
     // The protocol's version. A client and a server talk only when theirs are the same. 2: a
-    // thread has an agent, Claude or Codex.
-    const VERSION: u32 = 2
+    // thread has an agent, Claude or Codex. 3: the pool (PLAN.md §4.8): projects' settings and
+    // slots, archive and unarchive, and a reply's question.
+    const VERSION: u32 = 3
 
     // ---- client to server
 
@@ -29,8 +30,24 @@ namespace proto {
         new_pair_code{ request: u32 },
         // Adds the git repo at `path`, a path on the server's machine, as a project.
         add_project{ request: u32, path: []u8 },
-        // Starts a thread in the project, in its slot, with an agent of `agent`.
-        new_thread{ request: u32, project: u32, agent: Agent },
+        // Starts a thread in the project, in a slot of its pool, with an agent of `agent`, on a
+        // new branch from `base` (null: the project's settings say; else the branch the project's
+        // folder has checked out). `more`: the answer yes to a reply's pool_full question, a slot
+        // made past the project's most.
+        new_thread{ request: u32, project: u32, agent: Agent, base: ?[]u8, more: bool },
+        // Archives the thread: its uncommitted work saved, its slot given back to the pool.
+        archive{ request: u32, thread: u64 },
+        // Unarchives the thread: a slot again (its old one if free), its work put back. `more` as
+        // new_thread's.
+        unarchive{ request: u32, thread: u64, more: bool },
+        // Asks for the project's settings: answered `settings`, or a `reply` with an error.
+        get_settings{ request: u32, project: u32 },
+        // Changes the project's settings, all of them.
+        set_settings{ request: u32, project: u32, settings: Settings },
+        // Removes a slot of the project's pool, a free one or one whose setup failed. `discard`:
+        // the answer yes to a reply's discard question, its `changes` (0: none may go); its
+        // changes are thrown away only while they are still those.
+        remove_slot{ request: u32, project: u32, slot: u32, discard: u64 },
         // Your message to the thread's agent.
         send{ request: u32, thread: u64, text: []u8 },
         // Follows a thread: every event after number `after`, then each new one.
@@ -62,8 +79,12 @@ namespace proto {
         // Events of a thread, in order.
         events{ thread: u64, records: []Record },
         // The answer to the request numbered `request`: `error` says why it failed, and is null
-        // when it worked; `project` and `thread` are what it made.
-        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64 },
+        // when it worked; `project` and `thread` are what it made. `question`: what to ask before
+        // the request is sent again with its answer (new_thread's and unarchive's `more`,
+        // remove_slot's `discard`).
+        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64, question: ?Question },
+        // The answer to get_settings: the project's settings.
+        settings{ request: u32, project: u32, settings: Settings },
         // Every project, on connecting and when one is added.
         projects{ projects: []Project },
         // Every thread, on connecting and when one is added or changes.
@@ -74,13 +95,50 @@ namespace proto {
         unknown,
     }
 
+    // A project: its repo's path, and the slots of its pool.
     #json_gen::codec
-    struct Project { id: u32, path: []u8 }
+    struct Project { id: u32, path: []u8, slots: []Slot = slice::empty(Slot){} }
+
+    // A slot of a project's pool (PLAN.md §4.8): its number, its folder, what it is doing, the
+    // thread it is busy with (0: none), and why it is broken (its setup failed).
+    #json_gen::codec
+    struct Slot { n: u32, path: []u8, state: SlotState, thread: u64 = 0, why: []u8 = "" }
+
+    #json_gen::codec
+    enum SlotState: u8 { making, free, busy, broken, removing, unknown }
+
+    // A project's settings (PLAN.md §4.8): its pool's folder ("" for `<repo>-pool`), how many
+    // free slots to keep ready (at least 1) and the most slots; the scripts run in a slot when it
+    // is made, before it is removed, and each time it is handed to a thread ("" for none); the
+    // variables its scripts and agents get, each NAME=VALUE; the claude and codex programs its
+    // agents run ("" for the server's); and the branch a new thread starts from ("" for the
+    // branch the project's folder has checked out).
+    #json_gen::codec
+    struct Settings {
+        pool: []u8 = "",
+        ready: u32 = 1,
+        most: u32 = 4,
+        setup: []u8 = "",
+        teardown: []u8 = "",
+        handout: []u8 = "",
+        env: [][]u8 = slice::empty([]u8){},
+        claude: []u8 = "",
+        codex: []u8 = "",
+        branch: []u8 = "",
+    }
+
+    // What a reply asks before its request is sent again: whether to make a slot past the
+    // project's most (`slots` there are, `most` allowed), or to throw away a slot's changes that
+    // git won't remove it with (`why`: what they are; `changes`: their hash, which the request
+    // sends back).
+    #json_gen::codec
+    union Question { pool_full{ slots: u32, most: u32 }, discard{ why: []u8, changes: u64 }, unknown }
 
     // A thread: its project, its agent, its title (the first line of its first message, empty
-    // before one), whether its agent is working, and its last event's number and time.
+    // before one), whether its agent is working, its last event's number and time, and whether it
+    // is archived.
     #json_gen::codec
-    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64 }
+    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false }
 
     // Which program an agent is.
     #json_gen::codec
@@ -140,6 +198,12 @@ namespace proto {
         session{ id: []u8 },
         // Something went wrong in a turn, in the agent's words.
         error{ text: []u8 },
+        // The thread was archived (PLAN.md §4.8): it gave back its slot, `slot`, `files` changed,
+        // new or deleted files were saved to refs/agent-stash/<thread>, and its HEAD was the
+        // branch `head`, or the commit `head` where `detached`.
+        archived{ slot: []u8, files: u32, head: []u8, detached: bool },
+        // The thread was unarchived into the slot `slot`; `restored`: its saved work went back.
+        unarchived{ slot: []u8, restored: bool },
         // Something from an agent that no other event fits: the line it sent.
         other{ raw: json::Raw },
         unknown,

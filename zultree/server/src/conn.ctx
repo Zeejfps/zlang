@@ -155,19 +155,16 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..] } }
                 }
             }
-            new_thread{ request, project, agent } => {
+            new_thread{ request, project, agent, base, more } => {
                 if agent != proto::Agent::claude and agent != proto::Agent::codex {
                     try reply{ &net, &threads, &mem, &sender, request, error = "this server runs Claude and Codex only", project = null, thread = null }
                     return
                 }
                 let mut said: slot::Said
-                let made = slot::start_thread{ &proc, &fs, &mem, &hub, data = server.data, project, agent, &said }
+                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, &said }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
-                    err{ error } => {
-                        let n = said_into{ error, &said, into = why[..] }
-                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..n] }
-                    }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
             send{ request, thread, text } => {
@@ -185,6 +182,55 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
                 }
             }
+            archive{ request, thread } => {
+                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let mut said: slot::Said
+                match pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, thread, time, &said } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                }
+            }
+            unarchive{ request, thread, more } => {
+                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let mut said: slot::Said
+                match pool::unarchive_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, thread, more, time, &said } {
+                    ok{ value } => {
+                        // A conflict: the thread is back, without its work, and says why.
+                        let error: ?[]u8 = if value == slot::Restore::conflict { pool::write_conflict{ said, thread, into = why[..] } } else { null }
+                        try reply{ &net, &threads, &mem, &sender, request, error, project = null, thread }
+                    }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                }
+            }
+            get_settings{ request, project } => {
+                let copied = sync::with{ guarded = &hub, run = pool::copy_settings{ &mem, project, _ } } iferr err{ error } {
+                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] }
+                    return
+                }
+                let mut h = heap::new{ &mem }
+                defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = copied, count = 0 }
+                let pages = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
+                defer mem::release{ &mem, pages }
+                let mut scratch = arena::new{ buf = pages }
+                let settings = try pool::read_settings{ text = copied, &scratch }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::settings{ request, project, settings } }
+            }
+            set_settings{ request, project, settings } => {
+                match sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data = server.data, project, settings, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project, thread = null } }
+                    err{ error } => {
+                        let text: []u8 = if error is pool::bad_settings{ why = w } { w } else { "" }
+                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = text }
+                    }
+                }
+            }
+            remove_slot{ request, project, slot = n, discard } => {
+                let mut said: slot::Said
+                match pool::remove_slot{ &proc, &fs, &mem, &hub, data = server.data, project, n, discard, &said } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project, thread = null } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                }
+            }
             new_pair_code{ request } => {
                 let code = pair::make_code{ &random }
                 let expires = @as(u64, clock::read_wall{ &clock } / 1000000) + pair::CODE_MS
@@ -199,20 +245,29 @@ namespace conn {
         }
     }
 
-    // What git said about a failed step, as the reply's reason: its length in `into`.
-    fn said_into { error: error, mut said: slot::Said, into: []mut u8 } -> usize {
-        if error is slot::git_failed{ step } {
-            let mut fixed = fixed::new{ buf = into }
-            let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
-            let n = slot::text_len{ said }
-            utf8::push_fmt{ &b, text = @fmt("can't {}: {}", step, said.out[..n]) } iferr {}
-            return utf8::view{ b }.bytes.len
+    // A reply that a pool's request failed (pool.ctx), with what git or a script said, and the
+    // question its request may be sent again with the answer to: pool_full, where every slot is
+    // busy and the project has its most; discard, where the slot to remove has changes.
+    fn reply_pool_failure { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: error, said: slot::Said } -> ! {
+        let mut why: [4096]u8
+        let mut fixed = fixed::new{ buf = why[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
+        let mut question: ?proto::Question = null
+        if error is hub::pool_full{ slots, most } {
+            utf8::push_fmt{ &b, text = @fmt("all {} of the project's slots are in use, and {} is its most", slots, most) } iferr {}
+            question = proto::Question::pool_full{ slots, most }
+        } else if error is hub::thread_running {
+            utf8::push_fmt{ &b, text = @fmt("the thread's agent is working: stop it first, or wait for its turn to end") } iferr {}
+        } else {
+            let n = slot::write_why{ error, said, into = why[..] }
+            if error is slot::has_changes { question = proto::Question::discard{ why = why[..n], changes = said.hash } }
+            return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question } }
         }
-        return 0
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question } }
     }
 
     fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread } }
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null } }
     }
 
     // A reply that a request failed: `why` if there is one, otherwise the error's name.
@@ -234,19 +289,18 @@ namespace conn {
     // projects: its id. On not_a_repo, `why` says what git said.
     fn add_project { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
         let mut said: slot::Said
-        try slot::git{ &proc, dir = path, args = ["rev-parse", "--show-toplevel"], &said }
-        let n = slot::text_len{ said }
-        if said.code != 0 or n == 0 {
+        try slot::git{ &proc, &fs, dir = path, args = ["rev-parse", "--show-toplevel"], &said }
+        let top = said.out[..slot::output_len{ said }]
+        if said.code != 0 or top.len == 0 {
+            let n = slot::text_len{ said }
             let k = @min(n, why.len)
             slice::copy(u8){ dst = why[..k], src = said.out[..k] }
             return not_a_repo
         }
         let mut rb: [4096]u8
-        let repo = rb[..n]
-        slice::copy(u8){ dst = repo, src = said.out[..n] }
-        let mut sb: [4096]u8
-        let slot_path = try slot::path_of{ repo, into = sb[..] }
-        let id = try sync::with{ guarded = &hub, run = hub::add_project{ repo, slot = slot_path, _ } }
+        let repo = rb[..top.len]
+        slice::copy(u8){ dst = repo, src = top }
+        let id = try sync::with{ guarded = &hub, run = hub::add_project{ repo, _ } }
         try sync::with{ guarded = &hub, run = store::save_projects{ &fs, &mem, data = server.data, _ } }
         return id
     }
@@ -370,7 +424,19 @@ namespace conn {
         let projects = list::items{ list = value.projects }
         let out = try alloc::make(proto::Project, heap::Heap){ realloc = heap::alloc, heap = &h, count = projects.len }
         defer _ = alloc::resize(proto::Project, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
-        for p at i in projects { out[i] = proto::Project{ id = p.id, path = p.repo } }
+        let mut count: usize = 0
+        for p in projects { count = count + p.slots.len }
+        let all = try alloc::make(proto::Slot, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        defer _ = alloc::resize(proto::Slot, heap::Heap){ realloc = heap::alloc, heap = &h, mem = all, count = 0 }
+        let mut at: usize = 0
+        for p at i in projects {
+            let from = at
+            for s in list::items{ list = p.slots } {
+                all[at] = proto::Slot{ n = s.n, path = s.path, state = s.state, thread = s.thread, why = s.why }
+                at = at + 1
+            }
+            out[i] = proto::Project{ id = p.id, path = p.repo, slots = all[from..at] }
+        }
         try proto::write_to_client{ &writer, value = proto::ToClient::projects{ projects = out } }
     }
 
@@ -388,6 +454,7 @@ namespace conn {
                 status = if t.busy or t.pending > 0 { proto::Status::running } else { proto::Status::idle },
                 last_event = log::count{ lines = t.lines },
                 last_time = t.last_time,
+                archived = t.archived,
             }
         }
         try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }

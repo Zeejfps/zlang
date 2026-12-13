@@ -1,8 +1,9 @@
-// The slot, over a repo made beside this file and removed after: a thread's slot is made on
-// its branch with the repo's files, and the next thread's is clean, on a branch of its own.
-// Needs git on PATH, and skips without it.
+// The pool (slot.ctx, pool.ctx) over git repos made beside this file and removed after: slots
+// made, handed out, reset, archived and unarchived, removed; the pool kept ready, and its most;
+// the scripts, their variables and their failures; links made by setup. Needs git on PATH, and
+// skips without it. The scripts are batch files on Windows and sh scripts elsewhere.
 
-use std::{Fs, Mem, Proc, Test, Threads, fs, heap, sync, test, utf8}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, fs, heap, list, proc, sync, task, test, utf8}
 
 namespace slot_tests {
     fn path_in { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
@@ -10,122 +11,1004 @@ namespace slot_tests {
         return utf8::view{ b }.bytes
     }
 
-    fn run { mut t: Test, mut proc: Proc, dir: []u8, args: [][]u8 } -> ! {
+    fn run { mut t: Test, mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8 } -> ! {
         let mut said: slot::Said
-        try slot::git{ &proc, dir, args, &said }
+        try slot::git{ &proc, &fs, dir, args, &said }
         @require(&t, said.code == 0)
     }
 
-    #test
-    fn a_slot_per_thread_on_its_branch { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+    // What git says to `args` in `dir`, as text, from `heap`.
+    fn ask { mut proc: Proc, mut fs: Fs, mut heap: heap::Heap, dir: []u8, args: [][]u8 } -> ![]u8 {
         let mut said: slot::Said
-        slot::git{ &proc, dir = ".", args = ["--version"], &said } iferr {
-            test::skip{ &t, why = "needs git on PATH" }
-            return
-        }
-        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let repo = try path_in{ &t, b = &rb, name = "slot_repo" }
-        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let pool = try path_in{ &t, b = &pb, name = "slot_repo-pool" }
-        // What a run that crashed left.
-        remove_tree{ &fs, &mem, dir = pool }
-        remove_tree{ &fs, &mem, dir = repo }
-        defer remove_tree{ &fs, &mem, dir = pool }
-        defer remove_tree{ &fs, &mem, dir = repo }
-        try fs::make_dir{ &fs, path = repo }
-        try run{ &t, &proc, dir = repo, args = ["init", "-q", "-b", "main"] }
-        try run{ &t, &proc, dir = repo, args = ["config", "user.email", "test@example.com"] }
-        try run{ &t, &proc, dir = repo, args = ["config", "user.name", "test"] }
-        try run{ &t, &proc, dir = repo, args = ["config", "core.autocrlf", "false"] }
-        let mut ab = utf8::builder{ realloc = heap::alloc, heap = &h }
-        _ = try fs::write_all{ &fs, path = try path_in{ &t, b = &ab, name = "slot_repo/a.txt" }, bytes = "one\n" }
-        try run{ &t, &proc, dir = repo, args = ["add", "a.txt"] }
-        try run{ &t, &proc, dir = repo, args = ["commit", "-q", "-m", "first"] }
-
-        let mut buf: [4096]u8
-        let slot = try slot::path_of{ repo, into = buf[..] }
-        try slot::prepare{ &proc, &fs, repo, slot, branch = "agent/1", &said }
-        try slot::git{ &proc, dir = slot, args = ["symbolic-ref", "--short", "HEAD"], &said }
-        let first: []u8 = said.out[..slot::text_len{ said }]
-        @expect(&t, first == "agent/1")
-        let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try utf8::push_fmt{ b = &sb, text = @fmt("{}/a.txt", slot) }
-        let a = utf8::view{ b = sb }.bytes
-        @expect(&t, try fs::size{ &fs, path = a } == 4)
-
-        // The first thread's work, changed and new, is gone from the next thread's slot.
-        _ = try fs::write_all{ &fs, path = a, bytes = "changed\n" }
-        let mut nb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try utf8::push_fmt{ b = &nb, text = @fmt("{}/new.txt", slot) }
-        _ = try fs::write_all{ &fs, path = utf8::view{ b = nb }.bytes, bytes = "new\n" }
-        try slot::prepare{ &proc, &fs, repo, slot, branch = "agent/2", &said }
-        try slot::git{ &proc, dir = slot, args = ["symbolic-ref", "--short", "HEAD"], &said }
-        let second: []u8 = said.out[..slot::text_len{ said }]
-        @expect(&t, second == "agent/2")
-        @expect(&t, try fs::size{ &fs, path = a } == 4)
-        @expect(&t, fs::size{ &fs, path = utf8::view{ b = nb }.bytes } is fs::not_found)
-
-        // A branch that is there already fails, and says so.
-        @expect(&t, slot::prepare{ &proc, &fs, repo, slot, branch = "agent/1", &said } is slot::git_failed)
-        @expect(&t, said.code != 0)
-    }
-
-    fn cwd_of { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
-        let mut h = heap::new{ &mem }
-        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
-        let out = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = t.cwd.len }
-        std::slice::copy(u8){ dst = out, src = t.cwd }
+        try slot::git{ &proc, &fs, dir, args, &said }
+        let text = said.out[..slot::output_len{ said }]
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = text.len }
+        std::slice::copy(u8){ dst = out, src = text }
         return out
     }
 
-    // A project's first thread gets its slot, on its own branch; a second, while the first has
-    // it, is refused.
-    #test
-    fn a_project_slot_for_one_thread { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut said: slot::Said
-        slot::git{ &proc, dir = ".", args = ["--version"], &said } iferr {
-            test::skip{ &t, why = "needs git on PATH" }
-            return
-        }
-        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let repo = try path_in{ &t, b = &rb, name = "start_repo" }
-        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let pool = try path_in{ &t, b = &pb, name = "start_repo-pool" }
-        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let data = try path_in{ &t, b = &db, name = "start_data" }
-        // What a run that crashed left.
-        remove_tree{ &fs, &mem, dir = data }
-        remove_tree{ &fs, &mem, dir = pool }
-        remove_tree{ &fs, &mem, dir = repo }
-        defer remove_tree{ &fs, &mem, dir = data }
-        defer remove_tree{ &fs, &mem, dir = pool }
-        defer remove_tree{ &fs, &mem, dir = repo }
-        try fs::make_dir{ &fs, path = repo }
-        try run{ &t, &proc, dir = repo, args = ["init", "-q", "-b", "main"] }
-        try run{ &t, &proc, dir = repo, args = ["config", "user.email", "test@example.com"] }
-        try run{ &t, &proc, dir = repo, args = ["config", "user.name", "test"] }
-        try run{ &t, &proc, dir = repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+    // `a/b`, from `heap`.
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut sb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}/{}", a, b) }
+        return try list::take{ list = &sb.bytes }
+    }
 
-        let mut buf: [4096]u8
-        let slot_path = try slot::path_of{ repo, into = buf[..] }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+    // A file's text, from `heap`; empty if it isn't there.
+    fn read { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> []u8 {
+        return fs::read_all{ &fs, &heap, realloc = heap::alloc, path } iferr { std::slice::empty(u8){} }
+    }
+
+    fn starts_with { text: []u8, part: []u8 } -> bool {
+        return text.len >= part.len and text[..part.len] == part
+    }
+
+    fn has { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn is_there { mut fs: Fs, path: []u8 } -> bool {
+        return not (fs::size{ &fs, path } is fs::not_found)
+    }
+
+    fn is_windows { mut proc: Proc } -> bool { return proc::os{ &proc } == std::Os::windows }
+
+    // A test's folders beside this file: the repo, its pool, the data folder, and a folder of
+    // its own (`aside`); each removed before (what a run that crashed left) and after.
+    struct Scene { repo: []u8, pool: []u8, data: []u8, aside: []u8 }
+
+    // The scene of a test named `name`, with a repo on `main`: `a.txt` ("one"), `b.txt` ("two"),
+    // and a .gitignore of `made*.txt`, `ign/` and `out/`. Null, the test skipped, without git.
+    fn set_scene { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, name: []u8 } -> !?Scene {
+        let mut said: slot::Said
+        slot::git{ &proc, &fs, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return null
+        }
+        let base = test::dir{ &t }
+        let mut rb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}_repo", name) }
+        let repo = try join{ &heap, a = base, b = utf8::view{ b = rb }.bytes }
+        let mut pb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}-pool", repo) }
+        let pool = try list::take{ list = &pb.bytes }
+        let mut db = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/{}_data", base, name) }
+        let data = try list::take{ list = &db.bytes }
+        let mut ab = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &ab, text = @fmt("{}/{}_aside", base, name) }
+        let aside = try list::take{ list = &ab.bytes }
+        let scene = Scene{ repo, pool, data, aside }
+        clear_scene{ &proc, &fs, &mem, scene }
+        try fs::make_dir{ &fs, path = repo }
+        try fs::make_dir{ &fs, path = data }
+        try fs::make_dir{ &fs, path = aside }
+        try run{ &t, &proc, &fs, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "user.name", "test"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "core.autocrlf", "false"] }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "a.txt" }, bytes = "one\n" }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "b.txt" }, bytes = "two\n" }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = ".gitignore" }, bytes = "made*.txt\nign/\nout/\n" }
+        try run{ &t, &proc, &fs, dir = repo, args = ["add", "a.txt", "b.txt", ".gitignore"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["commit", "-q", "-m", "first"] }
+        return scene
+    }
+
+    // The scene's folders gone: the links in them first, so nothing they point to goes too.
+    fn clear_scene { mut proc: Proc, mut fs: Fs, mut mem: Mem, scene: Scene } {
+        for dir in [scene.pool, scene.repo, scene.data, scene.aside] {
+            let mut said: slot::Said
+            _ = slot::unlink_links{ &proc, &fs, &mem, slot = dir, &said } iferr {}
+            remove_tree{ &fs, &mem, dir }
+        }
+    }
+
+    // slot::remove, whether teardown ran or not.
+    fn remove_at { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, run: slot::Run, discard: u64, mut said: slot::Said } -> ! {
+        let mut torn = false
+        try slot::remove{ &proc, &fs, &mem, slot, run, discard, &torn, &said }
+    }
+
+    // A slot's Run for the scene, with `settings` and thread `thread`.
+    fn make_run { scene: Scene, settings: proto::Settings, thread: u64 } -> slot::Run {
+        return slot::Run{ repo = scene.repo, data = scene.data, name = "1-1", settings, thread, .. }
+    }
+
+    // ---- one slot
+
+    // A slot made, handed to a thread on its own branch from the project's branch, its work
+    // gone after a reset but its ignored files kept, and handed to the next thread clean.
+    #test
+    fn a_slot_is_made_handed_out_and_reset { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_one" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 1 }, base = "", &said }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/1")
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        @expect(&t, read{ &fs, heap = &h, path = a } == "one\n")
+
+        // The thread's work, changed and new, goes; an ignored file stays.
+        _ = try fs::write_all{ &fs, path = a, bytes = "changed\n" }
+        let fresh = try join{ heap = &h, a = slot, b = "new.txt" }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "new\n" }
+        let kept = try join{ heap = &h, a = slot, b = "made-build.txt" }
+        _ = try fs::write_all{ &fs, path = kept, bytes = "build\n" }
+        try slot::reset{ &proc, &fs, slot, &said }
+        @expect(&t, read{ &fs, heap = &h, path = a } == "one\n")
+        @expect(&t, not is_there{ &fs, path = fresh })
+        @expect(&t, read{ &fs, heap = &h, path = kept } == "build\n")
+
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 2 }, base = "", &said }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/2")
+        // A branch that is there already fails, and says so.
+        @expect(&t, slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 1 }, base = "", &said } is slot::git_failed)
+        @expect(&t, said.code != 0)
+    }
+
+    // A thread's branch starts from the branch given, else the settings', else the project's.
+    #test
+    fn a_threads_branch_starts_from_its_base { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_base" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "-c", "dev"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = scene.repo, b = "dev.txt" }, bytes = "dev\n" }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["add", "dev.txt"] }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["commit", "-q", "-m", "dev"] }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "main"] }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        let dev = try join{ heap = &h, a = slot, b = "dev.txt" }
+        // The project's branch: main, without dev.txt.
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 1 }, base = "", &said }
+        @expect(&t, not is_there{ &fs, path = dev })
+        // The settings' branch.
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ branch = "dev", .. }, thread = 2 }, base = "dev", &said }
+        @expect(&t, is_there{ &fs, path = dev })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["rev-parse", "agent/2"] } == try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "dev"] })
+    }
+
+    // ---- scripts
+
+    // Setup runs once when a slot is made, in it, with the project's variables and the slot's;
+    // handout each time it is handed to a thread, with the thread's; teardown before it is
+    // removed. Their output goes to server.log.
+    #test
+    fn scripts_run_with_the_projects_variables { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_scripts" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let windows = is_windows{ &proc }
+        let mark = try join{ heap = &h, a = scene.aside, b = "teardown.txt" }
+        let mut mb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &mb, text = @fmt("MARK={}", mark) }
+        let vars: [2][]u8 = ["COLOUR=teal", utf8::view{ b = mb }.bytes]
+        let settings = proto::Settings{
+            setup = if windows { "echo %COLOUR%>made-setup.txt\nif not defined ZULTREE_SLOT exit /b 3\necho set up" } else { "echo \"$COLOUR\" > made-setup.txt\n[ -n \"$ZULTREE_SLOT\" ] || exit 3\necho set up" },
+            handout = if windows { ">made-handout.txt echo %ZULTREE_THREAD%" } else { "echo \"$ZULTREE_THREAD\" > made-handout.txt" },
+            teardown = if windows { "echo %COLOUR%>\"%MARK%\"" } else { "echo \"$COLOUR\" > \"$MARK\"" },
+            env = vars[..],
+            ..
+        }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings, thread = 0 }, &said }
+        @expect(&t, starts_with{ text = read{ &fs, heap = &h, path = try join{ heap = &h, a = slot, b = "made-setup.txt" } }, part = "teal" })
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings, thread = 7 }, base = "", &said }
+        @expect(&t, starts_with{ text = read{ &fs, heap = &h, path = try join{ heap = &h, a = slot, b = "made-handout.txt" } }, part = "7" })
+        try slot::reset{ &proc, &fs, slot, &said }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "--detach"] }
+        try remove_at{ &proc, &fs, &mem, slot, run = make_run{ scene, settings, thread = 0 }, discard = 0, &said }
+        @expect(&t, starts_with{ text = read{ &fs, heap = &h, path = mark }, part = "teal" })
+        @expect(&t, not is_there{ &fs, path = slot })
+        let log = read{ &fs, heap = &h, path = try join{ heap = &h, a = scene.data, b = "server.log" } }
+        @expect(&t, has{ text = log, part = "the setup script in" })
+        @expect(&t, has{ text = log, part = "set up" })
+        @expect(&t, has{ text = log, part = "the teardown script in" })
+    }
+
+    // A failing script fails its step with its exit code and the end of its output; a failing
+    // handout leaves no branch behind (deleted with -d).
+    #test
+    fn a_failing_script_says_why { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_fails" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let windows = is_windows{ &proc }
+        let failing: []u8 = if windows { "echo it broke\nexit /b 7" } else { "echo it broke\nexit 7" }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        let made = slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ setup = failing, .. }, thread = 0 }, &said }
+        @expect(&t, made is slot::script_failed{ code == 7 })
+        let mut wb: [4096]u8
+        let n = if made is err{ error } { slot::write_why{ error, said, into = wb[..] } } else { 0 }
+        @expect(&t, has{ text = wb[..n], part = "the setup script failed with exit code 7: it broke" })
+
+        let other = try join{ heap = &h, a = scene.pool, b = "2" }
+        try slot::make{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        @expect(&t, slot::hand_out{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ handout = failing, .. }, thread = 3 }, base = "", &said } is slot::script_failed)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["branch", "--list", "agent/3"] } == "")
+    }
+
+    // Whatever setup makes must be ignored by git, its links too: a link that isn't fails setup,
+    // one that is passes. Removing the slot removes the links first, so what they point to stays.
+    #test
+    fn setup_links_must_be_ignored { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_links" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let windows = is_windows{ &proc }
+        // What the links point to, with a file in it.
+        let target = try join{ heap = &h, a = scene.aside, b = "target" }
+        try fs::make_dir{ &fs, path = target }
+        let precious = try join{ heap = &h, a = target, b = "precious.txt" }
+        _ = try fs::write_all{ &fs, path = precious, bytes = "keep me\n" }
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("TARGET={}", target) }
+        let vars: [1][]u8 = [utf8::view{ b = tb }.bytes]
+
+        let loose: []u8 = if windows { "mklink /J link \"%TARGET%\"" } else { "ln -s \"$TARGET\" link" }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        let made = slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ setup = loose, env = vars[..], .. }, thread = 0 }, &said }
+        @expect(&t, made is slot::setup_left_files)
+        @expect(&t, has{ text = said.out[..said.len], part = "link" })
+
+        let ignored: []u8 = if windows { "mkdir ign\nmklink /J ign\\link \"%TARGET%\"" } else { "mkdir ign && ln -s \"$TARGET\" ign/link" }
+        let other = try join{ heap = &h, a = scene.pool, b = "2" }
+        try slot::make{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ setup = ignored, env = vars[..], .. }, thread = 0 }, &said }
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = other, b = "ign/link/precious.txt" } } == "keep me\n")
+        try remove_at{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = 0, &said }
+        @expect(&t, not is_there{ &fs, path = other })
+        @expect(&t, read{ &fs, heap = &h, path = precious } == "keep me\n")
+        // The broken slot, with its loose link, removed too once its changes may go.
+        @expect(&t, remove_at{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = 0, &said } is slot::has_changes)
+        let changes = said.hash
+        try remove_at{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = changes, &said }
+        @expect(&t, not is_there{ &fs, path = slot })
+        @expect(&t, read{ &fs, heap = &h, path = precious } == "keep me\n")
+    }
+
+    // ---- archive and unarchive
+
+    // A thread's changed, new and deleted files go to its hidden ref, the slot is reset and
+    // detached, the repo's stash list is untouched; unarchived, they come back, unstaged, and the
+    // ref is deleted.
+    #test
+    fn archived_work_comes_back { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_archive" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 4 }, base = "", &said }
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        let b = try join{ heap = &h, a = slot, b = "b.txt" }
+        let fresh = try join{ heap = &h, a = slot, b = "new.txt" }
+        let build = try join{ heap = &h, a = slot, b = "made-build.txt" }
+        _ = try fs::write_all{ &fs, path = a, bytes = "changed\n" }
+        try fs::remove{ &fs, path = b }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "new\n" }
+        _ = try fs::write_all{ &fs, path = build, bytes = "build\n" }
+        let index_before = try ask{ &proc, &fs, heap = &h, dir = slot, args = ["ls-files", "--stage"] }
+
+        @expect(&t, try slot::archive{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 4, &said }.files == 3)
+        @expect(&t, read{ &fs, heap = &h, path = a } == "one\n")
+        @expect(&t, is_there{ &fs, path = b })
+        @expect(&t, not is_there{ &fs, path = fresh })
+        @expect(&t, read{ &fs, heap = &h, path = build } == "build\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "-q", "HEAD"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["stash", "list"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "refs/agent-stash/4^"] } == try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "agent/4"] })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["ls-files", "--stage"] } == index_before)
+        // The ignored file wasn't saved.
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["ls-tree", "--name-only", "refs/agent-stash/4"] } == ".gitignore\na.txt\nnew.txt")
+
+        @expect(&t, try slot::unarchive{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 4 }, &said } == slot::Restore::restored)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/4")
+        @expect(&t, read{ &fs, heap = &h, path = a } == "changed\n")
+        @expect(&t, not is_there{ &fs, path = b })
+        @expect(&t, read{ &fs, heap = &h, path = fresh } == "new\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == " M a.txt\n D b.txt\n?? new.txt")
+        // The ref stays until the thread is live again (pool.ctx), then goes.
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/agent-stash/"] } == "refs/agent-stash/4")
+        try slot::drop_stash{ &proc, &fs, slot, thread = 4, &said }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/agent-stash/"] } == "")
+        // A thread with nothing to save makes no ref.
+        try slot::reset{ &proc, &fs, slot, &said }
+        @expect(&t, try slot::archive{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 4, &said }.files == 0)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/agent-stash/"] } == "")
+        @expect(&t, try slot::unarchive{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 4 }, &said } == slot::Restore::none)
+    }
+
+    // Saved work that conflicts with the branch, which moved while the thread was archived:
+    // unarchived without it, the files named, the ref kept.
+    #test
+    fn a_conflict_keeps_the_saved_work { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_conflict" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 5 }, base = "", &said }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "a.txt" }, bytes = "the thread's\n" }
+        @expect(&t, try slot::archive{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 5, &said }.files == 1)
+        // Someone commits on the thread's branch meanwhile.
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "agent/5"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = scene.repo, b = "a.txt" }, bytes = "someone else's\n" }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["commit", "-q", "-am", "theirs"] }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "main"] }
+
+        @expect(&t, try slot::unarchive{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 5 }, &said } == slot::Restore::conflict)
+        @expect(&t, has{ text = said.out[..said.len], part = "a.txt" })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/5")
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = slot, b = "a.txt" } } == "someone else's\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/agent-stash/"] } == "refs/agent-stash/5")
+    }
+
+    // ---- what the review found (each a test that failed before its fix)
+
+    // The user's config can't hide files from an archive (status.showUntrackedFiles=no); every
+    // file of a new folder is counted; staged-only content is kept, staged; the branch the agent
+    // switched to is where it comes back; and a hidden ref already there is kept aside, never
+    // written over.
+    #test
+    fn archive_keeps_what_config_and_staging_hide { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_hidden" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["config", "status.showUntrackedFiles", "no"] }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        try slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 6 }, base = "", &said }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "feature"] }
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        _ = try fs::write_all{ &fs, path = a, bytes = "staged\n" }
+        try run{ &t, &proc, &fs, dir = slot, args = ["add", "a.txt"] }
+        _ = try fs::write_all{ &fs, path = a, bytes = "one\n" }
+        let folder = try join{ heap = &h, a = slot, b = "fresh" }
+        try fs::make_dir{ &fs, path = folder }
+        for name in ["1.txt", "2.txt", "3.txt"] { _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = folder, b = name }, bytes = "x\n" } }
+
+        let done = try slot::archive{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 6, &said }
+        @expect(&t, done.files == 4)
+        let head: []u8 = done.head[..done.head_len]
+        @expect(&t, head == "feature" and not done.detached)
+        @expect(&t, not is_there{ &fs, path = folder })
+        let first = try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "refs/agent-stash/6"] }
+
+        let back = slot::Run{ repo = scene.repo, data = scene.data, name = "1-1", settings = proto::Settings{ .. }, thread = 6, head = "feature", .. }
+        @expect(&t, try slot::unarchive{ &proc, &fs, &mem, slot, run = back, &said } == slot::Restore::restored)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "feature")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["show", ":a.txt"] } == "staged")
+        @expect(&t, read{ &fs, heap = &h, path = a } == "one\n")
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = folder, b = "3.txt" } } == "x\n")
+
+        // Archived again with the ref still there (as after a conflict): the old one is kept.
+        @expect(&t, try slot::archive{ &proc, &fs, &mem, repo = scene.repo, slot, thread = 6, &said }.files == 4)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "refs/agent-stash/6-1"] } == first)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "refs/agent-stash/6"] } != first)
+    }
+
+    // A base is resolved to a commit first: one git would read as an option, or that isn't a
+    // commit, is refused, and the slot is as it was.
+    #test
+    fn a_base_is_a_commit_never_an_option { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_option" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        for base in ["--no-track", "--force", "no-such-branch"] {
+            @expect(&t, slot::hand_out{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 1 }, base, &said } is slot::bad_base)
+        }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["branch", "--list", "agent/1"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "-q", "HEAD"] } == "")
+    }
+
+    // A relative pool folder is in the repo's folder, not the server's.
+    #test
+    fn a_relative_pool_is_in_the_repo { mut t: Test } -> ! {
+        let mut buf: [256]u8
+        @expect(&t, try slot::find_pool{ repo = "/work/r/", given = "", into = buf[..] } == "/work/r-pool")
+        @expect(&t, try slot::find_pool{ repo = "/work/r", given = "slots/", into = buf[..] } == "/work/r/slots")
+    }
+
+    // git that writes more to its standard error than a pipe holds doesn't stop.
+    #test
+    fn git_never_waits_on_a_full_pipe { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_pipe" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let long = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 2500 }
+        for &c in long { c = 'x' }
+        let p: []u8 = long
+        let args: [12][]u8 = ["ls-files", "--error-unmatch", "--", p, p, p, p, p, p, p, p, p]
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir = scene.repo, args = args[..], &said }
+        @expect(&t, said.code != 0 and said.len > 0)
+    }
+
+    // A script that runs too long is stopped.
+    #test
+    fn a_script_that_runs_too_long_is_stopped { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_slow" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slow: []u8 = if is_windows{ &proc } { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        let run = slot::Run{ repo = scene.repo, data = scene.data, name = "1-1", settings = proto::Settings{ setup = slow, .. }, limit_ns = slot::SECOND, .. }
+        @expect(&t, slot::make{ &proc, &fs, &mem, slot, run, &said } is slot::script_timed_out)
+    }
+
+    // A yes to throwing a slot's changes away is for the changes the question named: others
+    // that came since are asked about again.
+    #test
+    fn only_the_changes_seen_are_thrown_away { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_seen" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "seen.txt" }, bytes = "1\n" }
+        @expect(&t, remove_at{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = 0, &said } is slot::has_changes)
+        let seen = said.hash
+        let later = try join{ heap = &h, a = slot, b = "later.txt" }
+        _ = try fs::write_all{ &fs, path = later, bytes = "2\n" }
+        @expect(&t, remove_at{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = seen, &said } is slot::has_changes)
+        @expect(&t, read{ &fs, heap = &h, path = later } == "2\n")
+        let both = said.hash
+        try remove_at{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = both, &said }
+        @expect(&t, not is_there{ &fs, path = slot })
+    }
+
+    // A slot isn't touched unless it is a worktree of the project's repo at that folder: another
+    // repo's worktree there is forgotten, left as it is.
+    #test
+    fn a_slot_of_another_repo_is_left_alone { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_owner" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let other = try set_scene{ &t, &proc, &fs, &mem, heap = &hb, name = "slot_owner2" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene = other }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        let stray = try join{ heap = &h, a = slot, b = "stray.txt" }
+        _ = try fs::write_all{ &fs, path = stray, bytes = "mine\n" }
+        @expect(&t, slot::verify{ &proc, &fs, repo = other.repo, slot, &said } is slot::not_this_slot)
+        let wrong = slot::Run{ repo = other.repo, data = scene.data, name = "1-1", settings = proto::Settings{ teardown = "exit 1", .. }, .. }
+        try remove_at{ &proc, &fs, &mem, slot, run = wrong, discard = 1, &said }
+        @expect(&t, read{ &fs, heap = &h, path = stray } == "mine\n")
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot, &said } is ok)
+    }
+
+    // On Windows: a junction to an empty folder (which git status doesn't show) must be ignored
+    // too; and a pool folder with `&` in its path works, scripts and links alike, and removing
+    // its slot leaves what its link points to.
+    #test
+    fn links_are_checked_and_paths_go_whole { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "junctions and cmd are Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_r&d" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let empty = try join{ heap = &h, a = scene.aside, b = "empty" }
+        try fs::make_dir{ &fs, path = empty }
+        let target = try join{ heap = &h, a = scene.aside, b = "target" }
+        try fs::make_dir{ &fs, path = target }
+        let precious = try join{ heap = &h, a = target, b = "precious.txt" }
+        _ = try fs::write_all{ &fs, path = precious, bytes = "keep me\n" }
+        let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &eb, text = @fmt("EMPTY={}", empty) }
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("TARGET={}", target) }
+        let vars: [2][]u8 = [utf8::view{ b = eb }.bytes, utf8::view{ b = tb }.bytes]
+
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        @expect(&t, slot::make{ &proc, &fs, &mem, slot, run = make_run{ scene, settings = proto::Settings{ setup = "mklink /J hollow \"%EMPTY%\"", env = vars[..], .. }, thread = 0 }, &said } is slot::setup_left_files)
+        @expect(&t, has{ text = said.out[..said.len], part = "hollow" })
+
+        let other = try join{ heap = &h, a = scene.pool, b = "2" }
+        let setup: []u8 = "mkdir ign\nmklink /J ign\\link \"%TARGET%\"\necho made>made-here.txt"
+        try slot::make{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ setup, env = vars[..], .. }, thread = 0 }, &said }
+        @expect(&t, starts_with{ text = read{ &fs, heap = &h, path = try join{ heap = &h, a = other, b = "made-here.txt" } }, part = "made" })
+        try remove_at{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = 0, &said }
+        @expect(&t, not is_there{ &fs, path = other })
+        @expect(&t, read{ &fs, heap = &h, path = precious } == "keep me\n")
+    }
+
+    // What an unarchive's conflict says fits, however many files.
+    #test
+    fn a_long_conflict_still_says_where_the_work_is { mut t: Test } {
+        let mut said = slot::Said{ code = 1, out = ['a'; 4096], len = 4096, stdout_len = 4096, .. }
+        let mut wb: [4096]u8
+        let text = pool::write_conflict{ said, thread = 7, into = wb[..] }
+        @expect(&t, has{ text, part = "refs/agent-stash/7" })
+    }
+
+    // ---- the pool, in the hub
+
+    fn slot_state { mut value: hub::Hub, project: u32, n: u32 } -> ?proto::SlotState {
+        let p = hub::find_project{ value, id = project } ifnull { return null }
+        let s = hub::find_slot{ p, n } ifnull { return null }
+        return s.state
+    }
+
+    fn count_slots { mut value: hub::Hub, project: u32, state: proto::SlotState } -> u32 {
+        let p = hub::find_project{ value, id = project } ifnull { return 0 }
+        let mut n: u32 = 0
+        for s in list::items{ list = p.slots } { if s.state == state { n = n + 1 } }
+        return n
+    }
+
+    fn slot_why { mut value: hub::Hub, mut mem: Mem, project: u32, n: u32 } -> ![]u8 {
+        let p = hub::find_project{ value, id = project } ifnull { return hub::no_project{ id = project } }
+        let s = hub::find_slot{ p, n } ifnull { return hub::no_slot{ n } }
+        return try pool::copy_out{ &mem, bytes = s.why }
+    }
+
+    fn is_archived { mut value: hub::Hub, thread: u64 } -> bool {
+        let t = hub::find{ value, id = thread } ifnull { return false }
+        return t.archived
+    }
+
+    fn cwd_of { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]u8 {
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        return try pool::copy_out{ &mem, bytes = t.cwd }
+    }
+
+    // The pool's calls in a test, a failure failing it (their errors may hold `hub`'s address, so
+    // they aren't passed up).
+    fn start { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, more: bool } -> u64 {
+        let mut said: slot::Said
+        return pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent, base = null, more, &said } iferr err{ error } {
+            fail_with{ &t, error }
+            0
+        }
+    }
+
+    fn archive { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64 } -> u32 {
+        let mut said: slot::Said
+        return pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data, thread, time = 1, &said } iferr err{ error } {
+            fail_with{ &t, error }
+            0
+        }
+    }
+
+    fn unarchive { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64 } -> ?slot::Restore {
+        let mut said: slot::Said
+        return pool::unarchive_thread{ &threads, &proc, &fs, &mem, &hub, data, thread, more = false, time = 2, &said } iferr err{ error } {
+            fail_with{ &t, error }
+            null
+        }
+    }
+
+    // A test failed with `error`, which its line names.
+    fn fail_with { mut t: Test, error: error } {
+        let mut buf: [256]u8
+        let name: []u8 = slot::write_fmt{ into = buf[..], text = @fmt("{}", error) } iferr { "?" }
+        @expect(&t, name == "")
+    }
+
+    // What the keeping task does, until the pool wants nothing: how many slots it made.
+    fn keep_until_ready { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8 } -> !u32 {
+        let mut made: u32 = 0
+        while sync::with{ guarded = &hub, run = pool::needs_slot{ _ } } {
+            let claim = try sync::with{ guarded = &hub, run = pool::claim_ready{ &fs, &mem, data, _ } }
+            defer pool::free_claim{ &mem, claim }
+            let mut said: slot::Said
+            _ = pool::ready_slot{ &proc, &fs, &mem, &hub, data, claim, &said } iferr {}
+            made = made + 1
+            if made > 10 { break }
+        }
+        return made
+    }
+
+    // The pool keeps its ready slots free, makes one for a thread when none is, asks before it
+    // makes one past its most, and stops keeping slots ready while one is broken.
+    #test
+    fn the_pool_keeps_slots_ready_up_to_its_most { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_most" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo, slot = slot_path, _ } }
-        let first = slot::start_thread{ &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, &said } iferr {
-            @expect(&t, false)
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        try sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ ready = 2, most = 3, .. }, _ } }
+        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 2)
+        @expect(&t, sync::with{ guarded = &hub, run = count_slots{ project, state = proto::SlotState::free, _ } } == 2)
+
+        let mut said: slot::Said
+        let first = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        // The lowest-numbered free slot.
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::busy)
+        let cwd: []u8 = try sync::with{ guarded = &hub, run = cwd_of{ &mem, thread = first, _ } }
+        @expect(&t, cwd == try join{ heap = &h, a = scene.pool, b = "1" })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = cwd, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/1")
+        // One free, one wanted: the third, the project's most.
+        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::codex, more = false }
+        @expect(&t, sync::with{ guarded = &hub, run = count_slots{ project, state = proto::SlotState::busy, _ } } == 3)
+        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 0)
+        // Every slot busy and the most made: asked first.
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, &said } is hub::pool_full{ slots == 3, most == 3 })
+        let fourth = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = true }
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 4, _ } } == proto::SlotState::busy)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = try join{ heap = &h, a = scene.pool, b = "4" }, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/5")
+        @expect(&t, fourth == 5)
+
+        // Saved, and read back as they were.
+        let mut h2 = heap::new{ &mem }
+        let mut again = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::with{ guarded = &again, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &again, run = store::load{ &fs, &mem, data, _ } }
+        @expect(&t, sync::with{ guarded = &again, run = count_slots{ project, state = proto::SlotState::busy, _ } } == 4)
+        @expect(&t, sync::with{ guarded = &again, run = pool::needs_slot{ _ } } == false)
+    }
+
+    // A setup that fails leaves its slot broken, with why, and the thread isn't made; the
+    // keeping task stops for the project until the slot is removed.
+    #test
+    fn a_broken_slot_says_why_and_stops_the_pool { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_broken" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let failing: []u8 = if is_windows{ &proc } { "echo no tools here\nexit /b 2" } else { "echo no tools here\nexit 2" }
+        try sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ setup = failing, .. }, _ } }
+        let mut said: slot::Said
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, &said } is slot::script_failed)
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::broken)
+        let why: []u8 = try sync::with{ guarded = &hub, run = slot_why{ &mem, project, n = 1, _ } }
+        @expect(&t, has{ text = why, part = "no tools here" })
+        @expect(&t, sync::with{ guarded = &hub, run = pool::needs_slot{ _ } } == false)
+        // Fixed, and the broken slot removed: the pool fills again.
+        try sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ .. }, _ } }
+        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is ok)
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == null)
+        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::free)
+    }
+
+    // Archive and unarchive in the hub: the slot goes back to the pool and the thread refuses
+    // messages; unarchived, it takes its old slot if free, else another, with its work.
+    #test
+    fn a_thread_archives_and_unarchives { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_archive" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let mut said: slot::Said
+        let thread = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        let first = try join{ heap = &h, a = scene.pool, b = "1" }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = first, b = "a.txt" }, bytes = "work\n" }
+
+        @expect(&t, archive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == 1)
+        @expect(&t, sync::with{ guarded = &hub, run = is_archived{ thread, _ } })
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::free)
+        @expect(&t, sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 2, text = "hi", _ } } is hub::archived_thread)
+        @expect(&t, pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data, thread, time = 1, &said } is hub::archived_thread)
+
+        // Its slot taken meanwhile: it gets another, with its work.
+        let other = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        @expect(&t, unarchive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == slot::Restore::restored)
+        let cwd: []u8 = try sync::with{ guarded = &hub, run = cwd_of{ &mem, thread, _ } }
+        @expect(&t, cwd == try join{ heap = &h, a = scene.pool, b = "2" })
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = cwd, b = "a.txt" } } == "work\n")
+        @expect(&t, not sync::with{ guarded = &hub, run = is_archived{ thread, _ } })
+        @expect(&t, pool::unarchive_thread{ &threads, &proc, &fs, &mem, &hub, data, thread, more = false, time = 3, &said } is hub::not_archived)
+
+        // Archived again, its slot free: unarchived into it.
+        @expect(&t, archive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == 1)
+        _ = archive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread = other }
+        @expect(&t, unarchive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == slot::Restore::restored)
+        let again: []u8 = try sync::with{ guarded = &hub, run = cwd_of{ &mem, thread, _ } }
+        @expect(&t, again == try join{ heap = &h, a = scene.pool, b = "2" })
+
+        // The log says what happened; loaded again, the thread is as it was.
+        let events = read{ &fs, heap = &h, path = try join{ heap = &h, a = data, b = "threads/1/events.jsonl" } }
+        @expect(&t, has{ text = events, part = "\"type\":\"archived\"" })
+        @expect(&t, has{ text = events, part = "\"type\":\"unarchived\"" })
+        let mut h2 = heap::new{ &mem }
+        let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &loaded, run = store::load{ &fs, &mem, data, _ } }
+        @expect(&t, not sync::with{ guarded = &loaded, run = is_archived{ thread, _ } })
+        @expect(&t, sync::with{ guarded = &loaded, run = is_archived{ thread = other, _ } })
+        let loaded_cwd: []u8 = try sync::with{ guarded = &loaded, run = cwd_of{ &mem, thread, _ } }
+        @expect(&t, loaded_cwd == again)
+    }
+
+    // The thread's agent's state, as its process would leave it.
+    fn set_agent { mut value: hub::Hub, thread: u64, agent: hub::Agent } {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        t.agent = agent
+    }
+
+    fn has_stash { mut proc: Proc, mut fs: Fs, repo: []u8, thread: u64 } -> bool {
+        let mut said: slot::Said
+        let mut rb: [64]u8
+        let ref = slot::stash_of{ thread, into = rb[..] } iferr { return false }
+        slot::git{ &proc, &fs, dir = repo, args = ["rev-parse", "-q", "--verify", ref], &said } iferr { return false }
+        return said.code == 0
+    }
+
+    fn settings_ready { mut value: hub::Hub, project: u32 } -> u32 {
+        let p = hub::find_project{ value, id = project } ifnull { return 0 }
+        return p.ready
+    }
+
+    fn archive_quietly { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64 } -> ! {
+        let mut said: slot::Said
+        _ = pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data, thread, time = 1, &said } iferr {}
+    }
+
+    // An unarchive whose handout script fails keeps the saved work at its ref, the thread
+    // archived and the slot clean; once the script is fixed, the work comes back and only then
+    // the ref goes. An archive waits for the thread's agent's process to end first.
+    #test
+    fn the_saved_work_outlives_a_failed_unarchive { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_keep" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        let work = try join{ heap = &h, a = try join{ heap = &h, a = scene.pool, b = "1" }, b = "work.txt" }
+        _ = try fs::write_all{ &fs, path = work, bytes = "mine\n" }
+
+        // Its agent's process runs: the archive waits for it.
+        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Agent::running, _ } }
+        let mut archiving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &archiving, run = archive_quietly{ &threads, &proc, &fs, &mem, &hub, data, thread, _ } }
+        std::thread::sleep{ &threads, nanoseconds = slot::SECOND / 2 }
+        @expect(&t, read{ &fs, heap = &h, path = work } == "mine\n")
+        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Agent::idle, _ } }
+        try task::wait{ &threads, task = &archiving }
+        @expect(&t, sync::with{ guarded = &hub, run = is_archived{ thread, _ } })
+        @expect(&t, not is_there{ &fs, path = work })
+
+        let failing: []u8 = if is_windows{ &proc } { "exit /b 3" } else { "exit 3" }
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ handout = failing, .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
             return
         }
-        let cwd: []u8 = sync::with{ guarded = &hub, run = cwd_of{ &mem, thread = first, _ } } iferr {
-            @expect(&t, false)
+        let mut said: slot::Said
+        @expect(&t, pool::unarchive_thread{ &threads, &proc, &fs, &mem, &hub, data, thread, more = false, time = 2, &said } is slot::script_failed)
+        @expect(&t, sync::with{ guarded = &hub, run = is_archived{ thread, _ } })
+        @expect(&t, has_stash{ &proc, &fs, repo = scene.repo, thread })
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::free)
+        @expect(&t, not is_there{ &fs, path = work })
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
             return
         }
-        @expect(&t, cwd == slot_path)
-        try slot::git{ &proc, dir = slot_path, args = ["symbolic-ref", "--short", "HEAD"], &said }
-        let branch: []u8 = said.out[..slot::text_len{ said }]
-        @expect(&t, branch == "agent/1")
-        @expect(&t, slot::start_thread{ &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, &said } is hub::slot_busy{ thread == first })
+        @expect(&t, unarchive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == slot::Restore::restored)
+        @expect(&t, read{ &fs, heap = &h, path = work } == "mine\n")
+        @expect(&t, not has_stash{ &proc, &fs, repo = scene.repo, thread })
+    }
+
+    // Two projects sharing a pool folder never take one slot's folder; a pool folder that is a
+    // file fails at once; a claim that can't be saved isn't made; settings that can't be saved
+    // aren't used; and a thread waits for a slot being made ahead of need rather than call the
+    // pool full.
+    #test
+    fn the_pool_keeps_its_slots_its_own { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_own" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut h2 = heap::new{ &mem }
+        let second = try set_scene{ &t, &proc, &fs, &mem, heap = &h2, name = "pool_own2" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene = second }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let a = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let b = try sync::with{ guarded = &hub, run = hub::add_project{ repo = second.repo, _ } }
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = b, settings = proto::Settings{ pool = scene.pool, .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
+            return
+        }
+        // B's claim while A's slot 1 is still being made: B takes 2.
+        let ca = try sync::with{ guarded = &hub, run = pool::claim_ready{ &fs, &mem, data, _ } }
+        defer pool::free_claim{ &mem, claim = ca }
+        let cb = try sync::with{ guarded = &hub, run = pool::claim_ready{ &fs, &mem, data, _ } }
+        defer pool::free_claim{ &mem, claim = cb }
+        @expect(&t, ca.project == a and ca.n == 1 and cb.project == b and cb.n == 2)
+        // A waits for its slot being made, rather than call its pool full (ready = most = 1).
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = a, settings = proto::Settings{ most = 1, .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
+            return
+        }
+        @expect(&t, not sync::with{ guarded = &hub, run = pool::is_claimable{ project = a, _ } })
+        let mut said: slot::Said
+        pool::ready_slot{ &proc, &fs, &mem, &hub, data, claim = ca, &said } iferr err{ error } { fail_with{ &t, error } }
+        pool::ready_slot{ &proc, &fs, &mem, &hub, data, claim = cb, &said } iferr err{ error } { fail_with{ &t, error } }
+        @expect(&t, sync::with{ guarded = &hub, run = pool::is_claimable{ project = a, _ } })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = try join{ heap = &h, a = scene.pool, b = "2" }, args = ["rev-parse", "--path-format=absolute", "--git-common-dir"] } == try ask{ &proc, &fs, heap = &h, dir = second.repo, args = ["rev-parse", "--path-format=absolute", "--git-common-dir"] })
+
+        // A claim that can't be saved isn't made.
+        let blocker = try join{ heap = &h, a = data, b = "state.json.new" }
+        try fs::make_dir{ &fs, path = blocker }
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = a, agent = proto::Agent::claude, base = null, more = false, &said } is err)
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project = a, n = 1, _ } } == proto::SlotState::free)
+        try fs::remove_dir{ &fs, path = blocker }
+
+        // Settings that can't be saved aren't used.
+        let old = sync::with{ guarded = &hub, run = settings_ready{ project = b, _ } }
+        try data::make_dirs{ &fs, dir = try join{ heap = &h, a = data, b = "projects/1/settings.json.new" } }
+        @expect(&t, sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = a, settings = proto::Settings{ ready = 2, most = 4, .. }, _ } } is err)
+        @expect(&t, sync::with{ guarded = &hub, run = settings_ready{ project = a, _ } } == 1)
+        @expect(&t, old == 1)
+
+        // A pool folder that is a file.
+        let plain = try join{ heap = &h, a = scene.aside, b = "plain.txt" }
+        _ = try fs::write_all{ &fs, path = plain, bytes = "x" }
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project = b, settings = proto::Settings{ pool = plain, .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
+            return
+        }
+        _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, more = false }
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, base = null, more = true, &said } is pool::bad_pool)
+    }
+
+    // A slot whose teardown ran but which git won't then remove is broken, not free.
+    #test
+    fn a_slot_half_taken_down_is_broken { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_torn" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        let litter: []u8 = if is_windows{ &proc } { "echo x>litter.txt" } else { "echo x > litter.txt" }
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ teardown = litter, .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
+            return
+        }
+        let mut said: slot::Said
+        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is slot::git_failed)
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::broken)
+    }
+
+    // A slot with changes isn't removed until the client says they may go; a busy one never.
+    #test
+    fn removing_a_slot_asks_before_throwing_changes_away { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "pool_remove" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let mut said: slot::Said
+        _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 1, discard = 0, &said } is hub::slot_in_use)
+        @expect(&t, try keep_until_ready{ &proc, &fs, &mem, &hub, data } == 1)
+        let second = try join{ heap = &h, a = scene.pool, b = "2" }
+        let stray = try join{ heap = &h, a = second, b = "stray.txt" }
+        _ = try fs::write_all{ &fs, path = stray, bytes = "left\n" }
+        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 2, discard = 0, &said } is slot::has_changes)
+        @expect(&t, has{ text = said.out[..said.len], part = "stray.txt" })
+        @expect(&t, read{ &fs, heap = &h, path = stray } == "left\n")
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 2, _ } } == proto::SlotState::free)
+        let changes = said.hash
+        @expect(&t, pool::remove_slot{ &proc, &fs, &mem, &hub, data, project, n = 2, discard = changes, &said } is ok)
+        @expect(&t, not is_there{ &fs, path = second })
+        @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 2, _ } } == null)
+    }
+
+    // A thread's agent starts with its project's variables and, where the project names one,
+    // its program (PLAN.md §4.1).
+    #test
+    fn an_agent_gets_its_projects_variables_and_program { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "agent_env_data" }
+        remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = data }
+        try data::make_dirs{ &fs, dir = data }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = data, _ } }
+        let vars: [2][]u8 = ["A=1", "B=two words"]
+        try sync::with{ guarded = &hub, run = hub::set_settings{ project, settings = proto::Settings{ env = vars[..], codex = "C:/tools/codex.exe", .. }, text = "{}", _ } }
+        for id in [1, 2] {
+            let dir = try join{ heap = &h, a = data, b = if id == 1 { "1" } else { "2" } }
+            try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project, kind = if id == 1 { proto::Agent::codex } else { proto::Agent::claude }, dir, cwd = data, _ } }
+            let start = try sync::with{ guarded = &hub, run = agent::read_start{ &mem, thread = id, _ } }
+            defer agent::free_start{ heap = &h, start }
+            let env: []u8 = start.env
+            let program: []u8 = start.program
+            @expect(&t, env == "A=1\nB=two words\n")
+            @expect(&t, program == (if id == 1 { "C:/tools/codex.exe" } else { "" }))
+        }
+    }
+
+    // Live (PLAN.md §8, test 5): the real Claude, its program given after `--` (and a file for
+    // the log, as agent_test's live tests take it), on haiku, in a slot the pool made, with the project's
+    // variable: it writes a file, the thread is archived and unarchived, and Claude, resumed in
+    // the slot it came back to, reads the file and the variable.
+    #test
+    fn live_claude_in_a_pool_slot { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "live: give Claude's program after --" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "live_pool" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let data = scene.data
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let vars: [1][]u8 = ["ZULTREE_LIVE_WORD=HERON"]
+        sync::with{ guarded = &hub, run = pool::change_settings{ &fs, &mem, data, project, settings = proto::Settings{ env = vars[..], .. }, _ } } iferr err{ error } {
+            fail_with{ &t, error }
+            return
+        }
+        let thread = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        @require(&t, thread != 0)
+        let argv: [3][]u8 = [args[0], "--model", "haiku"]
+        let programs = agent::Programs{ claude = argv[..], codex = argv[..1], .. }
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
+        try agent_tests::send{ &hub, &fs, &mem, thread, text = "Create a file named note.txt in the current folder containing the single word kestrel. Then reply with exactly: done" }
+        try task::run_within{ cancel = &threads, nanoseconds = 180 * agent::SECOND, run = agent_tests::wait_turns{ &threads, &hub, thread, n = 1, _ } }
+        @expect(&t, archive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == 1)
+        @expect(&t, unarchive{ &t, &threads, &proc, &fs, &mem, &hub, data, thread } == slot::Restore::restored)
+        try agent_tests::send{ &hub, &fs, &mem, thread, text = "Run a shell command that prints the environment variable ZULTREE_LIVE_WORD, then read note.txt. Reply with the variable's value and the file's word, separated by one space, and nothing else." }
+        try task::run_within{ cancel = &threads, nanoseconds = 180 * agent::SECOND, run = agent_tests::wait_turns{ &threads, &hub, thread, n = 2, _ } }
+        _ = task::cancel{ &threads, task = &agents }
+        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread, _ } }
+        @expect(&t, has{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, has{ text, part = "\"type\":\"archived\"" })
+        @expect(&t, has{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+        @expect(&t, has{ text, part = "HERON kestrel" })
+        try agent_tests::keep_log{ &t, &fs, text }
     }
 
     // A folder and everything in it.

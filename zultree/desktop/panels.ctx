@@ -46,7 +46,7 @@ namespace desk {
     // place in its server's list; its guide lines: whether it is its parent's last row, and
     // which levels above its own go on below it (bit k: its ancestor at depth k + 1 has a row
     // after it; mark_tree_lines). Its key (make_tree_key) is its kind's, its server's and its id's.
-    enum TreeKind: u8 { server, no_projects, project, thread, none, no_match }
+    enum TreeKind: u8 { server, no_projects, project, thread, none, no_match, archived }
     struct TreeRow {
         kind: TreeKind = TreeKind::server, server: u32 = 0, depth: u32 = 0, project: u32 = 0, thread: usize = 0,
         folded: bool = false, count: u32 = 0, running: u32 = 0, approvals: u32 = 0, last: bool = true, continues: u64 = 0,
@@ -57,6 +57,10 @@ namespace desk {
     const TREE_NONE: u64 = 4
     const TREE_THREAD: u64 = 5
     const TREE_NO_MATCH: u64 = 6
+    const TREE_ARCHIVED: u64 = 7
+    // A project's Archived row is folded unless it is opened: an open one is kept in the settings'
+    // folds as its project's id with this bit (settings.ctx), so it starts folded.
+    const ARCHIVED_OPEN: u32 = 0x80000000
     const TREE_MENU: []u8 = "tree menu"
     const SECOND_MS: u64 = 1000
     const MINUTE_MS: u64 = 60000
@@ -154,8 +158,9 @@ namespace desk {
                 thread => {
                     let c = get_server_client{ app, server = r.server }
                     let th = list::items{ list = c.threads }[r.thread]
-                    show_thread_row{ &ui, &app, &mailbox, &mem, r, th, title = get_thread_title{ th, lang }, selected = r.server == 0 and th.id == followed, index = i }
+                    if show_thread_row{ &ui, &app, &mailbox, &mem, r, th, title = get_thread_title{ th, lang }, selected = r.server == 0 and th.id == followed, index = i } { opened = true }
                 }
+                archived => { show_archived_row{ &ui, &app, r, index = i } }
                 no_projects | none | no_match => {
                     let text = match r.kind { no_projects => tr::threads_no_projects{ lang }, none => tr::threads_no_threads{ lang }, else => tr::threads_no_match{ lang } }
                     let color = if r.kind == TreeKind::no_projects { t.text_muted } else { t.text_disabled }
@@ -166,7 +171,7 @@ namespace desk {
             ui::end{ &ui, scope = item.scope }
         }
         ui::end{ &ui, scope = rows.scope }
-        show_tree_menu{ &ui, &app, opened }
+        show_tree_menu{ &ui, &app, &mailbox, &mem, opened }
     }
 
     // The tree's rows, and their keys given to its list: with several servers each server's row,
@@ -211,12 +216,13 @@ namespace desk {
 
     // Project `project`'s row at `depth`, and unless it is folded its threads newest first, each
     // under the thread whose agent started it (its `parent`, an older thread of the project; else
-    // at the top), or a note when it has none. With a filter, only the threads it takes and the
-    // threads above them, and nothing at all when it takes none. Whether the project was listed.
+    // at the top), or a note when it has none; then its archived threads (list_archived_rows).
+    // With a filter, only the threads it takes and the threads above them, and nothing at all when
+    // it takes none. Whether the project was listed.
     fn list_project_rows { mut app: App, threads: []client::Thread, server: u32, server_hash: u64, project: u32, depth: u32, filter: []u8, lang: l10n::Lang } -> !bool {
         try reserve_tree_places{ &app, count = threads.len }
         let order = list::items{ list = app.tree_order }
-        let n = list_newest_threads{ threads, project, into = order }
+        let n = list_newest_threads{ threads, project, archived = false, into = order }
         let parent = list::items{ list = app.tree_parent }
         let first = list::items{ list = app.tree_first }
         let last = list::items{ list = app.tree_last }
@@ -242,8 +248,16 @@ namespace desk {
             if first[p] == NO_PLACE { first[p] = k } else { next[last[p]] = k }
             last[p] = k
         }
+        // The archived threads: how many, and whether the filter takes any.
+        let mut stored: u32 = 0
+        let mut stored_taken = false
+        for th in threads {
+            if th.project != project or not th.archived { continue }
+            stored = stored + 1
+            if filter.len > 0 and has_text{ text = get_thread_title{ th, lang }, part = filter } { stored_taken = true }
+        }
         if filter.len > 0 {
-            let mut taken = false
+            let mut taken = stored_taken
             for k in 0..n {
                 if not has_text{ text = get_thread_title{ th = threads[order[k]], lang }, part = filter } { continue }
                 taken = true
@@ -259,7 +273,7 @@ namespace desk {
         try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::project, server, depth, project, folded, count = @as(u32, n), running, approvals, .. },
             key = make_tree_key{ kind = TREE_PROJECT, server = server_hash, id = @as(u64, project) } }
         if folded { return true }
-        if n == 0 {
+        if n == 0 and stored == 0 {
             try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::none, server, depth = depth + 1, project, .. }, key = make_tree_key{ kind = TREE_NONE, server = server_hash, id = @as(u64, project) } }
             return true
         }
@@ -295,7 +309,26 @@ namespace desk {
                 if done { break }
             }
         }
+        if stored > 0 and (filter.len == 0 or stored_taken) { try list_archived_rows{ &app, threads, server, server_hash, project, depth = depth + 1, count = stored, filter, lang } }
         return true
+    }
+
+    // A project's Archived row at `depth`, with how many threads it holds (`count`), and unless it
+    // is folded (it is unless opened; never while a filter is typed) its archived threads under it,
+    // newest first, only those the filter takes.
+    fn list_archived_rows { mut app: App, threads: []client::Thread, server: u32, server_hash: u64, project: u32, depth: u32, count: u32, filter: []u8, lang: l10n::Lang } -> ! {
+        let open = filter.len > 0 or is_folded{ settings = app.settings, server = server_hash, project = project | ARCHIVED_OPEN }
+        try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::archived, server, depth, project, folded = not open, count, .. },
+            key = make_tree_key{ kind = TREE_ARCHIVED, server = server_hash, id = @as(u64, project) } }
+        if not open { return }
+        // The live threads are listed: their places are free again.
+        let order = list::items{ list = app.tree_order }
+        let m = list_newest_threads{ threads, project, archived = true, into = order }
+        for k in 0..m {
+            let th = threads[order[k]]
+            if filter.len > 0 and not has_text{ text = get_thread_title{ th, lang }, part = filter } { continue }
+            try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::thread, server, depth = depth + 1, project, thread = order[k], .. }, key = make_tree_key{ kind = TREE_THREAD, server = server_hash, id = th.id } }
+        }
     }
 
     // The scratch lists of list_project_rows, `count` long.
@@ -413,8 +446,12 @@ namespace desk {
     // A server's or a project's row folded or unfolded, as kept in the settings.
     fn fold_tree_row { mut app: App, r: TreeRow, folded: bool } {
         let sh = hash_server{ address = get_server_address{ app, server = r.server } }
-        let project = if r.kind == TreeKind::project { r.project } else { 0 }
-        if set_folded{ settings = &app.settings, server = sh, project, folded } { app.dirty = true }
+        let changed = if r.kind == TreeKind::archived {
+            set_folded{ settings = &app.settings, server = sh, project = r.project | ARCHIVED_OPEN, folded = not folded }
+        } else {
+            set_folded{ settings = &app.settings, server = sh, project = if r.kind == TreeKind::project { r.project } else { 0 }, folded }
+        }
+        if changed { app.dirty = true }
     }
 
     // Folds every row of `r`'s kind (every server, or every project of every server) but `r` when
@@ -441,13 +478,26 @@ namespace desk {
         app.dirty = true
     }
 
-    // The menu of a server's or a project's row (app.tree_menu): Fold all, Unfold all and Fold
-    // others. `opened`: a row opened it this frame.
-    fn show_tree_menu { mut ui: ui::Ui, mut app: App, opened: bool } {
+    // The menu of a row (app.tree_menu): a thread's Archive… or Unarchive (thread_menu.ctx); a
+    // project's Project settings…, then for a server's or a project's Fold all, Unfold all and
+    // Fold others. `opened`: a row opened it this frame.
+    fn show_tree_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, opened: bool } {
         let lang = ui.lang
         let menu = ui::begin_open_menu{ &ui, id = TREE_MENU, first = opened and app.tree_menu_keyed, fresh = opened, opts = ui::Opts{ .. } }
         if menu.open {
             let r = app.tree_menu
+            if r.kind == TreeKind::thread {
+                if has_link{ server = r.server } {
+                    let th = list::items{ list = get_server_client{ app, server = r.server }.threads }[r.thread]
+                    add_archive_item{ &ui, &app, &mailbox, &mem, th }
+                }
+                ui::end{ &ui, scope = menu }
+                return
+            }
+            if r.kind == TreeKind::project and has_link{ server = r.server } {
+                if ui::add_menu_item{ &ui, label = tr::menu_project_settings{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_cog, .. } } { open_project_settings{ &app, &mailbox, &mem, project = r.project } }
+                ui::add_menu_separator{ &ui }
+            }
             if ui::add_menu_item{ &ui, label = tr::tree_fold_all{ lang }, opts = ui::Opts{ icon = ui::lucide::list_chevrons_down_up, .. } } { fold_all_rows{ &app, r, others = false } }
             if ui::add_menu_item{ &ui, label = tr::tree_unfold_all{ lang }, opts = ui::Opts{ icon = ui::lucide::list_chevrons_up_down, .. } } { unfold_all_rows{ &app } }
             if ui::add_menu_item{ &ui, label = tr::tree_fold_others{ lang }, opts = ui::Opts{ icon = ui::lucide::chevrons_down_up, .. } } { fold_all_rows{ &app, r, others = true } }
@@ -510,7 +560,7 @@ namespace desk {
         let rows = list::items{ list = app.tree_rows }
         let i = @as(usize, index)
         let r = rows[i]
-        let can_fold = r.kind == TreeKind::server or r.kind == TreeKind::project
+        let can_fold = r.kind == TreeKind::server or r.kind == TreeKind::project or r.kind == TreeKind::archived
         let mut to: usize = NO_PLACE
         match key {
             up => {
@@ -551,7 +601,7 @@ namespace desk {
 
     // Whether a row is one the keys move to: a server's, a project's or a thread's.
     fn is_header_row { r: TreeRow } -> bool {
-        return r.kind == TreeKind::server or r.kind == TreeKind::project or r.kind == TreeKind::thread
+        return r.kind == TreeKind::server or r.kind == TreeKind::project or r.kind == TreeKind::thread or r.kind == TreeKind::archived
     }
 
     // A fold's chevron, in a box of 16 units: down while open, right while folded.
@@ -619,6 +669,7 @@ namespace desk {
     // filter shows.
     fn is_row_folded { app: App, r: TreeRow } -> bool {
         let sh = hash_server{ address = get_server_address{ app, server = r.server } }
+        if r.kind == TreeKind::archived { return not is_folded{ settings = app.settings, server = sh, project = r.project | ARCHIVED_OPEN } }
         return is_folded{ settings = app.settings, server = sh, project = if r.kind == TreeKind::project { r.project } else { 0 } }
     }
 
@@ -708,13 +759,15 @@ namespace desk {
     }
 
     // A thread's row: its dot, its title (cut with dots; whole in a tooltip), and "approval",
-    // "running" or how long ago it last did something. A click (or Enter) brings its tab to the
-    // front or opens it, for a thread of a server the app has a link to.
-    fn show_thread_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, th: client::Thread, title: []u8, selected: bool, index: u32 } {
+    // "running" or how long ago it last did something; an archived thread's, while the row is
+    // hovered or focused, an Unarchive button instead. A click (or Enter) brings its tab to the
+    // front or opens it, for a thread of a server the app has a link to; its menu archives or
+    // unarchives it. Whether its menu opened.
+    fn show_thread_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, th: client::Thread, title: []u8, selected: bool, index: u32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let id = ui::make_id{ ui, name = "thread" }
-        let touch = press_tree_row{ &ui, &app, id, index, menu = false }
+        let touch = press_tree_row{ &ui, &app, id, index, menu = true }
         let it = touch.it
         let fill: ?ui::Color = if selected { t.selection } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
@@ -724,7 +777,11 @@ namespace desk {
         ui::describe{ &ui, id, role = ui::Role::list_row, label = title, value = 0.0, flags = if selected { ui::NODE_SELECTED } else { 0 } }
         add_dot{ &ui, color = if th.approvals > 0 { t.warning } else if th.running { t.focus_ring } else { t.text_disabled } }
         ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = if th.title.len > 0 { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        if th.approvals > 0 {
+        let restore_id = ui::make_id{ ui, name = "unarchive" }
+        let linked = has_link{ server = r.server }
+        if th.archived and linked and (it.hovered or it.focused or ui::get_hover{ ui } == restore_id) {
+            if add_row_button{ &ui, name = "unarchive", icon = ui::lucide::archive_restore, tip = tr::unarchive_button{ lang }, enabled = not is_unarchiving{ app, thread = th.id } } { ask_unarchive{ &app, &mailbox, &mem, thread = th.id } }
+        } else if th.approvals > 0 {
             ui::add_text{ &ui, text = tr::thread_approval{ lang }, style = ui::TextStyle{ color = t.warning, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         } else if th.running {
             ui::add_text{ &ui, text = tr::thread_running{ lang }, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
@@ -735,7 +792,32 @@ namespace desk {
         if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
         ui::add_tooltip{ &ui, anchor = id, text = title }
-        if (it.clicked or touch.key == TreeKey::activate) and has_link{ server = r.server } { show_thread{ &app, &mailbox, &mem, thread = th.id } }
+        if (it.clicked or touch.key == TreeKey::activate) and linked { show_thread{ &app, &mailbox, &mem, thread = th.id } }
+        if touch.menu { app.tree_menu = r }
+        move_tree_focus{ &app, index, key = touch.key }
+        return touch.menu
+    }
+
+    // A project's Archived row: its chevron, its icon, "Archived" and how many threads it holds. A
+    // click (or Enter) folds or unfolds it.
+    fn show_archived_row { mut ui: ui::Ui, mut app: App, r: TreeRow, index: u32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "archived" }
+        let touch = press_tree_row{ &ui, &app, id, index, menu = false }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = THREAD_ROW }, padding = ui::Insets{ left = 0.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, ..
+        } }
+        add_chevron{ &ui, folded = r.folded }
+        ui::add_icon{ &ui, icon = ui::lucide::archive, size = t.font_size * 0.9, color = t.text_muted }
+        ui::add_text{ &ui, text = tr::threads_archived{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::write_fmt{ &ui, text = @fmt("{}", r.count) }
+        let count = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = t.text_disabled, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = tr::threads_archived{ lang }, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
+        if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
         move_tree_focus{ &app, index, key = touch.key }
     }
 
@@ -835,7 +917,8 @@ namespace desk {
             ui::end{ &ui, scope = head }
         }
         show_transcript{ &ui, &app, thread }
-        show_composer{ &ui, &app, &mailbox, &mem, thread }
+        let archived = if let x = find_thread{ client = app.client, id = thread } { x.archived } else { false }
+        if archived { show_archived_box{ &ui, &app, &mailbox, &mem, thread } } else { show_composer{ &ui, &app, &mailbox, &mem, thread } }
         ui::end{ &ui, scope = pane }
     }
 
@@ -944,6 +1027,8 @@ namespace desk {
             tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
             turn => "",
             error => tr::entry_error{ lang },
+            archived => tr::entry_archived{ lang },
+            unarchived => tr::entry_unarchived{ lang },
         }
     }
 
@@ -955,7 +1040,21 @@ namespace desk {
         if part == 0 { return get_entry_head{ &ui, e, agent } }
         if part != 1 { return null }
         if let ended = e.ended { return write_turn_ended{ &ui, ended } }
+        if let moved = write_move_text{ &ui, e } { return moved }
         return list::items{ list = e.text }
+    }
+
+    // An archive's or an unarchive's line, in the app's words, into the frame's text; null for
+    // other entries.
+    fn write_move_text { mut ui: ui::Ui, e: client::Entry } -> ?[]u8 {
+        let lang = ui.lang
+        let slot: []u8 = list::items{ list = e.text }
+        match e.kind {
+            archived => { ui::write_fmt{ &ui, text = tr::entry_archived_text{ lang, files = @as(i64, e.item), slot, _ } } }
+            unarchived => { ui::write_fmt{ &ui, text = tr::entry_unarchived_text{ lang, restored = if e.item == 1 { "yes" } else { "no" }, slot, _ } } }
+            else => { return null }
+        }
+        return ui::take_text{ &ui }
     }
 
     // Whether a link an agent wrote may be opened by the OS: `http:`, `https:` and `mailto:`
@@ -1005,6 +1104,10 @@ namespace desk {
             // A turn's end, in the frame's words: short, and wrapped as it is drawn.
             let text = write_turn_ended{ &ui, ended }
             ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            return
+        }
+        if let moved = write_move_text{ &ui, e } {
+            ui::add_selectable_text{ &ui, key, part = 1, text = moved, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             return
         }
         if let md = doc {
@@ -1116,13 +1219,13 @@ namespace desk {
 }
 
 namespace desk {
-    // The threads of `project`, newest first (by id, whatever order the server listed them in), as
-    // their indices in `threads`, into `into`; how many (at most into.len). A heap sort: any number
-    // of threads in n log n.
-    fn list_newest_threads { threads: []client::Thread, project: u32, into: []mut usize } -> usize {
+    // The threads of `project`, archived or not as `archived` says, newest first (by id, whatever
+    // order the server listed them in), as their indices in `threads`, into `into`; how many (at
+    // most into.len). A heap sort: any number of threads in n log n.
+    fn list_newest_threads { threads: []client::Thread, project: u32, archived: bool, into: []mut usize } -> usize {
         let mut n: usize = 0
         for th at i in threads {
-            if th.project != project or n >= into.len { continue }
+            if th.project != project or th.archived != archived or n >= into.len { continue }
             into[n] = i
             n = n + 1
         }

@@ -35,6 +35,8 @@ namespace summary_tests {
             session{ id } => { try utf8::push_fmt{ &b, text = @fmt("session {}", id) } }
             error{ text } => { try utf8::push_fmt{ &b, text = @fmt("error {}", first_line{ text }) } }
             other{ raw } => { try utf8::push_fmt{ &b, text = @fmt("other {}", type_of{ raw }) } }
+            archived{ files } => { try utf8::push_fmt{ &b, text = @fmt("archived {}", files) } }
+            unarchived{ restored } => { try utf8::push_fmt{ &b, text = @fmt("unarchived {}", restored) } }
             unknown => { try utf8::push_fmt{ &b, text = @fmt("unknown") } }
         }
     }

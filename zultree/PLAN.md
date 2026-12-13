@@ -222,8 +222,10 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   - `raw.jsonl`: every line Claude or Codex sent, exactly as sent. Used to fix bugs and rebuild a
     log. Clients never see it.
   - `meta`: title, status, agents and so on. It can always be rebuilt from the log.
-- Each project has a folder for its todo lists and roles.
-- The project list lives in `state.json`.
+- Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists and
+  roles.
+- The project list and the slots of each project's pool live in `state.json`.
+- Scripts' output goes to `server.log`.
 - Files that are replaced whole are written to a new file, then renamed.
 - Each event is written to disk before it is sent to anyone.
 - On start, a half-written last line is cut off.
@@ -231,25 +233,58 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 
 ### 4.8 Worktree pool
 
-- Each project has a pool of slots: `<repo>-pool\1`, `\2`, and so on (the folder can be changed).
-- Pool settings: how many free slots to keep ready (at least 1), and the most slots allowed. When
-  all slots are busy and the pool is full, zultree asks before making another.
+- Each project has a pool of slots: `<repo>-pool\1`, `\2`, and so on (the folder can be changed;
+  a relative one is in the repo's folder; slots already made stay where they are). A new slot takes
+  the lowest number whose folder isn't there and that no project's slot has (projects may share a
+  pool folder).
+- Project settings: the pool's folder, how many free slots to keep ready (at least 1; default 1),
+  the most slots (default 4), the three scripts, environment variables, other `claude` and `codex`
+  programs, and the branch new threads start from. They are changed in the desktop's Project
+  settings dialog (the project's context menu).
+- The server makes slots ahead of need, one at a time, while a project has fewer free slots than
+  it keeps ready and fewer slots than its most. When all slots are busy and the pool is full,
+  zultree asks before making another; while a slot is being made ahead of need, a new thread waits
+  for it instead.
 - **A project's setup script** runs once when a slot is made (for example, to create junctions or
   build tools). **A teardown script** runs before a slot is removed. **An optional script** runs
   each time a slot is handed to a thread.
+- Scripts run in the slot, with the project's variables and `ZULTREE_REPO`, `ZULTREE_SLOT` and
+  `ZULTREE_THREAD`: on Windows as a batch file (`cmd /d /c`, echo off, which first changes to the
+  slot), elsewhere with `sh`. Their output goes to `server.log`; a failure shows its exit code and
+  the end of its output. A script running over 30 minutes is stopped.
+- zultree checks that a slot's folder is a worktree of the project's repo before it changes it.
+  A slot is reset only after its work is saved, or when the user agreed to throw it away; a slot
+  that couldn't be given back clean is broken, its changes kept.
+- A slot whose setup fails is broken: it is never handed out, the error is shown, and no more
+  slots are made ahead of need until it is removed.
 - **New thread:** take a free slot, create the branch `agent/<thread-name>` from the project's
-  current branch (or a branch you pick), reset the slot, then run the optional script.
+  current branch (or the settings' branch, or one the request names), reset the slot, then run the
+  optional script. If that script fails, the branch is deleted and the slot is free again.
 - **Reset:** `git reset --hard` and `git clean -fd`. Ignored files, such as build output, are kept,
-  so builds stay fast. A slot whose junctions are not ignored by git fails setup.
-- **Archive a thread:** save any uncommitted work (changed and new files) to a hidden ref,
-  `refs/agent-stash/<thread-name>`, then reset the slot and give it back to the pool.
-- **Unarchive:** take a slot (its old one if free), switch to the thread's branch, and put the
-  saved work back. A conflict is shown as an error and the hidden ref is kept.
+  so builds stay fast. Setup fails if it leaves anything git doesn't ignore (its junctions too).
+- **Archive a thread:** only when its agent has no work. Its agent's process (and what it
+  started) is closed and waited for, the branch or commit it is on is kept, any uncommitted work
+  (changed, new, deleted and staged files) is saved to a hidden ref,
+  `refs/agent-stash/<thread-name>` (as git's stash makes it, through a temporary index; a ref
+  already there is moved to `refs/agent-stash/<thread-name>-<k>`), the slot is reset and detached.
+  The thread's archive is written to its log, then the slot is given back to the pool. An
+  archived thread takes no messages.
+- **Unarchive:** take a slot (its old one if free, else as a new thread does), switch to the branch
+  or commit the thread was on, put the saved work back as it was, staged files staged, then run the
+  optional script. The hidden ref is deleted only once the thread is live again. A branch that
+  moved meanwhile gets the work unstaged and keeps the ref; a conflict is shown as an error, the
+  thread comes back without the work, and the hidden ref is kept.
+- On start, the server puts right what a stop part way left: a busy slot whose thread is archived
+  or was never made is free; a slot is held by one live thread at most. Threads that shared the
+  one slot of a project from before the pool are archived, without work, but the newest.
 - **Checkpoints:** at the end of every turn, save the slot's state to
   `refs/agent-ckpt/<thread-name>/<turn>`, with the list of files the turn touched.
 - **Revert to turn N:** save the current state to a hidden ref first, then restore checkpoint N.
-- Removing a slot never uses `--force`; if git refuses, zultree says why and asks before throwing
-  changes away. Deleting a branch uses `git branch -d`, never `-D`.
+- Removing a slot (a free or broken one, from Project settings) never uses `--force`; if it has
+  changes, zultree says what they are and asks before throwing them away (only those: changes that
+  came since are asked about again). Its teardown script runs, then every link in it that git
+  doesn't track is removed (`rmdir`), then `git worktree remove`. A slot whose removal fails after
+  its teardown is broken. Deleting a branch uses `git branch -d`, never `-D`.
 
 ### 4.9 Approvals
 
@@ -324,6 +359,8 @@ Every agent has a mode, and the mode can change between turns:
   a Codex process has started).
 - Messages that change things (new thread, add agent, send message, answer approval, stop, archive,
   revert, change mode, edit todo item) get a reply saying whether they worked.
+- A reply can carry a question (a pool that is full, a slot with changes to throw away). The
+  client asks the user, and sends the request again with the answer.
 - Images go as binary WebSocket messages.
 - Unknown fields are ignored. Unknown event kinds are kept as "unknown", not treated as errors.
 
@@ -586,7 +623,7 @@ test passes.
 ### M4: Full server
 
 - [x] 1. Codex.
-- [ ] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
+- [x] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
 - [ ] 3. Checkpoints and revert.
 - [ ] 4. Approvals and modes.
 - [ ] 5. Closing idle agents, resume, stopping turns.
@@ -744,4 +781,5 @@ in `zultree/fixtures/`.
 - Stopping the server stops running turns and marks them interrupted.
 - The server writes its own log file in the data folder.
 - Claude and Codex are found on `PATH` unless a project says otherwise.
+- A project's pool keeps 1 free slot ready and has at most 4 slots.
 - The size limit for catching an agent up is 16,000 tokens, set per project.

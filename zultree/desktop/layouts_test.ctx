@@ -365,7 +365,7 @@ fn lists_a_projects_threads_newest_first { mut t: Test, mut mem: Mem } -> ! {
     try add_thread{ &c, id = 2, project = 1 }
     let all = list::items{ list = c.threads }
     let mut order: [8]usize = [0; 8]
-    let n = desk::list_newest_threads{ threads = all, project = 1, into = order[..] }
+    let n = desk::list_newest_threads{ threads = all, project = 1, archived = false, into = order[..] }
     @expect(&t, n == 3 and all[order[0]].id == 10 and all[order[1]].id == 2 and all[order[2]].id == 1)
 }
 

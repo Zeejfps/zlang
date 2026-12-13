@@ -76,6 +76,11 @@ namespace desk {
         asking: list::List(Asking, heap::Heap), asked_listings: u64, wanted: list::List(WantedNotice, heap::Heap),
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
+        // The pool (pool.ctx): the thread the archive dialog is of, while it is open, and whether
+        // it asked (and which request); the thread last asked to unarchive; the project whose
+        // settings are open, and their fields.
+        archiving: bool, archive_thread: u64, archive_asked: bool, archive_request: u32, unarchiving: u64,
+        configuring_project: bool, setting: u32, fields: ProjectFields,
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -100,6 +105,8 @@ namespace desk {
             asking = list::new(Asking){ realloc = heap::alloc, heap }, asked_listings = 0, wanted = list::new(WantedNotice){ realloc = heap::alloc, heap },
             now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
+            archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
+            configuring_project = false, setting = 0, fields = make_project_fields{ heap },
         }
     }
 
@@ -117,6 +124,7 @@ namespace desk {
     fn count_rest { app: App } -> u64 {
         return @hash(app.focus) +% @as(u64, app.client.next_request) +% app.tree_reveal +% app.want +% @as(u64, app.layouts.current)
             +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
+            +% @as(u64, app.archiving) +% app.archive_thread +% @as(u64, app.configuring_project) +% @as(u64, @as(u8, client::get_question{ client = app.client }.ask)) +% @as(u64, app.client.questions.len)
     }
 
     // ---- opening threads
@@ -237,7 +245,7 @@ namespace desk {
     // A new thread in `project` of the app's server, with an agent of `agent`, its tab opened and
     // its row shown in Threads when it comes (take_made_thread).
     fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, agent: proto::Agent } {
-        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project, agent } iferr {}
+        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project, agent, base = null } iferr {}
     }
 
     // Add project's dialog, opened on the app's own server.
@@ -352,6 +360,9 @@ namespace desk {
             show_save_layout{ &ui, &app }
             show_settings{ &ui, &app }
             show_about{ &ui, &app }
+            show_archive_dialog{ &ui, &app, &mailbox, &mem }
+            show_project_settings{ &ui, &app, &mailbox, &mem }
+            show_question{ &ui, &app, &mailbox, &mem }
         }
     }
 
@@ -379,6 +390,7 @@ namespace desk {
                         let menu = ui::begin_dock_tab_menu{ &ui, &dock }
                         if menu.open {
                             if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ icon = ui::lucide::list, .. } } { show_in_threads = thread }
+                            if let x = th { add_archive_item{ &ui, &app, &mailbox, &mem, th = x } }
                         }
                         ui::end{ &ui, scope = menu }
                     } else {

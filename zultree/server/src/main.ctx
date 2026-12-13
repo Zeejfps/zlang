@@ -84,11 +84,18 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         return 2
     }
     let mut buf: [4096]u8
-    let dir = data::find_folder{ &proc, given = options.data, into = buf[..] } ifnull {
+    let found = data::find_folder{ &proc, given = options.data, into = buf[..] } ifnull {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: no data folder: give one with --data\n") }
         return 1
     }
-    if options.pair { return pair_command{ &io, &fs, &net, &threads, &random, dir, options } }
+    if options.pair { return pair_command{ &io, &fs, &net, &threads, &random, dir = found, options } }
+    // Absolute: scripts and git run in other folders (slot.ctx).
+    let mut ah = heap::new{ &mem }
+    let whole = fs::make_absolute{ &fs, heap = &ah, realloc = heap::alloc, path = found } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't find the data folder {}: {}\n", found, error) }
+        return 1
+    }
+    let dir: []u8 = whole
     let lock = data::open{ &fs, dir } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the data folder {}: {}\n", dir, error) }
         return 1
@@ -130,14 +137,18 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     return 0
 }
 
-// Runs the agents and the connections until the program is asked to stop.
+// Runs the agents, the pools' keeping task (pool.ctx) and the connections until the program is
+// asked to stop.
 fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, programs: agent::Programs } -> ! {
     let mut agents: task::Task(!)
     try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
+    let mut keeping: task::Task(!)
+    try task::start_concurrent{ &threads, task = &keeping, run = pool::keep_ready{ &threads, &proc, &fs, &mem, &hub, data = server.data, _ } }
     let mut serving: task::Task(!)
     try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server, _ } }
     _ = try stop::wait{ &stop }
     _ = task::cancel{ &threads, task = &serving }
+    _ = task::cancel{ &threads, task = &keeping }
     _ = task::cancel{ &threads, task = &agents }
 }
 

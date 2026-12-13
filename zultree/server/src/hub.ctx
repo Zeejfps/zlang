@@ -51,9 +51,27 @@ namespace hub {
         broken: bool,
     }
 
-    // A git repo whose threads work in its slot (slot.ctx): `holder` is the thread that has the
-    // slot, 0 while it is free.
-    struct Project { id: u32, repo: []mut u8, slot: []mut u8, holder: u64 }
+    // A slot of a project's pool (pool.ctx, slot.ctx): its number, its folder, what it is doing,
+    // the thread it is busy with (while it is made or removed, the thread it is made for, 0 for
+    // none), and why it is broken (its setup failed).
+    struct Slot { n: u32, path: []mut u8, state: proto::SlotState, thread: u64, why: []mut u8 }
+
+    // A git repo whose threads work in the slots of its pool, and its settings (PLAN.md §4.8):
+    // as JSON (proto::Settings, "{}" for the defaults), and what the server reads of them often:
+    // the pool's folder, the free slots kept ready and the most slots, the variables (each
+    // NAME=VALUE and a line feed), and the claude and codex programs (empty for the server's).
+    struct Project {
+        id: u32,
+        repo: []mut u8,
+        settings: []mut u8,
+        pool: []mut u8,
+        ready: u32,
+        most: u32,
+        env: []mut u8,
+        claude: []mut u8,
+        codex: []mut u8,
+        slots: list::List(Slot, heap::Heap),
+    }
 
     struct Thread {
         id: u64,
@@ -73,6 +91,10 @@ namespace hub {
         exited: bool,                           // its agent's output has ended, and its tasks haven't seen it yet
         failures: u32,                          // its agent's processes in a row that ended before a turn started, with messages waiting
         busy: bool,                             // a turn has started and not ended
+        archived: bool,                         // archived (PLAN.md §4.8): from its archive's start until it is unarchived
+        head: list::List(u8, heap::Heap),       // archived: where its HEAD was, a branch, or a commit where `detached`
+        detached: bool,
+        moving: bool,                           // being archived or unarchived
         pending: u32,                           // your messages whose turns haven't started
         title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
         last_time: u64,                         // its last event's time
@@ -116,8 +138,14 @@ namespace hub {
 
     error no_thread{ id: u64 }
     error no_project{ id: u32 }
-    error slot_busy{ thread: u64 }          // the project's slot is another thread's (one slot until the full pool, M4)
     error not_running{ thread: u64 }        // Stop of a thread whose agent runs no turn
+    error pool_full{ slots: u32, most: u32 }    // every slot of the project's pool is busy, and it has its most
+    error no_slot{ n: u32 }
+    error slot_in_use{ n: u32 }             // a slot that isn't free or broken, to remove
+    error archived_thread{ thread: u64 }    // a message to, or an archive of, an archived thread
+    error not_archived{ thread: u64 }
+    error thread_running{ thread: u64 }     // an archive of a thread whose agent has work
+    error thread_moving{ thread: u64 }      // the thread is being archived or unarchived
 
     fn new { heap: *mut heap::Heap } -> Hub {
         return Hub{
@@ -138,15 +166,49 @@ namespace hub {
         }
     }
 
-    // Adds the project of the git repo at `repo`, whose slot is at `slot`: its id.
-    fn add_project { mut value: Hub, repo: []u8, slot: []u8 } -> !u32 {
+    // Adds the project of the git repo at `repo`, with the default settings and no slots: its id.
+    fn add_project { mut value: Hub, repo: []u8 } -> !u32 {
         let id = value.next_project
         let r = try copy{ value, bytes = repo }
-        let s = try copy{ value, bytes = slot }
-        try list::push{ list = &value.projects, item = Project{ id, repo = r, slot = s, holder = 0 } }
+        try list::push{ list = &value.projects, item = Project{
+            id, repo = r, settings = try copy{ value, bytes = "{}" }, pool = try copy{ value, bytes = "" }, ready = 1, most = 4,
+            env = try copy{ value, bytes = "" }, claude = try copy{ value, bytes = "" }, codex = try copy{ value, bytes = "" },
+            slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap },
+        } }
         value.next_project = id + 1
-        value.projects_version = value.projects_version + 1
+        try set_settings{ &value, project = id, settings = proto::Settings{ .. }, text = "{}" }
         return id
+    }
+
+    // The project's settings: `settings`, which `text` is as JSON.
+    fn set_settings { mut value: Hub, project: u32, settings: proto::Settings, text: []u8 } -> ! {
+        let p = find_project{ value, id = project } ifnull { return no_project{ id = project } }
+        let mut pb: [4096]u8
+        let pool = try slot::find_pool{ repo = p.repo, given = settings.pool, into = pb[..] }
+        let mut vars = list::new(u8){ realloc = heap::alloc, heap = value.heap }
+        for v in settings.env {
+            for c in v { try list::push{ list = &vars, item = c } }
+            try list::push{ list = &vars, item = '\n' }
+        }
+        let env = try list::take{ list = &vars }
+        free_bytes{ heap = value.heap, bytes = p.settings }
+        p.settings = try copy{ value, bytes = text }
+        free_bytes{ heap = value.heap, bytes = p.pool }
+        p.pool = try copy{ value, bytes = pool }
+        free_bytes{ heap = value.heap, bytes = p.env }
+        p.env = env
+        free_bytes{ heap = value.heap, bytes = p.claude }
+        p.claude = try copy{ value, bytes = settings.claude }
+        free_bytes{ heap = value.heap, bytes = p.codex }
+        p.codex = try copy{ value, bytes = settings.codex }
+        p.ready = settings.ready
+        p.most = settings.most
+        value.projects_version = value.projects_version + 1
+    }
+
+    // Gives back memory from the hub's heap.
+    fn free_bytes { heap: *mut heap::Heap, bytes: []mut u8 } {
+        _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
     }
 
     fn find_project { value: Hub, id: u32 } -> ?*mut Project from value {
@@ -154,31 +216,12 @@ namespace hub {
         return null
     }
 
-    // A new thread's id, and the project's slot claimed for it: its repo's and slot's paths,
-    // copied into memory from std's heap, the caller's to free.
-    struct Claim { id: u64, repo: []mut u8, slot: []mut u8 }
-
-    fn claim_slot { mut value: Hub, mut mem: Mem, project: u32 } -> !Claim {
-        let p = find_project{ value, id = project } ifnull { return no_project{ id = project } }
-        if p.holder != 0 { return slot_busy{ thread = p.holder } }
-        let mut h = heap::new{ &mem }
-        let repo = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = p.repo.len }
-        slice::copy(u8){ dst = repo, src = p.repo }
-        let slot = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = p.slot.len }
-        slice::copy(u8){ dst = slot, src = p.slot }
-        let id = value.next_id
-        value.next_id = id + 1
-        p.holder = id
-        return Claim{ id, repo, slot }
+    fn find_slot { p: *mut Project, n: u32 } -> ?*mut Slot from p {
+        for &s in list::items{ list = p.slots } { if s.n == n { return &s } }
+        return null
     }
 
-    // Gives back the slot claimed for thread `thread`, whose making failed.
-    fn release_slot { mut value: Hub, project: u32, thread: u64 } {
-        let p = find_project{ value, id = project } ifnull { return }
-        if p.holder == thread { p.holder = 0 }
-    }
-
-    // A new thread's id, for a thread of no project.
+    // A new thread's id.
     fn take_id { mut value: Hub } -> u64 {
         let id = value.next_id
         value.next_id = id + 1
@@ -234,6 +277,10 @@ namespace hub {
             exited = false,
             failures = 0,
             busy = false,
+            archived = false,
+            head = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+            detached = false,
+            moving = false,
             pending = 0,
             title = list::new(u8){ realloc = heap::alloc, heap = value.heap },
             last_time = 0,
@@ -286,6 +333,17 @@ namespace hub {
                 if t.pending > 0 { t.pending = t.pending - 1 }
                 return true
             }
+            archived{ head, detached } => {
+                t.archived = true
+                list::clear{ list = &t.head }
+                for c in head { try list::push{ list = &t.head, item = c } }
+                t.detached = detached
+                return true
+            }
+            unarchived => {
+                t.archived = false
+                return true
+            }
             turn_ended => {
                 t.ended = t.ended + 1
                 t.busy = false
@@ -320,7 +378,8 @@ namespace hub {
     // Your message to the thread's agent: its `user_text` event, and the message waiting in the
     // thread's inbox, which wakes the agents' task when no agent runs.
     fn send { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, text: []u8 } -> ! {
-        if find{ value, id = thread } == null { return no_thread{ id = thread } }
+        let found = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        if found.archived { return archived_thread{ thread } }
         let message = Message{ text = try copy{ value, bytes = text } }
         _ = try record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::user_text{ text } }
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }

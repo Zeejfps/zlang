@@ -210,3 +210,88 @@ notice-approval = { $count ->
     [one] An agent is waiting for your approval
    *[other] { $count } approvals are waiting for you
 }
+
+## Archive and unarchive (PLAN.md §4.8).
+# A thread's menu, in Threads and on its tab.
+thread-menu-archive = Archive…
+thread-menu-unarchive = Unarchive
+# A project's archived threads, at the bottom of its threads in Threads.
+threads-archived = Archived
+# The archive dialog: the thread's title, its slot, its branch and its hidden ref.
+archive-title = Archive { $title }?
+archive-slot = Its slot { $slot } goes back to the pool. The branch { $branch } and the transcript stay.
+archive-no-slot = It holds no slot. The branch { $branch } and the transcript stay.
+archive-stash = Uncommitted files are saved to { $stash } and come back when you unarchive.
+archive-running = Its agent is working. Stop its turn first, or wait for it to end.
+archive-busy = Archiving: saving the work, resetting the slot, giving it back…
+archive-button = Archive
+archive-stop = Stop turn
+# An archived thread's tab, where the composer was.
+archived-box = Archived. The branch { $branch } and the transcript stay; uncommitted files are kept in { $stash }. Unarchive to send messages.
+unarchive-button = Unarchive
+unarchive-busy = Unarchiving: taking a slot, switching to the branch, putting the saved work back…
+# The transcript's lines of an archive and an unarchive.
+entry-archived = Archived
+entry-unarchived = Unarchived
+# @arg files: i64
+entry-archived-text = { $files ->
+    [0] Its slot { $slot } went back to the pool. It had no uncommitted files.
+    [one] Its slot { $slot } went back to the pool. { $files } uncommitted file was saved.
+   *[other] Its slot { $slot } went back to the pool. { $files } uncommitted files were saved.
+}
+entry-unarchived-text = { $restored ->
+    [yes] It took the slot { $slot }, and its saved work went back.
+   *[no] It took the slot { $slot }.
+}
+
+## The questions a server asks before it goes on.
+question-pool-title = Every slot busy
+# @arg slots: i64
+# @arg most: i64
+question-pool-full = All { $slots } of { $project }'s slots are in use, and { $most } is its most. Make one more slot?
+question-not-now = Not now
+question-make-slot = Make a slot
+question-discard-title = The slot has changes
+question-discard = Git won't remove the slot: { $why } Throw its changes away?
+question-keep = Keep them
+question-throw = Throw away
+
+## A project's settings.
+menu-project-settings = Project settings…
+project-settings-title = Settings of { $project }
+project-settings-loading = Reading the settings…
+project-settings-pool = Pool folder
+project-settings-pool-hint = { $repo }-pool
+project-settings-ready = Slots kept ready
+project-settings-most = Most slots
+project-settings-branch = Base branch
+project-settings-branch-hint = The branch the project's folder has checked out
+project-settings-claude = Claude program
+project-settings-codex = Codex program
+project-settings-program-hint = The server's
+project-settings-env = Variables
+project-settings-env-hint = NAME=VALUE, one a line
+project-settings-setup = Setup script
+project-settings-setup-hint = Runs once when a slot is made
+project-settings-teardown = Teardown script
+project-settings-teardown-hint = Runs before a slot is removed
+project-settings-handout = Handout script
+project-settings-handout-hint = Runs each time a slot is handed to a thread
+project-settings-scripts = Scripts run in the slot: a batch file run by cmd on Windows, a script run by sh elsewhere, with the variables above and ZULTREE_REPO, ZULTREE_SLOT and ZULTREE_THREAD.
+project-settings-slots = Slots
+project-settings-no-slots = No slots yet.
+project-settings-bad-number = Slots kept ready and most slots are whole numbers, at least 1, and most is no fewer than ready.
+project-settings-saving = Saving…
+project-settings-too-long = A setting is longer than this dialog takes: it can't be saved from here.
+# A slot's state in Project settings.
+slot-state = { $state ->
+    [making] being made
+    [free] free
+    [busy] busy
+    [broken] broken
+    [removing] being removed
+   *[other] unknown
+}
+# @arg thread: u64
+slot-busy-with = busy with thread { $thread }
+slot-remove = Remove

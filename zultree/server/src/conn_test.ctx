@@ -36,6 +36,7 @@ namespace conn_tests {
             projects => kind == "projects",
             threads => kind == "threads",
             models => kind == "models",
+            settings => kind == "settings",
             unknown => false,
         }
     }
@@ -80,14 +81,35 @@ namespace conn_tests {
         @expect(&t, not (refused is reply{ error == null }))
 
         // An agent the server doesn't run: refused, and no thread is made.
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown, base = null, more = false } }
         let unknown = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, unknown is reply{ request == 9 })
         @expect(&t, unknown is reply{ thread == null })
         @expect(&t, not (unknown is reply{ error == null }))
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex, base = null, more = false } }
         let made = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, made is reply{ thread == 1 })
+
+        // The project's settings: the defaults, changed, refused when they don't hold; with its
+        // one slot busy and its most 1, a new thread asks first.
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::get_settings{ request = 10, project = 1 } }
+        let read = try next_of{ &net, &threads, &socket, &heap, into, kind = "settings" }
+        @expect(&t, read is settings{ request == 10 })
+        let settings{ settings = defaults } = read else { return proto_closed }
+        @expect(&t, defaults.ready == 1 and defaults.most == 4 and defaults.setup.len == 0)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::set_settings{ request = 11, project = 1, settings = proto::Settings{ most = 1, branch = "main", .. } } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" } is reply{ error == null })
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::set_settings{ request = 12, project = 1, settings = proto::Settings{ ready = 0, .. } } }
+        let bad = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, bad is reply{ request == 12 })
+        @expect(&t, not (bad is reply{ error == null }))
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::get_settings{ request = 13, project = 1 } }
+        let settings{ settings = changed } = try next_of{ &net, &threads, &socket, &heap, into, kind = "settings" } else { return proto_closed }
+        @expect(&t, changed.most == 1 and changed.branch == "main")
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 14, project = 1, agent = proto::Agent::claude, base = null, more = false } }
+        let full = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        let reply{ question } = full else { return proto_closed }
+        @expect(&t, question is pool_full{ slots == 1, most == 1 })
 
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::subscribe{ thread = 1, after = 0 } }
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, text = "hello there\nsecond line" } }
@@ -121,7 +143,7 @@ namespace conn_tests {
     fn a_client_adds_a_project_starts_a_thread_and_follows_it { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
         let mut said: slot::Said
-        slot::git{ &proc, dir = ".", args = ["--version"], &said } iferr {
+        slot::git{ &proc, &fs, dir = ".", args = ["--version"], &said } iferr {
             test::skip{ &t, why = "needs git on PATH" }
             return
         }
@@ -140,10 +162,10 @@ namespace conn_tests {
         defer slot_tests::remove_tree{ &fs, &mem, dir = repo }
         try fs::make_dir{ &fs, path = repo }
         try fs::make_dir{ &fs, path = data }
-        try slot_tests::run{ &t, &proc, dir = repo, args = ["init", "-q", "-b", "main"] }
-        try slot_tests::run{ &t, &proc, dir = repo, args = ["config", "user.email", "test@example.com"] }
-        try slot_tests::run{ &t, &proc, dir = repo, args = ["config", "user.name", "test"] }
-        try slot_tests::run{ &t, &proc, dir = repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["config", "user.name", "test"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
 
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }

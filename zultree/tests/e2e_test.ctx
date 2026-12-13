@@ -1,9 +1,11 @@
-// End to end (PLAN.md §8, M3 step 4, M4 step 1): the real zultree-server, as a process, with
-// fakeagent as its Claude replaying fixtures/claude_resume.jsonl, or as its Codex replaying
+// End to end (PLAN.md §8, M3 step 4, M4 steps 1 and 2): the real zultree-server, as a process,
+// with fakeagent as its Claude replaying fixtures/claude_resume.jsonl, or as its Codex replaying
 // fixtures/codex_main.jsonl, and the desktop's client (zultree/core) in this process, over
 // WebSocket. The client adds a project (a git repo made beside this file), starts a thread with
-// that agent, follows it, sends a prompt, and gets back every event of the turn as its
-// transcript, the connection's task waking the window (here a count) as messages come.
+// that agent in a slot of the project's pool, follows it, sends a prompt, and gets back every
+// event of the turn as its transcript, the connection's task waking the window (here a count) as
+// messages come. Then it archives the thread, with a file of the thread's in its slot, and
+// unarchives it, the file coming back.
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -92,6 +94,76 @@ namespace e2e_tests {
 
     fn text_of { e: client::Entry } -> []u8 from e { return list::items{ list = e.text } }
 
+    fn archive_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::archive }.done }
+    fn unarchive_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::unarchive }.done }
+    fn send_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::send }.done }
+
+    // Whether the thread list says the first thread is archived, and its transcript has an
+    // entry of `kind`.
+    fn is_listed_as { c: client::Client, archived: bool, kind: client::Kind } -> bool {
+        let th = list::items{ list = c.threads }
+        if th.len != 1 or th[0].archived != archived { return false }
+        let tr = client::find_transcript{ client = c, thread = th[0].id } ifnull { return false }
+        for e in list::items{ list = tr.entries } { if e.kind == kind { return true } }
+        return false
+    }
+    fn is_archived_listed { c: client::Client } -> bool { return is_listed_as{ c, archived = true, kind = client::Kind::archived } }
+    fn is_unarchived_listed { c: client::Client } -> bool { return is_listed_as{ c, archived = false, kind = client::Kind::unarchived } }
+
+    // The path of the slot thread `thread` is busy with, as the project list says, into `into`.
+    fn find_slot_of { c: client::Client, thread: u64, mut into: list::List(u8, heap::Heap) } -> bool {
+        for p in list::items{ list = c.projects } {
+            for s in list::items{ list = p.slots } {
+                if s.thread == thread and s.state == proto::SlotState::busy {
+                    list::clear{ list = &into }
+                    for ch in list::items{ list = s.path } { list::push{ list = &into, item = ch } iferr { return false } }
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Archives the thread with a new file in its slot, which goes to its hidden ref and the slot
+    // back to the pool; a message to it is refused; unarchived, the file is back.
+    fn archive_and_back { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut slot = list::new(u8){ realloc = heap::alloc, heap = &h }
+        @require(&t, find_slot_of{ c, thread, into = &slot })
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/work.txt", list::items{ list = slot }) }
+        let work = utf8::view{ b = fb }.bytes
+        _ = try fs::write_all{ &fs, path = work, bytes = "the thread's\n" }
+
+        try client::ask_archive{ client = &c, &mailbox, &mem, thread }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = archive_done })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::archive }.error.len == 0)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_archived_listed })
+        @expect(&t, fs::size{ &fs, path = work } is fs::not_found)
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, text = "still there?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = send_done })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::send }.error.len > 0)
+
+        try client::ask_unarchive{ client = &c, &mailbox, &mem, thread }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = unarchive_done })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::unarchive }.error.len == 0)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_unarchived_listed })
+        let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
+        let mut saved: u32 = 0
+        let mut restored: u32 = 0
+        for e in list::items{ list = tr.entries } {
+            if e.kind == client::Kind::archived { saved = e.item }
+            if e.kind == client::Kind::unarchived { restored = e.item }
+        }
+        @expect(&t, saved == 1 and restored == 1)
+        @require(&t, find_slot_of{ c, thread, into = &slot })
+        let mut bb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &bb, text = @fmt("{}/work.txt", list::items{ list = slot }) }
+        let back = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = bb }.bytes }
+        let text: []u8 = back
+        @expect(&t, text == "the thread's\n")
+    }
+
     // What a test checks of the client once the turn has ended: the thread it made.
     type Check = &fn{ mut t: Test, c: client::Client, thread: u64 } -> !
 
@@ -136,6 +208,7 @@ namespace e2e_tests {
         try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
         try git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
         try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        try git{ &t, &proc, repo, args = ["config", "core.autocrlf", "false"] }
         try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
 
         // The server, on a port the system picks, with fakeagent as the agent.
@@ -163,7 +236,7 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         @expect(&t, c.state == client::State::connected)
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent, base = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
@@ -178,6 +251,7 @@ namespace e2e_tests {
         // The connection woke the window as what it waited for came.
         @expect(&t, sync::load(u32){ atomic = &wakes } > 0)
         try check{ &t, c, thread }
+        try archive_and_back{ &t, &threads, &fs, &mem, &clock, &c, &mailbox, thread }
     }
 
     #test

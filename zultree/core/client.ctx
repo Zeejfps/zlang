@@ -18,10 +18,12 @@ namespace client {
     // The scratch memory one message is read into.
     const SCRATCH_MOST: usize = 268435456
 
-    enum Kind: u8 { you, agent, reasoning, tool, turn, error }
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived }
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
-    // the item it is (proto::Event's `item`) and whether it is whole. A turn's end has no text but
+    // the item it is (proto::Event's `item`) and whether it is whole. The thread archived: its
+    // slot's path as its text, and how many files were saved as its item; unarchived: the slot's
+    // path, its item 1 if the saved work went back, else 0. A turn's end has no text but
     // what the turn came to (`ended`), which a client writes in its own words. `version` counts
     // its changes (a piece added, the whole set, a tool's end), so a window redoes only what changed.
     struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0 }
@@ -40,22 +42,50 @@ namespace client {
     // app notifies of), in the order they came; the app takes them.
     struct Finished { thread: u64, ended: TurnEnded }
 
-    struct Project { id: u32, path: list::List(u8, heap::Heap) }
+    struct Project { id: u32, path: list::List(u8, heap::Heap), slots: list::List(Slot, heap::Heap) }
+
+    // A slot of a project's pool, as the server lists it (proto::Slot).
+    struct Slot { n: u32, path: list::List(u8, heap::Heap), state: proto::SlotState, thread: u64, why: list::List(u8, heap::Heap) }
 
     // A thread as the server lists it, with its agent's program. `approvals`: how many of its agents' approvals wait for an
     // answer; `parent`: the thread whose agent started it (0: a person did). The protocol carries
     // neither yet (PLAN.md M4 step 4, M5 step 3), so a listed thread has none; the desktop app
     // shows them when they are there.
-    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0 }
+    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false }
 
     // A model an agent offers, as the server lists it (proto::Model): its id, its name, its
     // reasoning efforts (their names one after another, each ending at `ends`), the effort it
     // uses unless told, and whether the agent uses it unless told.
     struct Model { agent: proto::Agent, id: list::List(u8, heap::Heap), name: list::List(u8, heap::Heap), efforts: list::List(u8, heap::Heap), ends: list::List(usize, heap::Heap), effort: list::List(u8, heap::Heap), default: bool }
 
-    // What a request asked for, to act on its reply.
-    enum Asked: u8 { add_project, new_thread, send, stop }
-    struct Pending { request: u32, asked: Asked }
+    // What a request asked for, to act on its reply, and what it was sent with, to send it again
+    // with a question's answer: the project, the thread, the slot, the agent, and a new thread's
+    // base branch (`base`, if `has_base`).
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot }
+    const ASKED_COUNT: usize = 9
+    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false }
+
+    // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
+    // (empty: it worked). A dialog follows its request so.
+    struct Answer { request: u32, done: bool, error: list::List(u8, heap::Heap) }
+
+    // What a reply asked before its request is sent again (proto::Question): nothing, whether to
+    // make a slot past the project's most (`slots` there are, `most` allowed; `why`: the reply's
+    // words), or whether to throw away the changes git won't remove a slot with (`why`: what they
+    // are; `changes`: their hash, sent back with a yes, so only those go); and the request to send
+    // again.
+    enum Ask: u8 { none, pool_full, discard }
+    struct Question { ask: Ask = Ask::none, pending: Pending = Pending{ request = 0, asked = Asked::new_thread, .. }, slots: u32 = 0, most: u32 = 0, why: [1024]u8 = [0; 1024], why_len: usize = 0, changes: u64 = 0 }
+
+    // A project's settings, as the server last sent them (get_settings): the project they are
+    // of (0: none asked), whether they came, and the settings, each text from the client's heap
+    // (`env`: each variable on a line of its own).
+    struct Settings {
+        project: u32, have: bool,
+        pool: list::List(u8, heap::Heap), ready: u32, most: u32,
+        setup: list::List(u8, heap::Heap), teardown: list::List(u8, heap::Heap), handout: list::List(u8, heap::Heap),
+        env: list::List(u8, heap::Heap), claude: list::List(u8, heap::Heap), codex: list::List(u8, heap::Heap), branch: list::List(u8, heap::Heap),
+    }
 
     struct Client {
         heap: *mut heap::Heap,
@@ -71,6 +101,9 @@ namespace client {
         note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
         made_thread: u64,                       // a thread the last new_thread made, 0 once taken
         finished: list::List(Finished, heap::Heap),     // turns that ended in a followed thread since the app last took them
+        answers: [ASKED_COUNT]Answer,           // each kind of request's last, and its reply
+        questions: list::List(Question, heap::Heap),    // what replies asked, oldest first, each until it is answered
+        settings: Settings,                     // the project's settings the last get_settings asked for
         listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
     }
@@ -90,6 +123,13 @@ namespace client {
             note = list::new(u8){ realloc = heap::alloc, heap },
             made_thread = 0,
             finished = list::new(Finished){ realloc = heap::alloc, heap },
+            answers = [Answer{ request = 0, done = false, error = list::new(u8){ realloc = heap::alloc, heap } }; ASKED_COUNT],
+            questions = list::new(Question){ realloc = heap::alloc, heap },
+            settings = Settings{
+                project = 0, have = false, pool = list::new(u8){ realloc = heap::alloc, heap }, ready = 1, most = 4,
+                setup = list::new(u8){ realloc = heap::alloc, heap }, teardown = list::new(u8){ realloc = heap::alloc, heap }, handout = list::new(u8){ realloc = heap::alloc, heap },
+                env = list::new(u8){ realloc = heap::alloc, heap }, claude = list::new(u8){ realloc = heap::alloc, heap }, codex = list::new(u8){ realloc = heap::alloc, heap }, branch = list::new(u8){ realloc = heap::alloc, heap },
+            },
             listings = 0,
             changed = true,
         }
@@ -173,13 +213,30 @@ namespace client {
     fn apply { mut client: Client, message: proto::ToClient } -> ! {
         match message {
             projects{ projects } => {
-                for &p in list::items{ list = client.projects } { list::free{ list = &p.path } }
+                for &p in list::items{ list = client.projects } { free_project{ project = &p } }
                 list::clear{ list = &client.projects }
                 for p in projects {
                     let mut path = new_text{ client }
                     try add_text{ text = &path, bytes = p.path }
-                    try list::push{ list = &client.projects, item = Project{ id = p.id, path } }
+                    let mut slots = list::new(Slot){ realloc = heap::alloc, heap = client.heap }
+                    for s in p.slots {
+                        let mut sp = new_text{ client }
+                        try add_text{ text = &sp, bytes = s.path }
+                        let mut why = new_text{ client }
+                        try add_text{ text = &why, bytes = s.why }
+                        try list::push{ list = &slots, item = Slot{ n = s.n, path = sp, state = s.state, thread = s.thread, why } }
+                    }
+                    try list::push{ list = &client.projects, item = Project{ id = p.id, path, slots } }
                 }
+            }
+            settings{ request, project, settings } => {
+                // Only the answer to the last get_settings, for the project it asked about.
+                let pending = take_pending{ &client, request } ifnull { return }
+                let answer = &client.answers[@as(u8, pending.asked)]
+                if answer.request != request or project != client.settings.project { return }
+                answer.done = true
+                list::clear{ list = &answer.error }
+                try set_settings{ &client, settings }
             }
             threads{ threads } => {
                 client.listings = client.listings + 1
@@ -189,7 +246,7 @@ namespace client {
                     let mut title = new_text{ client }
                     try add_text{ text = &title, bytes = t.title }
                     try list::push{ list = &client.threads, item = Thread{
-                        id = t.id, project = t.project, agent = t.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, ..
+                        id = t.id, project = t.project, agent = t.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived, ..
                     } }
                     // A thread followed before it was listed: its bound is this list's.
                     for &tr in list::items{ list = client.transcripts } {
@@ -212,11 +269,24 @@ namespace client {
                     }
                 }
             }
-            reply{ request, error, thread } => {
-                let asked = take_pending{ &client, request } ifnull { return }
+            reply{ request, error, thread, question } => {
+                let pending = take_pending{ &client, request } ifnull { return }
+                let asked = pending.asked
+                let answer = &client.answers[@as(u8, asked)]
+                if answer.request == request {
+                    answer.done = true
+                    try set_text{ text = &answer.error, bytes = error ifnull "" }
+                }
+                if let q = question {
+                    try set_question{ &client, pending, question = q, why = error ifnull "" }
+                    return
+                }
                 if let why = error {
                     try set_text{ text = &client.note, bytes = why }
-                    try add_text{ text = &client.note, bytes = match asked { add_project => " (adding the project)", new_thread => " (starting a thread)", send => " (sending)", stop => " (stopping)" } }
+                    try add_text{ text = &client.note, bytes = match asked {
+                        add_project => " (adding the project)", new_thread => " (starting a thread)", send => " (sending)", stop => " (stopping)",
+                        archive => " (archiving)", unarchive => " (unarchiving)", get_settings => " (reading the settings)", set_settings => " (saving the settings)", remove_slot => " (removing a slot)",
+                    } }
                 } else {
                     list::clear{ list = &client.note }
                     if asked == Asked::new_thread {
@@ -226,6 +296,71 @@ namespace client {
             }
             else => {}
         }
+    }
+
+    fn free_project { mut project: Project } {
+        list::free{ list = &project.path }
+        for &s in list::items{ list = project.slots } {
+            list::free{ list = &s.path }
+            list::free{ list = &s.why }
+        }
+        list::free{ list = &project.slots }
+    }
+
+    // The settings the server sent, in place of those the client had.
+    fn set_settings { mut client: Client, settings: proto::Settings } -> ! {
+        let s = &client.settings
+        s.have = true
+        try set_text{ text = &s.pool, bytes = settings.pool }
+        s.ready = settings.ready
+        s.most = settings.most
+        try set_text{ text = &s.setup, bytes = settings.setup }
+        try set_text{ text = &s.teardown, bytes = settings.teardown }
+        try set_text{ text = &s.handout, bytes = settings.handout }
+        list::clear{ list = &s.env }
+        for v at i in settings.env {
+            if i > 0 { try add_text{ text = &s.env, bytes = "\n" } }
+            try add_text{ text = &s.env, bytes = v }
+        }
+        try set_text{ text = &s.claude, bytes = settings.claude }
+        try set_text{ text = &s.codex, bytes = settings.codex }
+        try set_text{ text = &s.branch, bytes = settings.branch }
+    }
+
+    // What a reply asked, kept with its request until it is answered.
+    fn set_question { mut client: Client, pending: Pending, question: proto::Question, why: []u8 } -> ! {
+        let mut q = Question{ pending, .. }
+        match question {
+            pool_full{ slots, most } => {
+                q.ask = Ask::pool_full
+                q.slots = slots
+                q.most = most
+            }
+            discard{ why = changed, changes } => {
+                q.ask = Ask::discard
+                q.changes = changes
+                set_why{ &q, why = changed }
+                try list::push{ list = &client.questions, item = q }
+                return
+            }
+            unknown => { return }
+        }
+        set_why{ &q, why }
+        try list::push{ list = &client.questions, item = q }
+    }
+
+    // A question's words, cut where a character starts.
+    fn set_why { mut q: Question, why: []u8 } {
+        let mut n = @min(why.len, q.why.len)
+        while n > 0 and n < why.len and not utf8::is_boundary{ s = utf8::of{ chars = why }, i = n } { n = n - 1 }
+        for c at i in why[..n] { q.why[i] = c }
+        q.why_len = n
+    }
+
+    // The question to ask first (Ask::none when there is none).
+    fn get_question { client: Client } -> Question {
+        if client.questions.len == 0 { return Question{ .. } }
+        return list::items{ list = client.questions }[0]
     }
 
     // The models of `agent`, in place of those the client had.
@@ -262,14 +397,13 @@ namespace client {
         list::free{ list = &model.effort }
     }
 
-    fn take_pending { mut client: Client, request: u32 } -> ?Asked {
+    fn take_pending { mut client: Client, request: u32 } -> ?Pending {
         let items = list::items{ list = client.pending }
         for p at i in items {
             if p.request != request { continue }
-            let asked = p.asked
             for k in i + 1..items.len { items[k - 1] = items[k] }
             _ = list::pop{ list = &client.pending }
-            return asked
+            return p
         }
         return null
     }
@@ -395,6 +529,8 @@ namespace client {
                     ended = to_turn_ended{ turn, end, usage }, .. } }
             }
             error{ text } => { try add_entry{ client, &entries, kind = Kind::error, item = 0, whole = true, text } }
+            archived{ slot, files } => { try add_entry{ client, &entries, kind = Kind::archived, item = files, whole = true, text = slot } }
+            unarchived{ slot, restored } => { try add_entry{ client, &entries, kind = Kind::unarchived, item = @as(u32, restored), whole = true, text = slot } }
             else => {}
         }
     }
@@ -441,10 +577,26 @@ namespace client {
     }
 
     fn take_request { mut client: Client, asked: Asked } -> !u32 {
+        return try take_pending_request{ &client, pending = Pending{ request = 0, asked, .. } }
+    }
+
+    // A request numbered, kept until its reply, and made its kind's last (Client.answers).
+    fn take_pending_request { mut client: Client, pending: Pending } -> !u32 {
         let request = client.next_request
         client.next_request = request + 1
-        try list::push{ list = &client.pending, item = Pending{ request, asked } }
+        let mut p = pending
+        p.request = request
+        try list::push{ list = &client.pending, item = p }
+        let answer = &client.answers[@as(u8, pending.asked)]
+        answer.request = request
+        answer.done = false
+        list::clear{ list = &answer.error }
         return request
+    }
+
+    // The last request of kind `asked`, and its reply.
+    fn get_answer { client: Client, asked: Asked } -> Answer {
+        return client.answers[@as(u8, asked)]
     }
 
     // Adds the git repo at `path`, on the server's machine, as a project.
@@ -453,11 +605,74 @@ namespace client {
         try queue{ &mailbox, &mem, message = proto::ToServer::add_project{ request, path } }
     }
 
-    // Starts a thread in the project, with an agent of `agent`; its id comes back in
-    // `made_thread`.
-    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: proto::Agent } -> ! {
-        let request = try take_request{ &client, asked = Asked::new_thread }
-        try queue{ &mailbox, &mem, message = proto::ToServer::new_thread{ request, project, agent } }
+    // Starts a thread in the project, with an agent of `agent`, on a branch from `base` (null:
+    // the project's); its id comes back in `made_thread`. With every slot busy and the project's
+    // most made, the reply asks first (get_question).
+    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: proto::Agent, base: ?[]u8 } -> ! {
+        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, .. }
+        if let b = base {
+            if b.len > pending.base.len { return alloc::out_of_memory }
+            for c at i in b { pending.base[i] = c }
+            pending.base_len = b.len
+            pending.has_base = true
+        }
+        try send_pending{ &client, &mailbox, &mem, pending, yes = false, changes = 0 }
+    }
+
+    // Archives the thread: its slot goes back to the pool, its work is saved.
+    fn ask_archive { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
+        try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::archive, thread, .. }, yes = false, changes = 0 }
+    }
+
+    // Unarchives the thread; the reply may ask first, as new_thread's.
+    fn ask_unarchive { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
+        try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::unarchive, thread, .. }, yes = false, changes = 0 }
+    }
+
+    // Asks for the project's settings, which come into Client.settings.
+    fn ask_settings { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32 } -> ! {
+        client.settings.project = project
+        client.settings.have = false
+        try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::get_settings, project, .. }, yes = false, changes = 0 }
+    }
+
+    // Changes the project's settings.
+    fn ask_set_settings { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, settings: proto::Settings } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::set_settings, project, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::set_settings{ request, project, settings } }
+    }
+
+    // Removes slot `n` of the project's pool; the reply may ask first, whether its changes may go.
+    fn ask_remove_slot { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, n: u32 } -> ! {
+        try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::remove_slot, project, slot = n, .. }, yes = false, changes = 0 }
+    }
+
+    // The answer to the first question (get_question): its request sent again with `yes` (more,
+    // or discard of the changes it named) if yes; the question gone either way.
+    fn answer_question { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, yes: bool } -> ! {
+        let q = get_question{ client }
+        if q.ask == Ask::none { return }
+        let items = list::items{ list = client.questions }
+        for k in 1..items.len { items[k - 1] = items[k] }
+        _ = list::pop{ list = &client.questions }
+        if not yes { return }
+        try send_pending{ &client, &mailbox, &mem, pending = q.pending, yes = true, changes = q.changes }
+    }
+
+    // A request of those a question may ask about, sent: `yes` its answer (more), `changes` the
+    // changes of a slot that may go (0: none).
+    fn send_pending { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, pending: Pending, yes: bool, changes: u64 } -> ! {
+        let request = try take_pending_request{ &client, pending }
+        let base: ?[]u8 = if pending.has_base { pending.base[..pending.base_len] } else { null }
+        let message = match pending.asked {
+            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes },
+            archive => proto::ToServer::archive{ request, thread = pending.thread },
+            unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },
+            get_settings => proto::ToServer::get_settings{ request, project = pending.project },
+            remove_slot => proto::ToServer::remove_slot{ request, project = pending.project, slot = pending.slot, discard = changes },
+            else => @panic("client::send_pending: not a request a question asks about"),
+        }
+        try queue{ &mailbox, &mem, message }
     }
 
     // Stops the thread's running turn.

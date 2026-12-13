@@ -32,30 +32,39 @@ namespace proto_tests {
     fn messages_go_to_json_and_back { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
         let to_server: [_][]u8 = [
-            "{\"type\":\"hello\",\"version\":2,\"token\":\"k3y\"}",
+            "{\"type\":\"hello\",\"version\":3,\"token\":\"k3y\"}",
             "{\"type\":\"add_project\",\"request\":1,\"path\":\"C:\\\\work\\\\proj\"}",
-            "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\"}",
+            "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}",
+            "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"claude\",\"base\":\"dev\",\"more\":true}",
+            "{\"type\":\"archive\",\"request\":7,\"thread\":4}",
+            "{\"type\":\"unarchive\",\"request\":8,\"thread\":4,\"more\":false}",
+            "{\"type\":\"get_settings\",\"request\":9,\"project\":1}",
+            "{\"type\":\"set_settings\",\"request\":10,\"project\":1,\"settings\":{\"pool\":\"D:\\\\pools\\\\zlang\",\"ready\":2,\"most\":6,\"setup\":\"mklink /J build ..\\\\build\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"C:\\\\bin\\\\codex.exe\",\"branch\":\"main\"}}",
+            "{\"type\":\"remove_slot\",\"request\":11,\"project\":1,\"slot\":2,\"discard\":1234}",
             "{\"type\":\"stop\",\"request\":6,\"thread\":4}",
             "{\"type\":\"send\",\"request\":3,\"thread\":4,\"text\":\"hi\"}",
             "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}",
-            "{\"type\":\"pair\",\"version\":2,\"code\":\"ABCDE-FGHJK\",\"name\":\"phone\"}",
+            "{\"type\":\"pair\",\"version\":3,\"code\":\"ABCDE-FGHJK\",\"name\":\"phone\"}",
             "{\"type\":\"new_pair_code\",\"request\":5}",
         ]
         for text in to_server {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
         }
         let to_client: [_][]u8 = [
-            "{\"type\":\"welcome\",\"version\":2}",
-            "{\"type\":\"paired\",\"version\":2,\"device\":2,\"token\":\"0f\"}",
+            "{\"type\":\"welcome\",\"version\":3}",
+            "{\"type\":\"paired\",\"version\":3,\"device\":2,\"token\":\"0f\"}",
             "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000}",
-            "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":2}",
-            "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":2}",
+            "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":3}",
+            "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":3}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[]}",
             "{\"type\":\"reply\",\"request\":2,\"thread\":4}",
             "{\"type\":\"reply\",\"request\":3,\"error\":\"no such thread\"}",
+            "{\"type\":\"reply\",\"request\":3,\"error\":\"all 4 slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}",
+            "{\"type\":\"reply\",\"request\":3,\"error\":\"x\",\"question\":{\"type\":\"discard\",\"why\":\"contains modified or untracked files\",\"changes\":1234}}",
+            "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":1,\"most\":4,\"setup\":\"\",\"teardown\":\"\",\"handout\":\"\",\"env\":[],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\"}}",
+            "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\",\"slots\":[{\"n\":1,\"path\":\"/work/proj-pool/1\",\"state\":\"busy\",\"thread\":4,\"why\":\"\"},{\"n\":2,\"path\":\"/work/proj-pool/2\",\"state\":\"broken\",\"thread\":0,\"why\":\"setup failed\"}]}]}",
             "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}]}",
-            "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\"}]}",
-            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"agent\":\"codex\",\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000}]}",
+            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"agent\":\"codex\",\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000,\"archived\":true}]}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
         ]
         let events: [_][]u8 = [
@@ -68,6 +77,8 @@ namespace proto_tests {
             "{\"type\":\"turn_diff\",\"turn\":2,\"diff\":\"diff --git a/c.txt b/c.txt\\n\"}",
             "{\"type\":\"session\",\"id\":\"9e51980b\"}",
             "{\"type\":\"error\",\"text\":\"no such model\"}",
+            "{\"type\":\"archived\",\"slot\":\"/work/proj-pool/1\",\"files\":3,\"head\":\"agent/4\",\"detached\":false}",
+            "{\"type\":\"unarchived\",\"slot\":\"/work/proj-pool/2\",\"restored\":true}",
         ]
         for text in events {
             try check_same(proto::Event){ &t, &heap, text, read = proto::read_event, write = proto::write_event }
@@ -107,12 +118,12 @@ namespace proto_tests {
     #test
     fn unknown_fields_are_skipped { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let m = try read_whole(proto::ToServer){ &heap, text = "{\"device\":{\"name\":\"phone\",\"tags\":[1,{}]},\"type\":\"hello\",\"token\":\"k\",\"version\":2,\"z\":null}", read = proto::read_to_server }
+        let m = try read_whole(proto::ToServer){ &heap, text = "{\"device\":{\"name\":\"phone\",\"tags\":[1,{}]},\"type\":\"hello\",\"token\":\"k\",\"version\":3,\"z\":null}", read = proto::read_to_server }
         let hello{ version, token } = m else {
             @expect(&t, false)
             return
         }
-        @expect(&t, version == 2)
+        @expect(&t, version == 3)
         @expect(&t, token == "k")
         let r = try read_whole(proto::Record){ &heap, text = "{\"n\":1,\"time\":2,\"seen\":true,\"event\":{\"type\":\"text\",\"item\":3,\"text\":\"x\",\"lang\":\"en\"}}", read = proto::read_record }
         @expect(&t, r.agent == null)
@@ -123,7 +134,7 @@ namespace proto_tests {
     #test
     fn unknown_variants_are_unknown { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let s = try read_whole(proto::ToServer){ &heap, text = "{\"type\":\"archive\",\"thread\":1}", read = proto::read_to_server }
+        let s = try read_whole(proto::ToServer){ &heap, text = "{\"type\":\"rename\",\"thread\":1}", read = proto::read_to_server }
         @expect(&t, s is unknown)
         let c = try read_whole(proto::ToClient){ &heap, text = "{\"type\":\"todo_changed\",\"list\":{\"groups\":[]}}", read = proto::read_to_client }
         @expect(&t, c is unknown)
@@ -147,14 +158,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":2,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":3,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":2,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":3,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":3}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":4}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":3,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":4,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)
@@ -164,8 +175,8 @@ namespace proto_tests {
             "{\"type\":\"pair\"}",
             "{\"type\":\"hello\"}",
             "{\"type\":\"hello\",\"version\":\"1\"}",
-            "{\"type\":\"hello\",\"version\":2} {}",
-            "{\"version\":2}",
+            "{\"type\":\"hello\",\"version\":3} {}",
+            "{\"version\":3}",
             "[]",
             "",
             "hello",

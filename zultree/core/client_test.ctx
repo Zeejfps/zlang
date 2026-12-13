@@ -148,10 +148,10 @@ namespace client_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = "/no/such" }
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null }
         try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, text = "hi" }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\"}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"text\":\"hi\"}\n")
+        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"text\":\"hi\"}\n")
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"not a git repository\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let note: []u8 = list::items{ list = c.note }
@@ -162,6 +162,80 @@ namespace client_tests {
         @expect(&t, client::take_made_thread{ client = &c } == 7)
         @expect(&t, client::take_made_thread{ client = &c } == null)
         @expect(&t, c.pending.len == 1)
+    }
+
+    // A reply's question keeps its request, which a yes sends again with `more` (or `discard`)
+    // and a no drops; each kind of request's last reply is kept for the dialog that asked; a
+    // project's slots, its settings, an archived thread and its transcript's lines come as sent.
+    #test
+    fn questions_send_their_request_again { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = "dev" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 2 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let q = client::get_question{ client = c }
+        @expect(&t, q.ask == client::Ask::pool_full)
+        @expect(&t, q.slots == 2 and q.most == 2)
+        @expect(&t, c.note.len == 0)
+        let first = client::get_answer{ client = c, asked = client::Asked::new_thread }
+        @expect(&t, first.done and first.error.len > 0)
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        @expect(&t, client::get_question{ client = c }.ask == client::Ask::none)
+        @expect(&t, not client::get_answer{ client = c, asked = client::Asked::new_thread }.done)
+        // Two questions before the window answers either: both kept, asked in turn; a discard's
+        // words are its changes, and a yes sends back their hash.
+        try client::ask_remove_slot{ client = &c, &mailbox, &mem, project = 1, n = 3 }
+        try client::ask_remove_slot{ client = &c, &mailbox, &mem, project = 1, n = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"the slot has changes\",\"question\":{\"type\":\"discard\",\"why\":\"?? x.txt\",\"changes\":11}}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"error\":\"the slot has changes\",\"question\":{\"type\":\"discard\",\"why\":\"?? y.txt\",\"changes\":22}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.questions.len == 2)
+        let d = client::get_question{ client = c }
+        @expect(&t, d.ask == client::Ask::discard)
+        let why: []u8 = d.why[..d.why_len]
+        @expect(&t, why == "?? x.txt")
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = false }
+        let e = client::get_question{ client = c }
+        let why2: []u8 = e.why[..e.why_len]
+        @expect(&t, why2 == "?? y.txt")
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        @expect(&t, c.questions.len == 0)
+        try client::ask_archive{ client = &c, &mailbox, &mem, thread = 4 }
+        try client::ask_unarchive{ client = &c, &mailbox, &mem, thread = 4 }
+        try client::ask_settings{ client = &c, &mailbox, &mem, project = 1 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":1,\"agent\":\"codex\",\"base\":\"dev\",\"more\":false}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"base\":\"dev\",\"more\":true}\n{\"type\":\"remove_slot\",\"request\":3,\"project\":1,\"slot\":3,\"discard\":0}\n{\"type\":\"remove_slot\",\"request\":4,\"project\":1,\"slot\":4,\"discard\":0}\n{\"type\":\"remove_slot\",\"request\":5,\"project\":1,\"slot\":4,\"discard\":22}\n{\"type\":\"archive\",\"request\":6,\"thread\":4}\n{\"type\":\"unarchive\",\"request\":7,\"thread\":4,\"more\":false}\n{\"type\":\"get_settings\",\"request\":8,\"project\":1}\n")
+        // A second get_settings: the first's answer is no longer wanted.
+        try client::ask_settings{ client = &c, &mailbox, &mem, project = 1 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":8,\"project\":1,\"settings\":{\"ready\":3}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not c.settings.have)
+        @expect(&t, not client::get_answer{ client = c, asked = client::Asked::get_settings }.done)
+        try post{ &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"ready\":2,\"most\":5,\"setup\":\"make\",\"env\":[\"A=1\",\"B=2\"],\"codex\":\"C:/bin/codex.exe\"}}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/p\",\"slots\":[{\"n\":1,\"path\":\"/p-pool/1\",\"state\":\"broken\",\"why\":\"setup failed\"}]}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":2,\"last_time\":10,\"archived\":true}]}" }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"event\":{\"type\":\"archived\",\"slot\":\"/p-pool/1\",\"files\":3,\"head\":\"agent/4\",\"detached\":false}},{\"n\":2,\"time\":2,\"event\":{\"type\":\"unarchived\",\"slot\":\"/p-pool/2\",\"restored\":true}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.settings.have and c.settings.ready == 2 and c.settings.most == 5)
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::get_settings }.done)
+        let env: []u8 = list::items{ list = c.settings.env }
+        @expect(&t, env == "A=1\nB=2")
+        let codex: []u8 = list::items{ list = c.settings.codex }
+        @expect(&t, codex == "C:/bin/codex.exe")
+        let p = list::items{ list = c.projects }[0]
+        @require(&t, p.slots.len == 1)
+        let s = list::items{ list = p.slots }[0]
+        let swhy: []u8 = list::items{ list = s.why }
+        @expect(&t, s.state == proto::SlotState::broken and swhy == "setup failed")
+        @expect(&t, list::items{ list = c.threads }[0].archived)
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return }
+        let es = list::items{ list = tr.entries }
+        @require(&t, es.len == 2)
+        @expect(&t, es[0].kind == client::Kind::archived and es[0].item == 3 and entry_text{ e = es[0] } == "/p-pool/1")
+        @expect(&t, es[1].kind == client::Kind::unarchived and es[1].item == 1 and entry_text{ e = es[1] } == "/p-pool/2")
     }
 
     // An agent's models come in place of those it had; another agent's stay. A thread says its
