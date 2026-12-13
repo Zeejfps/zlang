@@ -82,7 +82,7 @@ namespace desk {
         let command_patterns: [1][]u8 = ["ctxc check"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::ask },
-            proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find." },
+            proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find.", by = null },
             proto::Event::turn_started{ turn = 1 },
             proto::Event::text{ item = 1, text = "I'll fix the reply's error text first, then check the server builds." },
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/2/zultree/server/src/conn.ctx",
@@ -90,7 +90,7 @@ namespace desk {
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
             proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
                 input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..] },
-            proto::Event::user_text{ text = "Then run the end-to-end tests." },
+            proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null },
         ]
         for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
@@ -160,7 +160,7 @@ namespace desk {
         try client::add_text{ text = &title, bytes = d.title }
         let last_time = if d.ago > 0 and now > d.ago { now - d.ago } else { now }
         try list::push{ list = &c.threads, item = client::Thread{
-            id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, archived = d.archived, mode = d.mode,
+            id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, host = 0, archived = d.archived, mode = d.mode,
             process = d.running or d.approvals > 0, first = 1,
         } }
     }

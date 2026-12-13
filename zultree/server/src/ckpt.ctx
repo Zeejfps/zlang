@@ -33,6 +33,9 @@
 // - While a revert runs, refs/agent-ckpt/<thread>/reverting names it (its commit's parent is N,
 //   its message N's turn): a server that stops part way finds it when it loads, and finishes
 //   the revert (saving what the files are then first) before the thread does anything else.
+// - A thread that works in another's slot (pool::start_guest) has no checkpoints, changes or
+//   revert: they are the slot's own thread's, whose revert is refused while such a thread has
+//   work.
 // - Checkpoints are hidden refs, never in a branch list. All of them are kept, through archive and
 //   unarchive; zultree deletes none.
 //
@@ -653,6 +656,7 @@ namespace ckpt {
     // release_slot; archived, up to its last checkpoint.
     fn begin_changes { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32 } -> !Look {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        if t.host != 0 { return hub::in_host_slot{ host = t.host } }
         if turn > 0 {
             let c = find_ckpt{ t, turn } ifnull { return no_checkpoint{ turn } }
             return try make_look{ value, &mem, t, from = c.base, to = c.commit }
@@ -758,7 +762,13 @@ namespace ckpt {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
+        if t.host != 0 { return hub::in_host_slot{ host = t.host } }
         if t.busy or t.saving or t.waiting.len > 0 or hub::has_inbox{ t = t.* } { return hub::thread_running{ thread } }
+        // A thread in its slot that has work: the files would change under it.
+        for g in list::items{ list = value.threads } {
+            if g.host != thread or g.archived { continue }
+            if g.busy or g.waiting.len > 0 or hub::has_inbox{ t = g } { return hub::shared_slot{ thread = g.id } }
+        }
         let mut to = Oid{ .. }
         if turn > 0 {
             let c = find_ckpt{ t, turn } ifnull { return no_checkpoint{ turn } }

@@ -254,7 +254,7 @@ namespace ckpt_tests {
     fn takes { value: hub::Hub, thread: u64 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return false }
         let a = hub::get_agent{ t, agent = 1 } ifnull { return false }
-        return agent::takes_message{ t = t.*, a = a.* }
+        return agent::takes_message{ t = t.*, a = a.*, held = hub::is_held{ value, t = t.* } }
     }
 
     // The thread's agent's process as it is once it has opened, and is idle.

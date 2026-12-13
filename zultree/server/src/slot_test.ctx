@@ -582,7 +582,7 @@ namespace slot_tests {
     // they aren't passed up).
     fn start { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, more: bool } -> u64 {
         let mut said: slot::Said
-        return pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent, base = null, more, mode = null, model = "", effort = "", name = "", time = 0, &said } iferr err{ error } {
+        return pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent, base = null, more, mode = null, model = "", effort = "", name = "", time = 0, parent = 0, first = "", by = null, calling = null, &said } iferr err{ error } {
             fail_with{ &t, error }
             0
         }
@@ -655,7 +655,7 @@ namespace slot_tests {
         @expect(&t, sync::with{ guarded = &hub, run = count_slots{ project, state = proto::SlotState::busy, _ } } == 3)
         @expect(&t, try keep_until_ready{ &threads, &proc, &fs, &mem, &hub, data } == 0)
         // Every slot busy and the most made: asked first.
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, mode = null, model = "", effort = "", name = "", time = 0, &said } is hub::pool_full{ slots == 3, most == 3 })
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, mode = null, model = "", effort = "", name = "", time = 0, parent = 0, first = "", by = null, calling = null, &said } is hub::pool_full{ slots == 3, most == 3 })
         let fourth = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = true }
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 4, _ } } == proto::SlotState::busy)
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = try join{ heap = &h, a = scene.pool, b = "4" }, args = ["symbolic-ref", "--short", "HEAD"] } == "agent/5")
@@ -685,7 +685,7 @@ namespace slot_tests {
         let failing: []u8 = if is_windows{ &proc } { "echo no tools here\nexit /b 2" } else { "echo no tools here\nexit 2" }
         try sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data, project, settings = proto::Settings{ setup = failing, .. }, _ } }
         let mut said: slot::Said
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, mode = null, model = "", effort = "", name = "", time = 0, &said } is slot::script_failed)
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, base = null, more = false, mode = null, model = "", effort = "", name = "", time = 0, parent = 0, first = "", by = null, calling = null, &said } is slot::script_failed)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project, n = 1, _ } } == proto::SlotState::broken)
         let why: []u8 = try sync::with{ guarded = &hub, run = slot_why{ &mem, project, n = 1, _ } }
         @expect(&t, has{ text = why, part = "no tools here" })
@@ -866,7 +866,7 @@ namespace slot_tests {
         // A claim that can't be saved isn't made.
         let blocker = try join{ heap = &h, a = data, b = "state.json.new" }
         try fs::make_dir{ &fs, path = blocker }
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = a, agent = proto::Agent::claude, base = null, more = false, mode = null, model = "", effort = "", name = "", time = 0, &said } is err)
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = a, agent = proto::Agent::claude, base = null, more = false, mode = null, model = "", effort = "", name = "", time = 0, parent = 0, first = "", by = null, calling = null, &said } is err)
         @expect(&t, sync::with{ guarded = &hub, run = slot_state{ project = a, n = 1, _ } } == proto::SlotState::free)
         try fs::remove_dir{ &fs, path = blocker }
 
@@ -885,7 +885,7 @@ namespace slot_tests {
             return
         }
         _ = start{ &t, &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, more = false }
-        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, base = null, more = true, mode = null, model = "", effort = "", name = "", time = 0, &said } is pool::bad_pool)
+        @expect(&t, pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = b, agent = proto::Agent::claude, base = null, more = true, mode = null, model = "", effort = "", name = "", time = 0, parent = 0, first = "", by = null, calling = null, &said } is pool::bad_pool)
     }
 
     // A slot whose teardown ran but which git won't then remove is broken, not free.
@@ -957,7 +957,7 @@ namespace slot_tests {
         for id in [1, 2] {
             let dir = try join{ heap = &h, a = data, b = if id == 1 { "1" } else { "2" } }
             try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project, kind = if id == 1 { proto::Agent::codex } else { proto::Agent::claude }, mode = proto::Mode::full, dir, cwd = data, _ } }
-            let start = try sync::with{ guarded = &hub, run = agent::read_start{ &mem, thread = id, agent = 1, _ } }
+            let start = try sync::with{ guarded = &hub, run = agent::read_start{ &mem, thread = id, agent = 1, url = "", _ } }
             defer agent::free_start{ heap = &h, start }
             let env: []u8 = start.env
             let program: []u8 = start.program

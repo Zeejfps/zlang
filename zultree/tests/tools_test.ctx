@@ -1,0 +1,222 @@
+// The zultree tools end to end (PLAN.md §4.5, M5 step 3): the real zultree-server, as a process,
+// with fakeagent as its Claude replaying fixtures/claude_resume.jsonl, and a device that paired
+// with it calling the tools over HTTP with its own token, as a Claude Code session outside
+// zultree would: it starts a thread in a new slot, waits for its turn and reads its answer, reads
+// its transcript, lists the threads, and adds to a todo list a client made, the item's last
+// change by that device. The desktop's client (zultree/core) sees the thread, started by no
+// thread. Revoked, the device's token works no more at once.
+//
+// zultree/server/build.ctx describes this program (e2e). Needs git on PATH, and skips without it.
+
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, fixed, fs, heap, http, json, list, mem, net, proc, slice, sync, task, test, utf8, websocket}
+
+namespace tools_e2e_tests {
+    const INIT: []u8 = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"e2e\",\"version\":\"1\"}}}"
+
+    // An answer: its status, its Mcp-Session-Id (empty: none) and its body, in `into`.
+    struct Answer { status: u16, session: [64]u8, session_len: usize, body: []u8 }
+
+    error closed_early
+    error not_paired
+
+    // POST /mcp with `body`, `token` and `session` (empty: none), on a connection of its own; the
+    // answer read into `into`.
+    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+        let socket = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket }
+        let mut hb: [2048]u8
+        let mut f = fixed::new{ buf = hb[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nAuthorization: Bearer {}\r\n", body.len, token) }
+        if session.len > 0 { try utf8::push_fmt{ &b, text = @fmt("Mcp-Session-Id: {}\r\n", session) } }
+        try utf8::push_fmt{ &b, text = @fmt("\r\n") }
+        _ = try net::send{ &net, socket, bytes = utf8::view{ b }.bytes }
+        _ = try net::send{ &net, socket, bytes = body }
+        let mut n: usize = 0
+        while n < into.len {
+            let got = try net::receive{ &net, socket, into = into[n..] }
+            if got == 0 { break }
+            n = n + got
+        }
+        let mut fields: [32]http::Header
+        let mut headers = fields[..]
+        let head = try http::parse_response_head{ buffer = into[..n], &headers } ifnull { return closed_early }
+        let mut answer = Answer{ status = head.status, session = [0; 64], session_len = 0, body = into[head.size..n] }
+        if let s = http::find_header{ headers = head.headers, name = "mcp-session-id" } {
+            answer.session_len = @min(s.len, 64)
+            slice::copy(u8){ dst = answer.session[..answer.session_len], src = s[..answer.session_len] }
+        }
+        return answer
+    }
+
+    // tools/call of `name` with `arguments`.
+    fn call { mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer from into {
+        let mut bb: [4096]u8
+        let mut f = fixed::new{ buf = bb[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{}\",\"arguments\":{}}}}}", name, arguments) }
+        return try post{ &net, at, token, session, body = utf8::view{ b }.bytes, into }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    // ---- pairing, over WebSocket
+
+    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut mem: Mem, message: proto::ToServer } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_to_server{ &writer, value = message }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+
+    // The next message of the server that isn't a list, read into `into`.
+    fn hear { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8 } -> !proto::ToClient {
+        while true {
+            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
+            let text{ text } = message else { return closed_early }
+            let mut reader = json::Reader{ input = text.bytes, .. }
+            let m = try proto::read_to_client{ &reader, &heap, realloc = arena::alloc }
+            if m is projects or m is threads or m is models or m is todos or m is todo_changes { continue }
+            return m
+        }
+        return closed_early
+    }
+
+    // A connection of its own: a hello with `token` and new_pair_code, then a second, which
+    // pairs with that code as "laptop": its device's token, into `into_token`.
+    fn pair_device { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, at: net::Address, token: []u8, mut into_token: [64]u8 } -> ! {
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut heap = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        let mut code: [11]u8
+        {
+            let tcp = try net::connect{ &net, address = at }
+            defer net::close{ &net, socket = tcp }
+            let mut buffer: [16384]u8
+            let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+            try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+            if not (try hear{ &net, &threads, &socket, &heap, into } is welcome) { return not_paired }
+            try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_pair_code{ request = 1 } }
+            let pair_code{ code = got } = try hear{ &net, &threads, &socket, &heap, into } else { return not_paired }
+            if got.len != code.len { return not_paired }
+            for c at i in got { code[i] = c }
+        }
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, code = code[..], name = "laptop" } }
+        let paired{ token = given } = try hear{ &net, &threads, &socket, &heap, into } else { return not_paired }
+        if given.len != into_token.len { return not_paired }
+        for c at i in given { into_token[i] = c }
+    }
+
+    fn has_thread { c: client::Client } -> bool { return c.threads.len == 1 }
+    fn has_made_todo { c: client::Client, request: u32 } -> bool { return e2e_tests::has_made_todo{ c, request } }
+    fn revoke_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::revoke }.done }
+
+    #test
+    fn a_device_uses_the_tools_over_http { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let fake = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds fakeagent" }
+            return
+        }
+        let has_git = proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { -1 }
+        if has_git != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "e2e_tools_data" }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try e2e_tests::path_in{ &t, b = &rb, name = "e2e_tools_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try e2e_tests::path_in{ &t, b = &pb, name = "e2e_tools_repo-pool" }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fixture = try e2e_tests::path_in{ &t, b = &fb, name = "../fixtures/claude_resume.jsonl" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        e2e_tests::remove_tree{ &fs, &mem, dir = pool }
+        e2e_tests::remove_tree{ &fs, &mem, dir = repo }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = pool }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try e2e_tests::git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+        try e2e_tests::git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
+        try e2e_tests::git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        try e2e_tests::git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", fixture]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return closed_early }
+        let mut line: [4096]u8
+        let address = try e2e_tests::read_address{ &proc, out, into = line[..] }
+        let mut local: [64]u8
+        try client::read_local_token{ &fs, data, into = &local }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = local[..] }, wake = e2e_tests::count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = e2e_tests::has_project })
+        let project = list::items{ list = c.projects }[0].id
+        // A list and a group, which the tools have no way to make.
+        let adding = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_list{ name = "Release", id = null } }
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = adding, _ } })
+        let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ list = 1, name = "Now", at = null, id = null } }
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = grouping, _ } })
+
+        let mut token: [64]u8
+        try pair_device{ &net, &threads, &random, &mem, at = address, token = local[..], into_token = &token }
+        let device: []u8 = token[..]
+        let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let init = try post{ &net, at = address, token = device, session = "", body = INIT, into }
+        @require(&t, init.status == 200 and init.session_len == 32)
+        let mut sb: [64]u8
+        slice::copy(u8){ dst = sb[..32], src = init.session[..32] }
+        let session: []u8 = sb[..32]
+
+        let none = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
+        @expect(&t, contains{ text = none.body, part = "(no threads)" })
+        let started = try call{ &net, at = address, token = device, session, name = "start_thread", arguments = "{\"agent\":\"claude\",\"message\":\"What is the name of the file you created?\"}", into }
+        @expect(&t, contains{ text = started.body, part = "Started thread 1 with Claude 1 (auto_edit), in a new slot, " })
+        let waited = try call{ &net, at = address, token = device, session, name = "wait_for_turn", arguments = "{\"thread\":1,\"timeout_seconds\":60}", into }
+        @expect(&t, contains{ text = waited.body, part = "Thread 1 is idle. Its last turn, 1, by Claude 1, ended done.\\nIts last text:\\n\\nnotes.txt" })
+        let read = try call{ &net, at = address, token = device, session, name = "read_thread", arguments = "{\"thread\":1}", into }
+        @expect(&t, contains{ text = read.body, part = "### Turn 1: Claude 1\\nDevice 1: What is the name of the file you created?\\nClaude 1: notes.txt\\n" })
+        let listed = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
+        @expect(&t, contains{ text = listed.body, part = "- thread 1: \\\"What is the name of the file you created?\\\"; idle\\n    agents: 1 Claude 1 (claude, auto_edit)" })
+        let added = try call{ &net, at = address, token = device, session, name = "add_todo_item", arguments = "{\"group\":1,\"text\":\"Check notes.txt\"}", into }
+        @expect(&t, contains{ text = added.body, part = "Added item 1 to group 1." })
+        let list = try call{ &net, at = address, token = device, session, name = "read_todo_list", arguments = "{\"list\":1}", into }
+        @expect(&t, contains{ text = list.body, part = "- item 1 [open] Check notes.txt\\n    last changed by device 1" })
+        // The client sees the thread, started by no thread, in a slot of its own.
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_thread })
+        let th = list::items{ list = c.threads }[0]
+        @expect(&t, th.parent == 0 and th.host == 0)
+
+        // Revoked: its token works no more.
+        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 1 }
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = revoke_done })
+        let after = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
+        @expect(&t, after.status == 401)
+    }
+}

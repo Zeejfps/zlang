@@ -1124,7 +1124,18 @@ namespace desk {
                 ui::write_fmt{ &ui, text = tr::approval_asks{ lang, who, kind, tool, _ } }
                 ui::take_text{ &ui }
             }
-            you => tr::entry_you{ lang },
+            // A message: yours, or one sent with the zultree tools, by who sent it.
+            you => match e.by ifnull proto::By::you {
+                agent{ thread, agent = number } => {
+                    ui::write_fmt{ &ui, text = tr::entry_from_agent{ lang, thread = @as(i64, thread), agent = @as(i64, number), _ } }
+                    ui::take_text{ &ui }
+                }
+                device{ device } => {
+                    ui::write_fmt{ &ui, text = tr::entry_from_device{ lang, device = @as(i64, device), _ } }
+                    ui::take_text{ &ui }
+                }
+                else => tr::entry_you{ lang },
+            },
             agent => {
                 ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent, _ } }
                 ui::take_text{ &ui }

@@ -309,6 +309,14 @@ fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
     let e = list::items{ list = entries }[0]
     @expect(&t, desk::get_entry_head{ &ui, e, agent = "codex" } == "Codex")
     @expect(&t, desk::get_entry_head{ &ui, e, agent = "claude" } == "Claude")
+    // A message: yours, or another thread's agent's or a device's, sent with the zultree tools.
+    try client::apply_event{ client = app.client, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "mine", by = null } }
+    try client::apply_event{ client = app.client, &entries, n = 3, agent = 1, event = proto::Event::user_text{ text = "review it", by = proto::By::agent{ thread = 4, agent = 2 } } }
+    try client::apply_event{ client = app.client, &entries, n = 4, agent = 1, event = proto::Event::user_text{ text = "and this", by = proto::By::device{ device = 3 } } }
+    let es = list::items{ list = entries }
+    @expect(&t, desk::get_entry_head{ &ui, e = es[1], agent = "claude" } == "You")
+    @expect(&t, desk::get_entry_head{ &ui, e = es[2], agent = "claude" } == "Thread 4's agent 2")
+    @expect(&t, desk::get_entry_head{ &ui, e = es[3], agent = "claude" } == "Device 3")
     ui::write_fmt{ &ui, text = tr::composer_hint{ lang = ui.lang, agent = "codex", _ } }
     @expect(&t, ui::take_text{ &ui } == "Message Codex")
 }

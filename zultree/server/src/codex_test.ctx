@@ -268,7 +268,7 @@ namespace codex_tests {
         resumed.tools = agent::Tools{ url = "http://127.0.0.1:7421/mcp", token = "k" }
         json::clear{ &writer }
         try codex::write_thread{ &writer, start = resumed, resume = true }
-        @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"thread/resume\",\"method\":\"thread/resume\",\"params\":{\"threadId\":\"0a1b\",\"cwd\":\"C:/work/1\",\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer k\"},\"default_tools_approval_mode\":\"approve\"}}},\"excludeTurns\":true}}\n")
+        @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"thread/resume\",\"method\":\"thread/resume\",\"params\":{\"threadId\":\"0a1b\",\"cwd\":\"C:/work/1\",\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer k\"},\"default_tools_approval_mode\":\"approve\",\"tool_timeout_sec\":3660}}},\"excludeTurns\":true}}\n")
         json::clear{ &writer }
         let mut ib: [40]u8
         try codex::write_user_text{ &writer, thread = "0a1b", text = "hi", id = try codex::write_id{ into = ib[..], method = "turn/start", n = 3 }, mode = proto::Mode::auto_edit, model = "", effort = "" }

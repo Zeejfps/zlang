@@ -129,6 +129,13 @@ transcript-empty = Nothing yet.
 
 ## A transcript entry's heading: who wrote it.
 entry-you = You
+# A message another thread's agent sent with the zultree tools: its thread and its number there.
+# @arg thread: i64
+# @arg agent: i64
+entry-from-agent = Thread { $thread }'s agent { $agent }
+# A message a paired device sent with the zultree tools.
+# @arg device: i64
+entry-from-device = Device { $device }
 # An agent's text: the thread's agent ($agent: claude or codex).
 entry-agent = { $agent ->
     [codex] Codex

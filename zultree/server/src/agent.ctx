@@ -28,6 +28,11 @@
 //   ends interrupted after a Stop, failed otherwise. A thread's items and turns are numbered in
 //   the thread, whichever agent's: a conversion takes the thread's last numbers before each line.
 //
+// Each process is given the zultree tools (PLAN.md §4.5, mcp.ctx) where the server offers them:
+// their address and a token of the agent's own, made as it starts (read_start) and forgotten once
+// it has ended (run_one, before anything that can fail): Claude's in its environment (its
+// command line names the variable), Codex's in its thread/start, never in a file or an argument.
+//
 // Standard error goes to stderr.log in the thread's folder, and what the agent writes to raw.jsonl
 // (agent 1's; agent N's to stderr-N.log and raw-N.jsonl, `name_file`). Its
 // process group is recorded in the data folder (groups.ctx) once it has started, and the record
@@ -91,8 +96,9 @@ namespace agent {
     // The commands that run the agents, each its program, then any arguments that come before the
     // server's (a test's fakeagent takes its recording so), how long a Stop waits (and a closed
     // process before it is killed), a failed start's first wait, how long a process with nothing
-    // to do stays, and the data folder (where agents' groups are recorded; none for "").
-    struct Programs { claude: [][]u8, codex: [][]u8, stop_ns: u64 = STOP_NS, retry_ns: u64 = RETRY_NS, idle_ns: u64 = IDLE_NS, data: []u8 = "" }
+    // to do stays, the data folder (where agents' groups are recorded; none for ""), and the
+    // address of the zultree tools (mcp.ctx; "": agents aren't given them).
+    struct Programs { claude: [][]u8, codex: [][]u8, stop_ns: u64 = STOP_NS, retry_ns: u64 = RETRY_NS, idle_ns: u64 = IDLE_NS, data: []u8 = "", tools_url: []u8 = "" }
 
     // What your message starts with after the agent's session couldn't be resumed: its catch-up,
     // the thread so far, follows.
@@ -101,8 +107,8 @@ namespace agent {
     // An agent that is neither Claude nor Codex (a later version's).
     error unknown_agent
 
-    // The zultree tools an agent is given (§4.5): the MCP server's address and the thread's token.
-    // None until they are built (M5 step 3).
+    // The zultree tools an agent is given (PLAN.md §4.5, mcp.ctx): the MCP server's address, and
+    // the token its process calls them with.
     struct Tools { url: []u8, token: []u8 }
 
     // What an agent's process starts from, copied out of the hub into memory of its own, from
@@ -111,8 +117,9 @@ namespace agent {
     // codex::sandbox), the thread's folder, where the agent works, the session it resumes (empty
     // for a new one), the thread's last item and turn, its project's variables (each NAME=VALUE and
     // a line feed) and program for the agent (empty for the server's; PLAN.md §4.1), its model and
-    // effort (empty: the program's own), the agent's last turn when it started (`begun`), and the
-    // role brief and tools when it has them (none yet: M5 steps 3 and 4).
+    // effort (empty: the program's own), the agent's last turn when it started (`begun`), the
+    // role brief when it has one (none yet: M5 step 4), and the zultree tools where the server
+    // offers them.
     struct Start {
         agent: u32 = 1,
         kind: proto::Agent,
@@ -129,6 +136,7 @@ namespace agent {
         begun: u32 = 0,
         brief: ?[]u8 = null,
         tools: ?Tools = null,
+        tools_text: []mut u8 = slice::empty(u8){},
         closing: bool = false,
     }
 
@@ -254,16 +262,17 @@ namespace agent {
     }
 
     // Whether an agent's process is to start: it is wanted, for a message, its thread's slot
-    // isn't being worked on (a revert or an archive waits for the process before to end), and
-    // the server isn't stopping.
-    fn is_startable { t: hub::Thread, a: hub::Agent } -> bool {
-        return a.run == hub::Run::wanted and a.inbox.len > 0 and not t.moving and not a.removed
+    // isn't being worked on (`held`, hub::is_held: a revert or an archive waits for the process
+    // before to end, the host's too for a thread in its slot), and the server isn't stopping.
+    fn is_startable { t: hub::Thread, a: hub::Agent, held: bool } -> bool {
+        return a.run == hub::Run::wanted and a.inbox.len > 0 and not held and not a.removed
     }
 
     fn has_wanted { value: hub::Hub } -> bool {
         if value.ending { return false }
         for t in list::items{ list = value.threads } {
-            for a in list::items{ list = t.agents } { if is_startable{ t, a } { return true } }
+            let held = hub::is_held{ value, t }
+            for a in list::items{ list = t.agents } { if is_startable{ t, a, held } { return true } }
         }
         return false
     }
@@ -272,8 +281,9 @@ namespace agent {
     // happens to it from now (a stop, a close) is the process's, even before it starts.
     fn claim { mut value: hub::Hub } -> !Who {
         for &t in list::items{ list = value.threads } {
+            let held = hub::is_held{ value, t }
             for &a in list::items{ list = t.agents } {
-                if not is_startable{ t, a } { continue }
+                if not is_startable{ t, a, held } { continue }
                 a.run = hub::Run::running
                 value.threads_version = value.threads_version + 1
                 clear_link{ heap = value.heap, link = &a.link }
@@ -308,6 +318,8 @@ namespace agent {
     fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), programs: Programs, thread: u64, agent: u32 } -> ! {
         let mut ran = Ran{ .. }
         let r = run_process{ &threads, &proc, &fs, &mem, &clock, &hub, programs, thread, agent, &ran }
+        // Its token goes with the process, first, in a step that can't fail.
+        sync::with{ guarded = &hub, run = forget_agent_token{ thread, agent, _ } }
         if r is err{ error } and error is task::cancelled {
             sync::with{ guarded = &hub, run = settle_quietly{ thread, agent, _ } }
             return
@@ -339,6 +351,7 @@ namespace agent {
         let t = hub::find{ value, id = thread } ifnull { return 0 }
         let a = hub::get_agent{ t, agent } ifnull { return 0 }
         a.process = false
+        forget_token{ a }
         let closed = a.link.closing or a.link.lost
         let stopped = ran.killed or a.link.stop != hub::Stop::none or value.ending
         if a.busy {
@@ -423,6 +436,7 @@ namespace agent {
         let a = hub::find_agent{ value, thread, agent } ifnull { return }
         a.exited = false
         a.process = false
+        forget_token{ a }
         value.threads_version = value.threads_version + 1
         clear_link{ heap = value.heap, link = &a.link }
         a.run = hub::Run::idle
@@ -452,8 +466,10 @@ namespace agent {
     }
 
     // What the claimed agent's process starts from (Start). `closing` where it is to end before
-    // it starts: the server stops, or the process was closed since its claim.
-    fn read_start { mut value: hub::Hub, mut mem: Mem, thread: u64, agent: u32 } -> !Start {
+    // it starts: the server stops, or the process was closed since its claim. Where the server
+    // offers the zultree tools at `url` (not empty) and has its keys, the agent gets a new token
+    // for them, which its last one's process can no longer use.
+    fn read_start { mut value: hub::Hub, mut mem: Mem, thread: u64, agent: u32, url: []u8 } -> !Start {
         let mut heap = heap::new{ &mem }
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         let a = hub::get_agent{ t, agent } ifnull { return hub::no_agent{ agent } }
@@ -473,11 +489,35 @@ namespace agent {
         // Changed since its claim (another program, or Claude's model): it doesn't start, and the
         // next starts at once, as the agent is now.
         if is_stale{ a = a.* } { a.link.closing = true }
+        let mut tools: ?Tools = null
+        let mut tools_text = try copy{ &heap, bytes = "" }
+        if url.len > 0 {
+            if let &keys = &value.keys {
+                a.token = mcp::make_token{ &keys }
+                a.has_token = true
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = tools_text, count = 0 }
+                tools_text = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = url.len + a.token.len }
+                slice::copy(u8){ dst = tools_text[..url.len], src = url }
+                slice::copy(u8){ dst = tools_text[url.len..], src = a.token[..] }
+                tools = Tools{ url = tools_text[..url.len], token = tools_text[url.len..] }
+            }
+        }
         return Start{
             agent, kind = a.kind, mode = a.mode, dir, cwd, session, item = t.item, turn = t.turn, env, program,
-            model, effort, begun = a.turn,
+            model, effort, begun = a.turn, tools, tools_text,
             closing = a.link.closing or value.ending or a.removed, ..
         }
+    }
+
+    fn forget_agent_token { mut value: hub::Hub, thread: u64, agent: u32 } {
+        let a = hub::find_agent{ value, thread, agent } ifnull { return }
+        forget_token{ a }
+    }
+
+    // The agent's token for the zultree tools works no more: its process has ended.
+    fn forget_token { a: *mut hub::Agent } {
+        a.token = [0; 64]
+        a.has_token = false
     }
 
     // Frees what read_start copied.
@@ -489,6 +529,7 @@ namespace agent {
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.program, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.model, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.effort, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = start.tools_text, count = 0 }
     }
 
     fn copy { mut heap: heap::Heap, bytes: []u8 } -> ![]mut u8 {
@@ -525,7 +566,7 @@ namespace agent {
     // process has ended and its output has been read. None starts where it is to end first.
     fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), programs: Programs, thread: u64, agent: u32, mut ran: Ran } -> ! {
         let mut h = heap::new{ &mem }
-        let start = try sync::with{ guarded = &hub, run = read_start{ &mem, thread, agent, _ } }
+        let start = try sync::with{ guarded = &hub, run = read_start{ &mem, thread, agent, url = programs.tools_url, _ } }
         defer free_start{ heap = &h, start }
         ran.start_turn = start.begun
         if start.closing { return }
@@ -540,7 +581,11 @@ namespace agent {
         defer list::free{ list = &argv }
         // The project's program, where it names one, in place of the server's.
         for a at i in program { try list::push{ list = &argv, item = if i == 0 and start.program.len > 0 { start.program } else { a } } }
-        if start.kind == proto::Agent::codex { try codex::push_args{ &argv, start } } else { try claude::push_args{ &argv, start } }
+        // Claude's zultree tools, on its command line (Codex's go in its thread/start).
+        let mut config = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &config }
+        if let tools = start.tools { if start.kind == proto::Agent::claude { try claude::write_mcp_config{ writer = &config, tools } } }
+        if start.kind == proto::Agent::codex { try codex::push_args{ &argv, start } } else { try claude::push_args{ &argv, start, mcp = json::view{ writer = config } } }
         let mut env = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &env }
         let mut from: usize = 0
@@ -548,6 +593,12 @@ namespace agent {
             if c != '\n' { continue }
             try list::push{ list = &env, item = start.env[from..i] }
             from = i + 1
+        }
+        // Claude's token for the zultree tools, in its environment, never on its command line
+        // (which other users can read on some systems): its --mcp-config names the variable.
+        let mut tb: [160]u8
+        if let tools = start.tools {
+            if start.kind == proto::Agent::claude { try list::push{ list = &env, item = try slot::write_fmt{ into = tb[..], text = @fmt("{}={}", claude::TOKEN_VAR, tools.token) } } }
         }
         let options = proc::Options{ env = list::items{ list = env }, dir = start.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, die_with_parent = true, .. }
         // Its group can be recorded, or it doesn't start (slot::check_groups).
@@ -762,20 +813,21 @@ namespace agent {
     // What the writing task of agent `a` of thread `t` does next. A stop is written once the
     // turn it was asked for runs and, for Codex, Codex's id of that turn is known. As the server
     // stops (`ending`), no message goes.
-    fn next_of { t: hub::Thread, a: hub::Agent, ending: bool } -> Next {
+    // `held`: the thread's slot is being worked on (hub::is_held).
+    fn next_of { t: hub::Thread, a: hub::Agent, ending: bool, held: bool } -> Next {
         if a.exited or a.link.close or a.link.broken or a.link.closing { return Next::quit }
         if a.link.outbox.len > 0 { return Next::outbox }
         if a.link.stop == hub::Stop::asked and a.busy and a.turn == a.link.stop_turn {
             if a.kind != proto::Agent::codex or (a.link.turn.len > 0 and a.link.turn_number == a.turn) { return Next::stop }
         }
         if ending { return Next::nothing }
-        if a.inbox.len > 0 and needs_mode{ t, a } { return Next::mode }
-        if a.inbox.len > 0 and takes_message{ t, a } { return Next::message }
+        if a.inbox.len > 0 and needs_mode{ t, a, held } { return Next::mode }
+        if a.inbox.len > 0 and takes_message{ t, a, held } { return Next::message }
         return Next::nothing
     }
 
     // Whether agent `a` takes your next message now (the header): never while the thread's slot
-    // is worked on or its last turn's checkpoint is due (ckpt.ctx), nor while another agent's turn
+    // is worked on (`held`, its host's work on it too) or its last turn's checkpoint is due (ckpt.ctx), nor while another agent's turn
     // runs or was asked, nor before an older message of yours to another agent of the thread;
     // nor while the process can't take the agent's change (it is to be closed), nor while a Stop
     // of the running turn waits (the message stays the inbox's until that turn has ended, killed
@@ -783,8 +835,8 @@ namespace agent {
     // checkpoint is the files as that turn left them. Elsewhere Claude whenever it runs (it runs
     // them in order, a turn each) but while its mode is to change (the change is its next
     // turn's); Codex once its thread is open and no turn runs or was asked.
-    fn takes_message { t: hub::Thread, a: hub::Agent } -> bool {
-        if not a.link.open or t.moving or t.saving or a.link.stop != hub::Stop::none or is_stale{ a } { return false }
+    fn takes_message { t: hub::Thread, a: hub::Agent, held: bool } -> bool {
+        if not a.link.open or held or t.saving or a.link.stop != hub::Stop::none or is_stale{ a } { return false }
         let first = list::items{ list = a.inbox }[0].n
         for b in list::items{ list = t.agents } {
             if b.number == a.number { continue }
@@ -802,15 +854,15 @@ namespace agent {
     // Whether Claude is to be asked for the agent's mode before your next message: its process's
     // isn't the agent's, none was asked whose answer waits, and no turn of its runs or was asked
     // (the change is the next turn's).
-    fn needs_mode { t: hub::Thread, a: hub::Agent } -> bool {
-        if a.kind == proto::Agent::codex or not a.link.open or t.moving or t.saving or a.link.stop != hub::Stop::none or is_stale{ a } { return false }
+    fn needs_mode { t: hub::Thread, a: hub::Agent, held: bool } -> bool {
+        if a.kind == proto::Agent::codex or not a.link.open or held or t.saving or a.link.stop != hub::Stop::none or is_stale{ a } { return false }
         return a.link.mode != a.mode and a.link.mode_request.len == 0 and not a.busy and not a.link.asked
     }
 
     fn has_next { value: hub::Hub, thread: u64, agent: u32 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return true }
         let a = hub::get_agent{ t, agent } ifnull { return true }
-        return next_of{ t = t.*, a = a.*, ending = value.ending } != Next::nothing
+        return next_of{ t = t.*, a = a.*, ending = value.ending, held = hub::is_held{ value, t = t.* } } != Next::nothing
     }
 
     // The most bytes a catch-up's scratch memory takes (transcript.ctx reads the log into it).
@@ -823,7 +875,7 @@ namespace agent {
         let mut h = heap::new{ &mem }
         let t = hub::find{ value, id = thread } ifnull { return Taken{ next = Next::quit, line = try copy{ heap = &h, bytes = "" } } }
         let a = hub::get_agent{ t, agent } ifnull { return Taken{ next = Next::quit, line = try copy{ heap = &h, bytes = "" } } }
-        let next = next_of{ t = t.*, a = a.*, ending = value.ending }
+        let next = next_of{ t = t.*, a = a.*, ending = value.ending, held = hub::is_held{ value, t = t.* } }
         if next != Next::quit and next != Next::nothing {
             a.link.writing = true
             a.activity = a.activity +% 1

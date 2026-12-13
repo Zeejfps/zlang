@@ -19,8 +19,9 @@ namespace proto {
     // be resumed, and removing a waiting message (§4.1). 7: the paired devices listed and revoked,
     // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2). 8:
     // several agents in a thread, each with its model and effort, catching an agent up, and
-    // changing an agent's model or program (§4.2). 9: todo lists (§4.4).
-    const VERSION: u32 = 9
+    // changing an agent's model or program (§4.2). 9: todo lists (§4.4). 10: the zultree tools
+    // (§4.5): a thread's parent and the thread whose slot it shares, and who sent a message.
+    const VERSION: u32 = 10
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -204,8 +205,9 @@ namespace proto {
     #json_gen::codec
     enum TodoState: u8 { open, done, dropped, unknown }
 
-    // Who made a change: you (a client with the server's local token, on its own machine), a
-    // paired device, or an agent of a thread (its number in the thread).
+    // Who made a change, or sent a message with the zultree tools: you (a client with the
+    // server's local token, on its own machine), a paired device, or an agent of a thread (its
+    // number in the thread).
     #json_gen::codec
     union By { you, device{ device: u32 }, agent{ thread: u64, agent: u32 }, unknown }
 
@@ -300,9 +302,11 @@ namespace proto {
     // A thread: its project, its title (the first line of its first message, empty before one),
     // whether an agent of it is working, its last event's number and time, whether it is
     // archived, how many of its approvals wait for an answer, whether an agent's process runs,
-    // and its agents, in the order they were added, those taken out too.
+    // its agents, in the order they were added, those taken out too, the thread whose agent
+    // started it with the zultree tools (`parent`, 0: a person did, PLAN.md §4.5), and the thread
+    // whose slot it works in (`host`, 0: a slot of its own).
     #json_gen::codec
-    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, approvals: u32 = 0, process: bool = false, agents: []ThreadAgent = slice::empty(ThreadAgent){} }
+    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, approvals: u32 = 0, process: bool = false, agents: []ThreadAgent = slice::empty(ThreadAgent){}, parent: u64 = 0, host: u64 = 0 }
 
     // An agent of a thread (PLAN.md §4.2): its number in the thread (what records and requests
     // name it by), its program, model and effort ("": the program's own), its mode, its name
@@ -366,8 +370,9 @@ namespace proto {
         turn_started{ turn: u32 },
         // An agent's turn ended.
         turn_ended{ turn: u32, end: TurnEnd, usage: Usage },
-        // Your message to an agent.
-        user_text{ text: []u8 },
+        // A message to an agent: yours, from a client (`by` null), or one sent with the zultree
+        // tools (PLAN.md §4.5), `by` who sent it: an agent, a device, or you with the local token.
+        user_text{ text: []u8, by: ?By },
         // A piece of an agent's text, as it is written. Its item is numbered in the thread.
         text_delta{ item: u32, text: []u8 },
         // An agent's whole text, after its pieces.

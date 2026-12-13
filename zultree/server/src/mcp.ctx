@@ -1,0 +1,520 @@
+// The zultree tools over MCP (PLAN.md §4.5): the server's MCP server, on the port its WebSocket
+// connections use (conn.ctx), at PATH. It speaks MCP's Streamable HTTP transport: JSON-RPC 2.0,
+// one message a POST, answered with plain JSON (never an event stream, which the transport
+// allows). The tools themselves are tools.ctx's.
+//
+// - Every request carries `Authorization: Bearer TOKEN`: an agent's token (made as its process
+//   starts, agent::read_start, and good until that process ends, its thread is archived or the
+//   agent is taken out), a paired device's (pair.ctx: revoked, it works no more at once), or the
+//   local token (you). Anything else is answered 401 after conn's fixed delay. A request with an
+//   `Origin` that isn't this machine's is answered 403 (a web page's, which DNS rebinding could
+//   point here).
+// - `initialize` makes a session: its id, from the hub's keys, goes back in `Mcp-Session-Id`,
+//   and every later request must carry it, and the same caller's token: a request without one is
+//   answered 400, one with an id the server doesn't have (or another caller's) 404, after which
+//   the client initializes again. Its protocol version is the client's where the server speaks
+//   it (VERSIONS), else the newest it speaks; a later request's `MCP-Protocol-Version` that
+//   isn't the session's is answered 400. A DELETE ends the session. A caller keeps
+//   CALLER_SESSIONS_MOST sessions and the server SESSIONS_MOST, dropping the oldest; a server
+//   that starts again has none.
+// - A caller has at most CALLS_MOST requests at once (429 past them). A body is read as it
+//   comes, within BODY_NS (408), into memory as long as it is.
+// - A request whose Host isn't the server's (is_server_host: the address it listens on, and
+//   loopback and `localhost` where it listens on loopback; not a name only DNS knows, such as
+//   a Tailscale MagicDNS name), or whose Origin is another's, is answered 403.
+// - Methods: initialize, ping, tools/list (tools::LIST) and tools/call (tools::call: a failed
+//   call is a result with isError, its text saying why; an unknown tool is the error -32602).
+//   Any other request, Claude's `server/discover` among them, is -32601. A notification or a
+//   response from the client is answered 202, with no body. A GET, for a stream of the server's
+//   own messages, is 405: it sends none.
+// - A body that isn't JSON is -32700, one that isn't a JSON-RPC message -32600 (a batch, an
+//   array, among them; a request whose id is null or neither a string nor an integer; a message
+//   with neither a method nor an id with a result or an error), each answered 400. An
+//   initialize whose params don't name a protocol version is -32602. A body over BODY_MOST is
+//   413.
+//
+// Nothing here writes a token anywhere: not to a file, a log or an event.
+
+use std::{Clock, Fs, Mem, Net, Proc, Threads, alloc, arena, fixed, heap, http, json, list, mem, net, random, slice, sync, task, thread, utf8}
+
+namespace mcp {
+    const PATH: []u8 = "/mcp"
+    // The longest body read, and the most sessions kept.
+    const BODY_MOST: usize = 4194304
+    const SESSIONS_MOST: usize = 1024
+    // The most sessions one caller keeps (its oldest goes), and of its requests at once.
+    const CALLER_SESSIONS_MOST: usize = 8
+    const CALLS_MOST: u32 = 16
+    // How long a request's body has to come.
+    const BODY_NS: u64 = 30000000000
+    // The protocol versions the server speaks, newest first.
+    const VERSIONS: [3][]u8 = ["2025-11-25", "2025-06-18", "2025-03-26"]
+    const VERSION_MOST: usize = 32
+    // The longest request id the server answers.
+    const ID_MOST: usize = 256
+    // What initialize says of the server.
+    const SERVER_NAME: []u8 = "zultree"
+    const SERVER_VERSION: []u8 = "0.1.0"
+    const INSTRUCTIONS: []u8 = "zultree runs Claude and Codex agents in threads, each thread in a git worktree (a slot) of a project. These tools read and change the project's todo lists, start threads (in a new slot, or in yours), send them messages, wait for their turns to end, and read their transcripts. Lists, groups, items and threads are named by their ids, which the tools' answers give."
+
+    // JSON-RPC's error codes.
+    const PARSE_ERROR: i64 = -32700
+    const INVALID_REQUEST: i64 = -32600
+    const NO_METHOD: i64 = -32601
+    const INVALID_PARAMS: i64 = -32602
+    const INTERNAL_ERROR: i64 = -32603
+    const NO_SESSION: i64 = -32001
+
+    // A session: its id, its caller, and the protocol version it agreed.
+    struct Session { id: [32]u8, caller: proto::By, version: [32]u8, version_len: usize }
+
+    // A JSON-RPC message, as far as the server reads it: a request has a method and an id, a
+    // notification a method alone, a response neither.
+    #json_gen::codec
+    struct Message { jsonrpc: ?[]u8, id: ?json::Raw, method: ?[]u8, params: ?json::Raw }
+
+    #json_gen::codec
+    struct InitializeParams { protocolVersion: []u8 }
+
+    // What a message's object says beyond its fields' values: whether it has an `id` that is
+    // null, and a `result` or an `error` (a response's), null or not.
+    struct Keys { null_id: bool = false, result: bool = false, error: bool = false }
+
+    // The keys of the object `text` (whole, checked JSON) as Keys says.
+    fn find_keys { text: []u8 } -> !Keys {
+        let mut keys = Keys{ .. }
+        let mut reader = json::Reader{ input = text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return keys }
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text = name } = k else { break }
+            if json::match_string{ text = name, s = "id" } and try json::peek_token{ reader } is null_ { keys.null_id = true }
+            if json::match_string{ text = name, s = "result" } { keys.result = true }
+            if json::match_string{ text = name, s = "error" } { keys.error = true }
+            try json::skip_value{ &reader }
+        }
+        return keys
+    }
+
+    // Whether a request's id is one MCP takes: a string, or an integer.
+    fn is_good_id { id: json::Raw } -> bool {
+        let text = id.text
+        if text.len == 0 { return false }
+        if text[0] == '"' { return true }
+        for c at i in text {
+            if c == '-' and i == 0 and text.len > 1 { continue }
+            if not (c is '0'..='9') { return false }
+        }
+        return true
+    }
+
+    #json_gen::codec
+    struct CallParams { name: []u8, arguments: ?json::Raw }
+
+    // Whether a request's target is the MCP server's.
+    fn is_path { target: []u8 } -> bool {
+        if target == PATH { return true }
+        return target.len > PATH.len and target[..PATH.len] == PATH and target[PATH.len] == '?'
+    }
+
+    // A new token, 32 bytes of `keys` as 64 hex digits.
+    fn make_token { mut keys: random::Generator } -> [64]u8 {
+        let mut bytes: [32]u8
+        random::generate{ generator = &keys, into = bytes[..] }
+        let mut token: [64]u8
+        write_hex{ bytes = bytes[..], into = token[..] }
+        return token
+    }
+
+    fn write_hex { bytes: []u8, into: []mut u8 } {
+        let digits: []u8 = "0123456789abcdef"
+        for c at i in bytes {
+            into[2 * i] = digits[c >> 4]
+            into[2 * i + 1] = digits[c & 15]
+        }
+    }
+
+    // Who `token` is (proto::By): an agent whose process runs, of a live thread; a paired device;
+    // or you, the local token. Every token is looked at, whichever matches.
+    fn find_caller { value: hub::Hub, token: []u8, local: []u8 } -> ?proto::By {
+        if token.len == 0 { return null }
+        let mut found: ?proto::By = null
+        for t in list::items{ list = value.threads } {
+            for a in list::items{ list = t.agents } {
+                if not a.has_token { continue }
+                let same = pair::same_secret{ a = a.token[..], b = token }
+                if same and not a.removed and not t.archived { found = proto::By::agent{ thread = t.id, agent = a.number } }
+            }
+        }
+        if let device = pair::find_token{ value, token, local } {
+            found = if device == 0 { proto::By::you } else { proto::By::device{ device } }
+        }
+        return found
+    }
+
+    // ---- sessions, in the hub
+
+    // A new session of `caller` at `version`: its id. Null where the hub has no keys.
+    fn add_session { mut value: hub::Hub, caller: proto::By, version: []u8 } -> !?[32]u8 {
+        let mut bytes: [16]u8
+        let mut keyed = false
+        if let &k = &value.keys {
+            random::generate{ generator = &k, into = bytes[..] }
+            keyed = true
+        }
+        if not keyed { return null }
+        let mut id: [32]u8
+        write_hex{ bytes = bytes[..], into = id[..] }
+        // The caller's oldest goes past its most; anyone's oldest past the server's.
+        let mut own: usize = 0
+        let mut oldest: ?usize = null
+        for s at i in list::items{ list = value.sessions } {
+            if s.caller != caller { continue }
+            own = own + 1
+            if oldest == null { oldest = i }
+        }
+        if own >= CALLER_SESSIONS_MOST { if let at = oldest { remove_session_at{ &value, at } } }
+        if value.sessions.len >= SESSIONS_MOST { remove_session_at{ &value, at = 0 } }
+        let mut s = Session{ id, caller, version = [0; 32], version_len = @min(version.len, VERSION_MOST) }
+        slice::copy(u8){ dst = s.version[..s.version_len], src = version[..s.version_len] }
+        try list::push{ list = &value.sessions, item = s }
+        return id
+    }
+
+    // Session `id` of `caller`; null where there is none (or it is another caller's).
+    fn find_session { value: hub::Hub, id: []u8, caller: proto::By } -> ?Session {
+        let mut found: ?Session = null
+        for s in list::items{ list = value.sessions } {
+            if pair::same_secret{ a = s.id[..], b = id } and s.caller == caller { found = s }
+        }
+        return found
+    }
+
+    // Ends session `id` of `caller`: whether it had one.
+    fn end_session { mut value: hub::Hub, id: []u8, caller: proto::By } -> bool {
+        for s at i in list::items{ list = value.sessions } {
+            if pair::same_secret{ a = s.id[..], b = id } and s.caller == caller {
+                remove_session_at{ &value, at = i }
+                return true
+            }
+        }
+        return false
+    }
+
+    fn remove_session_at { mut value: hub::Hub, at: usize } {
+        let items = list::items{ list = value.sessions }
+        for k in at + 1..items.len { items[k - 1] = items[k] }
+        _ = list::pop{ list = &value.sessions }
+    }
+
+    // ---- HTTP
+
+    // Answers a request to PATH, as the header says.
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange } -> ! {
+        let request = exchange.request
+        // A Host this server isn't (DNS rebinding's), refused.
+        let host = http::find_header{ headers = request.headers, name = "host" } ifnull ""
+        if not is_server_host{ host, at = server.listen } { return respond_error{ &net, exchange, status = 403, id = null, code = INVALID_REQUEST, message = "requests to another host than this machine are refused" } }
+        if let origin = http::find_header{ headers = request.headers, name = "origin" } {
+            if not is_server_origin{ origin, at = server.listen } { return respond_error{ &net, exchange, status = 403, id = null, code = INVALID_REQUEST, message = "requests from another origin than this machine are refused" } }
+        }
+        let auth = http::find_header{ headers = request.headers, name = "authorization" } ifnull ""
+        let prefix: []u8 = "Bearer "
+        let token: []u8 = if auth.len > prefix.len and is_bearer{ auth } { auth[prefix.len..] } else { "" }
+        let found = sync::with{ guarded = &hub, run = find_caller{ token, local = server.token, _ } }
+        let caller = found ifnull {
+            thread::sleep{ &threads, nanoseconds = conn::WRONG_TOKEN_NS }
+            return respond_error{ &net, exchange, status = 401, id = null, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
+        }
+        let session = http::find_header{ headers = request.headers, name = "mcp-session-id" }
+        if request.method == "DELETE" {
+            let id = session ifnull { return respond_error{ &net, exchange, status = 400, id = null, code = NO_SESSION, message = "no Mcp-Session-Id" } }
+            if not sync::with{ guarded = &hub, run = end_session{ id, caller, _ } } { return respond_error{ &net, exchange, status = 404, id = null, code = NO_SESSION, message = "no such session" } }
+            return http::respond{ &net, exchange, status = 200, headers = [], body = "" }
+        }
+        if request.method != "POST" {
+            let allow: [1]http::Header = [http::Header{ name = "Allow", value = "POST, DELETE" }]
+            return http::respond{ &net, exchange, status = 405, headers = allow[..], body = "" }
+        }
+        // At most CALLS_MOST of a caller's requests at once.
+        if not sync::with{ guarded = &hub, run = begin_call{ caller, _ } } {
+            return respond_error{ &net, exchange, status = 429, id = null, code = INVALID_REQUEST, message = "too many requests of yours at once" }
+        }
+        defer sync::with{ guarded = &hub, run = end_call{ caller, _ } }
+        // The body, as long as it says it is (at most BODY_MOST), read within BODY_NS.
+        if request.framing is length{ n } {
+            if n > BODY_MOST { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
+        }
+        let mut h = heap::new{ &mem }
+        let mut body = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &body }
+        let read = task::run_within{ cancel = &threads, nanoseconds = BODY_NS, run = read_body{ &net, conn = exchange.conn, &body, _ } } iferr {
+            return respond_error{ &net, exchange, status = 408, id = null, code = INVALID_REQUEST, message = "the request's body didn't come in time" }
+        }
+        if not read { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
+        let version = http::find_header{ headers = request.headers, name = "mcp-protocol-version" }
+        return try post{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange, caller, token, session, version, text = list::items{ list = body } }
+    }
+
+    // A request's body into `body`: whether it was at most BODY_MOST bytes (else it stops there).
+    fn read_body { mut net: Net, conn: *mut http::Connection, mut body: list::List(u8, heap::Heap) } -> !bool {
+        let mut chunk: [65536]u8
+        while true {
+            let got = try http::read_body{ &net, conn, into = chunk[..] }
+            if got == 0 { return true }
+            if body.len + got > BODY_MOST { return false }
+            try list::reserve{ list = &body, extra = got }
+            for c in chunk[..got] { try list::push{ list = &body, item = c } }
+        }
+        return true
+    }
+
+    // Whether a Host header names the server: the address it listens on, `at` (any port, as a
+    // tunnel's own port may stand in front of it), and where that is a loopback address, any
+    // loopback address and `localhost`. A name the server can't know is its own (a Tailscale
+    // MagicDNS name) isn't taken: such a client names the address.
+    fn is_server_host { host: []u8, at: net::Ip } -> bool {
+        if host.len == 0 { return false }
+        // The name, without its port: `[v6]`, or what comes before the last colon.
+        let mut name: []u8 = host
+        if host[0] == '[' {
+            let mut end: usize = 0
+            for c at i in host { if c == ']' and end == 0 { end = i } }
+            if end == 0 { return false }
+            let rest = host[end + 1..]
+            if rest.len > 0 and (rest[0] != ':' or not is_port{ text = rest[1..] }) { return false }
+            name = host[1..end]
+        } else {
+            let mut colons: usize = 0
+            let mut last: usize = 0
+            for c at i in host { if c == ':' { colons = colons + 1; last = i } }
+            if colons > 1 { return false }
+            if colons == 1 {
+                if not is_port{ text = host[last + 1..] } { return false }
+                name = host[..last]
+            }
+        }
+        if name == "localhost" { return net::is_loopback{ ip = at } }
+        let ip = net::parse_ip{ text = name } iferr { return false }
+        if ip == at { return true }
+        return net::is_loopback{ ip = at } and net::is_loopback{ ip }
+    }
+
+    fn is_port { text: []u8 } -> bool {
+        if text.len == 0 or text.len > 5 { return false }
+        for c in text { if not (c is '0'..='9') { return false } }
+        return true
+    }
+
+    // A caller's request begins: whether it may, with fewer than CALLS_MOST of its own running.
+    fn begin_call { mut value: hub::Hub, caller: proto::By } -> bool {
+        for &c in list::items{ list = value.calls } {
+            if c.by != caller { continue }
+            if c.n >= CALLS_MOST { return false }
+            c.n = c.n + 1
+            return true
+        }
+        list::push{ list = &value.calls, item = hub::Calls{ by = caller, n = 1 } } iferr { return false }
+        return true
+    }
+
+    fn end_call { mut value: hub::Hub, caller: proto::By } {
+        let calls = list::items{ list = value.calls }
+        for &c at i in calls {
+            if c.by != caller { continue }
+            c.n = c.n - 1
+            if c.n == 0 {
+                calls[i] = calls[calls.len - 1]
+                _ = list::pop{ list = &value.calls }
+            }
+            return
+        }
+    }
+
+    // Whether `auth` starts with `Bearer ` (the scheme's case ignored).
+    fn is_bearer { auth: []u8 } -> bool {
+        let scheme: []u8 = "bearer "
+        if auth.len < scheme.len { return false }
+        for c at i in scheme {
+            let d = auth[i]
+            let lower = if d is 'A'..='Z' { d - 'A' + 'a' } else { d }
+            if lower != c { return false }
+        }
+        return true
+    }
+
+    // Whether an Origin is a page of the server's own host (is_server_host): `http://` or
+    // `https://` and such a host. Claude Code and Codex send none; a browser's page elsewhere
+    // does, and is refused.
+    fn is_server_origin { origin: []u8, at: net::Ip } -> bool {
+        let schemes: [2][]u8 = ["http://", "https://"]
+        for scheme in schemes {
+            if origin.len > scheme.len and origin[..scheme.len] == scheme { return is_server_host{ host = origin[scheme.len..], at } }
+        }
+        return false
+    }
+
+    // A POST's JSON-RPC message, `text`, from `caller`, as the header says.
+    fn post { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange, caller: proto::By, token: []u8, session: ?[]u8, version: ?[]u8, text: []u8 } -> ! {
+        let pages = mem::reserve{ &mem, size = BODY_MOST * 4 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        if json::from{ text } is err {
+            return respond_error{ &net, exchange, status = 400, id = null, code = PARSE_ERROR, message = "the body isn't JSON" }
+        }
+        let mut reader = json::Reader{ input = text, .. }
+        let message = read_message{ &reader, heap = &scratch, realloc = arena::alloc } iferr {
+            return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "the body isn't a JSON-RPC message (a batch is not taken)" }
+        }
+        if let i = message.id {
+            if i.text.len > ID_MOST { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "the id is too long" } }
+        }
+        if (message.jsonrpc ifnull "") != "2.0" {
+            return respond_error{ &net, exchange, status = 400, id = message.id, code = INVALID_REQUEST, message = "jsonrpc isn't \"2.0\"" }
+        }
+        let keys = find_keys{ text } iferr { Keys{ .. } }
+        if keys.null_id { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "an id is a string or an integer, never null" } }
+        let method = message.method ifnull {
+            // A response from the client, which has its id and a result or an error: the server
+            // asked nothing, so nothing waits for it. Anything else is no JSON-RPC message.
+            if message.id == null or keys.result == keys.error { return respond_error{ &net, exchange, status = 400, id = message.id, code = INVALID_REQUEST, message = "a message is a request, a notification or a response" } }
+            return http::respond{ &net, exchange, status = 202, headers = [], body = "" }
+        }
+        let id = message.id ifnull {
+            // A notification: nothing to answer.
+            return http::respond{ &net, exchange, status = 202, headers = [], body = "" }
+        }
+        if not is_good_id{ id } { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "an id is a string or an integer" } }
+        if method == "initialize" {
+            return try initialize{ &hub, &net, exchange, caller, id, params = message.params, &scratch }
+        }
+        let known = method == "ping" or method == "tools/list" or method == "tools/call"
+        if not known { return respond_error{ &net, exchange, status = 200, id, code = NO_METHOD, message = "no such method" } }
+        let given = session ifnull { return respond_error{ &net, exchange, status = 400, id, code = NO_SESSION, message = "no Mcp-Session-Id: initialize first" } }
+        let s = sync::with{ guarded = &hub, run = find_session{ id = given, caller, _ } } ifnull {
+            return respond_error{ &net, exchange, status = 404, id, code = NO_SESSION, message = "no such session: initialize again" }
+        }
+        if let v = version {
+            if v != s.version[..s.version_len] { return respond_error{ &net, exchange, status = 400, id, code = INVALID_REQUEST, message = "MCP-Protocol-Version isn't the session's" } }
+        }
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        if method == "ping" {
+            try begin_result{ &writer, id }
+            try json::begin_object{ &writer }
+            try json::end_object{ &writer }
+        } else if method == "tools/list" {
+            try begin_result{ &writer, id }
+            try json::write_raw{ &writer, raw = json::Raw{ text = tools::LIST } }
+        } else {
+            let raw = message.params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "tools/call takes params" } }
+            let mut pr = json::Reader{ input = raw.text, .. }
+            let params = read_call_params{ reader = &pr, heap = &scratch, realloc = arena::alloc } iferr {
+                return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "tools/call's params are a tool's name and its arguments" }
+            }
+            let arguments: []u8 = if let a = params.arguments { a.text } else { "" }
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ &b }
+            let calling = hub::Calling{ by = caller, token, local = server.token }
+            let failed = tools::call{ &threads, &proc, &fs, &mem, &clock, &hub, data = server.data, caller, calling, name = params.name, arguments, &b } iferr err{ error } {
+                if error is tools::unknown_tool { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "no such tool" } }
+                return respond_error{ &net, exchange, status = 200, id, code = INTERNAL_ERROR, message = "the tool couldn't run" }
+            }
+            try begin_result{ &writer, id }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "content" }
+            try json::begin_array{ &writer }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "type" }
+            try json::write_string{ &writer, s = "text" }
+            try json::write_key{ &writer, key = "text" }
+            try json::write_string{ &writer, s = utf8::view{ b }.bytes }
+            try json::end_object{ &writer }
+            try json::end_array{ &writer }
+            try json::write_key{ &writer, key = "isError" }
+            try json::write_bool{ &writer, value = failed }
+            try json::end_object{ &writer }
+        }
+        try json::end_object{ &writer }
+        let json_type: [1]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }]
+        try http::respond{ &net, exchange, status = 200, headers = json_type[..], body = json::view{ writer } }
+    }
+
+    // `initialize`: a new session, at the client's protocol version where the server speaks it,
+    // else its newest.
+    fn initialize { mut hub: sync::Guarded(hub::Hub), mut net: Net, exchange: http::Exchange, caller: proto::By, id: json::Raw, params: ?json::Raw, mut scratch: arena::Arena } -> ! {
+        // Its params name the client's protocol version, or it is refused.
+        let raw = params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "initialize takes params with a protocolVersion" } }
+        let mut pr = json::Reader{ input = raw.text, .. }
+        let read = read_initialize_params{ reader = &pr, heap = &scratch, realloc = arena::alloc } iferr {
+            return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "initialize takes params with a protocolVersion" }
+        }
+        let asked = read.protocolVersion
+        let mut version: []u8 = VERSIONS[0]
+        for v in VERSIONS { if v == asked { version = v } }
+        let made = try sync::with{ guarded = &hub, run = add_session{ caller, version, _ } }
+        let session = made ifnull { return respond_error{ &net, exchange, status = 500, id, code = INTERNAL_ERROR, message = "the server has no keys to make a session with" } }
+        let mut b: [4096]u8
+        let mut f = fixed::new{ buf = b[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &f }
+        try begin_result{ &writer, id }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "protocolVersion" }
+        try json::write_string{ &writer, s = version }
+        try json::write_key{ &writer, key = "capabilities" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "tools" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "listChanged" }
+        try json::write_bool{ &writer, value = false }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        try json::write_key{ &writer, key = "serverInfo" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "name" }
+        try json::write_string{ &writer, s = SERVER_NAME }
+        try json::write_key{ &writer, key = "version" }
+        try json::write_string{ &writer, s = SERVER_VERSION }
+        try json::end_object{ &writer }
+        try json::write_key{ &writer, key = "instructions" }
+        try json::write_string{ &writer, s = INSTRUCTIONS }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        let headers: [2]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }, http::Header{ name = "Mcp-Session-Id", value = session[..] }]
+        try http::respond{ &net, exchange, status = 200, headers = headers[..], body = json::view{ writer } }
+    }
+
+    // `{"jsonrpc":"2.0","id":ID,"result":`, which the result's value and an end_object finish.
+    fn begin_result(S) { mut writer: json::Writer(S), id: json::Raw } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "jsonrpc" }
+        try json::write_string{ &writer, s = "2.0" }
+        try json::write_key{ &writer, key = "id" }
+        try json::write_raw{ &writer, raw = id }
+        try json::write_key{ &writer, key = "result" }
+    }
+
+    // A JSON-RPC error answer, with HTTP's `status`: `id` the request's (null where it has none
+    // or couldn't be read).
+    fn respond_error { mut net: Net, exchange: http::Exchange, status: u16, id: ?json::Raw, code: i64, message: []u8 } -> ! {
+        let mut b: [1024]u8
+        let mut f = fixed::new{ buf = b[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &f }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "jsonrpc" }
+        try json::write_string{ &writer, s = "2.0" }
+        try json::write_key{ &writer, key = "id" }
+        if let i = id { try json::write_raw{ &writer, raw = i } } else { try json::write_null{ &writer } }
+        try json::write_key{ &writer, key = "error" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "code" }
+        try json::write_i64{ &writer, n = code }
+        try json::write_key{ &writer, key = "message" }
+        try json::write_string{ &writer, s = message }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        let json_type: [1]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }]
+        try http::respond{ &net, exchange, status, headers = json_type[..], body = json::view{ writer } }
+    }
+}

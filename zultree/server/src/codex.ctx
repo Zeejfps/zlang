@@ -196,8 +196,10 @@ namespace codex {
     #json_gen::codec
     struct McpServers { zultree: McpServer }
 
+    // The zultree tools (PLAN.md §4.5): approved without asking, and given as long as the longest
+    // wait_for_turn (Codex gives an MCP tool 60 seconds unless told).
     #json_gen::codec
-    struct McpServer { url: []u8, http_headers: Headers, default_tools_approval_mode: []u8 }
+    struct McpServer { url: []u8, http_headers: Headers, default_tools_approval_mode: []u8, tool_timeout_sec: u32 }
 
     #json_gen::codec
     struct Headers { Authorization: []u8 }
@@ -305,7 +307,7 @@ namespace codex {
         let mut buf: [256]u8
         if let tools = start.tools {
             let auth = try write_bearer{ into = buf[..], token = tools.token }
-            config = Config{ mcp_servers = McpServers{ zultree = McpServer{ url = tools.url, http_headers = Headers{ Authorization = auth }, default_tools_approval_mode = "approve" } } }
+            config = Config{ mcp_servers = McpServers{ zultree = McpServer{ url = tools.url, http_headers = Headers{ Authorization = auth }, default_tools_approval_mode = "approve", tool_timeout_sec = tools::WAIT_MOST_S + 60 } } }
         }
         try begin_message{ &writer, id = method, method }
         try write_thread_params{ &writer, value = make_thread_params{ start, resume, config } }

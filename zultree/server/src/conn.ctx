@@ -12,6 +12,7 @@
 //   and the records of the todo lists of the projects it follows (whole first where it asked so,
 //   or can't go on from its version: todo.ctx). It waits for them in the hub (sync::when), and
 //   sends outside the lock.
+// - A request to mcp::PATH is the zultree tools' (mcp.ctx), over plain HTTP.
 // - A device revoked (pair::revoke_device) has its connections marked: each one's sending task
 //   sends `refused` with the reason `revoked`, closes it and shuts its socket, which ends the
 //   reading task's wait too; a message read after the mark isn't handled.
@@ -32,8 +33,9 @@ namespace conn {
     // Scratch memory a client's message is decoded into.
     const SCRATCH_MOST: usize = 268435456
 
-    // What a connection needs to know of the server: its data folder and the local token.
-    struct Server { data: []u8, token: []u8 }
+    // What a connection needs to know of the server: its data folder, the local token, and the
+    // address it listens on (which the zultree tools' requests must name: mcp.ctx).
+    struct Server { data: []u8, token: []u8, listen: net::Ip = net::LOOPBACK_V4 }
 
     // Accepts connections until cancelled, which cancels them.
     fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
@@ -63,6 +65,8 @@ namespace conn {
     }
 
     fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, mut net: Net, exchange: http::Exchange } -> ! {
+        // The zultree tools, for agents (mcp.ctx).
+        if mcp::is_path{ target = exchange.request.target } { return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange } }
         if not websocket::is_handshake{ request = exchange.request } {
             return http::respond{ &net, exchange, status = 404, headers = [], body = "zultree-server: connect with WebSocket\n" }
         }
@@ -195,7 +199,7 @@ namespace conn {
                 }
                 let mut said: slot::Said
                 let time = agent::read_time{ &clock }
-                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, mode, model = model ifnull "", effort = effort ifnull "", name = name ifnull "", time, &said }
+                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, mode, model = model ifnull "", effort = effort ifnull "", name = name ifnull "", time, parent = 0, first = "", by = null, calling = null, &said }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
@@ -450,6 +454,14 @@ namespace conn {
             utf8::push_fmt{ &b, text = @fmt("that mode is none of Ask, Auto-edit, Full and Plan") } iferr {}
         } else if error is hub::archived_thread {
             utf8::push_fmt{ &b, text = @fmt("the thread is archived: unarchive it first") } iferr {}
+        } else if error is hub::bad_setting{ what } {
+            utf8::push_fmt{ &b, text = @fmt("{}", hub::write_setting{ what }) } iferr {}
+        } else if error is hub::shared_slot{ thread } {
+            utf8::push_fmt{ &b, text = @fmt("thread {} works in this thread's slot too: archive it first, or wait for its turn to end", thread) } iferr {}
+        } else if error is hub::in_host_slot{ host } {
+            utf8::push_fmt{ &b, text = @fmt("the thread works in thread {}'s slot: its changes are that thread's", host) } iferr {}
+        } else if error is hub::host_archived{ host } {
+            utf8::push_fmt{ &b, text = @fmt("the thread works in thread {}'s slot, which is archived: unarchive that thread first", host) } iferr {}
         } else if error is ckpt::no_checkpoint{ turn } {
             utf8::push_fmt{ &b, text = @fmt("the thread has no checkpoint of turn {}", turn) } iferr {}
         } else if error is ckpt::unknown_state {
@@ -476,6 +488,10 @@ namespace conn {
             utf8::push_fmt{ &b, text = @fmt("the thread has had 4294967295 agents, which is all zultree numbers") } iferr {}
         } else if error is hub::bad_agent {
             utf8::push_fmt{ &b, text = @fmt("this server runs Claude and Codex only") } iferr {}
+        } else if error is hub::bad_setting{ what } {
+            utf8::push_fmt{ &b, text = @fmt("{}", hub::write_setting{ what }) } iferr {}
+        } else if error is hub::too_long{ most } {
+            utf8::push_fmt{ &b, text = @fmt("a message is at most {} bytes", most) } iferr {}
         } else if error is hub::bad_mode {
             utf8::push_fmt{ &b, text = @fmt("that mode is none of Ask, Auto-edit, Full and Plan") } iferr {}
         } else if error is hub::archived_thread {
@@ -791,6 +807,8 @@ namespace conn {
                 approvals = @as(u32, t.approvals.len),
                 process,
                 agents = all[from..at],
+                parent = t.parent,
+                host = t.host,
             }
         }
         try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }

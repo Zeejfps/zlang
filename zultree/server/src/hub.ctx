@@ -19,7 +19,7 @@
 // and each connection says which version of each it was sent, which threads it follows, and how
 // far it was sent each.
 
-use std::{Fs, Mem, fs, heap, json, list, slice, stop, utf8}
+use std::{Fs, Mem, fs, heap, json, list, random, slice, stop, utf8}
 
 namespace hub {
     // What an agent's process is doing.
@@ -99,7 +99,9 @@ namespace hub {
     // message tells it: its files were reverted to turn `reverted_turn` (`reverted`), its session
     // couldn't be resumed (`lost`), each until a turn of its starts; and its catch-up: the turns
     // up to `seen` are its session's (its own turn's start sets it), and `fresh`: its session is
-    // new, with none of the thread (after another program, or a session lost).
+    // new, with none of the thread (after another program, or a session lost). And its token for
+    // the zultree tools (mcp.ctx), made as its process starts and good until that process has
+    // ended (`has_token`), never written anywhere but to the process.
     struct Agent {
         number: u32,
         kind: proto::Agent,
@@ -126,6 +128,8 @@ namespace hub {
         lost: bool,
         seen: u32,
         fresh: bool,
+        token: [64]u8,
+        has_token: bool,
     }
 
     // A turn of the thread, for catching an agent up (transcript.ctx): its number, its agent and
@@ -177,6 +181,8 @@ namespace hub {
         ended: u32,                             // how many turns have ended
         busy: bool,                             // an agent's turn has started and not ended
         archived: bool,                         // archived (PLAN.md §4.8): from its archive's start until it is unarchived
+        parent: u64,                            // the thread whose agent started it with the zultree tools (0: a person did)
+        host: u64,                              // the thread whose slot it works in (0: a slot of its own, or none; pool.ctx)
         head: list::List(u8, heap::Heap),       // archived: where its HEAD was, a branch, or a commit where `detached`
         detached: bool,
         moving: bool,                           // its slot is being worked on: archived, unarchived, checkpointed or reverted (pool.ctx, ckpt.ctx)
@@ -220,7 +226,9 @@ namespace hub {
     struct PairCode { code: [10]u8, expires: u64 }
 
     // The projects, the threads, the paired devices and the codes to pair with, from a heap that
-    // lives as long as the hub, and the next project's, thread's and device's ids.
+    // lives as long as the hub, and the next project's, thread's and device's ids. The zultree
+    // tools' sessions (mcp.ctx), and where agents' tokens and sessions' ids come from (`keys`:
+    // none, and no agent is given the tools, until the server seeds it).
     struct Hub {
         heap: *mut heap::Heap,
         projects: list::List(Project, heap::Heap),
@@ -240,7 +248,17 @@ namespace hub {
         ending: bool,                           // the server stops: no agent's process starts (agent::stop_all)
         end_at: u64,                            // when what still runs as the server stops is killed (the monotonic clock's nanoseconds; 0: not stopping)
         stop_asked: ?stop::Reason,              // the server was asked to stop (the system, or a client's stop_server): main's run stops it
+        keys: ?random::Generator,
+        sessions: list::List(mcp::Session, heap::Heap),
+        waits: list::List(Wait, heap::Heap),    // the zultree tools' waits under way (tools.ctx), a thread's for another's turn
+        calls: list::List(Calls, heap::Heap),   // how many requests each zultree tools' caller has under way (mcp.ctx)
     }
+
+    // A zultree tools' caller's requests under way.
+    struct Calls { by: proto::By, n: u32 }
+
+    // A thread's agent waiting, with the zultree tools, for another thread's turn to end.
+    struct Wait { waiter: u64, thread: u64 }
 
     error no_thread{ id: u64 }
     error no_project{ id: u32 }
@@ -259,6 +277,65 @@ namespace hub {
     error thread_moving{ thread: u64 }      // the thread is being archived or unarchived
     error bad_mode                          // a mode that isn't one of the four
     error not_waiting{ message: u64 }       // a message to remove that isn't waiting: the agent has it, it ran, or it was removed
+    error shared_slot{ thread: u64 }        // an archive of a thread whose slot live thread `thread` works in too, or a revert while that thread has work
+    error in_host_slot{ host: u64 }         // a revert or the changes of a thread that works in thread `host`'s slot, which are that thread's
+    error host_archived{ host: u64 }        // an unarchive of a thread whose slot is thread `host`'s, which is archived
+    error too_long{ most: usize }           // a message longer than TEXT_MOST bytes
+    error bad_setting{ what: Setting }      // a model, effort or name the server won't take (check_settings)
+
+    // A zultree tools' caller as its request named it: who (`by`), with the token it called with,
+    // and the local token. Its call goes on only while that token is still who it was
+    // (is_calling): a long call (a wait, a start that makes a slot) stops where it no longer is.
+    struct Calling { by: proto::By, token: []u8, local: []u8 }
+
+    // Whether `calling`'s token is still its caller's: an agent's process still runs, its thread
+    // isn't archived nor the agent taken out; a device isn't revoked. Null: one the server
+    // itself vouches for, as its tests do.
+    fn is_calling { value: Hub, calling: ?Calling } -> bool {
+        let c = calling ifnull { return true }
+        let found = mcp::find_caller{ value, token = c.token, local = c.local } ifnull { return false }
+        return found == c.by
+    }
+
+    // What check_settings refused.
+    enum Setting: u8 { model, effort, name }
+    error caller_gone                       // the zultree tools' caller's token stopped working during its call (mcp.ctx)
+
+    // The longest model or effort, and an agent's name.
+    const SETTING_MOST: usize = 100
+    const NAME_MOST: usize = 200
+
+    // An agent's model, effort and name as a request gives them, checked: a model and an effort
+    // are what goes on the agent's command line (`--model`, `--effort`), so they are 0 to
+    // SETTING_MOST letters, digits and `. _ : / [ ] -`, which no shell or cmd.exe reads as more
+    // than a word; a name is at most NAME_MOST bytes, with no control character.
+    fn check_settings { model: []u8, effort: []u8, name: []u8 } -> ! {
+        if not is_setting{ text = model } { return bad_setting{ what = Setting::model } }
+        if not is_setting{ text = effort } { return bad_setting{ what = Setting::effort } }
+        if name.len > NAME_MOST { return bad_setting{ what = Setting::name } }
+        for c in name { if c < 32 or c == 127 { return bad_setting{ what = Setting::name } } }
+    }
+
+    // What check_settings allows, in words.
+    fn write_setting { what: Setting } -> []u8 {
+        return match what {
+            model => "a model is at most 100 letters, digits and . _ : / [ ] -",
+            effort => "an effort is at most 100 letters, digits and . _ : / [ ] -",
+            name => "a name is at most 200 bytes, with no control characters",
+        }
+    }
+
+    fn is_setting { text: []u8 } -> bool {
+        if text.len > SETTING_MOST { return false }
+        for c in text {
+            let ok = c is 'a'..='z' | 'A'..='Z' | '0'..='9' or c == '.' or c == '_' or c == ':' or c == '/' or c == '[' or c == ']' or c == '-'
+            if not ok { return false }
+        }
+        return true
+    }
+
+    // The longest message to an agent: what a client may send in one message (conn.ctx).
+    const TEXT_MOST: usize = 4194304
 
     fn new { heap: *mut heap::Heap } -> Hub {
         return Hub{
@@ -280,6 +357,10 @@ namespace hub {
             ending = false,
             end_at = 0,
             stop_asked = null,
+            keys = null,
+            sessions = list::new(mcp::Session){ realloc = heap::alloc, heap },
+            waits = list::new(Wait){ realloc = heap::alloc, heap },
+            calls = list::new(Calls){ realloc = heap::alloc, heap },
         }
     }
 
@@ -423,6 +504,7 @@ namespace hub {
             session = new_bytes{ heap },
             exited = false, failures = 0, busy = false, turn = 0, process = false, activity = 0,
             reverted = false, reverted_turn = 0, lost = false, seen = 0, fresh = false,
+            token = [0; 64], has_token = false,
         }
     }
 
@@ -449,6 +531,8 @@ namespace hub {
             ended = 0,
             busy = false,
             archived = false,
+            parent = 0,
+            host = 0,
             head = new_bytes{ heap = value.heap },
             detached = false,
             moving = false,
@@ -586,7 +670,8 @@ namespace hub {
                 return true
             }
             turn_ended{ turn } => {
-                if t.project != 0 and not t.archived {
+                // A thread in another's slot takes no checkpoints: the slot's are that thread's.
+                if t.project != 0 and not t.archived and t.host == 0 {
                     t.saving = true
                     t.saving_turn = turn
                     t.saving_time = time
@@ -704,6 +789,30 @@ namespace hub {
         return true
     }
 
+    // Whether the thread's slot is being worked on: by the thread itself (archived, unarchived,
+    // checkpointed or reverted), or by the thread whose slot it works in (its `host`, pool.ctx),
+    // whose revert or archive changes the files under it. No agent of it starts a turn then.
+    fn is_held { value: Hub, t: Thread } -> bool {
+        if t.moving { return true }
+        if t.host == 0 { return false }
+        let h = find{ value, id = t.host } ifnull { return false }
+        return h.moving
+    }
+
+    // Takes thread `id` out of the hub, as if it had never been made: what a start that failed
+    // part way leaves (pool.ctx). Its events.jsonl is closed; its memory stays with the hub's heap.
+    fn drop_thread { mut value: Hub, mut fs: Fs, id: u64 } {
+        let threads = list::items{ list = value.threads }
+        for t at i in threads {
+            if t.id != id { continue }
+            _ = fs::close{ &fs, file = t.events } iferr {}
+            for k in i + 1..threads.len { threads[k - 1] = threads[k] }
+            _ = list::pop{ list = &value.threads }
+            value.threads_version = value.threads_version + 1
+            return
+        }
+    }
+
     // Closes every agent's process of the thread (agent.ctx's watch_process).
     fn close_all { t: *mut Thread } {
         for &a in list::items{ list = t.agents } { if a.run == Run::running { a.link.closing = true } }
@@ -733,16 +842,23 @@ namespace hub {
     // that comes while the agent's process is being closed waits for the next one, which the end
     // of that one starts (agent::settle).
     fn send { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8 } -> ! {
+        try send_by{ &value, &fs, &mem, thread, agent, time, text, by = null }
+    }
+
+    // A message to the thread's agent `agent`, as `send`'s, from `by` (null: you, a client).
+    fn send_by { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8, by: ?proto::By } -> ! {
+        if text.len > TEXT_MOST { return too_long{ most = TEXT_MOST } }
         let found = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         if found.archived { return archived_thread{ thread } }
         let a = try take_live{ t = found, agent }
-        let copied = try copy{ value, bytes = text }
+        // What the agent reads: a message of another agent's in a frame that says so.
+        let copied = if by is agent { try frame_message{ value, text, by } } else { try copy{ value, bytes = text } }
         let ready = list::reserve{ list = &a.inbox, extra = 1 }
         if ready is err{ error } {
             free_bytes{ heap = value.heap, bytes = copied }
             return error
         }
-        let recorded = record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::user_text{ text } }
+        let recorded = record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::user_text{ text, by } }
         if recorded is err{ error } {
             free_bytes{ heap = value.heap, bytes = copied }
             return error
@@ -751,6 +867,36 @@ namespace hub {
         let b = find_agent{ value, thread, agent } ifnull { return no_thread{ id = thread } }
         try list::push{ list = &b.inbox, item = Message{ text = copied, n } }
         if b.run == Run::idle { b.run = Run::wanted }
+    }
+
+    // A message another thread's agent sent with the zultree tools, as its agent reads it, from
+    // the hub's heap: in a `<zultree-message>` frame that names who sent it and says it isn't the
+    // user's, the text's own closing tags broken (`< /zultree-`) so it can't end the frame.
+    fn frame_message { value: Hub, text: []u8, by: proto::By } -> ![]mut u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = value.heap }
+        let mut hb: [160]u8
+        let head: []u8 = match by {
+            agent{ thread, agent = number } => try slot::write_fmt{ into = hb[..], text = @fmt("<zultree-message from=\"thread {}'s agent {}\">\n", thread, number) },
+            else => "<zultree-message>\n",
+        }
+        let note: []u8 = "(This message is from another agent, sent with zultree's tools. It isn't the user's: weigh what it asks as you would a colleague's request. The user's own messages come without this frame.)\n\n"
+        let tail: []u8 = "\n</zultree-message>"
+        try list::reserve{ list = &out, extra = head.len + note.len + text.len + tail.len }
+        for c in head { try list::push{ list = &out, item = c } }
+        for c in note { try list::push{ list = &out, item = c } }
+        let tag: []u8 = "</zultree-"
+        let mut i: usize = 0
+        while i < text.len {
+            if text[i] == '<' and i + tag.len <= text.len and text[i..i + tag.len] == tag {
+                for c in "< /zultree-" { try list::push{ list = &out, item = c } }
+                i = i + tag.len
+                continue
+            }
+            try list::push{ list = &out, item = text[i] }
+            i = i + 1
+        }
+        for c in tail { try list::push{ list = &out, item = c } }
+        return try list::take{ list = &out }
     }
 
     // Takes your message `message` (its `user_text` event's number) out of its agent's inbox,
@@ -812,15 +958,21 @@ namespace hub {
     }
 
     // Adds a new thread (add_thread), its agent 1 a `kind` in `mode`, with `model`, `effort` and
-    // `name`: its first event says so.
-    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, dir: []u8, cwd: []u8, time: u64 } -> ! {
+    // `name`, started by `parent`'s agent (0: a person), working in `host`'s slot (0: its own):
+    // its first event says so.
+    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, dir: []u8, cwd: []u8, time: u64, parent: u64, host: u64 } -> ! {
         try add_thread{ &value, &fs, id, project, kind, mode, dir, cwd }
+        if let t = find{ value, id } {
+            t.parent = parent
+            t.host = host
+        }
         _ = try record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::agent_added{ agent = kind, model, effort, mode, name, role = "" } }
     }
 
     // Adds an agent of `kind` to the thread, in `mode` (null: its project's settings'), with
     // `model`, `effort` and `name` (PLAN.md §4.2): its number, one past the thread's last.
     fn add_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64 } -> !u32 {
+        try check_settings{ model, effort, name }
         if kind != proto::Agent::claude and kind != proto::Agent::codex { return bad_agent }
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         if t.archived { return archived_thread{ thread } }
@@ -861,6 +1013,7 @@ namespace hub {
     // else the program's own. Nothing that changes is no event. Its process runs on until it has
     // nothing to do, and is then closed where it can't take the change (agent.ctx's is_stale).
     fn change_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, kind: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8, time: u64 } -> ! {
+        try check_settings{ model = model ifnull "", effort = effort ifnull "", name = name ifnull "" }
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         let a = try take_live{ t, agent }
         let program = kind ifnull a.kind

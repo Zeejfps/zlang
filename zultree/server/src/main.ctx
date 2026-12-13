@@ -13,13 +13,15 @@
 // elsewhere, unless it is given. Only one server uses a data folder at a time: one started on a
 // folder another uses ends at once, with exit code 3 (service::LOCKED_EXIT). The server listens
 // on this machine only, 127.0.0.1, on port N (7421 unless it is given), for WebSocket
-// connections (conn.ctx). A client on this machine connects with the token in DIR/token, which
-// the server makes the first time; another device pairs first (pair.ctx). --claude is Claude
-// Code's program, `claude` on PATH unless it is given, and --codex Codex's, `codex` on PATH; each
-// --claude-arg or --codex-arg is given to its program before the server's own arguments, in order
-// (at most ARGS_MOST each: a test's fakeagent takes its recording so). Port 0 is one the system
-// picks, which the line saying where it listens names. --idle is how long an agent's process with
-// nothing to do stays before it is closed (PLAN.md §4.1): 600 seconds unless it is given.
+// connections (conn.ctx), and for the zultree tools' MCP requests at /mcp (mcp.ctx), which each
+// agent is given with a token of its own. A client on this machine connects with the token in
+// DIR/token, which the server makes the first time; another device pairs first (pair.ctx).
+// --claude is Claude Code's program, `claude` on PATH unless it is given, and --codex Codex's,
+// `codex` on PATH; each --claude-arg or --codex-arg is given to its program before the server's
+// own arguments, in order (at most ARGS_MOST each: a test's fakeagent takes its recording so).
+// Port 0 is one the system picks, which the line saying where it listens names. --idle is how
+// long an agent's process with nothing to do stays before it is closed (PLAN.md §4.1): 600
+// seconds unless it is given.
 //
 // Ctrl-C (or SIGTERM, or Windows closing the console or shutting down), or `zultree-server stop`,
 // stops it: it stops taking connections, asks each running turn to stop and closes the other
@@ -42,7 +44,7 @@
 // port N, at each login (service.ctx); --dry-run says what install or uninstall would do, and
 // does nothing.
 
-use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, arena, fs, heap, io, mem, net, proc, slice, stop, sync, task, thread, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, arena, fixed, fs, heap, io, mem, net, proc, random, slice, stop, sync, task, thread, utf8}
 
 const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM] [--claude-arg ARG]... [--codex PROGRAM] [--codex-arg ARG]... [--idle SECONDS]\n       zultree-server start [the same options]\n       zultree-server stop [--data DIR] [--port N]\n       zultree-server pair [--data DIR] [--port N] [--host HOST]\n       zultree-server devices [--data DIR] [--port N]\n       zultree-server revoke DEVICE [--data DIR] [--port N]\n       zultree-server service install|uninstall|status [--data DIR] [--port N] [--dry-run]\n"
 const PORT: u16 = 7421
@@ -217,7 +219,10 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
         return 1
     }
     let mut h = heap::new{ &mem }
-    let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+    // Where agents' tokens for the zultree tools, and their sessions' ids, come from (mcp.ctx).
+    let mut value = hub::new{ heap = &h }
+    value.keys = random::seed{ &random }
+    let mut hub = sync::make(hub::Hub){ &threads, value }
     defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
     sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data = dir, _ } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read the data folder {}: {}\n", dir, error) }
@@ -236,8 +241,16 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
 
     let claude = options.claude
     let codex = options.codex
-    let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], idle_ns = options.idle_ns, data = dir, .. }
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, programs }
+    // The zultree tools' address, which agents are given (mcp.ctx).
+    let mut ub: [64]u8
+    let mut uf = fixed::new{ buf = ub[..] }
+    let mut url = utf8::builder{ realloc = fixed::alloc, heap = &uf }
+    utf8::push_fmt{ b = &url, text = @fmt("http://{}{}", net::push_address{ address = at, _ }, mcp::PATH) } iferr {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't write the tools' address\n") }
+        return 1
+    }
+    let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], idle_ns = options.idle_ns, data = dir, tools_url = utf8::view{ b = url }.bytes, .. }
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..], listen = at.ip }, programs }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1

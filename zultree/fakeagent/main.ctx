@@ -23,6 +23,7 @@
 //   `{"echo": 1}` writes every line read from then on to standard error, `< ` before it, so a test
 //   sees what the server wrote (in the thread's stderr.log), answers to approvals among it;
 //   `{"args": 1}` writes the agent's arguments to standard error, `args:` and each after a space;
+//   `{"env": NAME}` writes `env: NAME=VALUE` of its environment variable NAME there (empty: unset);
 //   `{"if_arg": ARG, "skip": N}` skips the next N rows where ARG is one of the agent's arguments,
 //   `{"unless_arg": ARG, "skip": N}` where it isn't (a recording for a process that resumes and
 //   one that doesn't); `{"wait": MS}` waits MS milliseconds (at most a day); `{"beat": PATH}` starts a process
@@ -299,6 +300,9 @@ namespace fakeagent {
                         io::eprint_fmt{ &io, text = @fmt("args:") }
                         for a in args { io::eprint_fmt{ &io, text = @fmt(" {}", a) } }
                         io::eprint_fmt{ &io, text = @fmt("\n") }
+                    }
+                    if let name = decode_field{ text = row.line, name = "env", &heap } {
+                        io::eprint_fmt{ &io, text = @fmt("env: {}={}\n", name, proc::env{ &proc, name } ifnull "") }
                     }
                     if let ms = count_of{ text = row.line, name = "wait" } {
                         if ms > WAIT_MOST_MS {

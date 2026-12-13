@@ -116,12 +116,13 @@ Everything is built on `main`. Nothing is committed until the owner says so.
     --include-partial-messages --permission-prompt-tool stdio --allow-dangerously-skip-permissions
     --permission-mode <mode>`, plus
     `--model`, `--effort`, `--resume <session>`, `--append-system-prompt <role brief>`,
-    `--mcp-config <zultree tools>` and `--allowedTools mcp__zultree`.
+    `--mcp-config <zultree tools>` and `--allowedTools mcp__zultree` (§4.5).
   - Codex: `codex app-server`. Each process first sends `initialize`, `initialized`,
     `model/list` and `account/rateLimits/read`. The thread is started with `thread/start` (or
     `thread/resume` of the saved Codex thread, with `excludeTurns`) with `cwd`, `model`,
     `approvalPolicy`, `sandbox`, `developerInstructions` (the role brief) and
-    `config.mcp_servers.zultree` (`url`, `http_headers`, `default_tools_approval_mode = "approve"`).
+    `config.mcp_servers.zultree` (`url`, `http_headers`, `default_tools_approval_mode = "approve"`,
+    `tool_timeout_sec`; §4.5).
     Each message is a `turn/start`, sent once no turn runs. A request's id is its method, with a
     number after a colon for those sent more than once (`turn/start:3`); an answer to an id that
     isn't awaited is dropped. If the resume fails, the thread says so and a new Codex thread
@@ -226,13 +227,15 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
   with the agent's name, your message that started it, the agent's texts, a line for each tool it
   called (its kind and its command, file, pattern or query; a Codex file change's paths; how it
   failed, a command's exit code), its errors, and how it ended if it didn't end done. A text over
-  4,000 bytes keeps its first 1,000 and its last 3,000 bytes.
+  4,000 bytes keeps its first 1,000 and its last 3,000 bytes. A text's lines after its first are
+  indented, and a tag that would close one of zultree's frames is broken (`< /zultree-`), so no
+  text passes for a line of the frame.
   - Its size is the project's catch-up size (16,000 tokens unless changed; 1,000 to 500,000, so its
     event fits in one message a client takes, 16 MiB, however its text is escaped), a token counted
     as 4 bytes of its whole text, its frame and notes included. Turns go in newest first while they
     fit; the newest goes in even alone, cut to the size, and counts only the messages and tool
-    calls it keeps whole. The turns left out are named, and the "read thread" tool (M5 step 3)
-    reads them.
+    calls it keeps whole. The turns left out are named, and the `read_thread` tool (§4.5) reads
+    them.
   - It goes after the notes of a revert or a session lost, before your message. It is written as a
     `caught_up` event as the message goes: what it held (turns, messages, tool calls, turns left out)
     and its text. Nothing to catch up on, no catch-up.
@@ -248,6 +251,7 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
   process is closed; it stays in the list, taken out, with its events, and takes no more messages;
   what its process still asks for approval is refused, with no event. A thread has at most
   4,294,967,295 agents in its life; past them, adding one is refused.
+- An agent's model, effort and name, in every request, are held to §4.5's limits.
 - **Changing an agent** (`change_agent`): its model, effort and name apply from its next turn.
   Claude's process, once it runs no turn, is closed, and the next starts with the new model and
   effort, resuming the same session (Claude keeps a session's conversation through another model:
@@ -287,7 +291,7 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
 - An item has text, a state (open, done or dropped), notes (empty: none), the threads linked to it
   (in the order they were linked), and who made its last change, and when: you (a client with the
   server's local token), a paired device (its number), or an agent of a thread (the thread and
-  the agent's number; the tools of M5 step 3).
+  the agent's number, with the zultree tools: §4.5).
 - Lists, groups and items are numbered in their project, each kind from 1. A number is never
   given again, a deleted one's neither. Numbers and versions go up to 2^53 - 1; a change past
   that is refused.
@@ -334,20 +338,109 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
     too long, more than 100 links) is left out, its number used up, the version one past the
     file's, and the file kept as `todos.json.bad` too. Either way every client is behind the
     version, and is sent the lists whole. The server says so as it starts, and starts.
-- The zultree tools (M5 step 3) make the same changes (`todo::change`, the agent as who) and read
-  the same lists (`todo::find_todos`).
+- The zultree tools (§4.5) make the same changes (`todo::change`, the caller as who) and read the
+  same lists (`todo::find_todos`).
 
 ### 4.5 zultree tools
 
-- The server offers these tools to agents over MCP, on HTTP:
-  - **Todo lists:** list, read, add item, edit item, set state, add group.
-  - **Threads:** start a thread (with agent, role, first message, and either a new slot or the
-    caller's slot), send a message, wait for a turn to end, read a transcript, list threads.
-  - **Roles:** list, read, save.
-- Agents inside zultree get the tools automatically, with a token for their thread.
-- A thread started by an agent is linked to the thread that started it.
-- Any paired device token also works, so your normal Claude Code session outside zultree can use the
-  tools too.
+M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
+
+- The server offers the tools over MCP, on its own port, at `/mcp`: MCP's Streamable HTTP, one
+  JSON-RPC message a POST, each answered with plain JSON. It speaks protocol versions 2025-11-25,
+  2025-06-18 and 2025-03-26; a client that asks for another gets 2025-11-25.
+  - `initialize` makes a session. Its id comes back in `Mcp-Session-Id`, and every later request
+    carries it and the same caller's token. A request without one gets 400; one with an id the
+    server doesn't have gets 404, and the client starts again. A later `MCP-Protocol-Version` that
+    isn't the session's gets 400. A DELETE ends a session. A caller keeps 8 sessions and the
+    server 1,024, dropping the oldest; none last through a restart.
+  - A caller has at most 16 requests under way (429 past them). A body comes within 30 seconds
+    (408), and is at most 4 MiB.
+  - Methods: `initialize`, `ping`, `tools/list`, `tools/call`. Any other request gets "method not
+    found" (Claude's `server/discover` among them). A notification gets 202, with no body. A GET
+    gets 405: the server sends nothing of its own.
+  - A body that isn't JSON gets a parse error, one that isn't a JSON-RPC message an invalid
+    request, both with 400: a batch, an id that is null or neither a string nor an integer, a
+    message with neither a method nor an id and a result or an error. An `initialize` whose
+    params don't name a protocol version gets "invalid params". A body over 4 MiB gets 413.
+- **Who calls:** each request carries `Authorization: Bearer TOKEN`.
+  - An agent's token: each agent's process gets a new one as it starts. It works until that
+    process ends, the agent is taken out, or its thread is archived. Calls with it are by that
+    thread's agent.
+  - A paired device's token, for a Claude Code session outside zultree: calls are by that device.
+    Once the device is revoked, it stops working at once.
+  - The local token: calls are by you.
+  - Anything else gets 401, after a fixed delay. A request whose `Host` doesn't name the server
+    gets 403: the address it listens on (any port, as a tunnel's own may stand in front), and,
+    where that is a loopback address, any loopback address and `localhost`. A server on a
+    Tailscale address takes that address only: it can't know its MagicDNS name, so a device names
+    the address. An `Origin`, where a request has one (Claude Code and Codex send none), is held
+    to the same.
+  - Tokens and session ids come from a generator the server seeds from the system's random source
+    as it starts. A token is never written to a file, a log, an event or a command line: Claude
+    gets it in its environment, `ZULTREE_TOOLS_TOKEN`, which its `--mcp-config` names
+    (`Bearer ${ZULTREE_TOOLS_TOKEN}`); Codex in its `thread/start`. It is forgotten as the process
+    ends, before anything else is done.
+  - A call that changes something, or waits, goes on only while its token is still its caller's:
+    a wait ends, and a thread a start would add isn't added, once the agent's process has ended,
+    its thread is archived, the agent is taken out, or the device revoked.
+- **Agents get the tools as they start** (§4.1, §10): Claude with `--mcp-config` (JSON on its
+  command line, never a file, the token named, not written) and `--allowedTools mcp__zultree`; Codex with
+  `config.mcp_servers.zultree` in `thread/start` and `thread/resume`: `url`, `http_headers`,
+  `default_tools_approval_mode = "approve"` and `tool_timeout_sec` 3,660.
+- **What a caller reaches:** an agent, its own thread's project only (a thread in no project,
+  only itself). A device or you reach every project, and name one (`project`) where the server
+  has several.
+- **Model, effort and name** (here and in every request that takes them, §4.2): a model and an
+  effort are at most 100 letters, digits and `. _ : / [ ] -`, as they go on the agent's command
+  line; a name is at most 200 bytes, with no control characters.
+- **Todo lists:** `list_todo_lists`, `read_todo_list`, `add_todo_item`, `edit_todo_item`,
+  `set_todo_state`, `add_todo_group`: §4.4's changes, by the caller. Adding, renaming and deleting
+  lists is left to clients.
+- **Threads:**
+  - `start_thread`: an agent of Claude or Codex, its first message, its mode, model, effort and
+    name, a slot (`new`, the default, or `mine`), and for a new slot the branch to start from. The
+    new thread's parent is the caller's thread. The thread and its first message are made as one:
+    a start that fails leaves no thread, no folder, and no branch or base ref of it, and gives
+    its slot back. A slot is never made past the project's most: the call says the pool is full
+    instead.
+  - `send_message`: to an agent of a thread (its first agent not taken out, unless named), as your
+    message is, marked as the caller's. An agent's message reaches the other agent in a
+    `<zultree-message from="thread N's agent M">` frame that says it isn't the user's, its text
+    unable to close the frame.
+  - `wait_for_turn`: waits until the thread has no turn running and no message waiting, then
+    answers how its last turn ended (by the program its agent was then), its errors, and the
+    agent's last text (`max_bytes` of it: 100,000 unless given; 1,000 to 1,000,000). Whether the
+    thread has settled and what it answers are read at once. Where the last message to the thread
+    didn't run (its agent couldn't start, or it was taken out), the call fails, with the errors
+    that say why. It answers early when an agent of the thread waits for an approval, and at its
+    timeout (300 seconds unless given; at most 3,600), saying so. A thread can't wait for itself,
+    nor for a thread that waits, through the threads it waits for, for it.
+  - `read_thread`: the thread's turns as a catch-up writes them (§4.2), with who sent each
+    message, but each text whole up to 1,000,000 bytes, so it has whatever `wait_for_turn` gave.
+    Without `from_turn`, its last turns that fit; with it, that turn and those after. At most
+    `max_bytes` (30,000 unless given; 1,000 to 1,000,000); a first turn over it is cut. It names
+    the turns left out, and the `from_turn` that reads on.
+  - `list_threads`: each thread's id, title, whether it works or waits for an approval, its
+    agents (number, name, program, mode, model), its parent, and the thread whose slot it works in.
+    Archived threads only when asked.
+- **A thread in the caller's slot** (`slot: mine`) works in that slot, as another agent of the
+  caller's thread would, and holds no slot. Its `host` is the slot's own thread (a thread started
+  in such a thread's slot gets the same host). It makes no branch and takes no checkpoints; its
+  changes and revert are refused, as they are its host's. Archiving it closes its agents and
+  touches no slot. Unarchiving it puts it back in its host's slot, and is refused while the host
+  is archived. The host's archive is refused while such a thread is live or being archived, and
+  its revert while such a thread has work; while the host's slot is reverted or archived, no
+  agent of such a thread starts a turn. A server that stopped between a host's archive and such
+  a thread's archives that thread too as it starts.
+- **Modes:** the tools never ask for approval, in any mode (§4.9), as they act only through
+  zultree. So an agent can't use them to do more than its own mode lets it do. A thread it starts
+  runs in a mode no freer than its own (Plan, Ask, Auto-edit, Full, strictest first): its own,
+  where it names none and the project's is freer. It can't send a message to an agent whose mode
+  is freer than its own, nor to one the user allowed something for it alone ("allow for this
+  agent", §4.9): that is the user's trust in that agent, not in another. A device or you may do
+  both.
+- A call that fails answers why in words, and changes nothing.
+- Roles (list, read, save, and `start_thread`'s role) are M5 step 4.
 
 ### 4.6 Events
 
@@ -357,7 +450,8 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
     added (its program, model, effort, mode, name, role), agent changed (its program, model,
     effort and name now, and whether its session ended), agent taken out, agent caught up
     (§4.2).
-  - **Content:** your message, agent text (streamed in pieces, then whole), reasoning summary.
+  - **Content:** a message (yours, or one sent with the zultree tools, which names who sent it),
+    agent text (streamed in pieces, then whole), reasoning summary.
   - **Tools:** tool started, tool output (streamed), tool ended. The kinds are command, file edit,
     file read, search, web, MCP, sub-agent, zultree tool, other. A file edit carries its diff; a
     command carries its exit code.
@@ -379,8 +473,8 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
   - `raw.jsonl`: every line Claude or Codex sent, exactly as sent. Used to fix bugs and rebuild a
     log. Clients never see it. Agent 1's; agent N's is `raw-N.jsonl`, and its standard error
     `stderr-N.log` (agent 1's `stderr.log`).
-  - `meta.json`: the project, agent 1's program and the mode it starts in, and where the thread
-    works. Its agents, and any change of agent 1, are the log's: a thread from before several
+  - `meta.json`: the project, agent 1's program and the mode it starts in, where the thread
+    works, the thread whose agent started it, and the thread whose slot it works in (§4.5). Its agents, and any change of agent 1, are the log's: a thread from before several
     agents loads as one with agent 1, its log unchanged.
 - Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists
   (`todos.json`, §4.4) and roles.
@@ -438,7 +532,8 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
   moved meanwhile gets the work unstaged and keeps the ref; a conflict is shown as an error, the
   thread comes back without the work, and the hidden ref is kept.
 - On start, the server puts right what a stop part way left: a busy slot whose thread is archived
-  or was never made is free; a slot is held by one live thread at most. Threads that shared the
+  or was never made is free; a slot is held by one live thread at most, a thread in another's slot
+  (§4.5) holding none. Threads that shared the
   one slot of a project from before the pool are archived, without work, but the newest.
 - **Checkpoints:** at the end of every turn (done, interrupted or failed), save the slot's files
   (tracked and untracked, not the ignored ones) as a commit on the thread's HEAD at
@@ -536,6 +631,9 @@ Every agent has a mode, and the mode can change between turns:
   before the answer goes to the agent.
 - If the server restarts while an approval waits, the approval is cancelled and the turn is marked
   interrupted. Continuing resumes the session and the agent asks again.
+- The zultree tools never ask, in any mode: Claude has `--allowedTools mcp__zultree`, Codex
+  `default_tools_approval_mode = "approve"`. What they may do is held to the caller's mode
+  instead (§4.5).
 
 ### 4.10 Inside the server
 
@@ -610,6 +708,9 @@ Every agent has a mode, and the mode can change between turns:
   task without it.
 - By default the server only listens on this machine (loopback) or on a Tailscale address.
   Listening anywhere else needs `--insecure-bind`.
+  The zultree tools take a request only where its `Host` names the address the server listens on
+  (§4.5): a Tailscale address by its IP, not its MagicDNS name. (The server listens on
+  127.0.0.1 alone so far; a device reaches it through a tunnel, whose `localhost` it takes.)
 - For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption
   inside zultree (TLS) is milestone M8.
 
@@ -621,7 +722,8 @@ Every agent has a mode, and the mode can change between turns:
   M4 step 6 built it: a device is named by what it sends with the code (`device N` where it sends
   nothing), and its last hello is kept (`devices.json`). Both commands go through the running
   server, with the local token, or work on the data folder itself where none runs; `<device>` is
-  its number or its name. A revoked device's token stops working at once, and its open connections
+  its number or its name. A revoked device's token stops working at once, for the zultree tools
+  too (§4.5), and its open connections
   are told so (`refused`, the reason `revoked`) and closed; the client doesn't try again. A revoke
   takes effect only once `devices.json` is saved without the device. A device's number is never
   given again (the next one is saved too). Any
@@ -640,8 +742,9 @@ Every agent has a mode, and the mode can change between turns:
   then keeps sending new ones.
 - To read older history: `history{thread, before_turn, count}`, which sends whole turns, with
   finished items only (no streamed pieces).
-- On connect, the client gets the thread list with title, status, agents, last activity and any
-  waiting approval, and the models each agent offers (Codex's come once a Codex process has
+- On connect, the client gets the thread list with title, status, agents, last activity, any
+  waiting approval, the thread that started it and the thread whose slot it works in (§4.5,
+  protocol 10), and the models each agent offers (Codex's come once a Codex process has
   started). It follows each project's todo lists (`subscribe_todos`, §4.4).
 - Messages that change things (new thread, add, change or take out an agent, send message, answer
   approval, stop, archive, revert, change mode, change a todo list) get a reply saying whether they
@@ -707,15 +810,15 @@ Every agent has a mode, and the mode can change between turns:
   over a later version's file).
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
-- M6 step 7 built all of this but what the client does not know yet: threads started by agents
-  (M5 step 3), several servers (M7 step 6), and what M7 builds: the real
+- M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
+  6), and what M7 builds: the real
   transcript and composer (§6.2, §6.3; drafts are kept while the app runs), the diff view and the
   todo lists (Changes and Todos only say which thread they follow). M6 step 11 made the composer
   the multi-line editor: Enter sends, Shift+Enter starts a new line, two to twelve lines high, each
   thread's draft its own editor's text (caret and undo included).
-- The Threads tree (2026-12-12) is built for what the client does not know yet: a thread's
-  `parent` (core's `Thread`, 0 until the protocol carries it: a thread under the thread that
-  started it) and other
+- The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
+  `Thread`'s `parent`, which the thread list carries since M5 step 3), and is built for what the
+  client does not know yet: other
   servers (`App.others`: a root each, folded and filtered like the rest). The app has one link, so
   a project of another server has its new-thread button disabled, its threads open no tab, and Add
   project… refuses it ("This app has no connection to …"); M7 step 6 gives each server its link and
@@ -744,6 +847,8 @@ Every agent has a mode, and the mode can change between turns:
   Approve… (the mode to go on in) and Keep planning…. The agent's mode is a line where it is set.
   The Threads tree's amber dot, the status bar's "N approvals waiting" and the desktop
   notifications go by the thread list's count.
+- A message sent with the zultree tools is headed by who sent it ("Thread 3's agent 1",
+  "Device 2"), not "You".
 - Text can be selected and copied anywhere in the transcript.
 - Stays pinned to the bottom while agents write; stays put if you have scrolled up.
 - Loads the last few turns first, older turns as you scroll up. M6 step 9 does this in the
@@ -937,8 +1042,9 @@ The live tests: `kotor/tools/ctxc test zultree/server live_claude -- claude` and
 
 - [x] 1. Several agents in a thread, catching an agent up, switching model or provider.
 - [x] 2. Todo lists.
-- [ ] 3. The zultree tools over MCP, with thread tokens and device tokens.
-- [ ] 4. Roles: saving, versions, copying, and the research step for a new role.
+- [x] 3. The zultree tools over MCP, with thread tokens and device tokens.
+- [ ] 4. Roles: saving, versions, copying, and the research step for a new role; the role tools
+  (list, read, save) and `start_thread`'s role (§4.5).
 
 **Done when:** each item has fakeagent tests that pass, and a real Claude, told to "have Codex
 review this", starts a Codex thread with the tools and reads its result.
@@ -1073,6 +1179,23 @@ in `zultree/fixtures/`.
    and `http_headers`). Both use streamable HTTP: `initialize`, `notifications/initialized`, a `GET`
    for server events (`405` is fine), `tools/list`, `tools/call`. Claude also sends
    `server/discover` first. A plain JSON reply to each `POST` is enough.
+   Checked again 2026-12-13 (Claude Code 2.1.346, codex-cli 0.177.1), M5 step 3:
+   - Claude's first POST is `server/discover` (id `server-discover-probe-1`, header
+     `mcp-protocol-version: 2026-07-28`, no session); answered "method not found", it sends
+     `initialize` at `2025-11-25`. Its later requests carry `mcp-session-id` and
+     `mcp-protocol-version` (lower case), then a GET with `Accept: text/event-stream`.
+   - `--mcp-config` takes the JSON itself on the command line, so no file is needed, and
+     `--allowedTools` takes several values: a value after it, a prompt too, is read as a tool
+     ("was read as a value of --allowedTools"), so it is followed by another option.
+   - A tool call that took 22 seconds came back whole (a `wait_for_turn`); Claude's own MCP
+     timeout wasn't reached.
+   - `--mcp-config` puts an environment variable's value in place of `${NAME}` in a header, so
+     the token goes in the process's environment, not on its command line.
+   - Codex sends `initialize` at `2025-06-18`, `mcp-protocol-version` after it, and a DELETE of its
+     session as its process ends. `thread/start`'s `config.mcp_servers.zultree` takes
+     `default_tools_approval_mode` and `tool_timeout_sec` (an MCP tool's 60 seconds unless given):
+     with them, its zultree tool ran without asking, in `on-request`. The token didn't show in its
+     output or its session file.
 3. **No approval for zultree tools:** Claude with `--allowedTools mcp__zultree`; Codex with
    `default_tools_approval_mode = "approve"`.
 4. **Memory in slots:** in a worktree slot Claude uses the main repo's memory folder, so memory is
@@ -1099,3 +1222,5 @@ in `zultree/fixtures/`.
 - A project's pool keeps 1 free slot ready and has at most 4 slots.
 - The size limit for catching an agent up is 16,000 tokens (a token counted as 4 bytes), set per
   project (`catch_up` in its settings; the Project settings dialog's "Catch-up size").
+- `wait_for_turn` waits 300 seconds unless told; `read_thread` gives 30,000 bytes unless told
+  (§4.5).

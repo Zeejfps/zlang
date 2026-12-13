@@ -33,9 +33,10 @@ namespace store {
 
     // A thread's meta.json: its project, its agent 1's program, where it works, and the mode its
     // agent 1 starts in until its log says (a thread from before modes has none: Full, as it ran).
-    // Its other agents, and any change of agent 1, are its log's.
+    // Its other agents, and any change of agent 1, are its log's. `parent`: the thread whose agent
+    // started it with the zultree tools; `host`: the thread whose slot it works in (0: none).
     #json_gen::codec
-    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full }
+    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full, parent: u64 = 0, host: u64 = 0 }
 
     #json_gen::codec
     // The devices, and the number the next one gets (4294967296: none is left; 0, in a file from
@@ -177,11 +178,11 @@ namespace store {
     }
 
     // Writes thread `id`'s meta.json into its folder `dir`.
-    fn write_meta { mut threads: Threads, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8, mode: proto::Mode } -> ! {
+    fn write_meta { mut threads: Threads, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8, mode: proto::Mode, parent: u64, host: u64 } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd, mode } }
+        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd, mode, parent, host } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
         try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "meta.json" }, bytes = json::view{ writer } }
@@ -267,6 +268,8 @@ namespace store {
         try hub::add_thread{ &value, &fs, id, project = meta.project, kind = meta.agent, mode = meta.mode, dir, cwd = meta.cwd }
         value.next_id = @max(value.next_id, id + 1)
         let t = hub::find{ value, id } ifnull { return }
+        t.parent = meta.parent
+        t.host = meta.host
         let mut eb: [4096]u8
         try log::load{ &fs, &mem, heap = value.heap, lines = &t.lines, path = try data::join{ into = eb[..], dir, name = "events.jsonl" } }
         // What the events say of the thread.
@@ -311,8 +314,9 @@ namespace store {
         }
         let u = hub::find{ value, id } ifnull { return }
         u.busy = false
-        // A revert a stop left part way is finished before anything else (ckpt.ctx).
-        u.recheck = u.project != 0 and not u.archived
+        // A revert a stop left part way is finished before anything else (ckpt.ctx); a thread in
+        // another's slot has none.
+        u.recheck = u.project != 0 and not u.archived and u.host == 0
     }
 
     // What a server that stopped part way left, put right, and saved: a busy slot is held by a
@@ -320,7 +324,9 @@ namespace store {
     // making stopped before the thread was: the thread's id isn't used again); and a live
     // thread working in a slot of its project holds it, the newest first, where it is free; one
     // whose slot another holds (two threads of a project from before the pool) is archived
-    // without work, and gets a slot of its own when it is unarchived. Whether anything changed.
+    // without work, and gets a slot of its own when it is unarchived. A thread that works in
+    // another's slot (its `host`, pool.ctx) holds none, and is archived where its host is (a stop
+    // between their archives). Whether anything changed.
     fn reconcile { mut value: hub::Hub, mut fs: Fs, mut mem: Mem } -> !bool {
         let mut changed = false
         for &p in list::items{ list = value.projects } {
@@ -342,7 +348,8 @@ namespace store {
         while i > 0 {
             i = i - 1
             let t = list::items{ list = value.threads }[i]
-            if t.archived or t.project == 0 { continue }
+            // A thread in another's slot holds none: that thread does.
+            if t.archived or t.project == 0 or t.host != 0 { continue }
             let p = hub::find_project{ value, id = t.project } ifnull { continue }
             for &s in list::items{ list = p.slots } {
                 if not slot::is_same_path{ a = s.path, b = t.cwd, windows = true } { continue }
@@ -357,6 +364,18 @@ namespace store {
                     changed = true
                 }
             }
+        }
+        // A live thread in another's slot whose host is archived (or gone): the slot was given
+        // back, so it is archived too, without work (its files were its host's).
+        let mut k: usize = 0
+        while k < value.threads.len {
+            let t = list::items{ list = value.threads }[k]
+            k = k + 1
+            if t.host == 0 or t.archived { continue }
+            let host_live = if let h = hub::find{ value, id = t.host } { not h.archived } else { false }
+            if host_live { continue }
+            _ = try hub::record{ &value, &fs, &mem, thread = t.id, agent = null, time = t.last_time, event = proto::Event::archived{ slot = t.cwd, files = 0, head = "", detached = false } }
+            changed = true
         }
         return changed
     }

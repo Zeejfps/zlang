@@ -1,14 +1,17 @@
 // A thread's turns as text for an agent to read (PLAN.md §4.2): what catches an agent up
-// (`write_catch_up`), and, from M5 step 3, what the read_thread tool reads (`write_turn`, a turn
-// at a time).
+// (`write_catch_up`), and what the read_thread tool reads (`write_turn`, a turn at a time,
+// tools.ctx).
 //
 // A turn is written from the thread's log: a line that names it, its agent and number, then
-// your message that started it, the agent's texts (whole, not their pieces; reasoning left out)
+// the message that started it (yours, or who sent it with the zultree tools), the agent's texts (whole, not their pieces; reasoning left out)
 // and a line for each tool it called: its kind's name and a short summary of its input (a
 // command, a file, a pattern, a query, a Codex file change's paths), with how it ended where it
 // failed; then the errors, and how the turn ended where it didn't end done. A message or text
 // over ITEM_MOST bytes keeps its first ITEM_HEAD bytes and its last bytes, ITEM_MOST in all, and
-// says how many were left out between; a tool's summary is at most TOOL_MOST bytes, on one line.
+// says how many were left out between (the read_thread tool's keep its first bytes, up to its
+// most); a tool's summary is at most TOOL_MOST bytes, on one line. A message's or a text's lines
+// after its first are indented, and a closing tag of zultree's broken (push_quoted), so no text
+// passes for a line of the frame.
 //
 // A catch-up holds the turns after the agent's last one (hub::Agent's `seen`) that other agents
 // ran; for a new session (`fresh`: another program, a session lost), every turn of the thread,
@@ -53,21 +56,45 @@ namespace transcript {
         try push{ &out, bytes = slot::write_fmt{ into = buf[..], text = @fmt("{}{}", prefix, n) } iferr "" }
     }
 
-    // `text`, cut as the header says, on lines of its own.
-    fn push_item { mut out: list::List(u8, heap::Heap), text: []u8 } -> ! {
-        if text.len <= ITEM_MOST {
-            try push{ &out, bytes = text }
+    // `text`, cut as the header says where `most` is ITEM_MOST, on lines of its own; a larger
+    // `most` (the read_thread tool's) keeps its first `most` bytes. Its lines after the first are
+    // indented (push_quoted), so no text can pass for a line of the frame.
+    fn push_item { mut out: list::List(u8, heap::Heap), text: []u8, most: usize } -> ! {
+        if text.len <= most {
+            try push_quoted{ &out, bytes = text }
             return
         }
         let s = utf8::of{ chars = text }
-        let mut head = ITEM_HEAD
+        let keep = if most > ITEM_MOST { most } else { ITEM_HEAD }
+        let mut head = keep
         while head > 0 and not utf8::is_boundary{ s, i = head } { head = head - 1 }
-        let mut tail = text.len - (ITEM_MOST - ITEM_HEAD)
+        let mut tail = text.len - (most - keep)
         while tail < text.len and not utf8::is_boundary{ s, i = tail } { tail = tail + 1 }
-        try push{ &out, bytes = text[..head] }
+        try push_quoted{ &out, bytes = text[..head] }
         try push_number{ &out, prefix = "\n[... ", n = @as(u64, tail - head) }
         try push{ &out, bytes = " bytes left out ...]\n" }
-        try push{ &out, bytes = text[tail..] }
+        try push_quoted{ &out, bytes = text[tail..] }
+    }
+
+    // A message's or a text's bytes as a turn's text quotes them: each line after the first
+    // indented two spaces, so none starts like a line of the frame (`### Turn`, `User:`, a
+    // name), and a tag that would close one of zultree's frames (`</zultree-...`) broken as
+    // `< /zultree-`.
+    fn push_quoted { mut out: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ list = &out, extra = bytes.len }
+        let tag: []u8 = "</zultree-"
+        let mut i: usize = 0
+        while i < bytes.len {
+            let c = bytes[i]
+            if c == '<' and i + tag.len <= bytes.len and bytes[i..i + tag.len] == tag {
+                try push{ &out, bytes = "< /zultree-" }
+                i = i + tag.len
+                continue
+            }
+            try list::push{ list = &out, item = c }
+            if c == '\n' { try push{ &out, bytes = "  " } }
+            i = i + 1
+        }
     }
 
     // A tool's summary, on one line, at most TOOL_MOST bytes, ended where a character starts.
@@ -147,10 +174,10 @@ namespace transcript {
         }
     }
 
-    // Writes turn `mark` of the thread, as the header says, to `out`. `you`: the agent it is
-    // written for ran it. Its events are read into `scratch`. Each message and tool call it
+    // Writes turn `mark` of the thread, as the header says, to `out`, each message and text at
+    // most `item_most` bytes (push_item). `you`: the agent it is written for ran it. Its events are read into `scratch`. Each message and tool call it
     // writes is added to `pieces`, where it ends in `out`.
-    fn write_turn { t: hub::Thread, mark: hub::TurnMark, you: bool, mut out: list::List(u8, heap::Heap), mut pieces: list::List(Piece, heap::Heap), mut scratch: arena::Arena } -> !Counts {
+    fn write_turn { t: hub::Thread, mark: hub::TurnMark, you: bool, item_most: usize, mut out: list::List(u8, heap::Heap), mut pieces: list::List(Piece, heap::Heap), mut scratch: arena::Arena } -> !Counts {
         let mut counts = Counts{ .. }
         let mut name = list::new(u8){ realloc = heap::alloc, heap = out.heap }
         defer list::free{ list = &name }
@@ -170,9 +197,16 @@ namespace transcript {
             let m = arena::mark{ heap = scratch }
             let mut reader = json::Reader{ input = log::get{ lines = t.lines, n = mark.prompt }, .. }
             if proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } is ok{ value } {
-                if value.event is user_text{ text } {
-                    try push{ &out, bytes = "User: " }
-                    try push_item{ &out, text }
+                if value.event is user_text{ text, by } {
+                    // Who sent it: you, or another thread's agent or a device with the zultree tools.
+                    let mut wb: [64]u8
+                    let label: []u8 = match by ifnull proto::By::you {
+                        agent{ thread, agent = number } => slot::write_fmt{ into = wb[..], text = @fmt("Thread {}'s agent {}: ", thread, number) } iferr "User: ",
+                        device{ device } => slot::write_fmt{ into = wb[..], text = @fmt("Device {}: ", device) } iferr "User: ",
+                        else => "User: ",
+                    }
+                    try push{ &out, bytes = label }
+                    try push_item{ &out, text, most = item_most }
                     try push{ &out, bytes = "\n" }
                     counts.messages = counts.messages + 1
                     try list::push{ list = &pieces, item = Piece{ end = out.len, tool = false } }
@@ -193,7 +227,7 @@ namespace transcript {
                 text{ text } => {
                     try push{ &out, bytes = who }
                     try push{ &out, bytes = ": " }
-                    try push_item{ &out, text }
+                    try push_item{ &out, text, most = item_most }
                     try push{ &out, bytes = "\n" }
                     counts.messages = counts.messages + 1
                     try list::push{ list = &pieces, item = Piece{ end = out.len, tool = false } }
@@ -293,7 +327,7 @@ namespace transcript {
             let mk = marks[order[k]]
             let from = texts.len
             let had = pieces.len
-            let counts = try write_turn{ t, mark = mk, you = mk.agent == agent, out = &texts, &pieces, &scratch }
+            let counts = try write_turn{ t, mark = mk, you = mk.agent == agent, item_most = ITEM_MOST, out = &texts, &pieces, &scratch }
             try push{ out = &texts, bytes = "\n" }
             let len = texts.len - from
             if kept > 0 and size + len > limit {

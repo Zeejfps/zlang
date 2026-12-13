@@ -47,7 +47,7 @@ namespace client {
     // `version` counts its changes (a piece added, the whole set, a tool's end, its checkpoint,
     // an approval's answer, a message's turn starting or its removal), so a window redoes only
     // what changed.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0 }
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0, by: ?proto::By = null }
 
     // An approval of a transcript's (proto::Event's `approval`), from the client's heap: what it
     // is for, the tool, what the tool would write (an edit's text, a tool's input; cut at
@@ -83,10 +83,11 @@ namespace client {
     // a message goes to until the composer picks one (PLAN.md §6.3, M7 step 2), and `agent` and
     // `mode` that agent's program and mode; its agents are the client's `agents`. `approvals`:
     // how many of its agents' approvals wait for an answer; `parent`: the thread whose agent
-    // started it (0: a person did), which the protocol doesn't carry yet (PLAN.md M5 step 3), so a
-    // listed thread has none; the desktop app shows it when it is there. `process`: an agent's
+    // started it with the zultree tools (0: a person did, PLAN.md §4.5), which the desktop's
+    // Threads tree hangs it under; `host`: the thread whose slot it works in (0: a slot of its
+    // own). `process`: an agent's
     // process runs (not before its first message, nor once closed after the server's idle time).
-    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full, process: bool = false, first: u32 = 1 }
+    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, host: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full, process: bool = false, first: u32 = 1 }
 
     // An agent of a listed thread (proto::ThreadAgent): its thread, its number, program, model and
     // effort (empty: the program's own), mode, name (empty: none), whether it is working, how many
@@ -402,7 +403,7 @@ namespace client {
                     let one = first ifnull proto::ThreadAgent{ number = 1, agent = proto::Agent::claude, mode = proto::Mode::full, status = proto::Status::idle, .. }
                     try list::push{ list = &client.threads, item = Thread{
                         id = t.id, project = t.project, agent = one.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived,
-                        mode = one.mode, approvals = t.approvals, process = t.process, first = one.number, ..
+                        mode = one.mode, approvals = t.approvals, process = t.process, first = one.number, parent = t.parent, host = t.host, ..
                     } }
                     // A thread listed idle has no message waiting: one the server dropped without
                     // an event (as it loaded a log a stop left) stops waiting too.
@@ -784,10 +785,10 @@ namespace client {
 
     fn apply_one { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, event: proto::Event } -> ! {
         match event {
-            user_text{ text } => {
+            user_text{ text, by } => {
                 let mut t = new_text{ client }
                 try add_text{ text = &t, bytes = text }
-                try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, .. } }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, by, .. } }
             }
             caught_up{ messages, text } => { try add_entry{ client, &entries, kind = Kind::caught_up, item = messages, whole = true, text } }
             turn_started => {

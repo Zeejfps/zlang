@@ -147,17 +147,27 @@ namespace claude {
     }
 
     // The arguments after Claude's program: stream-json in and out, its approvals asked on its
-    // standard output (`--permission-prompt-tool stdio`), the mode, the model and effort where the
-    // agent names them, and the session it resumes, if it has one. They point into `start`. `--allow-dangerously-skip-permissions` lets the mode be
+    // standard output (`--permission-prompt-tool stdio`), the mode, the zultree tools where it has
+    // them (`mcp`, write_mcp_config's text: `--mcp-config` and `--allowedTools mcp__zultree`, so
+    // they never ask, PLAN.md §4.5), the model and effort where the agent names them, and the
+    // session it resumes, if it has one. They point into `start` and `mcp`. Both of those options
+    // take several values, so each is followed by another option, never by a value of its own.
+    // `--allow-dangerously-skip-permissions` lets the mode be
     // changed to bypassPermissions (Full) while it runs; without it Claude refuses that change
     // (bypass_not_launched). It starts in no mode but the one given.
-    fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start } -> ! {
+    fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start, mcp: []u8 } -> ! {
         let fixed: [_][]u8 = [
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--permission-prompt-tool", "stdio", "--allow-dangerously-skip-permissions", "--permission-mode",
         ]
         for a in fixed { try list::push{ list = &argv, item = a } }
         try list::push{ list = &argv, item = mode_name{ mode = start.mode } }
+        if mcp.len > 0 {
+            try list::push{ list = &argv, item = "--mcp-config" }
+            try list::push{ list = &argv, item = mcp }
+            try list::push{ list = &argv, item = "--allowedTools" }
+            try list::push{ list = &argv, item = "mcp__zultree" }
+        }
         if start.model.len > 0 {
             try list::push{ list = &argv, item = "--model" }
             try list::push{ list = &argv, item = start.model }
@@ -174,6 +184,36 @@ namespace claude {
             try list::push{ list = &argv, item = "--resume" }
             try list::push{ list = &argv, item = start.session }
         }
+    }
+
+    // The environment variable Claude's process gets its token for the zultree tools in, which
+    // `--mcp-config` names: Claude puts a variable's value in place of `${NAME}` there.
+    const TOKEN_VAR: []u8 = "ZULTREE_TOOLS_TOKEN"
+
+    // The zultree tools as `--mcp-config` takes them, on the command line rather than in a file
+    // the agent's slot could hold, and without the token, which is the process's TOKEN_VAR
+    // (agent.ctx): `{"mcpServers":{"zultree":{"type":"http","url":URL,
+    // "headers":{"Authorization":"Bearer ${ZULTREE_TOOLS_TOKEN}"}}}}`.
+    fn write_mcp_config(S) { mut writer: json::Writer(S), tools: agent::Tools } -> ! {
+        let mut buf: [256]u8
+        let auth = try slot::write_fmt{ into = buf[..], text = @fmt("Bearer ${{{}}}", TOKEN_VAR) }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "mcpServers" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "zultree" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "type" }
+        try json::write_string{ &writer, s = "http" }
+        try json::write_key{ &writer, key = "url" }
+        try json::write_string{ &writer, s = tools.url }
+        try json::write_key{ &writer, key = "headers" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "Authorization" }
+        try json::write_string{ &writer, s = auth }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
     }
 
     // Your message, as a line of Claude's input.

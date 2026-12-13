@@ -92,7 +92,7 @@ namespace agents_tests {
 
     // fakeagent with `claude` as Claude's recording and `codex` as Codex's.
     fn make_programs { claude: [][]u8, codex: [][]u8, idle_ns: u64 } -> agent::Programs from claude and codex {
-        return agent::Programs{ claude, codex, stop_ns = 2 * SECOND, retry_ns = SECOND / 20, idle_ns, data = "" }
+        return agent::Programs{ claude, codex, stop_ns = 2 * SECOND, retry_ns = SECOND / 20, idle_ns, data = "", .. }
     }
 
     fn send_to { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, text: []u8 } -> ! {
@@ -113,7 +113,7 @@ namespace agents_tests {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         let turn = t.turn + 1
         let item = t.item + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::user_text{ text = prompt } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::user_text{ text = prompt, by = null } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::turn_started{ turn } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::text_delta{ item, text = "x" } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::text{ item, text } }
@@ -365,12 +365,12 @@ namespace agents_tests {
         @expect(&t, agent::is_idle{ t = v.*, a = w.* })
         // A thread runs one turn at a time: agent 2 takes no message while agent 1's turn runs.
         try list::push{ list = &w.inbox, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 99 } }
-        @expect(&t, not agent::takes_message{ t = v.*, a = w.* })
+        @expect(&t, not agent::takes_message{ t = v.*, a = w.*, held = false })
         let z = hub::find_agent{ value, thread, agent = 1 } ifnull { return }
         z.busy = false
         let x = hub::find{ value, id = thread } ifnull { return }
         let y = hub::get_agent{ t = x, agent = 2 } ifnull { return }
-        @expect(&t, agent::takes_message{ t = x.*, a = y.* })
+        @expect(&t, agent::takes_message{ t = x.*, a = y.*, held = false })
         hub::free_messages{ heap = value.heap, list = &y.inbox }
         // Agent 2, with nothing waiting, is taken out; its messages are refused after.
         try hub::remove_agent{ &value, &fs, &mem, thread, agent = 2, time = 0 }
@@ -435,7 +435,7 @@ namespace agents_tests {
         let tt = hub::find{ value, id = thread } ifnull { return }
         let turn = tt.turn + 1
         let item = tt.item + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = "Fix it." } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = "Fix it.", by = null } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::turn_started{ turn } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::tool_started{ item, id = "f", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.txt\",\"kind\":{}},{\"path\":\"b.txt\"}]" } } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
@@ -942,7 +942,7 @@ namespace agents_tests {
         try hub::change_agent{ &value, &fs, &mem, thread, agent = 1, kind = proto::Agent::claude, model = null, effort = null, name = null, time = 0 }
         // The process claimed before the switch doesn't start.
         let mut h = heap::new{ &mem }
-        let start = try agent::read_start{ &value, &mem, thread, agent = 1 }
+        let start = try agent::read_start{ &value, &mem, thread, agent = 1, url = "" }
         agent::free_start{ heap = &h, start }
         @expect(&t, start.closing)
         // Codex's late answer: its session isn't the agent's.
@@ -1025,7 +1025,7 @@ namespace agents_tests {
         defer free_text{ &mem, text = long }
         let tt = hub::find{ value, id = thread } ifnull { return }
         let turn = tt.turn + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = long } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = long, by = null } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::turn_started{ turn } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::text{ item = 1, text = reply } }
         for k in 0..3 {

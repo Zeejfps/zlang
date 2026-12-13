@@ -20,6 +20,13 @@
 //   put back (slot::unarchive), its `unarchived` event written, and only then is the hidden ref
 //   deleted. A conflict leaves the thread unarchived without its work, which stays at its
 //   hidden ref, and says so.
+// - A thread an agent starts in its own thread's slot (start_guest, the zultree tools) works in
+//   that slot and holds none: its `host` is the slot's own thread. Its archive closes its agents
+//   and touches no slot; its unarchive puts it back in its host's slot, refused while the host is
+//   archived. The host's archive is refused while such a thread is live or being archived, and
+//   while the host is archived or being archived none of its agents starts a turn
+//   (hub::is_held); a server that stopped between the two archives archives it as it loads
+//   (store::reconcile).
 // - Every change to a slot is saved (store::save_projects) and counts as a change to the project
 //   list, which clients are sent; a change that can't be saved is undone. What a server that
 //   stopped part way left is put right as it loads (store::reconcile).
@@ -301,27 +308,75 @@ namespace pool {
     // Makes a new thread of `project`, with an agent of `agent`, in a slot of its pool, on its
     // branch from `base` (null: the settings', or the project's folder's), its agent in `mode`
     // (null: the settings'), with `model`, `effort` and `name` (empty: none), its first event at
-    // `time`: its id. Its folder is `threads/<id>` in
+    // `time`: its id. `parent`: the thread whose agent started it with the zultree tools (0: a
+    // person did); `first`: a first message to its agent (empty: none) from `by`, which goes with
+    // it. Its folder is `threads/<id>` in
     // the data folder `data`. On a failure, `said` holds what git or a script
-    // said, and the slot is given back (give_back; broken where it couldn't be made).
-    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, mut said: slot::Said } -> !u64 {
-        // A mode none of the four is refused before a slot is touched.
+    // said, and the slot is given back (give_back; broken where it couldn't be made): the thread
+    // is in neither the hub nor the data folder, and its branch and base ref are deleted where
+    // they were made (forget_start).
+    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, mut said: slot::Said } -> !u64 {
+        // A mode none of the four, and a model, effort or name the server won't use, are refused
+        // before a slot is touched.
+        try hub::check_settings{ model, effort, name }
         let start_mode = try sync::with{ guarded = &hub, run = hub::get_start_mode{ project, mode, _ } }
         let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
         let claim = try sync::when{ &threads, guarded = &hub, ready = is_claimable{ project, _ }, run = claim_for{ &threads, &fs, &mem, data, project, thread = id, prefer = "", more, _ } }
         defer free_claim{ &mem, claim }
         try ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said }
-        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, model, effort, name, time, claim, &said }
+        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, model, effort, name, time, parent, first, by, calling, claim, &said }
         if made is err{ error } {
             let mut wb: [4096]u8
             let n = slot::write_why{ error, said, into = wb[..] }
+            remove_thread_dir{ &fs, data, thread = id }
             try give_back{ &threads, &proc, &fs, &mem, &hub, data, claim, why = wb[..n] }
+            forget_start{ &proc, &fs, slot = claim.slot, thread = id }
             return error
         }
         return id
     }
 
-    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, claim: Claim, mut said: slot::Said } -> ! {
+    // Thread `thread`'s branch and its base's hidden ref, deleted where a start that failed
+    // made them: the branch only where it is merged and no slot has it (`git branch -d`).
+    fn forget_start { mut proc: Proc, mut fs: Fs, slot: []u8, thread: u64 } {
+        let mut said: slot::Said
+        let mut bb: [64]u8
+        let branch = slot::branch_of{ thread, into = bb[..] } iferr { return }
+        _ = slot::git{ &proc, &fs, dir = slot, args = ["branch", "-q", "-d", branch], &said } iferr {}
+        let mut rb: [64]u8
+        let base = ckpt::write_ref{ thread, turn = 0, into = rb[..] } iferr { return }
+        _ = slot::git{ &proc, &fs, dir = slot, args = ["update-ref", "-d", base], &said } iferr {}
+    }
+
+    // Thread `thread`'s folder in the data folder, and what a start that failed wrote in it.
+    fn remove_thread_dir { mut fs: Fs, data: []u8, thread: u64 } {
+        let mut db: [4096]u8
+        let dir = slot::write_fmt{ into = db[..], text = @fmt("{}/threads/{}", data, thread) } iferr { return }
+        for name in ["meta.json", "events.jsonl", "raw.jsonl", "stderr.log"] {
+            let mut pb: [4200]u8
+            let path = data::join{ into = pb[..], dir, name } iferr { continue }
+            _ = fs::remove{ &fs, path } iferr {}
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // A new thread in the hub, with its first message (`first`, empty: none) from `by`, in one
+    // hold of the lock: where either fails, the thread is taken out again. Refused where the
+    // zultree tools' caller that asked for it is no longer who it was (`calling`).
+    fn add_started { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, dir: []u8, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
+        if not hub::is_calling{ value, calling } { return hub::caller_gone }
+        hub::add_new_thread{ &value, &fs, &mem, id, project, kind, mode, model, effort, name, dir, cwd, time, parent, host } iferr err{ error } {
+            hub::drop_thread{ &value, &fs, id }
+            return error
+        }
+        if first.len == 0 { return }
+        hub::send_by{ &value, &fs, &mem, thread = id, agent = 1, time, text = first, by } iferr err{ error } {
+            hub::drop_thread{ &value, &fs, id }
+            return error
+        }
+    }
+
+    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, claim: Claim, mut said: slot::Said } -> ! {
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -331,14 +386,63 @@ namespace pool {
         _ = try ckpt::write_base{ &proc, &fs, &mem, slot = claim.slot, thread = claim.thread, &said }
         let mut dir: [4096]u8
         let mut threads_dir: [4096]u8
-        let parent = try data::join{ into = threads_dir[..], dir = data, name = "threads" }
-        try client::make_dirs{ &fs, dir = parent }
-        let d = try slot::write_fmt{ into = dir[..], text = @fmt("{}/{}", parent, claim.thread) }
+        let all = try data::join{ into = threads_dir[..], dir = data, name = "threads" }
+        try client::make_dirs{ &fs, dir = all }
+        let d = try slot::write_fmt{ into = dir[..], text = @fmt("{}/{}", all, claim.thread) }
         try client::make_dirs{ &fs, dir = d }
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
         // event says it too (PLAN.md §4.9), as it is added.
-        try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode }
-        try sync::with{ guarded = &hub, run = hub::add_new_thread{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, dir = d, cwd = claim.slot, time, _ } }
+        try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode, parent, host = 0 }
+        try sync::with{ guarded = &hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
+    }
+
+    // ---- a new thread in another's slot
+
+    // Makes a new thread of `host`'s project that works in `host`'s slot, as `host`'s agents do
+    // (PLAN.md §4.5): its agent of `agent` in `mode` (null: the settings'), with `model`, `effort`
+    // and `name` (empty: none), started by `parent`'s agent, its first event at `time`, its first
+    // message `first` from `by` (as start_thread's): its id.
+    // No slot is claimed, no branch made and no checkpoint taken: the slot is `host`'s. Refused
+    // where `host` is archived, or has no slot of a project. A failure leaves nothing of it.
+    fn start_guest { mut threads: Threads, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
+        return try sync::with{ guarded = &hub, run = add_guest{ &threads, &fs, &mem, data, host, agent, mode, model, effort, name, time, parent, first, by, calling, _ } }
+    }
+
+    // start_guest's thread, made in one hold of the lock: the host can't be archived meanwhile.
+    fn add_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
+        try hub::check_settings{ model, effort, name }
+        let h = hub::find{ value, id = host } ifnull { return hub::no_thread{ id = host } }
+        if h.archived { return hub::archived_thread{ thread = host } }
+        if h.moving { return hub::thread_moving{ thread = host } }
+        // The slot's own thread: a thread started in the slot of one that works in another's
+        // works in that other's too, so `host` always has a slot of its own.
+        let owner = if h.host != 0 { h.host } else { host }
+        let project = h.project
+        if project == 0 { return hub::no_project{ id = 0 } }
+        let start_mode = try hub::get_start_mode{ value, project, mode }
+        let mut cb: [4096]u8
+        let n = @min(h.cwd.len, cb.len)
+        slice::copy(u8){ dst = cb[..n], src = h.cwd[..n] }
+        let cwd = cb[..n]
+        let id = hub::take_id{ &value }
+        let mut dir: [4096]u8
+        let mut threads_dir: [4096]u8
+        let parent_dir = try data::join{ into = threads_dir[..], dir = data, name = "threads" }
+        try client::make_dirs{ &fs, dir = parent_dir }
+        let d = try slot::write_fmt{ into = dir[..], text = @fmt("{}/{}", parent_dir, id) }
+        try client::make_dirs{ &fs, dir = d }
+        let made = add_made_guest{ &threads, &value, &fs, &mem, dir = d, id, project, agent, mode = start_mode, model, effort, name, cwd, time, parent, host = owner, first, by, calling }
+        if made is err{ error } {
+            remove_thread_dir{ &fs, data, thread = id }
+            return error
+        }
+        return id
+    }
+
+    // add_guest's thread, its meta.json and its place in the hub.
+    fn add_made_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
+        try store::write_meta{ &threads, &fs, &mem, dir, id, project, agent, cwd, mode, parent, host }
+        try add_started{ &value, &fs, &mem, id, project, kind = agent, mode, model, effort, name, dir, cwd, time, parent, host, first, by, calling }
     }
 
     // ---- archive
@@ -383,6 +487,8 @@ namespace pool {
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
         if t.busy or t.saving or t.waiting.len > 0 or hub::has_inbox{ t = t.* } { return hub::thread_running{ thread } }
+        // A live thread in its slot is archived first: the slot is reset as this one is.
+        if let guest = find_guest{ value, host = thread } { return hub::shared_slot{ thread = guest } }
         t.archived = true
         t.moving = true
         // Its agents' processes, where they run, are closed (agent.ctx's watch_process).
@@ -401,6 +507,13 @@ namespace pool {
             }
         }
         return Move{ project = t.project, n, holds, slot = try copy_out{ &mem, bytes = t.cwd }, repo = try copy_out{ &mem, bytes = repo } }
+    }
+
+    // A thread that works in `host`'s slot and is live, or being archived (its agents may still
+    // run): the first; null for none.
+    fn find_guest { value: hub::Hub, host: u64 } -> ?u64 {
+        for t in list::items{ list = value.threads } { if t.host == host and (not t.archived or t.moving) { return t.id } }
+        return null
     }
 
     // The end of a move that failed: the thread as it was.
@@ -426,6 +539,8 @@ namespace pool {
     // says which files, the thread is unarchived without its work, and the error event says so.
     // With no slot free and the project's most made, hub::pool_full; `more` makes one past it.
     fn unarchive_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64, more: bool, time: u64, mut said: slot::Said } -> !slot::Restore {
+        // A thread in another's slot goes back to that slot, which has its work.
+        if try sync::with{ guarded = &hub, run = rejoin_host{ &threads, &fs, &mem, thread, time, _ } } { return slot::Restore::none }
         let project = try sync::with{ guarded = &hub, run = find_archived_project{ thread, _ } }
         let claim = try sync::when{ &threads, guarded = &hub, ready = is_claimable{ project, _ }, run = begin_unarchive{ &threads, &fs, &mem, data, thread, more, _ } }
         defer free_claim{ &mem, claim }
@@ -454,6 +569,22 @@ namespace pool {
             _ = slot::drop_stash{ &proc, &fs, slot = claim.slot, thread, said = &done } iferr {}
         }
         return restore
+    }
+
+    // Unarchives `thread` if it works in another's slot (its `host`): back in that slot, which
+    // the host must have, live. Whether it was such a thread.
+    fn rejoin_host { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64 } -> !bool {
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        if t.host == 0 { return false }
+        if not t.archived { return hub::not_archived{ thread } }
+        if t.moving { return hub::thread_moving{ thread } }
+        let h = hub::find{ value, id = t.host } ifnull { return hub::host_archived{ host = t.host } }
+        if h.archived or h.moving { return hub::host_archived{ host = t.host } }
+        let mut cb: [4096]u8
+        let n = @min(h.cwd.len, cb.len)
+        slice::copy(u8){ dst = cb[..n], src = h.cwd[..n] }
+        try finish_unarchive{ &threads, &value, &fs, &mem, thread, time, slot = cb[..n], restored = false, why = "" }
+        return true
     }
 
     fn find_archived_project { mut value: hub::Hub, thread: u64 } -> !u32 {
@@ -507,7 +638,7 @@ namespace pool {
         t.cwd = try hub::copy{ value, bytes = slot }
         t.moving = false
         let one = hub::get_agent{ t, agent = 1 } ifnull { return hub::no_agent{ agent = 1 } }
-        try store::write_meta{ &threads, &fs, &mem, dir = t.dir, id = thread, project = t.project, agent = one.kind, cwd = slot, mode = one.mode }
+        try store::write_meta{ &threads, &fs, &mem, dir = t.dir, id = thread, project = t.project, agent = one.kind, cwd = slot, mode = one.mode, parent = t.parent, host = t.host }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::unarchived{ slot, restored } }
         if why.len > 0 { _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::error{ text = why } } }
     }

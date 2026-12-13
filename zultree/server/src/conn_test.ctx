@@ -213,7 +213,7 @@ namespace conn_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN, .. }, _ } }
 
         let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
@@ -279,7 +279,7 @@ namespace conn_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN, .. }, _ } }
 
         let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
@@ -405,7 +405,7 @@ namespace conn_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN, .. }, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
 
         let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }

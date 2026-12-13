@@ -1,0 +1,836 @@
+// The zultree tools (PLAN.md §4.5), which mcp.ctx offers over MCP: what each takes (its JSON
+// schema, in LIST), what it does, and its answer, text for the agent that called it.
+//
+// Who calls is a proto::By: an agent of a thread (its token, made as its process starts), a
+// paired device, or you (the local token). An agent reaches its own thread's project only: the
+// tools take no `project`, or that one. A device or you reach every project, and name one where
+// the server has several.
+//
+// - Todo lists (todo.ctx): list_todo_lists, read_todo_list, add_todo_item, edit_todo_item,
+//   set_todo_state, add_todo_group. A change is todo::change's, by the caller.
+// - Threads: start_thread (an agent of Claude or Codex, its first message, in a new slot of the
+//   project's pool or in the caller's own slot: pool::start_thread, pool::start_guest; started by
+//   the caller's thread, its `parent`), send_message, wait_for_turn, read_thread (turns as
+//   transcript::write_turn writes them, a page at a time) and list_threads.
+// - Modes (PLAN.md §4.9): the tools never ask the user, in any mode, as they act only through
+//   zultree. So an agent can't use them to do what its own mode would ask about: a thread it
+//   starts runs in a mode no freer than its own (Plan, Ask, Auto-edit, Full, from the strictest),
+//   its own where it names none and the project's is freer; and it sends no message to an agent
+//   whose mode is freer than its own, nor to one the user allowed something for it alone (its
+//   "allow for this agent" rules, approval.ctx). A device or you may do both.
+// - A call that changes something, or waits, goes on only while its caller's token is still
+//   the caller's (hub::is_calling): a wait ends, and a thread a start would add isn't added,
+//   once it isn't.
+// - A tool that can't do what it was asked answers why, as a failed call (mcp.ctx's isError),
+//   which the agent reads; it changes nothing then.
+// - A slot past the project's most is never made: start_thread is told the pool is full, and may
+//   use the caller's slot.
+
+use std::{Clock, Fs, Mem, Proc, Threads, alloc, arena, fixed, heap, json, list, mem, sync, task, utf8}
+
+namespace tools {
+    const SECOND: u64 = 1000000000
+    // How long wait_for_turn waits unless told, and at most, in seconds.
+    const WAIT_S: u32 = 300
+    const WAIT_MOST_S: u32 = 3600
+    // How many bytes read_thread gives unless told, and the least and most it may be told.
+    const READ_BYTES: u32 = 30000
+    const READ_LEAST: u32 = 1000
+    const READ_MOST: u32 = 1000000
+    // The most of a turn's last text wait_for_turn gives unless told (its `max_bytes`, as
+    // read_thread's, up to READ_MOST).
+    const RESULT_BYTES: u32 = 100000
+    // Scratch memory a call reads its arguments and the thread's events into.
+    const SCRATCH_MOST: usize = 268435456
+
+    // The tools as tools/list gives them.
+    const LIST: []u8 =
+        \\{"tools":[
+        \\{"name":"list_todo_lists","title":"List todo lists","description":"Lists the project's todo lists: each list's id and name, and how many groups and items it has.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id. An agent's own project unless given; a session outside zultree names it where the server has several."}}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"read_todo_list","title":"Read a todo list","description":"Reads a todo list whole: its groups in order, and each group's items in order, with each item's id, state (open, done or dropped), text, notes, linked threads and who changed it last.","inputSchema":{"type":"object","properties":{"list":{"type":"integer","description":"The list's id (list_todo_lists gives them)."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["list"]},"annotations":{"readOnlyHint":true}},
+        \\{"name":"add_todo_item","title":"Add a todo item","description":"Adds an item to a group of a todo list, open, at a place among the group's items (the end unless given). Answers the new item's id.","inputSchema":{"type":"object","properties":{"group":{"type":"integer","description":"The group's id (read_todo_list gives them)."},"text":{"type":"string","description":"The item's text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Notes for the item: at most 100000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the group's items, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["group","text"]}},
+        \\{"name":"edit_todo_item","title":"Edit a todo item","description":"Changes a todo item's text, its notes, or both; what isn't given stays.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"text":{"type":"string","description":"Its new text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Its new notes (empty: none): at most 100000 bytes."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["item"]}},
+        \\{"name":"set_todo_state","title":"Set a todo item's state","description":"Marks a todo item open, done or dropped.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"state":{"type":"string","enum":["open","done","dropped"]},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["item","state"]}},
+        \\{"name":"add_todo_group","title":"Add a group to a todo list","description":"Adds a group to a todo list, at a place among its groups (the end unless given). Answers the new group's id.","inputSchema":{"type":"object","properties":{"list":{"type":"integer","description":"The list's id."},"name":{"type":"string","description":"The group's name: 1 to 1000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the list's groups, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["list","name"]}},
+        \\{"name":"start_thread","title":"Start a thread","description":"Starts a zultree thread with one agent, Claude or Codex, and sends it a first message. It works in a new slot (a git worktree of the project, on a new branch) or in your own slot, beside you. Its mode is no freer than yours. Answers the thread's id: wait_for_turn waits for its answer, and read_thread reads it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex"],"description":"The program the thread's agent runs."},"message":{"type":"string","description":"The first message to the agent."},"slot":{"type":"string","enum":["new","mine"],"description":"new: a slot of its own (the default); mine: your slot, where it sees your files as they are and its edits are yours (a session outside zultree has none)."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"What the agent asks the user before: plan reads only; ask, every edit and command; auto_edit, commands only; full, nothing. The project's mode unless given, and never freer than yours."},"model":{"type":"string","description":"The model, as the program names it (haiku, opus...); the program's own unless given."},"effort":{"type":"string","description":"The reasoning effort, as the program names it; the program's own unless given."},"name":{"type":"string","description":"A name for the agent."},"base":{"type":"string","description":"For a new slot: the branch it starts from; the project's unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["agent","message"]}},
+        \\{"name":"send_message","title":"Send a message to a thread","description":"Sends a message to an agent of a thread, as the user would: it waits for its turn if the thread is working. The agent's mode must be no freer than yours.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"text":{"type":"string","description":"The message."},"agent":{"type":"integer","description":"The agent's number in the thread; its first agent unless given."}},"required":["thread","text"]}},
+        \\{"name":"wait_for_turn","title":"Wait for a thread","description":"Waits until a thread has finished working (its turn has ended and no message waits), and answers how its last turn ended with the agent's last text; it fails where the last message to the thread didn't run. Stops early when an agent of the thread waits for the user's approval, and at the timeout, saying so: call it again to wait on. A wait that would wait for your own turn (through the threads it waits for) is refused.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id; not your own."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"How long to wait: 300 unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"The most of the agent's last text to give: 100000 unless given. read_thread gives the same text up to its own max_bytes."}},"required":["thread"]}},
+        \\{"name":"read_thread","title":"Read a thread","description":"Reads a thread's transcript, a turn at a time: each turn's message, the agent's texts, a line for each tool it called, its errors and how it ended. Without from_turn, its last turns; long turns are cut. Says which turns it left out, and the from_turn that reads on.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"from_turn":{"type":"integer","minimum":1,"description":"The first turn to read, then those after it; the last turns that fit unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"About the most text to give: 30000 unless given."}},"required":["thread"]},"annotations":{"readOnlyHint":true}},
+        \\{"name":"list_threads","title":"List threads","description":"Lists the project's threads: each one's id, title, whether it works, its agents (number, program, model, mode), the thread that started it and the thread whose slot it works in.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id; a session outside zultree lists every project's unless given."},"archived":{"type":"boolean","description":"Archived threads too: false unless given."}}},"annotations":{"readOnlyHint":true}}
+        \\]}
+
+    // ---- the arguments
+
+    #json_gen::codec
+    struct ProjectArgs { project: ?u32 }
+
+    #json_gen::codec
+    struct ListArgs { list: u64, project: ?u32 }
+
+    #json_gen::codec
+    struct AddItemArgs { group: u64, text: []u8, notes: ?[]u8, at: ?u32, project: ?u32 }
+
+    #json_gen::codec
+    struct EditItemArgs { item: u64, text: ?[]u8, notes: ?[]u8, project: ?u32 }
+
+    #json_gen::codec
+    struct StateArgs { item: u64, state: proto::TodoState, project: ?u32 }
+
+    #json_gen::codec
+    struct AddGroupArgs { list: u64, name: []u8, at: ?u32, project: ?u32 }
+
+    // start_thread's slot: a new one, or the caller's own.
+    #json_gen::codec
+    enum SlotChoice: u8 { new, mine, unknown }
+
+    #json_gen::codec
+    struct StartArgs { agent: proto::Agent, message: []u8, slot: ?SlotChoice, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, base: ?[]u8, project: ?u32 }
+
+    #json_gen::codec
+    struct SendArgs { thread: u64, text: []u8, agent: ?u32 }
+
+    #json_gen::codec
+    struct WaitArgs { thread: u64, timeout_seconds: ?u32, max_bytes: ?u32 }
+
+    #json_gen::codec
+    struct ReadArgs { thread: u64, from_turn: ?u32, max_bytes: ?u32 }
+
+    #json_gen::codec
+    struct ThreadsArgs { project: ?u32, archived: ?bool }
+
+    // ---- errors, which a failed call's text says in words (write_failure)
+
+    error unknown_tool                                  // no tool has the name: a JSON-RPC error, not a failed call
+    error bad_arguments{ why: []u8 }
+    error give_project{ projects: u32 }                 // a device's call, of a server with several projects, names none
+    error other_project{ project: u32 }                 // an agent's call about another project than its thread's
+    error own_thread{ thread: u64 }                     // a wait for the caller's own thread, or a message to the caller itself
+    error freer_mode{ mode: proto::Mode, most: proto::Mode }    // a thread started in, or a message to an agent in, a mode freer than the caller's
+    error no_own_slot                                   // start_thread in the caller's slot, by a device
+    error no_live_agent{ thread: u64 }
+    error holds_rules{ thread: u64, agent: u32 }        // a message, by an agent, to an agent the user allowed things for it alone
+    error wait_cycle{ thread: u64 }                     // a wait for a thread that waits, through the threads it waits for, for the caller's
+    error told                                          // the answer already says why
+
+    // ---- calling
+
+    // Calls the tool `name` with `arguments` (JSON: an object, or empty for none) for `caller`:
+    // its answer in `b`, and whether the call failed (the answer says why). unknown_tool where no
+    // tool has that name.
+    // `calling`: the caller's token, which a call that changes something, or waits, checks still
+    // is the caller's (hub::is_calling); null where the server vouches for it (its tests).
+    fn call { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, arguments: []u8, mut b: utf8::Builder(heap::Heap) } -> !bool {
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let args: []u8 = if arguments.len == 0 { "{}" } else { arguments }
+        let mut reader = json::Reader{ input = args, .. }
+        let time = agent::read_time{ &clock }
+        let mut said: slot::Said
+        run_tool{ &threads, &proc, &fs, &mem, &hub, data, caller, calling, name, &reader, &scratch, time, &said, &b } iferr err{ error } {
+            if error is unknown_tool { return error }
+            if error is told { return true }
+            utf8::clear{ &b }
+            let mut wb: [4096]u8
+            try utf8::push_fmt{ &b, text = @fmt("{}", write_failure{ error, said, into = wb[..] }) }
+            return true
+        }
+        return false
+    }
+
+    // The tool `name`, its arguments read from `reader`, as `call` says.
+    fn run_tool { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, mut reader: json::Reader, mut scratch: arena::Arena, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
+        if name == "list_todo_lists" {
+            let a = try read_project_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = list_lists{ caller, project = a.project, &b, _ } }
+        }
+        if name == "read_todo_list" {
+            let a = try read_list_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = read_list{ caller, list = a.list, project = a.project, &b, _ } }
+        }
+        if name == "add_todo_item" {
+            let a = try read_add_item_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            let change = proto::TodoChange::add_item{ group = a.group, text = a.text, notes = a.notes, at = a.at, id = null }
+            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+        }
+        if name == "edit_todo_item" {
+            let a = try read_edit_item_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            if a.text == null and a.notes == null { return bad_arguments{ why = "give the item's new text, its new notes, or both" } }
+            let change = proto::TodoChange::edit_item{ item = a.item, text = a.text, notes = a.notes }
+            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+        }
+        if name == "set_todo_state" {
+            let a = try read_state_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            let change = proto::TodoChange::set_state{ item = a.item, state = a.state }
+            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+        }
+        if name == "add_todo_group" {
+            let a = try read_add_group_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            let change = proto::TodoChange::add_group{ list = a.list, name = a.name, at = a.at, id = null }
+            return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
+        }
+        if name == "start_thread" {
+            let a = try read_start_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try start_thread{ &threads, &proc, &fs, &mem, &hub, data, caller, calling, args = a, time, &said, &b }
+        }
+        if name == "send_message" {
+            let a = try read_send_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = send_message{ &fs, &mem, caller, calling, args = a, time, &b, _ } }
+        }
+        if name == "wait_for_turn" {
+            let a = try read_wait_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try wait_for_turn{ &threads, &hub, caller, calling, args = a, &scratch, &b }
+        }
+        if name == "read_thread" {
+            let a = try read_read_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = read_thread{ caller, args = a, &scratch, &b, _ } }
+        }
+        if name == "list_threads" {
+            let a = try read_threads_args{ &reader, heap = &scratch, realloc = arena::alloc }
+            return try sync::with{ guarded = &hub, run = list_threads{ caller, project = a.project, archived = a.archived ifnull false, &b, _ } }
+        }
+        return unknown_tool
+    }
+
+    // ---- who may reach what
+
+    // The project a call is about: an agent's own thread's (`given` null, or that one); a
+    // device's `given`, or the server's one project where it has only one.
+    fn find_project { value: hub::Hub, caller: proto::By, given: ?u32 } -> !u32 {
+        if caller is agent{ thread } {
+            let own = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+            if let g = given { if g != own.project { return other_project{ project = g } } }
+            if own.project == 0 { return hub::no_project{ id = 0 } }
+            return own.project
+        }
+        if let g = given {
+            if hub::find_project{ value, id = g } == null { return hub::no_project{ id = g } }
+            return g
+        }
+        let projects = list::items{ list = value.projects }
+        if projects.len != 1 { return give_project{ projects = @as(u32, projects.len) } }
+        return projects[0].id
+    }
+
+    // Thread `thread`, which the caller may reach: an agent, one of its own project's.
+    fn find_thread { value: hub::Hub, caller: proto::By, thread: u64 } -> !*mut hub::Thread from value {
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        if caller is agent{ thread = own } {
+            let o = hub::find{ value, id = own } ifnull { return hub::no_thread{ id = own } }
+            // A thread in no project reaches no other thread.
+            if o.project == 0 and t.id != own { return hub::no_project{ id = 0 } }
+            if t.project != o.project { return other_project{ project = t.project } }
+        }
+        return t
+    }
+
+    // The caller's own mode: its agent's; null for a device or you, who may use any.
+    fn find_caller_mode { value: hub::Hub, caller: proto::By } -> ?proto::Mode {
+        let agent{ thread, agent = number } = caller else { return null }
+        let a = hub::find_agent{ value, thread, agent = number } ifnull { return proto::Mode::plan }
+        return a.mode
+    }
+
+    // How freely a mode lets an agent act: Plan, Ask, Auto-edit, Full, from 0 (PLAN.md §4.9).
+    fn rank { mode: proto::Mode } -> u32 {
+        return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
+    }
+
+    // ---- todo lists
+
+    fn list_lists { value: hub::Hub, caller: proto::By, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let p = try find_project{ value, caller, given = project }
+        let t = todo::find_todos{ value, project = p } ifnull { return hub::no_project{ id = p } }
+        let m = t.model
+        if m.lists.len == 0 {
+            try utf8::push_fmt{ &b, text = @fmt("Project {} has no todo lists.", p) }
+            return
+        }
+        try utf8::push_fmt{ &b, text = @fmt("The todo lists of project {} (version {}):\n", p, m.version) }
+        for l in list::items{ list = m.lists } {
+            let mut groups: u32 = 0
+            let mut opened: u32 = 0
+            let mut finished: u32 = 0
+            let mut gone: u32 = 0
+            for g in list::items{ list = m.groups } {
+                if g.list != l.id { continue }
+                groups = groups + 1
+                for i in list::items{ list = m.items } {
+                    if i.group != g.id { continue }
+                    match i.state { open => { opened = opened + 1 } done => { finished = finished + 1 } dropped => { gone = gone + 1 } unknown => {} }
+                }
+            }
+            try utf8::push_fmt{ &b, text = @fmt("- list {}: \"{}\": {} group{}; {} open, {} done, {} dropped\n", l.id, list::items{ list = l.name }, groups, if groups == 1 { "" } else { "s" }, opened, finished, gone) }
+        }
+    }
+
+    fn read_list { value: hub::Hub, caller: proto::By, list: u64, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let p = try find_project{ value, caller, given = project }
+        let t = todo::find_todos{ value, project = p } ifnull { return hub::no_project{ id = p } }
+        let l = try todo::get_list{ t = t.*, id = list }
+        let m = t.model
+        try utf8::push_fmt{ &b, text = @fmt("List {}: \"{}\" (project {}, version {})\n", l.id, list::items{ list = l.name }, p, m.version) }
+        let mut groups: u32 = 0
+        for g in list::items{ list = m.groups } {
+            if g.list != list { continue }
+            groups = groups + 1
+            try utf8::push_fmt{ &b, text = @fmt("\nGroup {}: \"{}\"\n", g.id, list::items{ list = g.name }) }
+            let mut items: u32 = 0
+            for i in list::items{ list = m.items } {
+                if i.group != g.id { continue }
+                items = items + 1
+                try utf8::push_fmt{ &b, text = @fmt("- item {} [{}] ", i.id, state_name{ state = i.state }) }
+                try push_indented{ &b, text = list::items{ list = i.text } }
+                try utf8::push_fmt{ &b, text = @fmt("\n") }
+                if i.notes.len > 0 {
+                    try utf8::push_fmt{ &b, text = @fmt("    notes: ") }
+                    try push_indented{ &b, text = list::items{ list = i.notes } }
+                    try utf8::push_fmt{ &b, text = @fmt("\n") }
+                }
+                if i.threads.len > 0 {
+                    try utf8::push_fmt{ &b, text = @fmt("    threads:") }
+                    for th at k in list::items{ list = i.threads } { try utf8::push_fmt{ &b, text = @fmt("{} {}", if k == 0 { "" } else { "," }, th) } }
+                    try utf8::push_fmt{ &b, text = @fmt("\n") }
+                }
+                try utf8::push_fmt{ &b, text = @fmt("    last changed by ") }
+                try push_by{ &b, by = i.by }
+                try utf8::push_fmt{ &b, text = @fmt("\n") }
+            }
+            if items == 0 { try utf8::push_fmt{ &b, text = @fmt("(no items)\n") } }
+        }
+        if groups == 0 { try utf8::push_fmt{ &b, text = @fmt("\n(no groups: add_todo_group adds one)\n") } }
+    }
+
+    // A change to the project's lists (todo::change), by the caller, and what it did.
+    fn change_todos { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, caller: proto::By, calling: ?hub::Calling, project: ?u32, time: u64, change: proto::TodoChange, mut b: utf8::Builder(heap::Heap) } -> ! {
+        if not hub::is_calling{ value, calling } { return hub::caller_gone }
+        let p = try find_project{ value, caller, given = project }
+        let before = if let t = todo::find_todos{ value, project = p } { t.model.version } else { 0 }
+        let made = try todo::change{ &threads, &value, &fs, &mem, data, project = p, by = caller, time, change }
+        let after = if let t = todo::find_todos{ value, project = p } { t.model.version } else { 0 }
+        match change {
+            add_item{ group } => { try utf8::push_fmt{ &b, text = @fmt("Added item {} to group {}.", made, group) } }
+            add_group{ list } => { try utf8::push_fmt{ &b, text = @fmt("Added group {} to list {}.", made, list) } }
+            edit_item{ item } => {
+                if after == before { try utf8::push_fmt{ &b, text = @fmt("Item {} was so already: nothing changed.", item) } } else { try utf8::push_fmt{ &b, text = @fmt("Changed item {}.", item) } }
+            }
+            set_state{ item, state } => {
+                if after == before { try utf8::push_fmt{ &b, text = @fmt("Item {} was {} already.", item, state_name{ state }) } } else { try utf8::push_fmt{ &b, text = @fmt("Item {} is {} now.", item, state_name{ state }) } }
+            }
+            else => {}
+        }
+    }
+
+    fn state_name { state: proto::TodoState } -> []u8 {
+        return match state { open => "open", done => "done", dropped => "dropped", unknown => "unknown" }
+    }
+
+    // Who made a change, or sent a message, in words.
+    fn push_by { mut b: utf8::Builder(heap::Heap), by: proto::By } -> ! {
+        match by {
+            you => { try utf8::push_fmt{ &b, text = @fmt("you") } }
+            device{ device } => { try utf8::push_fmt{ &b, text = @fmt("device {}", device) } }
+            agent{ thread, agent = number } => { try utf8::push_fmt{ &b, text = @fmt("thread {}'s agent {}", thread, number) } }
+            unknown => { try utf8::push_fmt{ &b, text = @fmt("someone") } }
+        }
+    }
+
+    // `text`, each line after its first indented four spaces, under the line it continues.
+    fn push_indented { mut b: utf8::Builder(heap::Heap), text: []u8 } -> ! {
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            try utf8::push_fmt{ &b, text = @fmt("{}\n      ", text[from..i]) }
+            from = i + 1
+        }
+        try utf8::push_fmt{ &b, text = @fmt("{}", text[from..]) }
+    }
+
+    // ---- threads
+
+    // What a new thread starts as: its project, its agent's mode, and the thread whose slot it
+    // works in (0: one of its own).
+    struct Begin { project: u32, mode: proto::Mode, host: u64 }
+
+    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, args: StartArgs, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
+        if args.agent != proto::Agent::claude and args.agent != proto::Agent::codex { return bad_arguments{ why = "agent is claude or codex" } }
+        if args.message.len == 0 { return bad_arguments{ why = "the first message can't be empty" } }
+        let choice = args.slot ifnull SlotChoice::new
+        if choice == SlotChoice::unknown { return bad_arguments{ why = "slot is new or mine" } }
+        let begin = try sync::with{ guarded = &hub, run = plan_start{ caller, calling, args, mine = choice == SlotChoice::mine, _ } }
+        let parent: u64 = if caller is agent{ thread } { thread } else { 0 }
+        let model = args.model ifnull ""
+        let effort = args.effort ifnull ""
+        let name = args.name ifnull ""
+        let mut id: u64 = 0
+        if begin.host != 0 {
+            id = try pool::start_guest{ &threads, &fs, &mem, &hub, data, host = begin.host, agent = args.agent, mode = begin.mode, model, effort, name, time, parent, first = args.message, by = caller, calling }
+        } else {
+            id = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data, project = begin.project, agent = args.agent, base = args.base, more = false, mode = begin.mode, model, effort, name, time, parent, first = args.message, by = caller, calling, &said } iferr err{ error } {
+                if error is hub::pool_full{ slots, most } {
+                    try utf8::push_fmt{ &b, text = @fmt("All {} of the project's slots are in use, and {} is its most: start the thread in your own slot (slot mine), or ask the user to make room.", slots, most) }
+                    return told
+                }
+                return error
+            }
+        }
+        // The thread and its first message were made as one (pool.ctx): a failure left neither.
+        try sync::with{ guarded = &hub, run = write_started{ thread = id, &b, _ } }
+    }
+
+    // A new thread's project, mode and slot, checked as the header says. `mine`: in the caller's
+    // own slot.
+    fn plan_start { value: hub::Hub, caller: proto::By, calling: ?hub::Calling, args: StartArgs, mine: bool } -> !Begin {
+        if not hub::is_calling{ value, calling } { return hub::caller_gone }
+        let project = try find_project{ value, caller, given = args.project }
+        let mut mode = try hub::get_start_mode{ value, project, mode = args.mode }
+        if let most = find_caller_mode{ value, caller } {
+            if rank{ mode } > rank{ mode = most } {
+                if args.mode != null { return freer_mode{ mode, most } }
+                mode = most
+            }
+        }
+        let mut host: u64 = 0
+        if mine {
+            let agent{ thread } = caller else { return no_own_slot }
+            host = thread
+        }
+        return Begin{ project, mode, host }
+    }
+
+    fn write_started { value: hub::Hub, thread: u64, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let a = hub::get_agent{ t, agent = 1 } ifnull { return hub::no_agent{ agent = 1 } }
+        try utf8::push_fmt{ &b, text = @fmt("Started thread {} with ", thread) }
+        try push_agent{ &b, a = a.*, kind = a.kind }
+        try utf8::push_fmt{ &b, text = @fmt(" ({}), ", mode_name{ mode = a.mode }) }
+        if t.host != 0 {
+            try utf8::push_fmt{ &b, text = @fmt("in thread {}'s slot, {}", t.host, t.cwd) }
+        } else {
+            try utf8::push_fmt{ &b, text = @fmt("in a new slot, {}", t.cwd) }
+        }
+        try utf8::push_fmt{ &b, text = @fmt(". Its agent 1 has your message. wait_for_turn with thread {} waits for its answer; read_thread reads the thread.", thread) }
+    }
+
+    fn send_message { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, caller: proto::By, calling: ?hub::Calling, args: SendArgs, time: u64, mut b: utf8::Builder(heap::Heap) } -> ! {
+        if not hub::is_calling{ value, calling } { return hub::caller_gone }
+        if args.text.len == 0 { return bad_arguments{ why = "the message can't be empty" } }
+        let t = try find_thread{ value, caller, thread = args.thread }
+        if t.archived { return hub::archived_thread{ thread = args.thread } }
+        let mut number: u32 = 0
+        if let given = args.agent {
+            number = given
+        } else {
+            for a in list::items{ list = t.agents } { if number == 0 and not a.removed { number = a.number } }
+            if number == 0 { return no_live_agent{ thread = args.thread } }
+        }
+        let a = try hub::take_live{ t, agent = number }
+        if caller is agent{ thread == args.thread, agent == number } { return own_thread{ thread = args.thread } }
+        if let most = find_caller_mode{ value, caller } {
+            if rank{ mode = a.mode } > rank{ mode = most } { return freer_mode{ mode = a.mode, most } }
+            // What the user allowed for that agent alone ("allow for this agent", approval.ctx)
+            // is the user's trust in it, not in its caller's: an agent sends it nothing.
+            for r in list::items{ list = t.rules } { if r.agent == number { return holds_rules{ thread = args.thread, agent = number } } }
+        }
+        try hub::send_by{ &value, &fs, &mem, thread = args.thread, agent = number, time, text = args.text, by = caller }
+        let u = hub::find_agent{ value, thread = args.thread, agent = number } ifnull { return hub::no_agent{ agent = number } }
+        try utf8::push_fmt{ &b, text = @fmt("Sent to thread {}'s agent {} (", args.thread, number) }
+        try push_agent{ &b, a = u.*, kind = u.kind }
+        try utf8::push_fmt{ &b, text = @fmt("). wait_for_turn with thread {} waits for its answer.", args.thread) }
+    }
+
+    fn wait_for_turn { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), caller: proto::By, calling: ?hub::Calling, args: WaitArgs, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let seconds = @clamp(args.timeout_seconds ifnull WAIT_S, 1, WAIT_MOST_S)
+        let most = @as(usize, @clamp(args.max_bytes ifnull RESULT_BYTES, READ_LEAST, READ_MOST))
+        try sync::with{ guarded = &hub, run = begin_wait{ caller, thread = args.thread, _ } }
+        defer sync::with{ guarded = &hub, run = end_wait{ caller, thread = args.thread, _ } }
+        // Whether the thread has settled and what it came to are read in one hold of the lock,
+        // so no turn starts between them.
+        let waited = task::run_within{ cancel = &threads, nanoseconds = @as(u64, seconds) * SECOND, run = sync::when{ &threads, guarded = &hub, ready = is_done{ thread = args.thread, calling, _ }, run = write_wait{ thread = args.thread, calling, timed_out = false, seconds, most, &scratch, &b, _ }, _ } }
+        if waited is err{ error } {
+            if not (error is task::deadline_passed) { return error }
+            // Timed out: what the thread is doing now (its result, if it has settled since).
+            utf8::clear{ &b }
+            try sync::with{ guarded = &hub, run = write_wait{ thread = args.thread, calling, timed_out = true, seconds, most, &scratch, &b, _ } }
+        }
+    }
+
+    // A wait the caller may make, made: of a thread it may reach, not its own (whose turn is the
+    // one calling), nor one that waits, through the threads it waits for, for the caller's
+    // (each would wait for the other until its timeout). An agent's wait is kept in the hub's
+    // `waits` until end_wait; a device's or yours can close no such circle.
+    fn begin_wait { mut value: hub::Hub, caller: proto::By, thread: u64 } -> ! {
+        _ = try find_thread{ value, caller, thread }
+        let agent{ thread = own } = caller else { return }
+        if own == thread { return own_thread{ thread } }
+        if try is_waiting_for{ value, from = thread, to = own } { return wait_cycle{ thread } }
+        try list::push{ list = &value.waits, item = hub::Wait{ waiter = own, thread } }
+    }
+
+    fn end_wait { mut value: hub::Hub, caller: proto::By, thread: u64 } {
+        let agent{ thread = own } = caller else { return }
+        let waits = list::items{ list = value.waits }
+        for w at i in waits {
+            if w.waiter != own or w.thread != thread { continue }
+            for k in i + 1..waits.len { waits[k - 1] = waits[k] }
+            _ = list::pop{ list = &value.waits }
+            return
+        }
+    }
+
+    // Whether thread `from` waits for thread `to`'s turn: itself, or through the threads it
+    // waits for, and theirs.
+    fn is_waiting_for { value: hub::Hub, from: u64, to: u64 } -> !bool {
+        let mut reached = list::new(u64){ realloc = heap::alloc, heap = value.heap }
+        defer list::free{ list = &reached }
+        try list::push{ list = &reached, item = from }
+        let mut k: usize = 0
+        while k < reached.len {
+            let at = list::items{ list = reached }[k]
+            k = k + 1
+            if at == to { return true }
+            for w in list::items{ list = value.waits } {
+                if w.waiter != at { continue }
+                let mut known = false
+                for r in list::items{ list = reached } { if r == w.thread { known = true } }
+                if not known { try list::push{ list = &reached, item = w.thread } }
+            }
+        }
+        return false
+    }
+
+    // Whether a wait for the thread is over: it is settled, or the caller is no longer who it
+    // was (a revoked device's, an archived thread's).
+    fn is_done { value: hub::Hub, thread: u64, calling: ?hub::Calling } -> bool {
+        return is_settled{ value, thread } or not hub::is_calling{ value, calling }
+    }
+
+    // Whether the thread has nothing to do for now: no turn runs and no message waits, or an
+    // approval waits for the user, or it is archived (or gone).
+    fn is_settled { value: hub::Hub, thread: u64 } -> bool {
+        let t = hub::find{ value, id = thread } ifnull { return true }
+        if t.archived or t.approvals.len > 0 { return true }
+        return not t.busy and t.waiting.len == 0 and not hub::has_inbox{ t = t.* }
+    }
+
+    // What a wait came to: the thread's last turn and the agent's last text in it (at most
+    // `most` bytes), or what it waits for. Where the last message to it didn't run (its agent
+    // couldn't start, or it was taken out), the wait failed: `told`, saying why.
+    fn write_wait { mut value: hub::Hub, thread: u64, calling: ?hub::Calling, timed_out: bool, seconds: u32, most: usize, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> ! {
+        if not hub::is_calling{ value, calling } { return hub::caller_gone }
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        if t.archived {
+            try utf8::push_fmt{ &b, text = @fmt("Thread {} is archived.", thread) }
+            return
+        }
+        if t.approvals.len > 0 {
+            let p = list::items{ list = t.approvals }[0]
+            try utf8::push_fmt{ &b, text = @fmt("Thread {}'s agent {} waits for the user's answer to its approval {} ({}): the user answers it in zultree. Call wait_for_turn again to wait on.", thread, p.agent, p.id, kind_name{ kind = p.kind }) }
+            return
+        }
+        let marks = list::items{ list = t.turns }
+        if timed_out and not is_settled{ value, thread } {
+            try utf8::push_fmt{ &b, text = @fmt("Thread {} still works after {} seconds", thread, seconds) }
+            if marks.len > 0 and marks[marks.len - 1].end == 0 { try utf8::push_fmt{ &b, text = @fmt(": turn {} runs", marks[marks.len - 1].turn) } }
+            try utf8::push_fmt{ &b, text = @fmt(". Call wait_for_turn again to wait on.") }
+            return
+        }
+        if try write_dropped{ t = t.*, &scratch, &b } { return told }
+        let mut k = marks.len
+        while k > 0 and marks[k - 1].end == 0 { k = k - 1 }
+        if k == 0 {
+            try utf8::push_fmt{ &b, text = @fmt("Thread {} is idle, and has had no turn.", thread) }
+            return
+        }
+        try write_result{ t = t.*, mark = marks[k - 1], most, &scratch, &b }
+    }
+
+    // Whether the thread's last message didn't run (a `message_removed` of it: its agent
+    // couldn't start, or it was taken out): then it says so, with the errors outside a turn
+    // since that message.
+    fn write_dropped { t: hub::Thread, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> !bool {
+        let count = log::count{ lines = t.lines }
+        // The last message.
+        let mut last: u64 = 0
+        let mut n = count
+        while n > 0 and last == 0 {
+            let m = arena::mark{ heap = scratch }
+            defer arena::restore{ heap = &scratch, to = m }
+            let mut reader = json::Reader{ input = log::get{ lines = t.lines, n }, .. }
+            if proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } is ok{ value } {
+                if value.event is user_text { last = n }
+            }
+            n = n - 1
+        }
+        if last == 0 { return false }
+        let mut errors = list::new(u8){ realloc = heap::alloc, heap = b.bytes.heap }
+        defer list::free{ list = &errors }
+        let mut dropped = false
+        let mut in_turn = false
+        for k in last + 1..count + 1 {
+            let m = arena::mark{ heap = scratch }
+            defer arena::restore{ heap = &scratch, to = m }
+            let mut reader = json::Reader{ input = log::get{ lines = t.lines, n = k }, .. }
+            let record = proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
+            match record.event {
+                message_removed{ message } => { if message == last { dropped = true } }
+                turn_started => { in_turn = true }
+                turn_ended => { in_turn = false }
+                error{ text } => {
+                    if not in_turn {
+                        for c in "  error: " { try list::push{ list = &errors, item = c } }
+                        for c in text { try list::push{ list = &errors, item = c } }
+                        try list::push{ list = &errors, item = '\n' }
+                    }
+                }
+                else => {}
+            }
+        }
+        if not dropped { return false }
+        try utf8::push_fmt{ &b, text = @fmt("Thread {} is idle, but its last message didn't run.\n{}", t.id, list::items{ list = errors }) }
+        return true
+    }
+
+    // A turn's result: how it ended, its errors, and its agent's last text, at most `most` bytes
+    // of it, as read_thread gives it with that `max_bytes`.
+    fn write_result { t: hub::Thread, mark: hub::TurnMark, most: usize, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let count = log::count{ lines = t.lines }
+        let last = if mark.end == 0 or mark.end > count { count } else { mark.end }
+        let mut end = proto::TurnEnd::done
+        let mut last_text = list::new(u8){ realloc = heap::alloc, heap = b.bytes.heap }
+        defer list::free{ list = &last_text }
+        let mut errors = list::new(u8){ realloc = heap::alloc, heap = b.bytes.heap }
+        defer list::free{ list = &errors }
+        let mut n = mark.start
+        while n <= last and n > 0 {
+            let m = arena::mark{ heap = scratch }
+            defer arena::restore{ heap = &scratch, to = m }
+            let mut reader = json::Reader{ input = log::get{ lines = t.lines, n }, .. }
+            n = n + 1
+            let record = proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
+            if (record.agent ifnull 0) != mark.agent { continue }
+            match record.event {
+                text{ text = said } => { try hub::set_bytes{ list = &last_text, bytes = said } }
+                error{ text = said } => {
+                    for c in "  error: " { try list::push{ list = &errors, item = c } }
+                    for c in said { try list::push{ list = &errors, item = c } }
+                    try list::push{ list = &errors, item = '\n' }
+                }
+                turn_ended{ end = how } => { end = how }
+                else => {}
+            }
+        }
+        let a = transcript::find_agent{ t, agent = mark.agent }
+        try utf8::push_fmt{ &b, text = @fmt("Thread {} is idle. Its last turn, {}, by ", t.id, mark.turn) }
+        // The program it was then (it may have switched since).
+        if let found = a { try push_agent{ &b, a = found, kind = mark.kind } } else { try utf8::push_fmt{ &b, text = @fmt("agent {}", mark.agent) } }
+        try utf8::push_fmt{ &b, text = @fmt(", {}.\n", match end { done => "ended done", interrupted => "was stopped", failed => "failed", unknown => "ended" }) }
+        if errors.len > 0 { try utf8::push_fmt{ &b, text = @fmt("{}", list::items{ list = errors }) } }
+        let said: []u8 = list::items{ list = last_text }
+        if said.len == 0 {
+            try utf8::push_fmt{ &b, text = @fmt("It wrote no text. read_thread reads the turn.") }
+            return
+        }
+        let s = utf8::of{ chars = said }
+        let mut cut = @min(said.len, most)
+        while cut > 0 and cut < said.len and not utf8::is_boundary{ s, i = cut } { cut = cut - 1 }
+        try utf8::push_fmt{ &b, text = @fmt("Its last text:\n\n{}", said[..cut]) }
+        if cut < said.len { try utf8::push_fmt{ &b, text = @fmt("\n\n[... {} more bytes: a larger max_bytes (at most {}) gives them, here or in read_thread.]", said.len - cut, READ_MOST) } }
+    }
+
+    fn read_thread { value: hub::Hub, caller: proto::By, args: ReadArgs, mut scratch: arena::Arena, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let t = try find_thread{ value, caller, thread = args.thread }
+        let most = @as(usize, @clamp(args.max_bytes ifnull READ_BYTES, READ_LEAST, READ_MOST))
+        let marks = list::items{ list = t.turns }
+        try utf8::push_fmt{ &b, text = @fmt("Thread {}: \"{}\" (project {}), {} turn{}", t.id, list::items{ list = t.title }, t.project, marks.len, if marks.len == 1 { "" } else { "s" }) }
+        if marks.len == 0 {
+            try utf8::push_fmt{ &b, text = @fmt(".\n") }
+            return
+        }
+        // Each turn's text, in `texts`, ending at `ends`: from `from_turn` on, or back from the
+        // last; the first always, cut to the size where it is over it.
+        let mut texts = list::new(u8){ realloc = heap::alloc, heap = b.bytes.heap }
+        defer list::free{ list = &texts }
+        let mut ends = list::new(usize){ realloc = heap::alloc, heap = b.bytes.heap }
+        defer list::free{ list = &ends }
+        let mut pieces = list::new(transcript::Piece){ realloc = heap::alloc, heap = b.bytes.heap }
+        defer list::free{ list = &pieces }
+        let forward = args.from_turn != null
+        let mut first: usize = 0
+        if let from = args.from_turn {
+            first = marks.len
+            for mk at i in marks { if first == marks.len and mk.turn >= from { first = i } }
+            if first == marks.len {
+                try utf8::push_fmt{ &b, text = @fmt("; none from turn {}: its last is turn {}.\n", from, marks[marks.len - 1].turn) }
+                return
+            }
+        }
+        let mut lo = if forward { first } else { marks.len - 1 }
+        let mut hi = lo
+        let mut k = lo
+        while true {
+            let from = texts.len
+            // Each text whole up to the most a read gives, so wait_for_turn's text is here too.
+            _ = try transcript::write_turn{ t = t.*, mark = marks[k], you = false, item_most = READ_MOST, out = &texts, &pieces, &scratch }
+            if marks[k].end == 0 { try transcript::push{ out = &texts, bytes = "  (the turn still runs)\n" } }
+            try transcript::push{ out = &texts, bytes = "\n" }
+            if ends.len > 0 and texts.len > most {
+                while texts.len > from { _ = list::pop{ list = &texts } }
+                break
+            }
+            try list::push{ list = &ends, item = texts.len }
+            lo = @min(lo, k)
+            hi = @max(hi, k)
+            if forward {
+                if k + 1 >= marks.len { break }
+                k = k + 1
+            } else {
+                if k == 0 { break }
+                k = k - 1
+            }
+        }
+        try utf8::push_fmt{ &b, text = @fmt("; turns {} to {}:\n\n", marks[lo].turn, marks[hi].turn) }
+        let all = list::items{ list = texts }
+        let cut = list::items{ list = ends }
+        // The texts went in in the order they were read: back from the last, they are turned
+        // round.
+        let mut j: usize = 0
+        while j < cut.len {
+            let at = if forward { j } else { cut.len - 1 - j }
+            let start = if at == 0 { 0 } else { cut[at - 1] }
+            try push_cut{ &b, text = all[start..cut[at]], most }
+            j = j + 1
+        }
+        if lo > 0 { try utf8::push_fmt{ &b, text = @fmt("(Turns {} to {} are earlier: read_thread with from_turn {} reads from the first.)\n", marks[0].turn, marks[lo - 1].turn, marks[0].turn) } }
+        if hi + 1 < marks.len { try utf8::push_fmt{ &b, text = @fmt("(More: read_thread with from_turn {} reads on.)\n", marks[hi + 1].turn) } }
+    }
+
+    // A turn's text, cut at `most` bytes where a character starts, saying so.
+    fn push_cut { mut b: utf8::Builder(heap::Heap), text: []u8, most: usize } -> ! {
+        if text.len <= most {
+            try utf8::push_fmt{ &b, text = @fmt("{}", text) }
+            return
+        }
+        let s = utf8::of{ chars = text }
+        let mut n = most
+        while n > 0 and not utf8::is_boundary{ s, i = n } { n = n - 1 }
+        try utf8::push_fmt{ &b, text = @fmt("{}\n[... the rest of this turn, {} bytes, is past max_bytes.]\n\n", text[..n], text.len - n) }
+    }
+
+    fn list_threads { value: hub::Hub, caller: proto::By, project: ?u32, archived: bool, mut b: utf8::Builder(heap::Heap) } -> ! {
+        // An agent's own project; a device's, the one it names, or all.
+        let mut only: u32 = 0
+        if caller is agent or project != null { only = try find_project{ value, caller, given = project } }
+        let own: u64 = if caller is agent{ thread } { thread } else { 0 }
+        let mut shown: u32 = 0
+        for p in list::items{ list = value.projects } {
+            if only != 0 and p.id != only { continue }
+            try utf8::push_fmt{ &b, text = @fmt("{}Project {} ({}):\n", if shown > 0 { "\n" } else { "" }, p.id, p.repo) }
+            shown = shown + 1
+            let mut listed: u32 = 0
+            for t in list::items{ list = value.threads } {
+                if t.project != p.id or (t.archived and not archived) { continue }
+                listed = listed + 1
+                try utf8::push_fmt{ &b, text = @fmt("- thread {}: \"{}\"; {}", t.id, list::items{ list = t.title }, if t.archived { "archived" } else if t.approvals.len > 0 { "waits for the user's approval" } else if t.busy or t.waiting.len > 0 { "working" } else { "idle" }) }
+                if t.id == own { try utf8::push_fmt{ &b, text = @fmt("; yours") } }
+                if t.parent != 0 { try utf8::push_fmt{ &b, text = @fmt("; started by thread {}", t.parent) } }
+                if t.host != 0 { try utf8::push_fmt{ &b, text = @fmt("; works in thread {}'s slot", t.host) } }
+                try utf8::push_fmt{ &b, text = @fmt("\n    agents:") }
+                let mut k: u32 = 0
+                for a in list::items{ list = t.agents } {
+                    if a.removed { continue }
+                    try utf8::push_fmt{ &b, text = @fmt("{} {} ", if k == 0 { "" } else { ";" }, a.number) }
+                    try push_agent{ &b, a, kind = a.kind }
+                    try utf8::push_fmt{ &b, text = @fmt(" ({}, {}", program_name{ kind = a.kind }, mode_name{ mode = a.mode }) }
+                    if a.model.len > 0 { try utf8::push_fmt{ &b, text = @fmt(", {}", list::items{ list = a.model }) } }
+                    if a.busy or hub::count_waiting{ t, agent = a.number } > 0 { try utf8::push_fmt{ &b, text = @fmt(", working") } }
+                    try utf8::push_fmt{ &b, text = @fmt(")") }
+                    k = k + 1
+                }
+                try utf8::push_fmt{ &b, text = @fmt("\n") }
+            }
+            if listed == 0 { try utf8::push_fmt{ &b, text = @fmt("(no threads)\n") } }
+        }
+        if shown == 0 { try utf8::push_fmt{ &b, text = @fmt("The server has no projects.") } }
+    }
+
+    // An agent's name for people: its name, or its program (`kind`: the one it was then) and
+    // number ("Codex 2").
+    fn push_agent { mut b: utf8::Builder(heap::Heap), a: hub::Agent, kind: proto::Agent } -> ! {
+        if a.name.len > 0 { return utf8::push_fmt{ &b, text = @fmt("{}", list::items{ list = a.name }) } }
+        try utf8::push_fmt{ &b, text = @fmt("{} {}", if kind == proto::Agent::codex { "Codex" } else { "Claude" }, a.number) }
+    }
+
+    // A program as the tools take it.
+    fn program_name { kind: proto::Agent } -> []u8 {
+        return match kind { claude => "claude", codex => "codex", unknown => "unknown" }
+    }
+
+    // A mode as the tools take it.
+    fn mode_name { mode: proto::Mode } -> []u8 {
+        return match mode { ask => "ask", auto_edit => "auto_edit", full => "full", plan => "plan", unknown => "unknown" }
+    }
+
+    fn kind_name { kind: proto::ApprovalKind } -> []u8 {
+        return match kind { command => "a command", file_edit => "a file edit", mcp => "an MCP tool", plan => "a plan", other => "a tool", unknown => "a tool" }
+    }
+
+    // ---- in words
+
+    // Why a call failed, in words, into `into`: the tools' own errors, todo lists', agents',
+    // threads' and slots' (`said`: what git or a script said), and the arguments' JSON.
+    fn write_failure { error: error, said: slot::Said, into: []mut u8 } -> []u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        if error is bad_arguments{ why } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: {}.", why) } iferr {}
+        } else if error is json_gen::missing_field{ name } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: `{}` is missing.", name) } iferr {}
+        } else if error is json_gen::duplicate_field{ name } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: `{}` is given twice.", name) } iferr {}
+        } else if error is json_gen::wrong_kind{ at, expected } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: at byte {} of them, a {:?} was expected.", at, expected) } iferr {}
+        } else if error is json_gen::out_of_range{ at } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: the number at byte {} of them is out of range.", at) } iferr {}
+        } else if error is json_gen::unknown_variant{ at } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: the value at byte {} of them is none of those the schema lists.", at) } iferr {}
+        } else if error is json::malformed{ at } {
+            utf8::push_fmt{ &b, text = @fmt("Bad arguments: they aren't JSON, at byte {}.", at) } iferr {}
+        } else if error is give_project{ projects } {
+            utf8::push_fmt{ &b, text = @fmt("The server has {} projects: give `project` (list_threads lists them).", projects) } iferr {}
+        } else if error is other_project{ project } {
+            utf8::push_fmt{ &b, text = @fmt("That is project {}'s: an agent's tools reach its own thread's project only.", project) } iferr {}
+        } else if error is own_thread{ thread } {
+            utf8::push_fmt{ &b, text = @fmt("Thread {} is yours: you can't wait for your own turn, nor send yourself a message.", thread) } iferr {}
+        } else if error is freer_mode{ mode, most } {
+            utf8::push_fmt{ &b, text = @fmt("Mode {} lets an agent do more without asking than yours, {}: ask the user.", mode_name{ mode }, mode_name{ mode = most }) } iferr {}
+        } else if error is holds_rules{ thread, agent } {
+            utf8::push_fmt{ &b, text = @fmt("Thread {}'s agent {} has what the user allowed for it alone (\"allow for this agent\"): only the user sends it messages.", thread, agent) } iferr {}
+        } else if error is hub::caller_gone {
+            utf8::push_fmt{ &b, text = @fmt("Your token stopped working during the call (your process ended, your thread was archived or your agent taken out, or your device revoked): nothing more was done.") } iferr {}
+        } else if error is wait_cycle{ thread } {
+            utf8::push_fmt{ &b, text = @fmt("Thread {} waits, through the threads it waits for, for your turn to end: each would wait for the other. Answer without waiting for it.", thread) } iferr {}
+        } else if error is hub::too_long{ most } {
+            utf8::push_fmt{ &b, text = @fmt("A message is at most {} bytes.", most) } iferr {}
+        } else if error is no_own_slot {
+            utf8::push_fmt{ &b, text = @fmt("A session outside zultree has no slot: start the thread in a new one.") } iferr {}
+        } else if error is no_live_agent{ thread } {
+            utf8::push_fmt{ &b, text = @fmt("Thread {} has no agent to send to.", thread) } iferr {}
+        } else if error is hub::no_thread{ id } {
+            utf8::push_fmt{ &b, text = @fmt("There is no thread {}.", id) } iferr {}
+        } else if error is hub::no_project{ id } {
+            if id == 0 { utf8::push_fmt{ &b, text = @fmt("Your thread is in no project.") } iferr {} } else { utf8::push_fmt{ &b, text = @fmt("There is no project {}.", id) } iferr {} }
+        } else if error is hub::thread_moving{ thread } {
+            utf8::push_fmt{ &b, text = @fmt("Thread {} is being archived or unarchived: try again in a moment.", thread) } iferr {}
+        } else if error is hub::archived_thread{ thread } {
+            utf8::push_fmt{ &b, text = @fmt("Thread {} is archived: only the user unarchives it.", thread) } iferr {}
+        } else {
+            let mut wb: [4096]u8
+            let mut words = todo::write_failure{ error, into = wb[..] }
+            if words.len == 0 { words = conn::write_agent_failure{ error, into = wb[..] } }
+            if words.len == 0 { words = wb[..slot::write_why{ error, said, into = wb[..] }] }
+            utf8::push_fmt{ &b, text = @fmt("{}", words) } iferr {}
+        }
+        return utf8::view{ b }.bytes
+    }
+}
