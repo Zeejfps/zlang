@@ -1,0 +1,21 @@
+use std::{Args, Io, Os, Proc, io, proc}
+
+// pthread_sigmask, with a sigset_t as big as Linux's (macOS's is its first 4 bytes); SIGPIPE is
+// bit 12 of either. SIG_BLOCK is 0 on Linux and 1 on macOS.
+extern fn pthread_sigmask { mut proc: Proc, how: i32, set: *[16]u64, old: ?*mut [16]u64 } -> i32
+
+fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
+    let mut set: [16]u64 = [0; 16]
+    set[0] = 0x1000
+    if pthread_sigmask{ &proc, how = if proc::os{ &proc } == Os::macos { 1 } else { 0 }, set = &set, old = null } != 0 { return 5 }
+
+    let shell: [3][]u8 = ["/bin/sh", "-c", "kill -PIPE $$"]
+    io::println_i64{ &io, n = proc::run{ &proc, argv = shell[..], env = [] } iferr { return 1 } }
+
+    let flood: [1][]u8 = [args[0]]
+    let options = proc::Options{ stdout = proc::Stdio::pipe, .. }
+    let mut child = proc::spawn{ &proc, argv = flood[..], options } iferr { return 2 }
+    proc::close{ &proc, pipe = &child.stdout }
+    io::println_i64{ &io, n = proc::wait{ &proc, &child } iferr { return 3 } }
+    return 0
+}

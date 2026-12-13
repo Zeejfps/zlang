@@ -1,0 +1,20 @@
+use std::{Fs, Io, fs, io}
+
+extern fn CreatePipe { mut fs: Fs, mut read: u64, mut write: u64, security: ?*u8, size: u32 } -> i32
+extern fn CloseHandle { mut fs: Fs, handle: u64 } -> i32
+
+fn main { mut io: Io, mut fs: Fs } -> i32 {
+    let mut r: u64 = 0
+    let mut w: u64 = 0
+    if CreatePipe{ &fs, read = &r, write = &w, security = null, size = 0 } == 0 { return 1 }
+    _ = CloseHandle{ &fs, handle = r }
+    let file = fs::File{ id = w }
+    match fs::write{ &fs, file, bytes = "x" } {
+        ok               => { io::println_fmt{ &io, text = @fmt("written") } }
+        fs::broken_pipe  => { io::println_fmt{ &io, text = @fmt("broken pipe") } }
+        fs::other{ code } => { io::println_fmt{ &io, text = @fmt("other {}", code) } }
+        else             => { io::println_fmt{ &io, text = @fmt("else") } }
+    }
+    fs::close{ &fs, file } iferr {}
+    return 0
+}

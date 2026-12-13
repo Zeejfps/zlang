@@ -1,0 +1,8 @@
+// fs::write to a pipe whose reader has gone fails with broken_pipe, and doesn't end the program:
+// std's start ignores SIGPIPE (internals.md, Broken pipes). A pipe from pipe(), its read end
+// closed, its write end as an fs::File. Fs/broken_pipe_windows is Windows'.
+//# only: posix: pipe() is POSIX's
+//# program: main.ctx
+//# interp: cannot run
+//# stdout:
+//| broken pipe

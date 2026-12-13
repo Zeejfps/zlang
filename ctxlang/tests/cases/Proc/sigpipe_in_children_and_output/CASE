@@ -1,0 +1,15 @@
+// std's start ignores SIGPIPE on Linux and macOS (internals.md, Broken pipes), and a child
+// proc starts gets the signal's default action back, unblocked: this program blocks SIGPIPE
+// on its thread, and a shell it starts that sends itself SIGPIPE still ends by it, 128 + 13,
+// where an ignored or blocked one would exit 0. And a program whose standard output's reader
+// has gone ends as SIGPIPE ends it, even with SIGPIPE blocked: flood.ctx blocks it, then writes
+// far more than a pipe holds to a pipe this program has closed its end of.
+//# only: posix: SIGPIPE is POSIX's
+//# build flood: flood.ctx
+//# build program: main.ctx
+//# $ {program} {flood}
+//# timeout: 60
+//# exit: 0
+//# stdout:
+//| 141
+//| 141

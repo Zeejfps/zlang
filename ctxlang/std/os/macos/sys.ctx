@@ -9,6 +9,28 @@ namespace std {
         extern fn errno { mut fs: Fs } -> *mut i32
         #c_symbol{ name = "__error" }
         extern fn proc_errno { mut proc: os::Proc } -> *mut i32
+        #c_symbol{ name = "__error" }
+        extern fn io_errno { mut io: Io } -> *mut i32
+
+        // A sigset_t (32 bits, signal N's at bit N - 1), and pthread_sigmask's `how`s: add a set to
+        // the thread's blocked signals (with a null set, only read them), take it out of them.
+        struct SigSet { bits: u32 }
+        const SIG_BLOCK: i32 = 1
+        const SIG_UNBLOCK: i32 = 2
+
+        #c_symbol{ name = "pthread_sigmask" }
+        extern fn io_sigmask { mut io: Io, how: i32, set: ?*SigSet, old: ?*mut SigSet } -> i32
+        #c_symbol{ name = "pthread_sigmask" }
+        extern fn proc_sigmask { mut proc: os::Proc, how: i32, set: ?*SigSet, old: ?*mut SigSet } -> i32
+
+        // SIGPIPE's bit in a SigSet.
+        const SIGPIPE_BIT: u32 = 0x1000
+
+        // SIGPIPE no longer blocked on the calling thread (os::write).
+        fn unblock_sigpipe { mut io: Io } {
+            let set = SigSet{ bits = SIGPIPE_BIT }
+            _ = io_sigmask{ &io, how = SIG_UNBLOCK, set = &set, old = null }
+        }
 
         // pthread_mutex_t's and pthread_cond_t's static initializers' first word, their signatures.
         const MUTEX_SIG: i64 = 0x32AAABA7
@@ -97,6 +119,8 @@ namespace std {
         extern fn posix_spawnattr_destroy { mut proc: os::Proc, mut attr: SpawnAttr } -> i32
         extern fn posix_spawnattr_setflags { mut proc: os::Proc, mut attr: SpawnAttr, flags: i16 } -> i32
         extern fn posix_spawnattr_setpgroup { mut proc: os::Proc, mut attr: SpawnAttr, group: i32 } -> i32
+        extern fn posix_spawnattr_setsigdefault { mut proc: os::Proc, mut attr: SpawnAttr, signals: *SigSet } -> i32
+        extern fn posix_spawnattr_setsigmask { mut proc: os::Proc, mut attr: SpawnAttr, signals: *SigSet } -> i32
         extern fn posix_spawnp { mut proc: os::Proc, mut pid: i32, file: *u8, actions: *SpawnActions, attr: *SpawnAttr, argv: *?*u8, envp: *?*u8 } -> i32
         extern fn pipe { mut proc: os::Proc, fds: *mut i32 } -> i32
         extern fn kqueue { mut proc: os::Proc } -> i32
@@ -109,10 +133,13 @@ namespace std {
         #c_symbol{ name = "open" }
         extern fn proc_open { mut proc: os::Proc, path: cstr, flags: i32, mode: u32, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: u32 } -> i32
 
-        // posix_spawnattr_setflags' flags: the child in the process group setpgroup gives, and
-        // only the descriptors the file actions name open in it, so that it gets no other, a pipe
-        // another thread is starting a program with among them.
+        // posix_spawnattr_setflags' flags: the child in the process group setpgroup gives, the
+        // signals setsigdefault names at their default action, the blocked signals setsigmask
+        // gives, and only the descriptors the file actions name open in it, so that it gets no
+        // other, a pipe another thread is starting a program with among them.
         const POSIX_SPAWN_SETPGROUP: i16 = 0x2
+        const POSIX_SPAWN_SETSIGDEF: i16 = 0x4
+        const POSIX_SPAWN_SETSIGMASK: i16 = 0x8
         const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000
 
         // open's flag, and fcntl's command, for a descriptor that exec closes; the clock that only
@@ -164,7 +191,9 @@ namespace std {
         // output and error (os::INHERITED leaves one as this program's own, and os::CLOSED
         // closed), in a process group of its own if `group`, in
         // `dir` if it isn't null (addchdir_np, macOS 10.15 on). Returns its process id.
-        // `die_with_parent` can't be done on macOS, and is ignored.
+        // `die_with_parent` can't be done on macOS, and is ignored. The child gets SIGPIPE's default
+        // action back, which os::start turned off for this program, and SIGPIPE unblocked: the
+        // calling thread's blocked signals but SIGPIPE (std/os/linux's spawn says why).
         fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, die_with_parent: bool } -> proc::Error!i32 {
             let mut actions = SpawnActions{ opaque = 0 }
             let made = posix_spawn_file_actions_init{ &proc, &actions }
@@ -174,8 +203,15 @@ namespace std {
             let set = posix_spawnattr_init{ &proc, &attr }
             if set != 0 { return os::proc_failed{ code = set } }
             defer _ = posix_spawnattr_destroy{ &proc, &attr }
-            let flags = if group { POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP } else { POSIX_SPAWN_CLOEXEC_DEFAULT }
+            let base = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+            let flags = if group { base | POSIX_SPAWN_SETPGROUP } else { base }
             let mut e = posix_spawnattr_setflags{ &proc, &attr, flags }
+            let default_signals = SigSet{ bits = SIGPIPE_BIT }
+            if e == 0 { e = posix_spawnattr_setsigdefault{ &proc, &attr, signals = &default_signals } }
+            let mut blocked = SigSet{ bits = 0 }
+            if e == 0 { e = proc_sigmask{ &proc, how = SIG_BLOCK, set = null, old = &blocked } }
+            blocked.bits = blocked.bits & ~SIGPIPE_BIT
+            if e == 0 { e = posix_spawnattr_setsigmask{ &proc, &attr, signals = &blocked } }
             if e == 0 and group { e = posix_spawnattr_setpgroup{ &proc, &attr, group = 0 } }
             // With POSIX_SPAWN_CLOEXEC_DEFAULT the child's streams too are only those named here:
             // its own, inherited, or another put in place. One that this program hasn't open isn't

@@ -2196,6 +2196,7 @@ namespace std {
             if code == 267 { return fs::not_directory }                 // directory name invalid
             if code == 145 { return fs::not_empty }                     // directory not empty
             if code == 6 { return fs::bad_file }                        // invalid handle
+            if code == 109 or code == 232 { return fs::broken_pipe }    // the pipe has ended, is being closed
             return fs::other{ code = @as(i64, code) }
         }
     }

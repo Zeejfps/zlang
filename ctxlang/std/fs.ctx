@@ -28,6 +28,7 @@ namespace std {
         error not_directory         // a directory in the path is a file
         error not_empty             // remove_dir, and the directory holds entries
         error bad_file              // the file is closed
+        error broken_pipe           // a write to a pipe (a FIFO, a named pipe) whose reader has gone
         error other{ code: i64 }    // the OS's error number
 
         // What a file call may fail with, on every platform: the platform's layer (std/os) declares
@@ -35,7 +36,7 @@ namespace std {
         // can give, and every call checks first whether its task is cancelled or its deadline has
         // passed (task::check), and only then: a file call isn't stopped while it runs. It is
         // open (rule 15): an OS can fail in new ways, so a match on it has an `else`.
-        type Error = error(not_found, permission_denied, is_directory, exists, not_directory, not_empty, bad_file, other, task::cancelled, task::deadline_passed, ..)
+        type Error = error(not_found, permission_denied, is_directory, exists, not_directory, not_empty, bad_file, broken_pipe, other, task::cancelled, task::deadline_passed, ..)
 
         union Mode {
             read,       // an existing file

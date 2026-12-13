@@ -1,0 +1,8 @@
+// fs::write to a pipe whose reader has gone fails with broken_pipe, as on Linux and macOS
+// (Fs/broken_pipe_posix): an anonymous pipe from CreatePipe, its read end closed, its write
+// end as an fs::File. Windows says ERROR_NO_DATA or ERROR_BROKEN_PIPE.
+//# only: windows: CreatePipe is Windows'
+//# program: main.ctx
+//# interp: cannot run
+//# stdout:
+//| broken pipe

@@ -149,7 +149,7 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - As the server stops nothing is written; loading a log whose turn was left open ends it
   interrupted, and says which messages didn't run. A log line that can't be read is kept in
   `events.jsonl.bad` and replaced by an error event, so the log always loads.
-- On Linux and macOS the server ignores SIGPIPE (std can't yet: `src/posix/sigpipe.ctx`).
+- Writing to an agent that has closed its input fails, and doesn't end the server.
 
 ### 4.2 Several agents in a thread
 

@@ -1,6 +1,6 @@
-// Writing to a child's input after it closed it fails with broken_pipe. On Linux and
-// macOS the write also raises SIGPIPE, which this program ignores itself: std leaves
-// that to the program.
+// Writing to a child's input after it closed it fails with broken_pipe, on every platform:
+// on Linux and macOS std's start ignores SIGPIPE, so the write doesn't end this program, and
+// the program declares nothing of its own for it.
 // The child is tests/helpers/child.ctx, as `close_input`: it closes its standard input, prints
 // `closed`, and sleeps for a minute.
 //# build child: {home}/tests/helpers/child.ctx

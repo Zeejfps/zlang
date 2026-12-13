@@ -137,7 +137,9 @@ namespace std {
         // run at once. argv[0] is looked for on PATH unless it holds a path separator. The program
         // gets this one's environment plus options.env's "KEY=VALUE" entries, each replacing an
         // entry of the same key, and its streams go where options says. Every child must be waited
-        // for, once, with `wait`, or with `wait_for` until it returns a code.
+        // for, once, with `wait`, or with `wait_for` until it returns a code. On Linux and macOS the
+        // child has SIGPIPE's default action, which this program's start turned off for itself
+        // (internals.md, Broken pipes).
         //
         // A child outlives this program unless Options' `die_with_parent` says otherwise. With it,
         // on Linux, the child ends when the thread that started it does, as if `kill` had ended it
@@ -207,8 +209,8 @@ namespace std {
         }
 
         // Writes all of `bytes` to a child's standard input, waiting while its pipe is full. Fails
-        // with broken_pipe once the child has closed it, or has ended. On Linux and macOS that is
-        // also SIGPIPE, which ends this program unless it ignores the signal.
+        // with broken_pipe once the child has closed it, or has ended: on Linux and macOS too, where
+        // std ignores SIGPIPE (internals.md, Broken pipes).
         fn write { mut proc: Proc, pipe: Pipe, bytes: []u8 } -> !usize {
             let mut done: usize = 0
             while done < bytes.len {

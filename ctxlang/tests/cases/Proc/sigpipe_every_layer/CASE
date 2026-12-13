@@ -1,0 +1,50 @@
+// SIGPIPE over each platform's layer (internals.md, Broken pipes), built here for each layer
+// from any machine, as Stop/every_layer builds stop's; the C written for Linux and macOS is
+// compiled as far as C's syntax and types go. On Linux and macOS std's start ignores SIGPIPE with
+// `signal`; a write to standard output or error that is a pipe (`lseek` says so) whose reader
+// has gone unblocks it with `pthread_sigmask` and raises it again with `raise`; and a child gets
+// its default action back, unblocked: with `signal` and `sigprocmask` between fork and exec on
+// Linux, and `posix_spawnattr_setsigdefault` and `posix_spawnattr_setsigmask` on macOS. Proc/sigpipe_in_children_and_output runs
+// them, and Proc/broken_pipe has a write fail with broken_pipe on every platform.
+
+// linux
+//# $ ctxc build linux.c {std:linux} -- main.ctx
+//# exit: 0
+//# file linux.c has:
+//| CTX_SYMBOL("signal")
+//# file linux.c has:
+//| CTX_SYMBOL("raise")
+//# file linux.c has:
+//| CTX_SYMBOL("fork")
+//# file linux.c has:
+//| CTX_SYMBOL("sigprocmask")
+//# file linux.c has:
+//| CTX_SYMBOL("pthread_sigmask")
+//# file linux.c has:
+//| CTX_SYMBOL("lseek")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt linux.c
+//# exit: 0
+
+// macos
+//# $ ctxc build macos.c {std:macos} -- main.ctx
+//# exit: 0
+//# file macos.c has:
+//| CTX_SYMBOL("signal")
+//# file macos.c has:
+//| CTX_SYMBOL("raise")
+//# file macos.c has:
+//| CTX_SYMBOL("posix_spawnattr_setsigdefault")
+//# file macos.c has:
+//| CTX_SYMBOL("posix_spawnattr_setsigmask")
+//# file macos.c has:
+//| CTX_SYMBOL("pthread_sigmask")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt macos.c
+//# exit: 0
+
+// windows: no SIGPIPE.
+//# $ ctxc build windows.c {std:windows} -- main.ctx
+//# exit: 0
+//# file windows.c lacks:
+//| CTX_SYMBOL("signal")
+//# file windows.c lacks:
+//| CTX_SYMBOL("raise")

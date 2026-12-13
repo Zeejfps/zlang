@@ -25,10 +25,30 @@ namespace std {
 
         extern fn memset { mut mem: Mem, dst: *mut u8, byte: i32, count: usize } -> *mut u8
 
+        #c_symbol{ name = "signal" }
+        extern fn io_signal { mut io: Io, signal: i32, handler: u64 } -> u64
+        #c_symbol{ name = "raise" }
+        extern fn io_raise { mut io: Io, signal: i32 } -> i32
+        #c_symbol{ name = "lseek" }
+        extern fn io_lseek { mut io: Io, fd: i32, offset: i64, whence: i32 } -> i64
+
         // Writes some of `bytes`, which isn't empty, to the stream. Returns how many; 0 after an error.
+        // A pipe or socket whose reader has gone (EPIPE: `program | head` once head has ended)
+        // ends the program as SIGPIPE's default action would, which start turned off (internals.md,
+        // Broken pipes): io's writes have no error to give, and a program that went on writing to
+        // no one would never end. The signal is unblocked on this thread first, so that it ends
+        // the program at once. A stream that is a file (lseek can move in it: a pipe, FIFO or
+        // socket gives ESPIPE) only fails, whatever its error.
         fn write { mut io: Io, to: io::Stream, bytes: []u8 } -> usize {
             let fd: i32 = match to { out => { 1 } err => { 2 } }
             let w = c_write{ &io, fd, buf = bytes.ptr, count = bytes.len }
+            if w < 0 and sys::io_errno{ &io }.* == EPIPE {
+                if io_lseek{ &io, fd, offset = 0, whence = SEEK_CUR } < 0 and sys::io_errno{ &io }.* == ESPIPE {
+                    _ = io_signal{ &io, signal = SIGPIPE, handler = SIG_DFL }
+                    sys::unblock_sigpipe{ &io }
+                    _ = io_raise{ &io, signal = SIGPIPE }
+                }
+            }
             return if w > 0 { @as(usize, w) } else { 0 }
         }
 
@@ -196,6 +216,7 @@ namespace std {
         const O_RDONLY: i32 = 0
         const O_WRONLY: i32 = 1
         const SEEK_SET: i32 = 0
+        const SEEK_CUR: i32 = 1
         const SEEK_END: i32 = 2
         const PATH_MAX: usize = 4096
 
@@ -367,9 +388,16 @@ namespace std {
             c_exit{ &proc, code }
         }
 
-        // What the platform needs before main runs (sys::start).
+        #c_symbol{ name = "signal" }
+        extern fn set_signal { mut proc: Proc, signal: i32, handler: u64 } -> u64
+
+        // What the platform needs before main runs (sys::start), and SIGPIPE ignored, so that a
+        // write to a pipe or socket whose reader has gone fails with EPIPE rather than ending the
+        // program: proc's broken_pipe, net's closed (internals.md, Broken pipes). A program proc
+        // starts gets SIGPIPE's default action back (sys::spawn).
         fn start { mut io: Io, mut proc: Proc, argv: *?*u8 } {
             sys::start{ &proc, argv }
+            _ = set_signal{ &proc, signal = SIGPIPE, handler = SIG_IGN }
         }
 
         // The command line's arguments after the program's name: views of C's argv (rt::c_args).
@@ -451,10 +479,13 @@ namespace std {
         #c_symbol{ name = "free" }
         extern fn c_free { mut proc: Proc, p: *mut u8 }
 
-        // The numbers Linux and macOS share: waitpid's option not to wait, SIGKILL, errno's, and
-        // fcntl's command that sets a descriptor's flags, with its one flag.
+        // The numbers Linux and macOS share: waitpid's option not to wait, signal's handler for a
+        // signal's default action (SIG_DFL; SIG_IGN is with stop's), SIGKILL and SIGPIPE, errno's,
+        // and fcntl's command that sets a descriptor's flags, with its one flag.
         const WNOHANG: i32 = 1
+        const SIG_DFL: u64 = 0
         const SIGKILL: i32 = 9
+        const SIGPIPE: i32 = 13
         const EPERM: i32 = 1
         const ENOENT: i32 = 2
         const ESRCH: i32 = 3
@@ -463,6 +494,7 @@ namespace std {
         const F_SETFL: i32 = 4                                          // fcntl's: a descriptor's status flags, the same on Linux and macOS
         const EACCES: i32 = 13
         const EPIPE: i32 = 32
+        const ESPIPE: i32 = 29
         const F_GETFD: i32 = 1
         const F_SETFD: i32 = 2
         const FD_CLOEXEC: i64 = 1
@@ -911,6 +943,7 @@ namespace std {
             if code == 20 { return fs::not_directory }                  // ENOTDIR
             if code == sys::ENOTEMPTY { return fs::not_empty }
             if code == 9 { return fs::bad_file }                        // EBADF
+            if code == EPIPE { return fs::broken_pipe }
             return fs::other{ code = @as(i64, code) }
         }
 
@@ -1220,7 +1253,8 @@ namespace std {
         const SIGINT: i32 = 2
         const SIGTERM: i32 = 15
 
-        // sigaction's handler for a signal that is ignored, SIG_IGN, as the bits sys::OldAction reads.
+        // sigaction's handler for a signal that is ignored, SIG_IGN, as the bits sys::OldAction reads,
+        // and signal's.
         const SIG_IGN: u64 = 1
 
         // Waits until the program is asked to stop, for at most `nanoseconds` (stop::FOREVER for as

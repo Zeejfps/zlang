@@ -1,0 +1,17 @@
+// A program that starts a child, writes to its input and prints: what std's start, proc's
+// spawn and io's write do about SIGPIPE, for each layer.
+
+use std::{Io, Proc, io, proc}
+
+fn main { mut io: Io, mut proc: Proc } -> i32 {
+    let argv: [1][]u8 = ["cat"]
+    let mut child = proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdin = proc::Stdio::pipe, .. } } iferr { return 1 }
+    let pipe = child.stdin ifnull { return 2 }
+    match proc::write{ &proc, pipe, bytes = "x" } {
+        ok                => {}
+        proc::broken_pipe => { io::println_fmt{ &io, text = @fmt("broken pipe") } }
+        else              => { return 3 }
+    }
+    proc::close{ &proc, pipe = &child.stdin }
+    return proc::wait{ &proc, &child } iferr { 4 }
+}

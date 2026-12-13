@@ -1,0 +1,14 @@
+// Blocks SIGPIPE on its thread, as main.ctx does, then writes 10 MB to standard output: it must
+// end by SIGPIPE once the output's reader has gone, and never get to `return 0`.
+use std::{Io, Os, Proc, io, proc}
+
+extern fn pthread_sigmask { mut proc: Proc, how: i32, set: *[16]u64, old: ?*mut [16]u64 } -> i32
+
+fn main { mut io: Io, mut proc: Proc } -> i32 {
+    let mut set: [16]u64 = [0; 16]
+    set[0] = 0x1000
+    if pthread_sigmask{ &proc, how = if proc::os{ &proc } == Os::macos { 1 } else { 0 }, set = &set, old = null } != 0 { return 5 }
+    let line: [101]u8 = [0x6F; 101]
+    for _ in 0..100000 { io::write{ &io, to = io::Stream::out, bytes = line[..] } }
+    return 0
+}

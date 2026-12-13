@@ -9,6 +9,31 @@ namespace std {
         extern fn errno { mut fs: Fs } -> *mut i32
         #c_symbol{ name = "__errno_location" }
         extern fn proc_errno { mut proc: os::Proc } -> *mut i32
+        #c_symbol{ name = "__errno_location" }
+        extern fn io_errno { mut io: Io } -> *mut i32
+
+        // A sigset_t (1024 bits, signal N's at bit N - 1), and pthread_sigmask's and sigprocmask's
+        // `how` that takes the signals in a set out of the thread's blocked ones.
+        struct SigSet { bits: [16]u64 }
+        const SIG_UNBLOCK: i32 = 1
+
+        #c_symbol{ name = "pthread_sigmask" }
+        extern fn io_sigmask { mut io: Io, how: i32, set: ?*SigSet, old: ?*mut SigSet } -> i32
+        #c_symbol{ name = "sigprocmask" }
+        extern fn proc_sigmask { mut proc: os::Proc, how: i32, set: ?*SigSet, old: ?*mut SigSet } -> i32
+
+        // The set of SIGPIPE alone.
+        fn sigpipe_only {} -> SigSet {
+            let mut set = SigSet{ bits = [0; 16] }
+            set.bits[0] = @as(u64, 1) << @as(u64, os::SIGPIPE - 1)
+            return set
+        }
+
+        // SIGPIPE no longer blocked on the calling thread (os::write).
+        fn unblock_sigpipe { mut io: Io } {
+            let set = sigpipe_only{}
+            _ = io_sigmask{ &io, how = SIG_UNBLOCK, set = &set, old = null }
+        }
 
         // pthread_mutex_t's and pthread_cond_t's static initializers' first word: all zeros.
         const MUTEX_SIG: i64 = 0
@@ -170,6 +195,12 @@ namespace std {
         // `path`'s directories, PATH's, in turn, as execvp does, writing each path it tries in
         // `scratch`; with a null `path` it runs `file` as it is. Returns the child's process id.
         //
+        // The child gets SIGPIPE's default action back, which os::start turned off for this
+        // program, and SIGPIPE unblocked, whatever the thread that starts it blocks: exec keeps a
+        // signal ignored and the blocked ones, and a program such as `yes`, writing to a reader
+        // that has gone, relies on the signal to end it. sigprocmask, since the child has one
+        // thread, and it is async-signal-safe, which pthread_sigmask isn't said to be.
+        //
         // Between fork and exec the child is a copy of this program with only the thread that
         // called fork, whose other threads may have held locks, the C library's among them. So it
         // only makes calls that are async-signal-safe, and doesn't allocate, write standard
@@ -205,9 +236,12 @@ namespace std {
                 _ = os::close_fd{ &proc, fd = report_in }
                 return os::proc_failed{ code = e }
             }
+            let pipe_only = sigpipe_only{}
             let pid = fork{ &proc }
             if pid == 0 {
                 let mut code: i32 = 0
+                _ = os::set_signal{ &proc, signal = os::SIGPIPE, handler = os::SIG_DFL }
+                _ = proc_sigmask{ &proc, how = SIG_UNBLOCK, set = &pipe_only, old = null }
                 if die_with_parent {
                     if prctl{ &proc, option = PR_SET_PDEATHSIG, arg2 = 9, arg3 = 0, arg4 = 0, arg5 = 0 } != 0 { code = proc_errno{ &proc }.* }
                     if getppid{ &proc } != parent { exit_now{ &proc, code = 127 } }

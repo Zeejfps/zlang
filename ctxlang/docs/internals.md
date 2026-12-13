@@ -613,6 +613,43 @@ asked would wait for a request that can't come, so it stops the run, as not supp
    default action. A handler works on whichever thread the signal lands on, and the object is
    waited on as a task's cancel object already is, with the same `poll`.
 
+## Broken pipes: SIGPIPE
+
+On Linux and macOS a write to a pipe or socket whose reader has gone raises SIGPIPE, whose default
+action ends the process, before the write can fail with EPIPE. So std's start (`os::start`,
+std/os/posix/os.ctx) sets SIGPIPE to `SIG_IGN` with `signal`, once, before `main`, and every write
+fails instead: proc's `write` with `broken_pipe`, net's `send` with `closed`, fs's `write` to a
+FIFO with fs's `broken_pipe`. No program declares or calls anything for it. Windows has no
+SIGPIPE: the same writes fail with the same errors there (`ERROR_BROKEN_PIPE` and `ERROR_NO_DATA`
+are proc's and fs's `broken_pipe`; Winsock's are `net`'s). The interpreter runs inside ctxc, whose start ignores the
+signal too, and starts no programs.
+
+- **Children get the default back.** exec keeps an ignored signal ignored, and a program such as
+  `yes`, or a shell pipeline, relies on SIGPIPE to end it. So every program `proc` starts has
+  SIGPIPE's default action, and SIGPIPE unblocked whatever the starting thread blocks (exec keeps
+  the blocked signals too): on Linux the child calls `signal` and `sigprocmask` between fork and
+  exec (both async-signal-safe), on macOS `posix_spawnattr_setsigdefault` and
+  `posix_spawnattr_setsigmask` (the thread's blocked signals but SIGPIPE) with
+  `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK`. A
+  program that C code starts on its own (`system`, `popen`) inherits the ignore, as in Rust.
+- **Standard output and error.** io's writes have no error to give, and a program that went on
+  writing to no one (`program | head`, once head has ended) might never end. So `os::write`, on
+  EPIPE from descriptor 1 or 2 when it is a pipe, FIFO or socket (`lseek` fails with ESPIPE),
+  puts SIGPIPE's default back, unblocks it on the thread and raises it: the program ends as it
+  did before std ignored the signal, and a shell sees 128 + 13, as Go's runtime does. A stream
+  that is a file only fails, whatever error its file system gives. Windows'
+  console writes stay as they were: an error is 0 bytes written, and the program goes on.
+- **Sockets.** net needs no ignore of its own: Linux sends with `MSG_NOSIGNAL` and macOS sets
+  `SO_NOSIGPIPE` on each socket (todo/net.md, Signals), which stays right in a library whose
+  host program set SIGPIPE back.
+
+Decisions: **an ignore, not a handler that does nothing** (Go's way). A handler's signal is reset
+for exec, so children would need nothing, but it is a handler on every thread for the life of the
+program, and a SIGPIPE sent from outside would interrupt whichever call it lands in with EINTR. The
+ignore costs one call at start and one per spawn. **Process-wide, at start, not a call of the
+program's**: the program can't forget it, and the only thing ignoring it changes for a program is
+that a write fails rather than kills it.
+
 ## Modules
 
 The language's side is spec §10, Modules and Re-exports. This section is how ctxc builds them,

@@ -89,7 +89,6 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         return 1
     }
     if options.pair { return pair_command{ &io, &fs, &net, &threads, &random, dir, options } }
-    sigpipe::ignore_sigpipe{ &proc }
     let lock = data::open{ &fs, dir } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the data folder {}: {}\n", dir, error) }
         return 1
