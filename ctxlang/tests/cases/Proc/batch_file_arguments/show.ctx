@@ -1,0 +1,37 @@
+// What the batch files of main.ctx hand their arguments to, with `%*`. It writes the command line
+// it was given after its own name, as `line: ...`, then each argument as std reads it, in
+// brackets on a line of its own.
+
+use std::{Args, Io, Proc, io}
+
+extern fn GetCommandLineW { mut proc: Proc } -> *u16
+extern fn WideCharToMultiByte { mut proc: Proc, page: u32, flags: u32, text: *u16, n: i32, out: *mut u8, cap: i32, fallback: ?*u8, used: ?*mut i32 } -> i32
+
+fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
+    let wide = GetCommandLineW{ &proc }
+    let mut n: usize = 0
+    while (wide + n).* != 0 { n = n + 1 }
+    let mut line: [65536]u8
+    let k = WideCharToMultiByte{ &proc, page = 65001, flags = 0, text = wide, n = @as(i32, n), out = &line[0], cap = 65536, fallback = null, used = null }
+    // Its name is the line's first word, in quotes or up to a space; spaces follow it if
+    // anything does.
+    let text = line[..@as(usize, k)]
+    let mut at: usize = 0
+    if text.len > 0 and text[0] == '"' {
+        at = 1
+        while at < text.len and text[at] != '"' { at = at + 1 }
+        at = @min(at + 1, text.len)
+    } else {
+        while at < text.len and text[at] != ' ' { at = at + 1 }
+    }
+    while at < text.len and text[at] == ' ' { at = at + 1 }
+    io::write{ &io, to = io::Stream::out, bytes = "line: " }
+    io::write{ &io, to = io::Stream::out, bytes = text[at..] }
+    io::write{ &io, to = io::Stream::out, bytes = "\n" }
+    for a in args {
+        io::write{ &io, to = io::Stream::out, bytes = "[" }
+        io::write{ &io, to = io::Stream::out, bytes = a }
+        io::write{ &io, to = io::Stream::out, bytes = "]\n" }
+    }
+    return 0
+}

@@ -1,0 +1,172 @@
+// Arguments to a batch file (spec §17, proc; internals.md, Batch files). cmd.exe runs it, and
+// each argument reaches the program it hands `%*` to as `spawn` quoted it, or spawn refuses it
+// with bad_argument; no argument runs a command (marker.txt, b) or expands a variable, not even
+// in the batch file's own path. show.exe prints its command line after its name, then its
+// arguments as std reads them, by CommandLineToArgvW, which reads `""` inside quotes as a `"`
+// that ends them: so an argument with a `"` can run into the next one, or split, as
+// `a" --inject` does into two, which strict_batch_arguments refuses (batch_file_arguments_node
+// reads the same lines by the UCRT's rules, as Node does, and gets every argument back). A line longer than cmd.exe's 8191 characters is refused too,
+// and one of exactly 8191 runs. Paths Windows makes `args.bat` (`args.bat\.`, `args.bat/.`, a
+// full one, `args.bat\x\..`) are batch files too, whose arguments run nothing (inj.txt); and
+// `./show`, without an extension, is show.exe.
+//# only: windows: batch files are Windows'
+//# $ ctxc exe show.ctx -o {dir}/show{exe}
+//# exit: 0
+//# make dir sub
+//# make dir bin
+//# write bin/PATH.BAT escaped:
+//| @"%~dp0..\\show.exe" %*\r
+//# make dir p%PATH%q&x
+//# write quiet.bat escaped:
+//| @exit /b 0\r
+//# write args.bat escaped:
+//| @"%~dp0show.exe" %*\r
+//# write p%PATH%q&x/ARGS.CMD escaped:
+//| @"%~dp0..\\show.exe" %*\r
+//# build program: main.ctx
+//# $ {program} {dir}
+//# env: PATH={dir}/bin
+//# stdout escaped:
+//| line: "a&calc"
+//| [a&calc]
+//| exit 0
+//| line: "a|b"
+//| [a|b]
+//| exit 0
+//| line: "a>b"
+//| [a>b]
+//| exit 0
+//| line: "^x"
+//| [^x]
+//| exit 0
+//| line: "%PATH%"
+//| [%PATH%]
+//| exit 0
+//| line: "%%"
+//| [%%]
+//| exit 0
+//| line: "100%"
+//| [100%]
+//| exit 0
+//| line: """quoted"""
+//| ["quoted"]
+//| exit 0
+//| line: "a""b"
+//| [a"b]
+//| exit 0
+//| line: "with space"
+//| [with space]
+//| exit 0
+//| line: ""
+//| []
+//| exit 0
+//| line: "trail\\\\"
+//| [trail\\]
+//| exit 0
+//| line: "trail\\\\\\\\"
+//| [trail\\\\]
+//| exit 0
+//| line: "a\\\\""b"
+//| [a\\"b]
+//| exit 0
+//| line: "a b\\\\"
+//| [a b\\]
+//| exit 0
+//| line: "ünï 日本"
+//| [ünï 日本]
+//| exit 0
+//| line: "x&echo pwned>marker.txt"
+//| [x&echo pwned>marker.txt]
+//| exit 0
+//| line: "!PATH!"
+//| [!PATH!]
+//| exit 0
+//| line: "(x)"
+//| [(x)]
+//| exit 0
+//| line: "a,b;c=d"
+//| [a,b;c=d]
+//| exit 0
+//| line: "%cd%"
+//| [%cd%]
+//| exit 0
+//| line: "a\tb"
+//| [a\tb]
+//| exit 0
+//| line: plain-#$*+./:?@_\\x
+//| [plain-#$*+./:?@_\\x]
+//| exit 0
+//| line: """&echo pwned>marker.txt&"""
+//| ["&echo]
+//| [pwned>marker.txt&"]
+//| exit 0
+//| line: "a&calc" "a|b" "a>b" "^x" "%PATH%" "%%" "100%" """quoted""" "a""b" "with space" "" "trail\\\\" "trail\\\\\\\\" "a\\\\""b" "a b\\\\" "ünï 日本" "x&echo pwned>marker.txt" "!PATH!" "(x)" "a,b;c=d" "%cd%" "a\tb" plain-#$*+./:?@_\\x """&echo pwned>marker.txt&"""
+//| [a&calc]
+//| [a|b]
+//| [a>b]
+//| [^x]
+//| [%PATH%]
+//| [%%]
+//| [100%]
+//| ["quoted"]
+//| [a"b with]
+//| [space "]
+//| [trail\\]
+//| [trail\\\\]
+//| [a\\"b a]
+//| [b\\ ünï]
+//| [日本 x&echo]
+//| [pwned>marker.txt !PATH! (x) a,b;c=d %cd% a]
+//| [b plain-#$*+./:?@_\\x "&echo pwned>marker.txt&"]
+//| exit 0
+//| refused
+//| refused
+//| refused
+//| line: "x&echo pwned>marker.txt" "%PATH%"
+//| [x&echo pwned>marker.txt]
+//| [%PATH%]
+//| exit 0
+//| line: "x&echo pwned>marker.txt" "%PATH%"
+//| [x&echo pwned>marker.txt]
+//| [%PATH%]
+//| exit 0
+//| not found
+//| not found
+//| line: """&echo.>inj.txt" "x&echo pwned>marker.txt"
+//| ["&echo.>inj.txt x&echo]
+//| [pwned>marker.txt]
+//| exit 0
+//| line: """&echo.>inj.txt" "x&echo pwned>marker.txt"
+//| ["&echo.>inj.txt x&echo]
+//| [pwned>marker.txt]
+//| exit 0
+//| line: """&echo.>inj.txt" "x&echo pwned>marker.txt"
+//| ["&echo.>inj.txt x&echo]
+//| [pwned>marker.txt]
+//| exit 0
+//| line: """&echo.>inj.txt" "x&echo pwned>marker.txt"
+//| ["&echo.>inj.txt x&echo]
+//| [pwned>marker.txt]
+//| exit 0
+//| line: """&echo.>inj.txt" "x&echo pwned>marker.txt"
+//| ["&echo.>inj.txt x&echo]
+//| [pwned>marker.txt]
+//| exit 0
+//| line: "a b"
+//| [a b]
+//| exit 0
+//| line: "a"" --inject"
+//| [a"]
+//| [--inject]
+//| exit 0
+//| refused
+//| line: "a&b c"
+//| [a&b c]
+//| exit 0
+//| exit 0
+//| refused
+//| refused
+//# missing marker.txt
+//# missing sub/marker.txt
+//# missing b
+//# missing inj.txt

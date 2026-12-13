@@ -1,0 +1,46 @@
+// Arguments to a batch file that hands them on with `%*` to a program that reads its command
+// line by the C runtime's rules, Node: each comes back as it was, alone and all together.
+
+use std::{Io, Proc, io, proc}
+
+fn show { mut io: Io, mut proc: Proc, argv: [][]u8 } {
+    let options = proc::Options{ stdout = proc::Stdio::pipe, .. }
+    match proc::spawn{ &proc, argv, options } {
+        ok{ value } => {
+            let mut child = value
+            let r = child.stdout ifnull { return }
+            let mut buf: [65536]u8
+            let mut total: usize = 0
+            while true {
+                let n = proc::read{ &proc, pipe = r, into = buf[total..] } iferr { 0 }
+                if n == 0 { break }
+                total = total + n
+            }
+            let code = proc::wait{ &proc, &child } iferr { -1 }
+            io::write{ &io, to = io::Stream::out, bytes = buf[..total] }
+            io::print_fmt{ &io, text = @fmt("exit {}\n", code) }
+        }
+        else => { io::write{ &io, to = io::Stream::out, bytes = "failed\n" } }
+    }
+}
+
+fn main { mut io: Io, mut proc: Proc } -> i32 {
+    let each: [24][]u8 = [
+        "a&calc", "a|b", "a>b", "^x", "%PATH%", "%%", "100%", "\"quoted\"", "a\"b", "with space", "",
+        "trail\\", "trail\\\\", "a\\\"b", "a b\\", "ünï 日本", "x&echo pwned>marker.txt", "!PATH!",
+        "(x)", "a,b;c=d", "%cd%", "a\tb", "plain-#$*+./:?@_\\x", "\"&echo pwned>marker.txt&\"",
+    ]
+    for a in each {
+        let argv: [2][]u8 = ["./args.cmd", a]
+        show{ &io, &proc, argv = argv[..] }
+    }
+    let mut all: [25][]u8
+    all[0] = "./args.cmd"
+    let mut i: usize = 0
+    while i < each.len {
+        all[i + 1] = each[i]
+        i = i + 1
+    }
+    show{ &io, &proc, argv = all[..] }
+    return 0
+}

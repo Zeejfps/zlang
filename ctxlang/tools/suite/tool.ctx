@@ -81,7 +81,7 @@ namespace tool {
         }
         let options = proc::Options{
             env, dir, stdin, stdout = proc::Stdio::file{ file = out_file }, stderr = proc::Stdio::file{ file = err_file },
-            group = true, leftovers = proc::Leftovers::keep, die_with_parent = true, detached = false,
+            group = true, leftovers = proc::Leftovers::keep, die_with_parent = true, detached = false, strict_batch_arguments = false,
         }
         let spawned = proc::spawn{ &proc, argv, options }
         _ = fs::close{ &fs, file = out_file } iferr {}

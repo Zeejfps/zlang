@@ -1,0 +1,86 @@
+// Arguments to a batch file (spec §17, proc; internals.md, Batch files), which hands them on
+// with `%*` to Node, as npm's shims do (`claude.cmd`). Node reads its command line by the C
+// runtime's rules (the UCRT's, where `""` inside quotes is a `"`): each argument comes back as it
+// was, alone and among the others, and none runs a command (marker.txt, b).
+//# only: windows: batch files are Windows'
+//# needs: node
+//# write args.cmd escaped:
+//| @node "%~dp0argv.js" %*\r
+//# build program: main.ctx
+//# $ {program}
+//# stdout escaped:
+//| [a&calc]
+//| exit 0
+//| [a|b]
+//| exit 0
+//| [a>b]
+//| exit 0
+//| [^x]
+//| exit 0
+//| [%PATH%]
+//| exit 0
+//| [%%]
+//| exit 0
+//| [100%]
+//| exit 0
+//| ["quoted"]
+//| exit 0
+//| [a"b]
+//| exit 0
+//| [with space]
+//| exit 0
+//| []
+//| exit 0
+//| [trail\\]
+//| exit 0
+//| [trail\\\\]
+//| exit 0
+//| [a\\"b]
+//| exit 0
+//| [a b\\]
+//| exit 0
+//| [ünï 日本]
+//| exit 0
+//| [x&echo pwned>marker.txt]
+//| exit 0
+//| [!PATH!]
+//| exit 0
+//| [(x)]
+//| exit 0
+//| [a,b;c=d]
+//| exit 0
+//| [%cd%]
+//| exit 0
+//| [a\tb]
+//| exit 0
+//| [plain-#$*+./:?@_\\x]
+//| exit 0
+//| ["&echo pwned>marker.txt&"]
+//| exit 0
+//| [a&calc]
+//| [a|b]
+//| [a>b]
+//| [^x]
+//| [%PATH%]
+//| [%%]
+//| [100%]
+//| ["quoted"]
+//| [a"b]
+//| [with space]
+//| []
+//| [trail\\]
+//| [trail\\\\]
+//| [a\\"b]
+//| [a b\\]
+//| [ünï 日本]
+//| [x&echo pwned>marker.txt]
+//| [!PATH!]
+//| [(x)]
+//| [a,b;c=d]
+//| [%cd%]
+//| [a\tb]
+//| [plain-#$*+./:?@_\\x]
+//| ["&echo pwned>marker.txt&"]
+//| exit 0
+//# missing marker.txt
+//# missing b

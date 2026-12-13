@@ -1,0 +1,110 @@
+// Arguments to batch files, which cmd.exe runs: each reaches the program the batch file hands
+// `%*` to as it was, or spawn refuses it, and none runs a command or expands a variable. The
+// batch files are args.bat, bin/PATH.BAT, found on PATH, and ARGS.CMD in a directory whose
+// name has `%PATH%` and `&` in it; each runs show.exe, which prints its arguments in brackets.
+// quiet.bat does nothing. The program's argument is the case's directory.
+
+use std::{Args, Io, Proc, io, proc}
+
+fn show { mut io: Io, mut proc: Proc, argv: [][]u8, dir: []u8 } {
+    show_strictly{ &io, &proc, argv, dir, strict = false }
+}
+
+fn show_strictly { mut io: Io, mut proc: Proc, argv: [][]u8, dir: []u8, strict: bool } {
+    let options = proc::Options{ stdout = proc::Stdio::pipe, dir, strict_batch_arguments = strict, .. }
+    match proc::spawn{ &proc, argv, options } {
+        ok{ value } => {
+            let mut child = value
+            let r = child.stdout ifnull { return }
+            let mut buf: [65536]u8
+            let mut total: usize = 0
+            while true {
+                let n = proc::read{ &proc, pipe = r, into = buf[total..] } iferr { 0 }
+                if n == 0 { break }
+                total = total + n
+            }
+            let code = proc::wait{ &proc, &child } iferr { -1 }
+            io::write{ &io, to = io::Stream::out, bytes = buf[..total] }
+            io::print_fmt{ &io, text = @fmt("exit {}\n", code) }
+        }
+        proc::bad_argument => { io::write{ &io, to = io::Stream::out, bytes = "refused\n" } }
+        proc::not_found => { io::write{ &io, to = io::Stream::out, bytes = "not found\n" } }
+        else => { io::write{ &io, to = io::Stream::out, bytes = "failed\n" } }
+    }
+}
+
+fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
+    let each: [24][]u8 = [
+        "a&calc", "a|b", "a>b", "^x", "%PATH%", "%%", "100%", "\"quoted\"", "a\"b", "with space", "",
+        "trail\\", "trail\\\\", "a\\\"b", "a b\\", "ünï 日本", "x&echo pwned>marker.txt", "!PATH!",
+        "(x)", "a,b;c=d", "%cd%", "a\tb", "plain-#$*+./:?@_\\x", "\"&echo pwned>marker.txt&\"",
+    ]
+    for a in each {
+        let argv: [2][]u8 = ["./args.bat", a]
+        show{ &io, &proc, argv = argv[..], dir = "" }
+    }
+    // All of them at once.
+    let mut all: [25][]u8
+    all[0] = "./args.bat"
+    let mut i: usize = 0
+    while i < each.len {
+        all[i + 1] = each[i]
+        i = i + 1
+    }
+    show{ &io, &proc, argv = all[..], dir = "" }
+    // Refused: a line break, a CR, a NUL; nothing runs.
+    let lf: [2][]u8 = ["./args.bat", "a\necho pwned>marker.txt"]
+    show{ &io, &proc, argv = lf[..], dir = "" }
+    let cr: [2][]u8 = ["./args.bat", "a\recho pwned>marker.txt"]
+    show{ &io, &proc, argv = cr[..], dir = "" }
+    let nul: [2][]u8 = ["./args.bat", "a\0b"]
+    show{ &io, &proc, argv = nul[..], dir = "" }
+    // By its bare name, found on PATH (CASE sets it to bin/) as CreateProcessW finds a program,
+    // with its extension in another case and a dot after it, which Windows drops; and run in
+    // another working directory.
+    let bare: [3][]u8 = ["Path.Bat.", "x&echo pwned>marker.txt", "%PATH%"]
+    show{ &io, &proc, argv = bare[..], dir = "sub" }
+    // A batch file whose path has `%PATH%` and `&` in it.
+    let odd: [3][]u8 = ["p%PATH%q&x/ARGS.CMD", "x&echo pwned>marker.txt", "%PATH%"]
+    show{ &io, &proc, argv = odd[..], dir = "" }
+    // A batch file that isn't there, by its path and by its name.
+    let missing: [2][]u8 = ["./no-such.cmd", "a"]
+    show{ &io, &proc, argv = missing[..], dir = "" }
+    let unnamed: [2][]u8 = ["ctx-no-such-batch-file.bat", "a"]
+    show{ &io, &proc, argv = unnamed[..], dir = "" }
+    // Paths that Windows makes `args.bat` (GetFullPathNameW), which CreateProcessW runs through
+    // cmd.exe: each is found as a batch file, and its argument runs nothing (inj.txt).
+    let mut abs: [4096]u8
+    let at = args[0].len
+    for c at k in args[0] { abs[k] = c }
+    for c at k in "\\args.bat\\." { abs[at + k] = c }
+    let forms: [5][]u8 = ["args.bat\\.", "args.bat/.", "args.bat\\.\\.", abs[..at + 11], "args.bat\\x\\.."]
+    for f in forms {
+        let argv: [3][]u8 = [f, "\"&echo.>inj.txt", "x&echo pwned>marker.txt"]
+        show{ &io, &proc, argv = argv[..], dir = "" }
+    }
+    // A program by a path without an extension is NAME.exe: show.exe.
+    let exe: [2][]u8 = ["./show", "a b"]
+    show{ &io, &proc, argv = exe[..], dir = "" }
+    // One argument with a `"` is two to CommandLineToArgvW; strict_batch_arguments refuses it.
+    let quote: [2][]u8 = ["./args.bat", "a\" --inject"]
+    show{ &io, &proc, argv = quote[..], dir = "" }
+    show_strictly{ &io, &proc, argv = quote[..], dir = "", strict = true }
+    let plain: [2][]u8 = ["./args.bat", "a&b c"]
+    show_strictly{ &io, &proc, argv = plain[..], dir = "", strict = true }
+    // cmd.exe takes a line of at most 8191 characters, its name and switches included: here
+    // `cmd.exe /e:ON /v:OFF /d /c ""DIR\quiet.bat" ARG"`, 32 characters and the batch file's full
+    // path and the argument, which needs no quotes. One more is refused, before anything starts,
+    // as is an argument longer than that by itself.
+    let mut long: [9000]u8
+    for &c in long[..] { c = 'a' }
+    let most = 8191 - 32 - (args[0].len + "/quiet.bat".len)
+    let fits: [2][]u8 = ["./quiet.bat", long[..most]]
+    show{ &io, &proc, argv = fits[..], dir = "" }
+    let over: [2][]u8 = ["./quiet.bat", long[..most + 1]]
+    show{ &io, &proc, argv = over[..], dir = "" }
+    long[4000] = '&'
+    let too_long: [2][]u8 = ["./args.bat", long[..]]
+    show{ &io, &proc, argv = too_long[..], dir = "" }
+    return 0
+}

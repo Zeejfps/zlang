@@ -46,12 +46,13 @@ namespace std {
         error not_found             // no such program, on PATH or at the path given
         error permission_denied
         error broken_pipe           // `write` to a child's standard input after the child closed it
+        error bad_argument          // an argument that can't be passed as it is (spawn): a NUL, or one a Windows batch file can't be given safely
         error other{ code: i64 }    // the OS's error number
 
         // What the platform's layer (std/os) may fail with, on every platform, starting a program,
         // waiting for it, ending it, or using its pipes: each of those declares this set (spec §8,
         // Errors, rule 14). It is open, as fs::Error is.
-        type Error = error(not_found, permission_denied, broken_pipe, other, task::cancelled, task::deadline_passed, ..)
+        type Error = error(not_found, permission_denied, broken_pipe, bad_argument, other, task::cancelled, task::deadline_passed, ..)
 
         // Where one of a child's standard streams goes.
         union Stdio {
@@ -80,6 +81,7 @@ namespace std {
             leftovers: Leftovers = Leftovers::kill,     // with `group` or `detached`: whether `wait` ends what is left of the group
             die_with_parent: bool = false,  // the child ends when this program does (spawn says how); not on macOS
             detached: bool = false,         // the child runs on its own, apart from this program's terminal or console (spawn says how), in a group of its own as with `group`
+            strict_batch_arguments: bool = false,   // on Windows, for a batch file, an argument with a `"` fails with bad_argument too: a program reading its command line with CommandLineToArgvW would split it (spawn says how)
         }
 
         // This program's end of a pipe to or from a child: a file descriptor, or a Windows HANDLE.
@@ -189,6 +191,33 @@ namespace std {
         // On Windows a program without a console (one built with build::hide_console) starts every
         // child in a console of its own that shows no window: Windows would open a window for each.
         // A detached program has a console, without a window, which its children share.
+        //
+        // An argument with a NUL byte, which no program's command line can hold, fails with
+        // bad_argument, on every platform, and nothing is started.
+        //
+        // On Windows argv[0] is found as Windows finds a program (with no extension it is
+        // NAME.exe, never through PATHEXT, so a bare `claude` never finds `claude.cmd`), and the
+        // full, normal path found is what is started. One whose path ends in `.bat` or `.cmd`, in
+        // any case, is a batch file, which cmd.exe runs, reading the command line by its own
+        // rules: there `a&calc` would run calc. So `spawn` runs it as
+        // `cmd.exe /e:ON /v:OFF /d /c ""SCRIPT" ARGS"`, with cmd.exe from the system directory and
+        // SCRIPT that path, and writes each argument so that nothing in it runs a command or
+        // expands a variable in that line: one that is empty, ends in `\`, or holds a space or
+        // any ASCII but letters, digits and `#$*+-./:?@\_` is quoted, a `"` in it is written `""`,
+        // the backslashes before a quote are doubled, and a `%` is written `%%cd:~,%`, which
+        // cmd.exe reads back as `%`. An argument with a line break (CR or LF), which would end
+        // cmd.exe's command, fails with bad_argument, as does a command line longer than cmd.exe
+        // takes, 8191 characters. A batch file reads its arguments as cmd.exe split them, with
+        // their quotes (`%~1` drops them), as Rust's std passes them since CVE-2024-24576.
+        //
+        // What the batch file does with them is its own: one that hands `%*` straight on to a
+        // program that reads its command line by the UCRT's rules, as Node does, hands on each
+        // argument as it was; one that parses them again (`set A=%~1`, `call`, delayed
+        // expansion) can still run or expand what they hold. A program that reads its command
+        // line with CommandLineToArgvW, as std's `args` does, or msvcrt.dll reads `""` inside
+        // quotes as a `"` that ends them: there one argument with a `"` splits into several
+        // (`a" --x` is `a"` and `--x`). Options' `strict_batch_arguments` refuses such an
+        // argument, with bad_argument, for text from elsewhere (internals.md, Batch files).
         fn spawn { mut proc: Proc, argv: [][]u8, options: Options } -> !Child {
             if argv.len == 0 { rt::fail{ msg = "proc: run needs a program to run" } }
             let env = options.env
@@ -197,6 +226,11 @@ namespace std {
                 let e = env[i]
                 if e.len == 0 or e[0] == '=' or key_len{ entry = e } == e.len { rt::fail{ msg = "proc: an environment entry is KEY=VALUE" } }
                 i = i + 1
+            }
+            for arg in argv {
+                for c in arg {
+                    if c == 0 { return bad_argument }
+                }
             }
             io::flush{ io = &proc }
             return try os::spawn{ &proc, argv, options }

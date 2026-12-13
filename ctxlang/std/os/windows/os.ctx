@@ -795,6 +795,14 @@ namespace std {
         extern fn GetExitCodeProcess { mut proc: Proc, handle: u64, mut code: u32 } -> i32
         extern fn GetActiveProcessorCount { mut proc: Proc, group: u16 } -> u32
         extern fn GetModuleFileNameW { mut proc: Proc, module: u64, buf: *mut u16, size: u32 } -> u32
+        #c_symbol{ name = "GetFullPathNameW" }
+        extern fn full_path_name { mut proc: Proc, name: *u16, size: u32, buf: *mut u16, file_part: ?*u8 } -> u32
+        extern fn SearchPathW { mut proc: Proc, path: *u16, name: *u16, extension: ?*u16, size: u32, buf: *mut u16, file_part: ?*u8 } -> u32
+        extern fn NeedCurrentDirectoryForExePathW { mut proc: Proc, name: *u16 } -> i32
+        extern fn GetSystemDirectoryW { mut proc: Proc, buf: *mut u16, size: u32 } -> u32
+        extern fn GetWindowsDirectoryW { mut proc: Proc, buf: *mut u16, size: u32 } -> u32
+        #c_symbol{ name = "GetFileAttributesW" }
+        extern fn file_attributes { mut proc: Proc, name: *u16 } -> u32
         extern fn GetStdHandle { mut proc: Proc, which: u32 } -> u64
         extern fn GetCurrentProcess { mut proc: Proc } -> u64
         extern fn GetCurrentProcessId { mut proc: Proc } -> u32
@@ -943,6 +951,15 @@ namespace std {
         // options.env replaces, and options.env's own. argv and options.env aren't empty and are
         // checked (proc::spawn).
         //
+        // argv[0] is found as CreateProcessW would find it (find_program), and CreateProcessW is
+        // given that full path as the program to start. One whose path ends in `.bat` or `.cmd`
+        // is a batch file (is_batch_path), which CreateProcessW would start as cmd.exe, reading
+        // the command line by cmd.exe's rules, not CommandLineToArgvW's: so this starts cmd.exe
+        // itself, from the system directory, with
+        // the batch file's full path and its arguments quoted as make_batch_line says, and fails
+        // with bad_argument for an argument it can't make safe, or a line longer than cmd.exe
+        // takes (CMD_LINE_LIMIT).
+        //
         // The child inherits its three standard handles and no other: each a handle of its own,
         // made here and closed once it has started, which CreateProcessW is given as a
         // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, so that it doesn't hand the child every handle this
@@ -952,32 +969,78 @@ namespace std {
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
             close_released{ &proc }
             let env = options.env
-            // The command line, as CommandLineToArgvW reads it back: each argument takes at most
-            // twice its bytes and three more, a space and quotes.
-            let mut cap: usize = 1
             let mut i: usize = 0
-            while i < argv.len { cap = cap + 2 * argv[i].len + 3; i = i + 1 }
-            let line = c_malloc{ &proc, size = cap } ifnull { return out_of_memory(proc::Child){} }
-            defer c_free{ &proc, p = line }
-            let text = @slice(line, cap)
-            // The program with `\` for each `/`: CreateProcessW finds build\x.exe, a relative path
-            // to a program, but not build/x.exe. The program sees its name that way too.
-            let mut n = quote_arg{ line = text, n = 0, arg = argv[0] }
-            i = 0
-            while i < n {
-                if text[i] == '/' { text[i] = '\\' }
-                i = i + 1
+            // The command line, as UTF-16 with a zero after it, and the program CreateProcessW is
+            // to start: always a full path, found here (find_program), so that the file whose
+            // name is checked for `.bat` and `.cmd` is the file that runs, whatever
+            // CreateProcessW would make of the command line's first word.
+            let mut wline: ?*mut u8 = null
+            defer {
+                if let p = wline { c_free{ &proc, p } }
             }
-            i = 1
-            while i < argv.len {
-                n = quote_arg{ line = text, n, arg = argv[i] }
-                i = i + 1
+            let paths = c_malloc{ &proc, size = 4 * PATH_UNITS } ifnull { return out_of_memory(proc::Child){} }
+            defer c_free{ &proc, p = paths }
+            let program = @slice(@cast(*mut u16, paths), PATH_UNITS)
+            let cmd = @slice(@cast(*mut u16, paths) + PATH_UNITS, PATH_UNITS)
+            let found = try find_program{ &proc, name = argv[0], into = program }
+            let mut app: *u16 = program.ptr
+            let mut wide = slice::empty(u16){}
+            if is_batch_path{ path = program[..found] } {
+                // A batch file, which CreateProcessW would run through cmd.exe with the command
+                // line as cmd.exe reads it: so it is run through cmd.exe here, by its full path,
+                // with its arguments made safe for cmd.exe, or refused (make_batch_line).
+                try find_command_prompt{ &proc, into = cmd }
+                app = cmd.ptr
+                // The line has at least an argument's UTF-16 units, a third of its bytes or more:
+                // one that can't fit cmd.exe's line is refused before its room is allocated.
+                let mut least = BATCH_PREFIX.len + found + 3
+                let mut cap = BATCH_PREFIX.len + 1 + 8 * found + 1 + 1 + 1
+                let mut longest: usize = 0
+                i = 1
+                while i < argv.len {
+                    least = least + 1 + argv[i].len / 3
+                    cap = cap + 8 * argv[i].len + 3
+                    longest = @max(longest, argv[i].len)
+                    i = i + 1
+                }
+                if least > CMD_LINE_LIMIT { return proc::bad_argument }
+                let l = c_malloc{ &proc, size = cap * 2 + (longest + 1) * 2 } ifnull { return out_of_memory(proc::Child){} }
+                wline = l
+                let line = @slice(@cast(*mut u16, l), cap)
+                let scratch = @slice(@cast(*mut u16, l) + cap, longest + 1)
+                let n = make_batch_line{ script = program[..found], argv, line, scratch, strict = options.strict_batch_arguments } ifnull { return proc::bad_argument }
+                // cmd.exe refuses a longer line ("The command line is too long."): refused here,
+                // before anything starts.
+                if n > CMD_LINE_LIMIT { return proc::bad_argument }
+                wide = line[..n + 1]
+            } else {
+                // The command line, as CommandLineToArgvW reads it back: each argument takes at
+                // most twice its bytes and three more, a space and quotes.
+                let mut cap: usize = 1
+                i = 0
+                while i < argv.len { cap = cap + 2 * argv[i].len + 3; i = i + 1 }
+                let line = c_malloc{ &proc, size = cap } ifnull { return out_of_memory(proc::Child){} }
+                defer c_free{ &proc, p = line }
+                let text = @slice(line, cap)
+                // The program with `\` for each `/`: CreateProcessW finds build\x.exe, a relative
+                // path to a program, but not build/x.exe. The program sees its name that way too.
+                let mut n = quote_arg{ line = text, n = 0, arg = argv[0] }
+                i = 0
+                while i < n {
+                    if text[i] == '/' { text[i] = '\\' }
+                    i = i + 1
+                }
+                i = 1
+                while i < argv.len {
+                    n = quote_arg{ line = text, n, arg = argv[i] }
+                    i = i + 1
+                }
+                let w = c_malloc{ &proc, size = (n + 1) * 2 } ifnull { return out_of_memory(proc::Child){} }
+                wline = w
+                wide = @slice(@cast(*mut u16, w), n + 1)
+                let k = if n == 0 { 0 } else { widen{ page = UTF8, flags = 0, text = line, n = @as(i32, n), out = wide.ptr, cap = @as(i32, n) } }
+                wide[@as(usize, k)] = 0
             }
-            let wline = c_malloc{ &proc, size = (n + 1) * 2 } ifnull { return out_of_memory(proc::Child){} }
-            defer c_free{ &proc, p = wline }
-            let wide = @slice(@cast(*mut u16, wline), n + 1)
-            let k = if n == 0 { 0 } else { widen{ page = UTF8, flags = 0, text = line, n = @as(i32, n), out = wide.ptr, cap = @as(i32, n) } }
-            wide[@as(usize, k)] = 0
 
             // The environment block: "KEY=VALUE" entries, each ending in a zero, then a zero.
             let inherited = GetEnvironmentStringsW{ &proc } ifnull { return proc::other{ code = @as(i64, last_error{ &proc }) } }
@@ -1111,10 +1174,10 @@ namespace std {
 
             let mut info = ProcessInfo{ process = 0, thread = 0, pid = 0, tid = 0 }
             let inherit: i32 = if count > 0 { 1 } else { 0 }
-            let mut ok = CreateProcessW{ &proc, app = null, line = wide.ptr, process = null, thread = null, inherit, flags, env = block.ptr, dir, startup = &startup, info = &info }
+            let mut ok = CreateProcessW{ &proc, app, line = wide.ptr, process = null, thread = null, inherit, flags, env = block.ptr, dir, startup = &startup, info = &info }
             if ok == 0 and options.detached and last_error{ &proc } == ERROR_ACCESS_DENIED {
                 // This program's Job Object doesn't let a child leave it: the child stays in it.
-                ok = CreateProcessW{ &proc, app = null, line = wide.ptr, process = null, thread = null, inherit, flags = flags & ~CREATE_BREAKAWAY_FROM_JOB, env = block.ptr, dir, startup = &startup, info = &info }
+                ok = CreateProcessW{ &proc, app, line = wide.ptr, process = null, thread = null, inherit, flags = flags & ~CREATE_BREAKAWAY_FROM_JOB, env = block.ptr, dir, startup = &startup, info = &info }
             }
             if ok == 0 { return proc_failed{ code = last_error{ &proc } } }
             // A Job Object, for a group or to end the child with this program. It ends what is in
@@ -1345,6 +1408,273 @@ namespace std {
             }
             return n + times
         }
+
+        // ---- batch files. CreateProcessW starts a `.bat` or `.cmd` file as `cmd.exe /c` with the
+        // command line it was given, which cmd.exe reads by rules of its own: `&`, `|`, `<`, `>`,
+        // `(`, `)` and `^` outside quotes, `%NAME%` anywhere, a `"` turning quoting on and off
+        // whatever precedes it, and a line break ending the command. An argument quoted for
+        // CommandLineToArgvW (quote_arg) can then run another command: `a&calc` runs calc. So
+        // spawn starts cmd.exe itself, as Rust's std does since CVE-2024-24576 ("BatBadBut"):
+        //
+        //   cmd.exe /e:ON /v:OFF /d /c ""C:\full\path\x.bat" ARG ARG"
+        //
+        // /e:ON turns command extensions on, which the escape of `%` below needs; /v:OFF turns
+        // delayed expansion, `!NAME!`, off; /d skips the AutoRun commands of the registry; /c runs
+        // the rest and ends, and since it has more than two quotes cmd.exe drops the first and the
+        // last of them, leaving the script's quoted path and the arguments.
+
+        // Whether CreateProcessW would run the program at full path `path` as a batch file: its
+        // name ends in `.bat` or `.cmd`, in any case (GetFullPathNameW has dropped the dots and
+        // spaces at its end, as Windows does; they are dropped here too). CreateProcessW decides
+        // on the path it resolved, not on the command line's text, as `t.bat\.` shows: so this
+        // reads find_program's path, the one CreateProcessW is then given.
+        fn is_batch_path { path: []u16 } -> bool {
+            let mut n = path.len
+            while n > 0 and (path[n - 1] == DOT or path[n - 1] == SPACE) { n = n - 1 }
+            if n < 4 or path[n - 4] != DOT { return false }
+            let a = path[n - 3] | 32
+            let b = path[n - 2] | 32
+            let c = path[n - 1] | 32
+            return (a == 98 and b == 97 and c == 116) or (a == 99 and b == 109 and c == 100)     // bat, cmd
+        }
+
+        // The full path, in `into` with a zero after it, of the file CreateProcessW would start
+        // for a command line whose first word is `name`; how many units it has before the zero.
+        // A name whose last part has no `.` is NAME.exe, as CreateProcessW looks for it (never
+        // PATHEXT's other extensions): as a path, NAME.exe if there is one, else NAME. A name with
+        // `\`, `/` or `:` in it is a path, from the working directory if it is relative, made full
+        // and normal by GetFullPathNameW (`t.bat\.` is `t.bat`). Any other is looked for where
+        // CreateProcessW looks: the directory of this program's
+        // executable, the working directory (unless NoDefaultCurrentDirectoryInExePath is set:
+        // NeedCurrentDirectoryForExePathW), the system directory, the 16-bit system directory,
+        // the Windows directory, and PATH's directories, in that order. Fails with not_found if
+        // there is no such file, and permission_denied for a directory.
+        fn find_program { mut proc: Proc, name: []u8, into: []mut u16 } -> proc::Error!usize {
+            // The name, the file found, and the list of directories: this program's, `.`, the
+            // system directory, the Windows directory twice, PATH, and `;`s.
+            let path_name: [5]u16 = [80, 65, 84, 72, 0]                // "PATH"
+            let path_units = GetEnvironmentVariableW{ &proc, name = &path_name[0], buf = null, size = 0 }
+            let size = (name.len + 5) + PATH_UNITS + 6 * PATH_UNITS + @as(usize, path_units) + 32
+            let mem = c_malloc{ &proc, size = size * 2 } ifnull { return out_of_memory(usize){} }
+            defer c_free{ &proc, p = mem }
+            let all = @slice(@cast(*mut u16, mem), size)
+            let wname = all[..name.len + 5]
+            let found = all[name.len + 5..name.len + 5 + PATH_UNITS]
+            let list = all[name.len + 5 + PATH_UNITS..]
+            let k = if name.len == 0 { 0 } else { widen{ page = UTF8, flags = 0, text = name.ptr, n = @as(i32, name.len), out = wname.ptr, cap = @as(i32, name.len) } }
+            if name.len > 0 and k <= 0 { return proc::not_found }
+            wname[@as(usize, k)] = 0
+            let mut searched = true
+            let mut extension = false
+            for c in name {
+                if c == '\\' or c == '/' or c == ':' {
+                    searched = false
+                    extension = false
+                }
+                if c == '.' { extension = true }
+            }
+            let exe: [5]u16 = [46, 101, 120, 101, 0]                     // ".exe"
+            let mut n: u32 = 0
+            if searched {
+                // The directories, each followed by `;`.
+                let mut at: usize = 0
+                let m = GetModuleFileNameW{ &proc, module = 0, buf = list.ptr, size = @as(u32, PATH_UNITS) }
+                if m > 0 and @as(usize, m) < PATH_UNITS {
+                    let mut end = @as(usize, m)
+                    while end > 0 and list[end - 1] != BACKSLASH { end = end - 1 }
+                    if end > 0 {
+                        list[end] = SEMICOLON
+                        at = end + 1
+                    }
+                }
+                if NeedCurrentDirectoryForExePathW{ &proc, name = wname.ptr } != 0 { at = ascii_into{ into = list, at, s = ".;" } }
+                at = append_dir{ list, at, n = GetSystemDirectoryW{ &proc, buf = list[at..].ptr, size = @as(u32, PATH_UNITS) } }
+                // The 16-bit system directory, WINDIR\system, then the Windows directory.
+                let w = GetWindowsDirectoryW{ &proc, buf = found.ptr, size = @as(u32, PATH_UNITS) }
+                if w > 0 and @as(usize, w) < PATH_UNITS {
+                    let windows = found[..@as(usize, w)]
+                    slice::copy(u16){ dst = list[at..at + windows.len], src = windows }
+                    at = ascii_into{ into = list, at = at + windows.len, s = "\\system;" }
+                    slice::copy(u16){ dst = list[at..at + windows.len], src = windows }
+                    at = at + windows.len
+                    list[at] = SEMICOLON
+                    at = at + 1
+                }
+                if path_units > 0 {
+                    let p = GetEnvironmentVariableW{ &proc, name = &path_name[0], buf = list[at..].ptr, size = path_units }
+                    if p > 0 and p < path_units { at = at + @as(usize, p) }
+                }
+                list[at] = 0
+                n = SearchPathW{ &proc, path = list.ptr, name = wname.ptr, extension = &exe[0], size = @as(u32, PATH_UNITS), buf = found.ptr, file_part = null }
+                if n == 0 { return proc_failed{ code = last_error{ &proc } } }
+                if @as(usize, n) >= PATH_UNITS { return proc::other{ code = 206 } }      // ERROR_FILENAME_EXCED_RANGE
+                n = full_path_name{ &proc, name = found.ptr, size = @as(u32, into.len), buf = into.ptr, file_part = null }
+            } else {
+                if not extension {
+                    let at = @as(usize, k)
+                    slice::copy(u16){ dst = wname[at..at + 5], src = exe[..] }
+                    n = full_path_name{ &proc, name = wname.ptr, size = @as(u32, into.len), buf = into.ptr, file_part = null }
+                    if n > 0 and @as(usize, n) < into.len {
+                        let a = file_attributes{ &proc, name = into.ptr }
+                        if a != INVALID_ATTRIBUTES and a & ATTRIBUTE_DIRECTORY == 0 { return @as(usize, n) }
+                    }
+                    wname[at] = 0
+                }
+                n = full_path_name{ &proc, name = wname.ptr, size = @as(u32, into.len), buf = into.ptr, file_part = null }
+            }
+            if n == 0 { return proc_failed{ code = last_error{ &proc } } }
+            if @as(usize, n) >= into.len { return proc::other{ code = 206 } }
+            let attributes = file_attributes{ &proc, name = into.ptr }
+            if attributes == INVALID_ATTRIBUTES { return proc_failed{ code = last_error{ &proc } } }
+            if attributes & ATTRIBUTE_DIRECTORY != 0 { return proc::permission_denied }
+            return @as(usize, n)
+        }
+
+        // After a directory of `n` units that GetSystemDirectoryW wrote at list[at..], a `;`:
+        // where the list goes on. A directory it couldn't write isn't added.
+        fn append_dir { list: []mut u16, at: usize, n: u32 } -> usize {
+            if n == 0 or @as(usize, n) >= PATH_UNITS { return at }
+            list[at + @as(usize, n)] = SEMICOLON
+            return at + @as(usize, n) + 1
+        }
+
+        // cmd.exe's full path, in the system directory, in `into` with a zero after it: never the
+        // one COMSPEC names, nor one PATH would find.
+        fn find_command_prompt { mut proc: Proc, into: []mut u16 } -> proc::Error! {
+            let n = GetSystemDirectoryW{ &proc, buf = into.ptr, size = @as(u32, into.len) }
+            if n == 0 { return proc_failed{ code = last_error{ &proc } } }
+            let at = @as(usize, n)
+            if at + 9 > into.len { return proc::other{ code = 206 } }
+            into[ascii_into{ into, at, s = "\\cmd.exe" }] = 0
+        }
+
+        // The command line that runs batch file `script`, a full path, through cmd.exe with the
+        // arguments argv[1..], in `line`, with a zero after it: how many units before the zero, or
+        // null if one of them can't be passed safely (batch_arg_into). `scratch` holds the longest
+        // argument as UTF-16; `strict` refuses an argument with a `"` (strict_batch_arguments). A
+        // `%` of the script's path is escaped as an argument's is, and a path with a `"`, which no
+        // file's has, or that ends in `\` is refused.
+        fn make_batch_line { script: []u16, argv: [][]u8, line: []mut u16, scratch: []mut u16, strict: bool } -> ?usize {
+            if script.len == 0 or script[script.len - 1] == BACKSLASH { return null }
+            let mut o = ascii_into{ into = line, at = 0, s = BATCH_PREFIX }
+            line[o] = QUOTE
+            o = o + 1
+            for c in script {
+                if c == QUOTE { return null }
+                if c == PERCENT { o = ascii_into{ into = line, at = o, s = PERCENT_ESCAPE } }
+                line[o] = c
+                o = o + 1
+            }
+            line[o] = QUOTE
+            o = o + 1
+            let mut i: usize = 1
+            while i < argv.len {
+                let arg = argv[i]
+                let k = if arg.len == 0 { 0 } else { widen{ page = UTF8, flags = 0, text = arg.ptr, n = @as(i32, arg.len), out = scratch.ptr, cap = @as(i32, scratch.len) } }
+                if arg.len > 0 and k <= 0 { return null }
+                line[o] = SPACE
+                o = batch_arg_into{ line, n = o + 1, arg = scratch[..@as(usize, k)], strict } ifnull { return null }
+                i = i + 1
+            }
+            line[o] = QUOTE
+            line[o + 1] = 0
+            return o + 1
+        }
+
+        // Appends arg to a batch file's command line at line[..n], so that cmd.exe runs nothing
+        // and expands nothing of it, and passes it on as one argument whose text a program
+        // reading its command line by the UCRT's rules (Node's, Python's) gets back: the rules of
+        // Rust's std (make_bat_command_line, append_bat_arg). Returns the new length, or null for
+        // an argument with a CR, an LF or a NUL, which cmd.exe can't be given safely: a line break
+        // ends its command; and with `strict`, for one with a `"`, which a program that reads its
+        // command line with CommandLineToArgvW or msvcrt.dll splits (`a" --x` is `a"` and `--x`).
+        //
+        // - It is quoted if it is empty, ends in `\`, or holds anything but ASCII letters and
+        //   digits, `#$*+-./:?@\_` and characters past ASCII that aren't control characters: so
+        //   `&|<>()^,;=!` and spaces, which cmd.exe reads outside quotes, are always inside them.
+        // - A `"` is doubled, `""`, which leaves cmd.exe's quoting as it was, and which the UCRT
+        //   reads as one `"` (CommandLineToArgvW reads it as a `"` that ends the quotes); the
+        //   backslashes before it are doubled, as are those before the closing quote.
+        // - A `%` is written `%%cd:~,%`: cmd.exe keeps the first `%`, and `%cd:~,%`, the empty
+        //   substring of the working directory's variable (a command extension, /e:ON), stands
+        //   between it and what follows, so that no `%NAME%` in the argument is expanded.
+        fn batch_arg_into { line: []mut u16, n: usize, arg: []u16, strict: bool } -> ?usize {
+            let mut quote = arg.len == 0 or arg[arg.len - 1] == BACKSLASH
+            for c in arg {
+                if c == 0 or c == 10 or c == 13 { return null }
+                if strict and c == QUOTE { return null }
+                if needs_batch_quotes{ c } { quote = true }
+            }
+            let mut o = n
+            if quote {
+                line[o] = QUOTE
+                o = o + 1
+            }
+            let mut slashes: usize = 0
+            for c in arg {
+                if c == BACKSLASH {
+                    slashes = slashes + 1
+                } else {
+                    if c == QUOTE {
+                        o = put_wide_backslashes{ line, n = o, times = slashes }
+                        line[o] = QUOTE
+                        o = o + 1
+                    } else if c == PERCENT {
+                        o = ascii_into{ into = line, at = o, s = PERCENT_ESCAPE }
+                    }
+                    slashes = 0
+                }
+                line[o] = c
+                o = o + 1
+            }
+            if quote {
+                o = put_wide_backslashes{ line, n = o, times = slashes }
+                line[o] = QUOTE
+                o = o + 1
+            }
+            return o
+        }
+
+        // Whether UTF-16 unit c makes a batch file's argument quoted (batch_arg_into).
+        fn needs_batch_quotes { c: u16 } -> bool {
+            if c < 32 or (c >= 127 and c <= 159) { return true }        // C0 and C1 controls, DEL
+            if c >= 128 { return false }
+            let b = @as(u8, c)
+            if ascii::is_alnum{ c = b } { return false }
+            for s in BATCH_PLAIN {
+                if s == b { return false }
+            }
+            return true
+        }
+
+        fn put_wide_backslashes { line: []mut u16, n: usize, times: usize } -> usize {
+            let mut k: usize = 0
+            while k < times {
+                line[n + k] = BACKSLASH
+                k = k + 1
+            }
+            return n + times
+        }
+
+        // A batch file's command line before its script's path; what stands before a `%`; the
+        // ASCII an argument may hold unquoted besides letters and digits.
+        const BATCH_PREFIX: []u8 = "cmd.exe /e:ON /v:OFF /d /c \""
+        const PERCENT_ESCAPE: []u8 = "%%cd:~,"
+        const BATCH_PLAIN: []u8 = "#$*+-./:?@\\_"
+
+        // The most characters cmd.exe takes in its command line, its own name and switches
+        // included: a batch file's whole line, as make_batch_line writes it.
+        const CMD_LINE_LIMIT: usize = 8191
+
+        const QUOTE: u16 = 34
+        const DOT: u16 = 46
+        const PERCENT: u16 = 37
+        const SPACE: u16 = 32
+        const SEMICOLON: u16 = 59
+        const BACKSLASH: u16 = 92
+
+        // How many units find_program's paths may have, with their zero: Windows' longest path.
+        const PATH_UNITS: usize = 32768
 
         // Waits for a child to end. Then it releases the child's handle and its Job Object
         // (release): with `leftovers = kill` that ends whatever of the group is still running

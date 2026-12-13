@@ -650,6 +650,80 @@ ignore costs one call at start and one per spawn. **Process-wide, at start, not 
 program's**: the program can't forget it, and the only thing ignoring it changes for a program is
 that a write fails rather than kills it.
 
+## Batch files: proc on Windows
+
+`CreateProcessW` starts a `.bat` or `.cmd` file as `cmd.exe /c` with the command line it was
+given, and cmd.exe reads that line by its own rules, not `CommandLineToArgvW`'s: `&`, `|`, `<`,
+`>`, `(`, `)` and `^` outside quotes, `%NAME%` anywhere, every `"` turning quoting on or off, and a
+line break ending the command. An argument quoted only for `CommandLineToArgvW` can then run
+another command: `a&calc` runs calc ("BatBadBut", Rust's CVE-2024-24576). npm installs its
+programs as such shims (`claude.cmd`), and their arguments can come from anyone. So
+`os::spawn` (std/os/windows/os.ctx) never lets `CreateProcessW` run a batch file itself:
+
+1. **The program's full path**, for every program, found where `CreateProcessW` would look
+   (`find_program`): a name with `\`, `/` or `:` from the working directory; any other in the
+   executable's directory, the working directory (unless `NoDefaultCurrentDirectoryInExePath` is
+   set), the system directory, the 16-bit system directory, the Windows directory and PATH,
+   through `SearchPathW` with that list. A name whose last part has no `.` is NAME.exe (as a
+   path, NAME.exe if there is one, else NAME); `CreateProcessW` doesn't read PATHEXT, so a bare
+   `claude` never finds `claude.cmd` (name it `claude.cmd` to start it). `GetFullPathNameW` makes
+   the path full and normal, and it is what `CreateProcessW` is given to start
+   (lpApplicationName), so the file checked is the file that runs. No such file is `not_found`, a
+   directory `permission_denied`.
+2. **Which programs are batch files**: those whose full path ends in `.bat` or `.cmd`, in any
+   case, after the dots and spaces at its end (`is_batch_path`). `CreateProcessW` decides on the
+   path it resolved, not on the command line's text: `t.bat\.`, `t.bat/.`, `C:\dir\t.bat\.` and
+   `t.bat\x\..` are all `t.bat` to it, and were run through cmd.exe with arguments quoted only for
+   `CommandLineToArgvW` while the first version of this checked argv[0]'s text, as a review found.
+   The full path also keeps cmd.exe from searching again, by its own rules, from the child's
+   working directory.
+3. **cmd.exe, run by std**: the system directory's `cmd.exe` (never COMSPEC's), as the
+   application, with the line `cmd.exe /e:ON /v:OFF /d /c ""SCRIPT" ARGS"`. /e:ON turns command
+   extensions on, which the escape of `%` needs; /v:OFF turns delayed expansion (`!NAME!`) off;
+   /d skips the registry's AutoRun commands. A line with more than two quotes loses its first and
+   last to /c, which leaves `"SCRIPT" ARGS`.
+4. **Each argument** (`batch_arg_into`), as Rust's std passes it (`make_bat_command_line`):
+   - quoted if it is empty, ends in `\`, or holds anything but ASCII letters and digits,
+     `#$*+-./:?@\_` and non-control characters past ASCII; so every character cmd.exe reads
+     outside quotes is inside them;
+   - a `"` written `""`, which leaves cmd.exe's quoting as it was, with the backslashes before it,
+     and before the closing quote, doubled;
+   - a `%` written `%%cd:~,%`: cmd.exe keeps the first `%`, and `%cd:~,%`, the empty substring of
+     the working directory's variable, stands between it and what follows, so no `%NAME%` in the
+     argument is expanded, and its text arrives as it was. A `%` in SCRIPT's path is written the
+     same way, and a path with a `"` or ending in `\`, which no file's has, is refused;
+   - **refused** with `proc::bad_argument` if it holds a CR or an LF, which would end cmd.exe's
+     command; nothing is started. A NUL is refused before that on every platform (`proc::spawn`):
+     no command line can hold one, and a C string ends at it.
+5. **The whole line**, `cmd.exe` and its switches included, is refused with `proc::bad_argument`
+   if it is longer than 8191 characters, the most cmd.exe takes: cmd.exe would refuse it itself
+   ("The command line is too long.", exit code 1), but only once it had started.
+
+Steps 4 and 5 make the line cmd.exe is given safe: no argument runs a command or expands a
+variable there. What the batch file does next is its own. It sees its arguments as cmd.exe split
+them, with their quotes (`%~1` drops them), and one that hands them straight on with `%*` gives the
+program it runs a command line that, read by the UCRT's rules (`""` inside quotes is a `"`, as
+Node, Python's own builds and Rust read it), holds each argument exactly as it was
+(cases/Proc/batch_file_arguments_node). One that parses them again can still be made to run or
+expand them: `set A=%~1` with `a&echo x>f` runs `echo`, `call` expands `%cd%` and doubles `^`, and
+a script that turns delayed expansion on expands `!NAME!`. `CommandLineToArgvW`, which std's own
+`args` uses, and msvcrt.dll (MinGW's C runtime) read `""` inside quotes as a `"` that also ends
+them, so a single argument with a `"` reaches such a program in pieces: `a" --inject` is `a"`
+and `--inject`, a flag of its own (cases/Proc/batch_file_arguments). Options'
+`strict_batch_arguments` refuses an argument with a `"` with `bad_argument`, for a caller that
+forwards text from elsewhere to a shim around such a program.
+
+An argument too long for any line cmd.exe takes (a third of its bytes is already more than 8191
+units with the rest of the line) is refused before the line's room is allocated, so that a large
+argument from elsewhere can't make `spawn` ask for many times its size.
+
+Decisions: **escape, and refuse only what can't be escaped**, as Rust does, over refusing batch
+files with arguments (Node's fix): npm's shims are how many tools are installed on Windows, and
+their arguments are ordinary text. **`""` for a quote**, not `\"`: cmd.exe has no escape for a
+quote inside quotes, and `\"` would end its quoting there while the program's reader stays
+inside, exposing what follows to cmd.exe. No encoding of a quote keeps both cmd.exe's quoting and
+`CommandLineToArgvW`'s, so the one that keeps cmd.exe's, and the UCRT's, wins.
+
 ## Modules
 
 The language's side is spec §10, Modules and Re-exports. This section is how ctxc builds them,

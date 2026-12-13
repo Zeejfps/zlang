@@ -1,0 +1,15 @@
+// An argument with a NUL byte, which no command line can hold, fails with bad_argument on every
+// platform, and nothing is started: the program's name isn't even looked for.
+
+use std::{Proc, proc}
+
+fn main { mut proc: Proc } -> i32 {
+    let argv: [2][]u8 = ["ctx-no-such-program-anywhere", "a\0b"]
+    match proc::spawn{ &proc, argv = argv[..], options = proc::Options{ .. } } {
+        ok                 => { return 1 }
+        proc::bad_argument => { return 0 }
+        else               => { return 2 }
+    }
+}
+
+//# exit: 0
