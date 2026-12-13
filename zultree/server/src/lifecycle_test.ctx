@@ -13,14 +13,14 @@ namespace lifecycle_tests {
         t.moving = moving
     }
 
-    fn get_agent { value: hub::Hub, thread: u64 } -> hub::Agent {
-        let t = hub::find{ value, id = thread } ifnull { return hub::Agent::idle }
-        return t.agent
+    fn get_agent { value: hub::Hub, thread: u64 } -> hub::Run {
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return hub::Run::idle }
+        return a.run
     }
 
     fn is_closing { value: hub::Hub, thread: u64 } -> bool {
-        let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.link.closing
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return false }
+        return a.link.closing
     }
 
     // A thread whose slot is being worked on (a revert waiting for its agent's process to end)
@@ -52,7 +52,7 @@ namespace lifecycle_tests {
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "hi" }
         let n = sync::with{ guarded = &hub, run = idle_tests::get_last_event{ thread = id, _ } }
         try sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread = id, message = n, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = get_agent{ thread = id, _ } } == hub::Agent::idle)
+        @expect(&t, sync::with{ guarded = &hub, run = get_agent{ thread = id, _ } } == hub::Run::idle)
     }
 
     // The server's stop between a claim and the process's start isn't lost: the start keeps it.
@@ -60,7 +60,7 @@ namespace lifecycle_tests {
         _ = try agent::claim{ &value }
         agent::begin_stop_all{ &value, &fs, &mem, time = 0, end_at = 1 }
         let mut h = heap::new{ &mem }
-        let start = try agent::read_start{ &value, &mem, thread }
+        let start = try agent::read_start{ &value, &mem, thread, agent = 1 }
         agent::free_start{ heap = &h, start }
         @expect(&t, is_closing{ value, thread })
     }
@@ -220,7 +220,7 @@ namespace lifecycle_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = idle_tests::make_programs{ command = command[..], stop_ns = SECOND / 2, idle_ns = agent::IDLE_NS }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "work" }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = agent_tests::wait_turn_running{ &threads, &hub, thread = id, turn = 1, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "after the stop" }
         let ran = task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = agent_tests::wait_turn_running{ &threads, &hub, thread = id, turn = 2, _ } }
         _ = task::cancel{ &threads, task = &agents }
@@ -293,6 +293,49 @@ namespace lifecycle_tests {
         let ran = task::run_within{ cancel = &threads, nanoseconds = SECOND, run = slot::run_script{ &proc, &fs, &mem, slot = dir, run, script = "setup", text = utf8::view{ b = cb }.bytes, &said, _ } }
         @expect(&t, ran is task::deadline_passed)
         @expect(&t, try idle_tests::is_ended_beat{ &fs, &threads, &mem, dir })
+        // Killed, but not waited for (its wait was stopped too): its group's record stays, for the
+        // next server to end what may be left of it.
+        let mut gb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &gb, text = @fmt("{}/groups", data) }
+        let names = try fs::list{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = gb }.bytes }
+        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        @expect(&t, names.len == 1)
+    }
+
+    // A script whose process group can't be recorded in the data folder (its `groups` is a
+    // file) doesn't run at all, and the script fails.
+    #test
+    fn a_script_whose_group_cant_be_recorded_doesnt_run { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let dir = try slot_tests::path_in{ &t, b = &sb, name = "unrecorded_script" }
+        slot_tests::remove_tree{ &fs, &mem, dir }
+        try client::make_dirs{ &fs, dir }
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        let mut ab = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &ab, name = "unrecorded_script_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try client::make_dirs{ &fs, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut gb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &gb, text = @fmt("{}/groups", data) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = gb }.bytes, bytes = "not a folder" }
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &cb, text = @fmt("\"{}\" --beat beat.txt\n", program) }
+        let run = slot::Run{ repo = dir, data, name = "unrecorded", settings = proto::Settings{ .. }, .. }
+        let mut said: slot::Said
+        let ran = task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = slot::run_script{ &proc, &fs, &mem, slot = dir, run, script = "setup", text = utf8::view{ b = cb }.bytes, &said, _ } }
+        @expect(&t, ran is err)
+        @expect(&t, not (ran is task::deadline_passed))
+        let mut bb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &bb, text = @fmt("{}/beat.txt", dir) }
+        // It never started: nothing of it ran.
+        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
+        @expect(&t, fs::size{ &fs, path = utf8::view{ b = bb }.bytes } is fs::not_found)
     }
 
     // The process's state, as clients are sent it: none while a failed start waits to be tried
@@ -306,8 +349,8 @@ namespace lifecycle_tests {
     }
 
     fn has_failed { value: hub::Hub, thread: u64 } -> bool {
-        let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.failures > 0
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return false }
+        return a.failures > 0
     }
 
     #test

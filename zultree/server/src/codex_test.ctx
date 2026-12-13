@@ -271,7 +271,7 @@ namespace codex_tests {
         @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"thread/resume\",\"method\":\"thread/resume\",\"params\":{\"threadId\":\"0a1b\",\"cwd\":\"C:/work/1\",\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer k\"},\"default_tools_approval_mode\":\"approve\"}}},\"excludeTurns\":true}}\n")
         json::clear{ &writer }
         let mut ib: [40]u8
-        try codex::write_user_text{ &writer, thread = "0a1b", text = "hi", id = try codex::write_id{ into = ib[..], method = "turn/start", n = 3 }, mode = proto::Mode::auto_edit }
+        try codex::write_user_text{ &writer, thread = "0a1b", text = "hi", id = try codex::write_id{ into = ib[..], method = "turn/start", n = 3 }, mode = proto::Mode::auto_edit, model = "", effort = "" }
         try codex::write_stop{ &writer, thread = "0a1b", turn = "t9", id = try codex::write_id{ into = ib[..], method = "turn/interrupt", n = 4 } }
         @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"turn/start:3\",\"method\":\"turn/start\",\"params\":{\"threadId\":\"0a1b\",\"input\":[{\"type\":\"text\",\"text\":\"hi\"}],\"approvalPolicy\":\"on-request\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":\"turn/interrupt:4\",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"0a1b\",\"turnId\":\"t9\"}}\n")
         // The modes, as PLAN.md §4.9 says.

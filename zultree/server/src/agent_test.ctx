@@ -43,7 +43,7 @@ namespace agent_tests {
     }
 
     fn send { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, text: []u8 } -> ! {
-        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 0, text, _ } }
+        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = 1, time = 0, text, _ } }
     }
 
     // How long a live test's agent stays with nothing to do (the server's is 10 minutes).
@@ -251,7 +251,7 @@ namespace agent_tests {
         try approval_tests::answer_when{ &threads, &hub, &fs, &mem, thread = id, number = 2, answer = proto::Answer::once, message = null, mode = null }
         try approval_tests::answer_when{ &threads, &hub, &fs, &mem, thread = id, number = 3, answer = proto::Answer::deny, message = null, mode = null }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turn_running{ &threads, &hub, thread = id, turn = 4, _ } }
-        try sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, _ } }
+        try sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, agent = 1, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 5, _ } }
         _ = task::cancel{ &threads, task = &agents }
 
@@ -386,7 +386,7 @@ namespace agent_tests {
     }
 
     fn is_taken { value: hub::Hub, thread: u64 } -> bool {
-        for t in list::items{ list = value.threads } { if t.id == thread { return t.inbox.len == 0 } }
+        if let a = hub::find_agent{ value, thread, agent = 1 } { return a.inbox.len == 0 }
         return true
     }
 
@@ -424,7 +424,7 @@ namespace agent_tests {
             try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_taken{ &threads, &hub, thread = id, _ } }
         }
         let asked = clock::read_monotonic{ &clock }
-        try sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, _ } }
+        try sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, agent = 1, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
         let ns = clock::read_monotonic{ &clock } - asked
         if after_ns > 0 { thread::sleep{ &threads, nanoseconds = after_ns } }
@@ -432,7 +432,7 @@ namespace agent_tests {
         let running = sync::with{ guarded = &hub, run = get_running{ thread = id, _ } }
         if running == 0 {
             // A thread whose turn has ended has nothing to stop.
-            @expect(&t, sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, _ } } is hub::not_running)
+            @expect(&t, sync::with{ guarded = &hub, run = hub::ask_stop{ thread = id, agent = 1, _ } } is hub::not_running)
         }
         _ = task::cancel{ &threads, task = &agents }
         let log = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
@@ -488,7 +488,8 @@ namespace agent_tests {
     }
 
     fn is_settled { value: hub::Hub, thread: u64 } -> bool {
-        for t in list::items{ list = value.threads } { if t.id == thread { return t.agent == hub::Agent::idle and t.inbox.len == 0 and log::count{ lines = t.lines } > 1 } }
+        let t = hub::find{ value, id = thread } ifnull { return false }
+        if let a = hub::get_agent{ t, agent = 1 } { return a.run == hub::Run::idle and a.inbox.len == 0 and log::count{ lines = t.lines } > 1 }
         return false
     }
 

@@ -27,7 +27,7 @@ namespace desk {
     struct ProjectFields {
         loaded: bool = false, saving: bool = false, removing: bool = false,
         too_long: bool = false,         // a setting came longer than its field: it isn't saved, cut
-        pool: Field = Field{ .. }, ready: Field = Field{ .. }, most: Field = Field{ .. }, branch: Field = Field{ .. },
+        pool: Field = Field{ .. }, ready: Field = Field{ .. }, most: Field = Field{ .. }, branch: Field = Field{ .. }, catch_up: Field = Field{ .. },
         claude: Field = Field{ .. }, codex: Field = Field{ .. }, mode: proto::Mode = proto::Mode::auto_edit,
         env: ui::TextEdit, setup: ui::TextEdit, teardown: ui::TextEdit, handout: ui::TextEdit,
     }
@@ -147,7 +147,7 @@ namespace desk {
             let buttons = begin_buttons{ &ui }
             if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.archiving = false }
             if th.running {
-                if add_fixed_button{ &ui, label = tr::archive_stop{ lang }, id = "go", enabled = true } { client::ask_stop{ client = &app.client, &mailbox, &mem, thread = th.id } iferr {} }
+                if add_fixed_button{ &ui, label = tr::archive_stop{ lang }, id = "go", enabled = true } { client::ask_stop_all{ client = &app.client, &mailbox, &mem, thread = th.id } iferr {} }
             } else if add_fixed_button{ &ui, label = tr::archive_button{ lang }, id = "go", enabled = not busy } {
                 client::ask_archive{ client = &app.client, &mailbox, &mem, thread = th.id } iferr {}
                 app.archive_asked = true
@@ -239,6 +239,7 @@ namespace desk {
         let mut fits = set_field{ field = &fields.pool, text = list::items{ list = settings.pool } }
         set_count{ field = &fields.ready, n = settings.ready }
         set_count{ field = &fields.most, n = settings.most }
+        set_count{ field = &fields.catch_up, n = settings.catch_up }
         fits = set_field{ field = &fields.branch, text = list::items{ list = settings.branch } } and fits
         fits = set_field{ field = &fields.claude, text = list::items{ list = settings.claude } } and fits
         fits = set_field{ field = &fields.codex, text = list::items{ list = settings.codex } } and fits
@@ -255,6 +256,20 @@ namespace desk {
         let mut buf: [16]u8
         let text = std::utf8::fmt_u64{ n = @as(u64, n), into = buf[..] }
         _ = set_field{ &field, text = text.bytes }
+    }
+
+    // A catch-up's size typed into a field (PLAN.md §4.2): digits only, 1 to 999999999 tokens;
+    // null otherwise. The server takes no fewer than 1000.
+    fn parse_tokens { text: []u8 } -> ?u32 {
+        let s = trim{ text }
+        if s.len == 0 or s.len > 9 { return null }
+        let mut n: u32 = 0
+        for c in s {
+            if not (c is '0'..='9') { return null }
+            n = n * 10 + @as(u32, c - '0')
+        }
+        if n < 1 { return null }
+        return n
     }
 
     // A count typed into a field: digits only, 1 to 1000; null otherwise.
@@ -293,13 +308,14 @@ namespace desk {
         let ready = parse_count{ text = fields.ready.text[..fields.ready.len] } ifnull { return null }
         let most = parse_count{ text = fields.most.text[..fields.most.len] } ifnull { return null }
         if most < ready { return null }
+        let catch_up = parse_tokens{ text = fields.catch_up.text[..fields.catch_up.len] } ifnull { return null }
         let n = split_vars{ text = ui::get_edit_text{ edit = fields.env }, into = vars } ifnull { return null }
         return proto::Settings{
             pool = trim{ text = fields.pool.text[..fields.pool.len] }, ready, most,
             setup = ui::get_edit_text{ edit = fields.setup }, teardown = ui::get_edit_text{ edit = fields.teardown }, handout = ui::get_edit_text{ edit = fields.handout },
             env = vars[..n],
             claude = trim{ text = fields.claude.text[..fields.claude.len] }, codex = trim{ text = fields.codex.text[..fields.codex.len] }, branch = trim{ text = fields.branch.text[..fields.branch.len] },
-            mode = fields.mode,
+            mode = fields.mode, catch_up,
         }
     }
 
@@ -376,6 +392,7 @@ namespace desk {
                 add_field_row{ &ui, label = tr::project_settings_most{ lang }, id = "most", field = &app.fields.most, hint = "4", count = true }
                 add_field_row{ &ui, label = tr::project_settings_branch{ lang }, id = "branch", field = &app.fields.branch, hint = tr::project_settings_branch_hint{ lang }, count = false }
                 add_mode_row{ &ui, &app.fields }
+                add_field_row{ &ui, label = tr::project_settings_catch_up{ lang }, id = "catch up", field = &app.fields.catch_up, hint = "16000", count = true }
                 add_field_row{ &ui, label = tr::project_settings_claude{ lang }, id = "claude", field = &app.fields.claude, hint = tr::project_settings_program_hint{ lang }, count = false }
                 add_field_row{ &ui, label = tr::project_settings_codex{ lang }, id = "codex", field = &app.fields.codex, hint = tr::project_settings_program_hint{ lang }, count = false }
                 add_editor_row{ &ui, label = tr::project_settings_env{ lang }, id = "variables", edit = &app.fields.env, hint = tr::project_settings_env_hint{ lang } }

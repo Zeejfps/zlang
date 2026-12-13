@@ -87,12 +87,12 @@ namespace conn_tests {
         @expect(&t, not (refused is reply{ error == null }))
 
         // An agent the server doesn't run: refused, and no thread is made.
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown, base = null, more = false, mode = null } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown, base = null, more = false, mode = null, model = null, effort = null, name = null } }
         let unknown = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, unknown is reply{ request == 9 })
         @expect(&t, unknown is reply{ thread == null })
         @expect(&t, not (unknown is reply{ error == null }))
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex, base = null, more = false, mode = null } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex, base = null, more = false, mode = null, model = null, effort = null, name = null } }
         let made = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, made is reply{ thread == 1 })
 
@@ -112,12 +112,12 @@ namespace conn_tests {
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::get_settings{ request = 13, project = 1 } }
         let settings{ settings = changed } = try next_of{ &net, &threads, &socket, &heap, into, kind = "settings" } else { return proto_closed }
         @expect(&t, changed.most == 1 and changed.branch == "main")
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 14, project = 1, agent = proto::Agent::claude, base = null, more = false, mode = null } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 14, project = 1, agent = proto::Agent::claude, base = null, more = false, mode = null, model = null, effort = null, name = null } }
         let full = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         let reply{ question } = full else { return proto_closed }
         @expect(&t, question is pool_full{ slots == 1, most == 1 })
 
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, text = "hello there\nsecond line" } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, agent = 1, text = "hello there\nsecond line" } }
         @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" } is reply{ error == null })
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::subscribe{ thread = 1, after = 0 } }
         // The thread's first event is its agent's mode, the project's default (PLAN.md §4.9);
@@ -132,7 +132,8 @@ namespace conn_tests {
                 @expect(&t, thread == 1)
                 for r in records {
                     if r.n == 1 {
-                        @expect(&t, r.event is mode{ mode == proto::Mode::auto_edit })
+                        @expect(&t, r.event is agent_added{ agent == proto::Agent::codex, mode == proto::Mode::auto_edit })
+                        @expect(&t, r.agent == 1)
                         got_mode = true
                     }
                     if r.n == 2 {
@@ -143,10 +144,11 @@ namespace conn_tests {
             }
             if m is threads{ threads = ts } {
                 if ts.len == 1 and ts[0].title == "hello there" {
-                    @expect(&t, ts[0].agent == proto::Agent::codex)
+                    @require(&t, ts[0].agents.len == 1)
+                    @expect(&t, ts[0].agents[0].agent == proto::Agent::codex)
                     @expect(&t, ts[0].status == proto::Status::running)
                     @expect(&t, ts[0].last_event == 2)
-                    @expect(&t, ts[0].mode == proto::Mode::auto_edit and ts[0].approvals == 0)
+                    @expect(&t, ts[0].agents[0].mode == proto::Mode::auto_edit and ts[0].approvals == 0)
                     got_title = true
                 }
             }
@@ -154,7 +156,7 @@ namespace conn_tests {
         @expect(&t, got_mode)
         // The mode changed: the thread list says so; a mode the server doesn't know, and an
         // answer to an approval the thread hasn't, are refused.
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::set_mode{ request = 20, thread = 1, mode = proto::Mode::ask } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::set_mode{ request = 20, thread = 1, agent = 1, mode = proto::Mode::ask } }
         // The reply and the list come in either order.
         let mut got_reply = false
         let mut got_ask = false
@@ -164,9 +166,9 @@ namespace conn_tests {
                 @expect(&t, m is reply{ error == null })
                 got_reply = true
             }
-            if m is threads{ threads = ts } { if ts.len == 1 and ts[0].mode == proto::Mode::ask { got_ask = true } }
+            if m is threads{ threads = ts } { if ts.len == 1 and ts[0].agents.len == 1 and ts[0].agents[0].mode == proto::Mode::ask { got_ask = true } }
         }
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::set_mode{ request = 21, thread = 1, mode = proto::Mode::unknown } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::set_mode{ request = 21, thread = 1, agent = 1, mode = proto::Mode::unknown } }
         let bad_mode = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, bad_mode is reply{ request == 21 } and not (bad_mode is reply{ error == null }))
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::answer{ request = 22, thread = 1, approval = 1, answer = proto::Answer::once, message = null, mode = null } }

@@ -976,7 +976,7 @@ namespace desk {
             let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ icon = ui::lucide::send_horizontal, enabled = not empty, .. } }
             let listed = is_thread_listed{ app, thread }
             if (e.submitted or send) and not empty and listed {
-                let sent = client::ask_send{ client = &app.client, &mailbox, &mem, thread, text = trim{ text = ui::get_edit_text{ edit = draft.edit } } }
+                let sent = client::ask_send{ client = &app.client, &mailbox, &mem, thread, agent = client::get_first_agent{ client = app.client, thread }, text = trim{ text = ui::get_edit_text{ edit = draft.edit } } }
                 if sent is ok { ui::set_edit_text{ edit = &draft.edit, text = "" } iferr {} }
             }
             ui::end{ &ui, scope = row }
@@ -995,7 +995,7 @@ namespace desk {
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
         if menu.open {
-            if let m = add_mode_items{ &ui, now } { if m != now { client::ask_set_mode{ client = &app.client, &mailbox, &mem, thread, mode = m } iferr {} } }
+            if let m = add_mode_items{ &ui, now } { if m != now { client::ask_set_mode{ client = &app.client, &mailbox, &mem, thread, agent = client::get_first_agent{ client = app.client, thread }, mode = m } iferr {} } }
         }
         ui::end{ &ui, scope = menu }
     }
@@ -1075,14 +1075,15 @@ namespace desk {
             let e = entries[k]
             let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ gap = t.gap * 0.25, padding = ui::Insets{ bottom = 12.0, .. }, .. } }
             let doc = if e.kind == client::Kind::agent and e.ended == null { find_entry_doc{ view, heap, at = k } } else { null }
-            if let a = show_entry{ &ui, e, agent, key = @as(u64, k), lines = &texts[k], doc, opened = &app.opened, thread, deny = &app.deny } { app.entry_act = a }
+            let who = name_agent{ agents = list::items{ list = app.client.agents }, thread, number = e.agent, fallback = agent }
+            if let a = show_entry{ &ui, e, agent = who, key = @as(u64, k), lines = &texts[k], doc, opened = &app.opened, thread, deny = &app.deny } { app.entry_act = a }
             ui::end{ &ui, scope = item.scope }
         }
         let asked = ui::end_selection{ &ui, select = &view.select }
         ui::end{ &ui, scope = rows.scope }
         // Copy and Select all, on a right click or the Menu key; Ctrl+C while it has the focus.
         let picked = ui::add_selection_menu{ &ui, select = &view.select, rows = keys, selecting, target = rows.id }
-        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agent, _ } } }
+        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agents = list::items{ list = app.client.agents }, thread, agent, _ } } }
         // Older entries above, the view staying where it is.
         if rows.near_top and view.from > 0 {
             add_older_entries{ view } iferr {}
@@ -1091,8 +1092,17 @@ namespace desk {
         }
     }
 
+    // Agent `number` of the thread as the strings name it, by its program: "claude" or "codex";
+    // `fallback` for an agent the client doesn't list, and for the thread's own entries (0).
+    fn name_agent { agents: []client::Agent, thread: u64, number: u32, fallback: []u8 } -> []u8 from fallback {
+        for a in agents {
+            if a.thread == thread and a.number == number { return if a.agent == proto::Agent::codex { "codex" } else { "claude" } }
+        }
+        return fallback
+    }
+
     // The thread's agent as the strings name it: "claude" or "codex" (Claude for a thread the
-    // client doesn't list).
+    // client doesn't list): the first not taken out, which a message goes to.
     fn get_agent_name { app: App, thread: u64 } -> []u8 {
         let th = find_thread{ client = app.client, id = thread } ifnull { return "claude" }
         return if th.agent == proto::Agent::codex { "codex" } else { "claude" }
@@ -1124,6 +1134,10 @@ namespace desk {
             turn => "",
             error => tr::entry_error{ lang },
             session_lost => tr::entry_session_lost{ lang },
+            caught_up => {
+                ui::write_fmt{ &ui, text = tr::entry_caught_up{ lang, messages = @as(i64, e.item), _ } }
+                ui::take_text{ &ui }
+            }
             archived => tr::entry_archived{ lang },
             unarchived => tr::entry_unarchived{ lang },
             reverted => tr::entry_reverted{ lang },
@@ -1133,10 +1147,11 @@ namespace desk {
     // The text of an entry the transcript's selection copies, by its row's key (the entry's
     // index) and part: 0 its heading, 1 its text (a turn's end and a mode as they are drawn), and
     // an approval's 2 what it would write and 3 its answer; null past them.
-    fn get_entry_text { entries: []client::Entry, agent: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    // `agents`: the client's, which name the entry's agent (`agent` names the thread's own).
+    fn get_entry_text { entries: []client::Entry, agents: []client::Agent, thread: u64, agent: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
         if key >= @as(u64, entries.len) { return null }
         let e = entries[key]
-        if part == 0 { return get_entry_head{ &ui, e, agent } }
+        if part == 0 { return get_entry_head{ &ui, e, agent = name_agent{ agents, thread, number = e.agent, fallback = agent } } }
         if let a = e.approval {
             if part == 2 { return list::items{ list = a.preview } }
             if part == 3 { return write_answer_text{ &ui, a = a.* } }

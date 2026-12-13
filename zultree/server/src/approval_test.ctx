@@ -220,7 +220,7 @@ namespace approval_tests {
         let file = utf8::view{ b = fb }.bytes
         _ = try fs::write_all{ &fs, path = file, bytes = utf8::view{ b = text }.bytes }
         let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name, kind }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode, time = 0, _ } }
         return Fake{ thread = id, dir = utf8::view{ b = db }.bytes, file }
     }
 
@@ -469,7 +469,7 @@ namespace approval_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "clean" }
         try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = fake.thread, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = fake.thread, agent = 1, time = 0, _ } }
         try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
         @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
         _ = task::cancel{ &threads, task = &agents }
@@ -584,8 +584,8 @@ namespace approval_tests {
             task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
             try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
             try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-            try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, mode = proto::Mode::plan, time = 0, _ } }
-            @expect(&t, sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, mode = proto::Mode::unknown, time = 0, _ } } is hub::bad_mode)
+            try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::plan, time = 0, _ } }
+            @expect(&t, sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::unknown, time = 0, _ } } is hub::bad_mode)
             try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
             try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
             _ = task::cancel{ &threads, task = &agents }
@@ -645,7 +645,7 @@ namespace approval_tests {
         let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
         try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind, mode = proto::Mode::full, dir, cwd = repo, _ } }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::ask, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let mut agents: task::Task(!)
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = prompt }
@@ -725,9 +725,9 @@ namespace approval_tests {
         ]
         try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
         @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::full, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::full, time = 0, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::ask, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 0)
     }
 
@@ -736,14 +736,14 @@ namespace approval_tests {
     }
 
     fn take_ask_at { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, thread: u64, ask: approval::Ask } -> ! {
-        try approval::take_ask{ &value, &fs, &mem, thread, time = 0, ask, &scratch }
+        try approval::take_ask{ &value, &fs, &mem, thread, agent = 1, time = 0, ask, &scratch }
     }
 
     // The thread's outbox (lines for its agent), joined, and emptied.
     fn take_outbox { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
-        let t = hub::find{ value, id = thread } ifnull { return try list::take{ list = &out } }
+        let t = hub::find_agent{ value, thread, agent = 1 } ifnull { return try list::take{ list = &out } }
         while t.link.outbox.len > 0 {
             let line = hub::take_first{ list = &t.link.outbox }
             for c in line { try list::push{ list = &out, item = c } }
@@ -756,8 +756,11 @@ namespace approval_tests {
     fn make_running { mut value: hub::Hub, thread: u64 } {
         let t = hub::find{ value, id = thread } ifnull { return }
         t.busy = true
-        t.agent = hub::Agent::running
         t.turn = 1
+        let a = hub::get_agent{ t, agent = 1 } ifnull { return }
+        a.busy = true
+        a.run = hub::Run::running
+        a.turn = 1
     }
 
     fn set_last_approval { mut value: hub::Hub, thread: u64, n: u32 } {
@@ -766,8 +769,8 @@ namespace approval_tests {
     }
 
     fn get_mode { value: hub::Hub, thread: u64 } -> proto::Mode {
-        let t = hub::find{ value, id = thread } ifnull { return proto::Mode::unknown }
-        return t.mode
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return proto::Mode::unknown }
+        return a.mode
     }
 
     // The hub's side of the review's findings: an approval that comes while a Stop waits is
@@ -797,7 +800,7 @@ namespace approval_tests {
 
         // A Stop, then a request a rule allows: refused.
         sync::with{ guarded = &hub, run = make_running{ thread = id, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
         try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "git status -s" }, _ } }
         let refused: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = refused, part = "\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"" })
@@ -813,7 +816,7 @@ namespace approval_tests {
         try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make all" }, _ } }
         @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 3, _ } })
         @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
-        try sync::with{ guarded = &hub, run = approval::withdraw{ &fs, &mem, thread = id, time = 0, request = "r2", _ } }
+        try sync::with{ guarded = &hub, run = approval::withdraw{ &fs, &mem, thread = id, agent = 1, time = 0, request = "r2", _ } }
         @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
         @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 4, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
         _ = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
@@ -902,7 +905,7 @@ namespace approval_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
         try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, mode = proto::Mode::ask, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
         try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
         _ = task::cancel{ &threads, task = &agents }

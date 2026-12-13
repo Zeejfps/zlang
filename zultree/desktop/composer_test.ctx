@@ -50,7 +50,7 @@ fn sends_on_enter_and_breaks_lines_on_shift_enter { mut t: Test, mut mem: Mem, m
     ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     // Enter: the message sent with its line break, the draft emptied
-    @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"text\":\"hello\\nworld\"}")
+    @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":1,\"text\":\"hello\\nworld\"}")
     @expect(&t, get_draft{ &app, thread = 9 }.len == 0)
     _ = ui_test::tap_key{ &ui, key = ui::Key::z, mods = ui::MOD_CTRL }
     ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } }

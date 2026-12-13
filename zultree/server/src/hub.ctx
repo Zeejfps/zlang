@@ -1,13 +1,18 @@
 // The server's state that its tasks share (PLAN.md §4.10): the threads, each with its log in
-// memory, its open events.jsonl, the messages waiting for its agent, whether its agent runs, and
-// what its agent's tasks pass each other (Link, agent.ctx). It is one value under a lock, a
-// sync::Guarded(Hub): every task reaches it through sync::with and sync::when, with callbacks
-// that are short and never wait.
+// memory, its open events.jsonl and its agents (PLAN.md §4.2), each agent with the messages
+// waiting for it, whether its process runs, and what its process's tasks pass each other (Link,
+// agent.ctx). It is one value under a lock, a sync::Guarded(Hub): every task reaches it through
+// sync::with and sync::when, with callbacks that are short and never wait.
 //
 // Every event of a thread goes through `record`, under the lock, which numbers it, writes its
 // line to events.jsonl and then adds it to the log in memory, so the numbers follow the file,
 // and nobody is sent an event that isn't on disk. Its write is a short one, to the system's
 // file cache.
+//
+// A thread's agents are numbered from 1, in the order they were added, and keep their numbers:
+// one taken out stays in the list, `removed`. A record names the agent it came from or went to
+// by its number. A thread from before several agents has agent 1 only, the one its meta.json
+// names, and its log's records say agent 1.
 //
 // What clients are sent comes from here too (conn.ctx): `projects_version`, `threads_version`
 // and `models_version` count the changes to the project and thread lists and to Codex's models,
@@ -17,18 +22,18 @@
 use std::{Fs, Mem, fs, heap, json, list, slice, stop, utf8}
 
 namespace hub {
-    // What a thread's agent is doing.
-    enum Agent: u8 {
+    // What an agent's process is doing.
+    enum Run: u8 {
         idle,           // no process: a message starts one, resuming the agent's session
         wanted,         // messages wait and no process runs: the agents' task starts one
-        running,        // a process runs, with its task
+        running,        // a process runs, with its tasks
     }
 
-    // A message for its thread's agent: its text, from the hub's heap, and for your message, its
+    // A message for an agent: its text, from the hub's heap, and for your message, its
     // `user_text` event's number (0 for the lines an agent's tasks pass each other).
     struct Message { text: []mut u8, n: u64 = 0 }
 
-    // Where a Stop of the thread's turn is (PLAN.md §4.1): asked by a client, then sent to the
+    // Where a Stop of the agent's turn is (PLAN.md §4.1): asked by a client, then sent to the
     // agent by its writing task, until the turn ends.
     enum Stop: u8 { none, asked, sent }
 
@@ -39,15 +44,21 @@ namespace hub {
     // running turn and the thread's turn it is (Codex's, which its stop names); the Stop and the
     // turn it was asked for; whether the process is to end: it can't go on (`close`, killed at
     // once), or its input can't be written (`broken`), or it is closed (`closing`: idle, archived,
-    // reverted or the server stopping; its input is closed once the writing task has ended,
-    // `fed`, and it is killed if it hasn't ended soon after); and the mode the process runs in
-    // (Claude's is changed ahead of your next message, when the thread's has changed: agent.ctx),
-    // with the id of Claude's request for a mode whose answer hasn't come (`mode_request`, empty
-    // for none; no message goes while one waits) and the mode it asks for. `sent`: your messages
-    // written to the agent whose turns haven't started, oldest first; `lost`: the agent couldn't
-    // resume its session, and those went back to the inbox (agent.ctx); `noted`: a message this
-    // process was given carried the thread's notes (a revert, a session lost), which no other
-    // message of it repeats until another revert or loss; `writing`: a line taken for the agent's input is being written.
+    // reverted, taken out, changed, or the server stopping; its input is closed once the writing
+    // task has ended, `fed`, and it is killed if it hasn't ended soon after); and the mode the
+    // process runs in (Claude's is changed ahead of your next message, when the agent's has
+    // changed: agent.ctx), with the id of Claude's request for a mode whose answer hasn't come
+    // (`mode_request`, empty for none; no message goes while one waits) and the mode it asks for.
+    // `sent`: your messages written to the agent whose turns haven't started, oldest first;
+    // `lost`: the agent couldn't resume its session, and those went back to the inbox (agent.ctx);
+    // `noted`: a message this process was given carried the agent's notes (a revert, a session
+    // lost), which no other message of it repeats until another revert or loss; `writing`: a line
+    // taken for the agent's input is being written. `kind`, `settings` and `switches`: the agent's
+    // program, and the counts of its model's and effort's changes and of its program's, when the
+    // process was claimed (a Claude whose model changed since, or a process from before a switch
+    // of program, is closed between turns, and nothing such a process says of a session counts:
+    // agent.ctx). `caught`: a message of this process carried a catch-up, up to turn
+    // `caught_turn`, which no later message of it repeats.
     struct Link {
         outbox: list::List(Message, heap::Heap),
         requests: list::List(Message, heap::Heap),
@@ -68,7 +79,62 @@ namespace hub {
         lost: bool,
         noted: bool,
         writing: bool,
+        kind: proto::Agent,
+        settings: u32,
+        switches: u32,
+        caught: bool,
+        caught_turn: u32,
     }
+
+    // An agent of a thread (PLAN.md §4.2): its number, its program, model and effort (empty: the
+    // program's own), its name (empty: none) and role (none yet: M5 step 4), how many times its
+    // model or effort changed (`settings`) and its program (`switches`), its mode (PLAN.md §4.9; full before a `mode` event:
+    // a thread from before modes ran so), and whether it was taken out of the thread. Then its
+    // process: what it is doing, the messages waiting for it (oldest first), its tasks' link, its
+    // session (as its last `session` event said), whether its output has ended and its tasks
+    // haven't seen it yet (`exited`), its processes in a row that ended before a turn started
+    // with messages waiting (`failures`), whether its turn runs (`busy`, turn `turn`), whether its
+    // process runs (not while a failed start waits), and what happened to it (`activity`, its
+    // events and its input written: an idle time starts again at each). Then what its next
+    // message tells it: its files were reverted to turn `reverted_turn` (`reverted`), its session
+    // couldn't be resumed (`lost`), each until a turn of its starts; and its catch-up: the turns
+    // up to `seen` are its session's (its own turn's start sets it), and `fresh`: its session is
+    // new, with none of the thread (after another program, or a session lost).
+    struct Agent {
+        number: u32,
+        kind: proto::Agent,
+        model: list::List(u8, heap::Heap),
+        effort: list::List(u8, heap::Heap),
+        name: list::List(u8, heap::Heap),
+        role: list::List(u8, heap::Heap),
+        settings: u32,
+        switches: u32,
+        mode: proto::Mode,
+        removed: bool,
+        run: Run,
+        inbox: list::List(Message, heap::Heap),
+        link: Link,
+        session: list::List(u8, heap::Heap),
+        exited: bool,
+        failures: u32,
+        busy: bool,
+        turn: u32,
+        process: bool,
+        activity: u64,
+        reverted: bool,
+        reverted_turn: u32,
+        lost: bool,
+        seen: u32,
+        fresh: bool,
+    }
+
+    // A turn of the thread, for catching an agent up (transcript.ctx): its number, its agent and
+    // the agent's program then, your message that started it (its `user_text` event's number, 0
+    // for none), and the events of its start and its end (0 while it runs).
+    struct TurnMark { turn: u32, agent: u32, kind: proto::Agent, prompt: u64, start: u64, end: u64 }
+
+    // Your message waiting for an agent: its `user_text` event's number, and the agent's.
+    struct Waiting { n: u64, agent: u32 }
 
     // A slot of a project's pool (pool.ctx, slot.ctx): its number, its folder, what it is doing,
     // the thread it is busy with (while it is made or removed, the thread it is made for, 0 for
@@ -78,8 +144,8 @@ namespace hub {
     // A git repo whose threads work in the slots of its pool, and its settings (PLAN.md §4.8):
     // as JSON (proto::Settings, "{}" for the defaults), and what the server reads of them often:
     // the pool's folder, the free slots kept ready and the most slots, the variables (each
-    // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), and the
-    // mode a new thread's agent starts in.
+    // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), the
+    // mode a new thread's agent starts in, and the most a catch-up holds, in tokens (§4.2).
     struct Project {
         id: u32,
         repo: []mut u8,
@@ -91,6 +157,7 @@ namespace hub {
         claude: []mut u8,
         codex: []mut u8,
         mode: proto::Mode,
+        catch_up: u32,
         slots: list::List(Slot, heap::Heap),
     }
 
@@ -98,25 +165,20 @@ namespace hub {
         id: u64,
         project: u32,                           // its project's id; 0 for none
         dir: []mut u8,                          // its folder in the data folder
-        cwd: []mut u8,                          // where its agent works
-        kind: proto::Agent,                     // its agent's program
+        cwd: []mut u8,                          // where its agents work
         events: fs::File,                       // its events.jsonl, open to append
         lines: log::Lines,                      // its log
-        inbox: list::List(Message, heap::Heap), // messages for its agent, oldest first
-        agent: Agent,
-        link: Link,                             // its agent's process, while one runs
-        session: list::List(u8, heap::Heap),    // its agent's session, as its last `session` event said
+        agents: list::List(Agent, heap::Heap),  // its agents, by number from 1
+        turns: list::List(TurnMark, heap::Heap),    // its turns, in order
         item: u32,                              // its last item's number
         turn: u32,                              // its last turn's number
         ended: u32,                             // how many turns have ended
-        exited: bool,                           // its agent's output has ended, and its tasks haven't seen it yet
-        failures: u32,                          // its agent's processes in a row that ended before a turn started, with messages waiting
-        busy: bool,                             // a turn has started and not ended
+        busy: bool,                             // an agent's turn has started and not ended
         archived: bool,                         // archived (PLAN.md §4.8): from its archive's start until it is unarchived
         head: list::List(u8, heap::Heap),       // archived: where its HEAD was, a branch, or a commit where `detached`
         detached: bool,
         moving: bool,                           // its slot is being worked on: archived, unarchived, checkpointed or reverted (pool.ctx, ckpt.ctx)
-        saving: bool,                           // turn `saving_turn` ended (at `saving_time`) and its checkpoint isn't in the log yet (ckpt.ctx): no message goes to its agent
+        saving: bool,                           // turn `saving_turn` ended (at `saving_time`) and its checkpoint isn't in the log yet (ckpt.ctx): no message goes to an agent
         saving_turn: u32,
         saving_time: u64,
         ckpt_failures: u32,                     // times in a row its checkpoint's event couldn't be written
@@ -124,15 +186,9 @@ namespace hub {
         last: ckpt::Oid,                        // what its next checkpoint is compared with: its last one, or the one its files were reverted to (empty: its base)
         ckpts: list::List(ckpt::Ckpt, heap::Heap),  // its turns' checkpoints, as their events said
         alls: list::List(ckpt::Pair, heap::Heap),   // the states its last all-changes answers were between, which file_diff may name
-        reverted: bool,                         // its files were reverted to turn `reverted_turn`, and no turn has started since: its agent's next message says so
-        reverted_turn: u32,
-        lost: bool,                             // its agent's session couldn't be resumed, and no turn has started since: its agent's next message says so
-        waiting: list::List(u64, heap::Heap),   // your messages (their `user_text` events' numbers) whose turns haven't started and that weren't removed, oldest first
-        process: bool,                          // its agent's process runs (not while a failed start waits)
-        activity: u64,                          // counts what happened in it (its events, its agent's input written): an idle time starts again at each
+        waiting: list::List(Waiting, heap::Heap),   // your messages whose turns haven't started and that weren't removed, oldest first
         title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
         last_time: u64,                         // its last event's time
-        mode: proto::Mode,                      // its agent's mode, as its last `mode` event said; full before one (a thread from before modes ran so)
         approvals: list::List(approval::Pending, heap::Heap),  // its approvals waiting for an answer, oldest first (approval.ctx)
         rules: list::List(approval::Rule, heap::Heap),         // what its agents' allows for this agent allow
         last_approval: u32,                     // its last approval's number
@@ -181,7 +237,12 @@ namespace hub {
 
     error no_thread{ id: u64 }
     error no_project{ id: u32 }
-    error not_running{ thread: u64 }        // Stop of a thread whose agent runs no turn
+    error no_agent{ agent: u32 }            // the thread has no such agent, or it was taken out
+    error not_running{ thread: u64 }        // Stop of an agent that runs no turn
+    error agent_working{ agent: u32 }       // the agent's turn runs, or messages or approvals wait for it: it can't be taken out, nor given another program
+    error bad_agent                         // a program that is neither Claude nor Codex
+    error last_agent{ agent: u32 }          // taking out the thread's only agent not taken out
+    error too_many_agents                   // the thread's agents' numbers have run out (4294967295)
     error pool_full{ slots: u32, most: u32 }    // every slot of the project's pool is busy, and it has its most
     error no_slot{ n: u32 }
     error slot_in_use{ n: u32 }             // a slot that isn't free or broken, to remove
@@ -222,7 +283,7 @@ namespace hub {
         try list::push{ list = &value.projects, item = Project{
             id, repo = r, settings = try copy{ value, bytes = "{}" }, pool = try copy{ value, bytes = "" }, ready = 1, most = 4,
             env = try copy{ value, bytes = "" }, claude = try copy{ value, bytes = "" }, codex = try copy{ value, bytes = "" }, mode = proto::Mode::auto_edit,
-            slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap },
+            catch_up = 16000, slots = list::new(Slot){ realloc = heap::alloc, heap = value.heap },
         } }
         value.next_project = id + 1
         try set_settings{ &value, project = id, settings = proto::Settings{ .. }, text = "{}" }
@@ -253,6 +314,7 @@ namespace hub {
         p.ready = settings.ready
         p.most = settings.most
         p.mode = settings.mode
+        p.catch_up = @clamp(settings.catch_up, pool::CATCH_UP_LEAST, pool::CATCH_UP_MOST)
         value.projects_version = value.projects_version + 1
     }
 
@@ -285,6 +347,18 @@ namespace hub {
         return null
     }
 
+    // Agent `agent` of the thread, taken out or not; null where it has none of that number.
+    fn get_agent { t: *mut Thread, agent: u32 } -> ?*mut Agent from t {
+        for &a in list::items{ list = t.agents } { if a.number == agent { return &a } }
+        return null
+    }
+
+    // Agent `agent` of thread `thread`, or null.
+    fn find_agent { value: Hub, thread: u64, agent: u32 } -> ?*mut Agent from value {
+        let t = find{ value, id = thread } ifnull { return null }
+        return get_agent{ t, agent }
+    }
+
     // A copy of `bytes` from the hub's heap.
     fn copy { value: Hub, bytes: []u8 } -> ![]mut u8 {
         let out = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, count = bytes.len }
@@ -292,53 +366,83 @@ namespace hub {
         return out
     }
 
+    fn set_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        list::clear{ &list }
+        try list::reserve{ &list, extra = bytes.len }
+        for c in bytes { try list::push{ &list, item = c } }
+    }
+
+    fn new_bytes { heap: *mut heap::Heap } -> list::List(u8, heap::Heap) {
+        return list::new(u8){ realloc = heap::alloc, heap }
+    }
+
+    // A link as a process that hasn't started has it.
+    fn new_link { heap: *mut heap::Heap, mode: proto::Mode, kind: proto::Agent } -> Link {
+        return Link{
+            outbox = list::new(Message){ realloc = heap::alloc, heap },
+            requests = list::new(Message){ realloc = heap::alloc, heap },
+            open = false,
+            asked = false,
+            turn = new_bytes{ heap },
+            turn_number = 0,
+            stop = Stop::none,
+            stop_turn = 0,
+            close = false,
+            broken = false,
+            mode,
+            mode_request = new_bytes{ heap },
+            mode_wanted = mode,
+            sent = list::new(Message){ realloc = heap::alloc, heap },
+            closing = false,
+            fed = false,
+            lost = false,
+            noted = false,
+            writing = false,
+            kind,
+            settings = 0,
+            switches = 0,
+            caught = false,
+            caught_turn = 0,
+        }
+    }
+
+    // A new agent, numbered `number`, of `kind`, in `mode`, with nothing else yet.
+    fn new_agent { heap: *mut heap::Heap, number: u32, kind: proto::Agent, mode: proto::Mode } -> Agent {
+        return Agent{
+            number, kind, model = new_bytes{ heap }, effort = new_bytes{ heap }, name = new_bytes{ heap }, role = new_bytes{ heap },
+            settings = 0, switches = 0, mode, removed = false, run = Run::idle,
+            inbox = list::new(Message){ realloc = heap::alloc, heap },
+            link = new_link{ heap, mode, kind },
+            session = new_bytes{ heap },
+            exited = false, failures = 0, busy = false, turn = 0, process = false, activity = 0,
+            reverted = false, reverted_turn = 0, lost = false, seen = 0, fresh = false,
+        }
+    }
+
     // Adds thread `id` (take_id, claim_slot) of `project`, whose folder `dir` is made and whose
-    // agent, a `kind` in `mode` until its log says another, works in `cwd`. Its events.jsonl is
+    // agent 1, a `kind` in `mode` until its log says another, works in `cwd`. Its events.jsonl is
     // opened to append.
     fn add_thread { mut value: Hub, mut fs: Fs, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, dir: []u8, cwd: []u8 } -> ! {
         fs::make_dir{ &fs, path = dir } iferr err{ error } { if not (error is fs::exists) { return error } }
         let mut path: [4096]u8
         let events = try fs::open{ &fs, path = try data::join{ into = path[..], dir, name = "events.jsonl" }, mode = fs::Mode::append }
+        let mut agents = list::new(Agent){ realloc = heap::alloc, heap = value.heap }
+        try list::push{ list = &agents, item = new_agent{ heap = value.heap, number = 1, kind, mode } }
         try list::push{ list = &value.threads, item = Thread{
             id,
             project,
             dir = try copy{ value, bytes = dir },
             cwd = try copy{ value, bytes = cwd },
-            kind,
             events,
             lines = log::new_lines{ heap = value.heap },
-            inbox = list::new(Message){ realloc = heap::alloc, heap = value.heap },
-            agent = Agent::idle,
-            link = Link{
-                outbox = list::new(Message){ realloc = heap::alloc, heap = value.heap },
-                requests = list::new(Message){ realloc = heap::alloc, heap = value.heap },
-                open = false,
-                asked = false,
-                turn = list::new(u8){ realloc = heap::alloc, heap = value.heap },
-                turn_number = 0,
-                stop = Stop::none,
-                stop_turn = 0,
-                close = false,
-                broken = false,
-                mode,
-                mode_request = list::new(u8){ realloc = heap::alloc, heap = value.heap },
-                mode_wanted = mode,
-                sent = list::new(Message){ realloc = heap::alloc, heap = value.heap },
-                closing = false,
-                fed = false,
-                lost = false,
-                noted = false,
-                writing = false,
-            },
-            session = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+            agents,
+            turns = list::new(TurnMark){ realloc = heap::alloc, heap = value.heap },
             item = 0,
             turn = 0,
             ended = 0,
-            exited = false,
-            failures = 0,
             busy = false,
             archived = false,
-            head = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+            head = new_bytes{ heap = value.heap },
             detached = false,
             moving = false,
             saving = false,
@@ -349,15 +453,9 @@ namespace hub {
             last = ckpt::Oid{ .. },
             ckpts = list::new(ckpt::Ckpt){ realloc = heap::alloc, heap = value.heap },
             alls = list::new(ckpt::Pair){ realloc = heap::alloc, heap = value.heap },
-            reverted = false,
-            reverted_turn = 0,
-            lost = false,
-            waiting = list::new(u64){ realloc = heap::alloc, heap = value.heap },
-            process = false,
-            activity = 0,
-            title = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+            waiting = list::new(Waiting){ realloc = heap::alloc, heap = value.heap },
+            title = new_bytes{ heap = value.heap },
             last_time = 0,
-            mode,
             approvals = list::new(approval::Pending){ realloc = heap::alloc, heap = value.heap },
             rules = list::new(approval::Rule){ realloc = heap::alloc, heap = value.heap },
             last_approval = 0,
@@ -387,54 +485,92 @@ namespace hub {
         return n
     }
 
-    // What the thread keeps of an event besides its line: the session (cleared when it couldn't
-    // be resumed, which its agent's next message is told of), the last item and turn, its title,
-    // whether a turn runs and which of your messages wait, its checkpoints and a revert its agent
-    // isn't told of, its agent's mode, its approvals waiting and the rules its allows for this
-    // agent made (approval.ctx), its time, and that something happened. `n` and `agent` are the
-    // event's. Whether the thread list changed. A turn that ends in a project's slot is
-    // checkpointed (ckpt.ctx).
+    // What the thread keeps of an event besides its line: its agents (added, changed, taken
+    // out), each agent's session (cleared when it couldn't be resumed, which its next message is
+    // told of), the last item and turn, its title, whether a turn runs and which of your messages
+    // wait, its turns (for catch-ups), its checkpoints and a revert its agents aren't told of, each
+    // agent's mode, its approvals waiting and the rules its allows for this agent made
+    // (approval.ctx), its time, and that something happened. `n` and `agent` are the event's.
+    // Whether the thread list changed. A turn that ends in a project's slot is checkpointed
+    // (ckpt.ctx).
     fn note { t: *mut Thread, n: u64, time: u64, agent: ?u32, event: proto::Event } -> !bool {
         t.last_time = time
-        t.activity = t.activity +% 1
+        let number = agent ifnull 0
+        if let a = get_agent{ t, agent = number } { a.activity = a.activity +% 1 }
         match event {
+            agent_added{ agent = kind, model, effort, mode, name, role } => {
+                try put_agent{ t, number, kind, model, effort, mode, name, role }
+                return true
+            }
+            agent_changed{ agent = kind, model, effort, name, fresh } => {
+                let a = get_agent{ t, agent = number } ifnull { return false }
+                a.kind = kind
+                try set_bytes{ list = &a.model, bytes = model }
+                try set_bytes{ list = &a.effort, bytes = effort }
+                try set_bytes{ list = &a.name, bytes = name }
+                a.settings = a.settings +% 1
+                if fresh {
+                    list::clear{ list = &a.session }
+                    a.fresh = true
+                    a.seen = 0
+                    a.switches = a.switches +% 1
+                }
+                return true
+            }
+            agent_removed => {
+                let a = get_agent{ t, agent = number } ifnull { return false }
+                a.removed = true
+                return true
+            }
             session{ id } => {
-                list::clear{ list = &t.session }
-                for c in id { try list::push{ list = &t.session, item = c } }
+                let a = get_agent{ t, agent = number } ifnull { return false }
+                try set_bytes{ list = &a.session, bytes = id }
             }
             user_text{ text } => {
-                try list::push{ list = &t.waiting, item = n }
+                try list::push{ list = &t.waiting, item = Waiting{ n, agent = number } }
                 if t.title.len > 0 { return true }
                 let line = first_line{ text }
                 for c in line { try list::push{ list = &t.title, item = c } }
                 return true
             }
             session_lost => {
-                list::clear{ list = &t.session }
-                t.lost = true
-                t.link.noted = false
+                let a = get_agent{ t, agent = number } ifnull { return false }
+                list::clear{ list = &a.session }
+                a.lost = true
+                a.fresh = true
+                a.seen = 0
+                a.link.noted = false
             }
             message_removed{ message } => {
                 drop_waiting{ t, message }
                 return true
             }
             turn_started{ turn } => {
-                // The message that started it told the agent of a revert, and of a session lost
-                // (agent.ctx).
-                t.reverted = false
-                t.lost = false
                 t.turn = turn
                 t.busy = true
-                t.link.asked = false
-                // Its message is the oldest that waits.
-                if t.waiting.len > 0 { drop_waiting{ t, message = list::items{ list = t.waiting }[0] } }
+                // Its message is its agent's oldest that waits.
+                let mut prompt: u64 = 0
+                for w in list::items{ list = t.waiting } { if w.agent == number and prompt == 0 { prompt = w.n } }
+                if prompt != 0 { drop_waiting{ t, message = prompt } }
+                let kind = if let a = get_agent{ t, agent = number } { a.kind } else { proto::Agent::claude }
+                try list::push{ list = &t.turns, item = TurnMark{ turn, agent = number, kind, prompt, start = n, end = 0 } }
+                if let a = get_agent{ t, agent = number } {
+                    // The message that started it told the agent of a revert and of a session
+                    // lost, and caught it up on the thread (agent.ctx).
+                    a.reverted = false
+                    a.lost = false
+                    a.fresh = false
+                    a.seen = turn
+                    a.busy = true
+                    a.turn = turn
+                    a.link.asked = false
+                }
                 return true
             }
             archived{ head, detached } => {
                 t.archived = true
                 t.saving = false
-                list::clear{ list = &t.head }
-                for c in head { try list::push{ list = &t.head, item = c } }
+                try set_bytes{ list = &t.head, bytes = head }
                 t.detached = detached
                 return true
             }
@@ -449,9 +585,22 @@ namespace hub {
                     t.saving_time = time
                 }
                 t.ended = t.ended + 1
+                let marks = list::items{ list = t.turns }
+                let mut k = marks.len
+                while k > 0 {
+                    k = k - 1
+                    if marks[k].turn == turn and marks[k].end == 0 {
+                        marks[k].end = n
+                        break
+                    }
+                }
+                if let a = get_agent{ t, agent = number } {
+                    a.busy = false
+                    a.link.asked = false
+                    a.link.stop = Stop::none
+                }
                 t.busy = false
-                t.link.asked = false
-                t.link.stop = Stop::none
+                for b in list::items{ list = t.agents } { if b.busy { t.busy = true } }
                 return true
             }
             checkpoint{ turn, base, commit } => {
@@ -464,21 +613,23 @@ namespace hub {
             }
             reverted{ turn, commit } => {
                 t.last = ckpt::make_oid{ text = commit }
-                t.reverted = true
-                t.reverted_turn = turn
-                t.link.noted = false
+                for &a in list::items{ list = t.agents } {
+                    a.reverted = true
+                    a.reverted_turn = turn
+                    a.link.noted = false
+                }
             }
             mode{ mode } => {
-                approval::set_mode{ t, mode }
+                approval::set_mode{ t, agent = number, mode }
                 return true
             }
-            approval{ approval = number, kind, tool, patterns } => {
-                try approval::add_pending{ t, agent = agent ifnull 1, approval = number, kind, tool, patterns }
+            approval{ approval = id, kind, tool, patterns } => {
+                try approval::add_pending{ t, agent = number, approval = id, kind, tool, patterns }
                 return true
             }
-            approval_answered{ approval = number, answer, mode } => {
-                try approval::settle_pending{ t, approval = number, answer }
-                if let m = mode { approval::set_mode{ t, mode = m } }
+            approval_answered{ approval = id, answer, mode } => {
+                try approval::settle_pending{ t, approval = id, answer }
+                if let m = mode { approval::set_mode{ t, agent = number, mode = m } }
                 return true
             }
             text_delta{ item } => { t.item = @max(t.item, item) }
@@ -493,15 +644,62 @@ namespace hub {
         return false
     }
 
+    // An `agent_added` event: agent `number` is as it says; one the thread has (its agent 1, from
+    // meta.json) takes it.
+    fn put_agent { t: *mut Thread, number: u32, kind: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, name: []u8, role: []u8 } -> ! {
+        if get_agent{ t, agent = number } == null {
+            try list::push{ list = &t.agents, item = new_agent{ heap = t.agents.heap, number, kind, mode } }
+        }
+        let a = get_agent{ t, agent = number } ifnull { return }
+        a.kind = kind
+        a.mode = mode
+        a.link.mode = mode
+        a.link.mode_wanted = mode
+        try set_bytes{ list = &a.model, bytes = model }
+        try set_bytes{ list = &a.effort, bytes = effort }
+        try set_bytes{ list = &a.name, bytes = name }
+        try set_bytes{ list = &a.role, bytes = role }
+    }
+
     // Your message `message` waits no more.
     fn drop_waiting { t: *mut Thread, message: u64 } {
         let items = list::items{ list = t.waiting }
         for m at i in items {
-            if m != message { continue }
+            if m.n != message { continue }
             for k in i + 1..items.len { items[k - 1] = items[k] }
             _ = list::pop{ list = &t.waiting }
             return
         }
+    }
+
+    // How many of your messages to agent `agent` wait.
+    fn count_waiting { t: Thread, agent: u32 } -> usize {
+        let mut n: usize = 0
+        for w in list::items{ list = t.waiting } { if w.agent == agent { n = n + 1 } }
+        return n
+    }
+
+    // Whether a message waits for any agent of the thread in its inbox.
+    fn has_inbox { t: Thread } -> bool {
+        for a in list::items{ list = t.agents } { if a.inbox.len > 0 { return true } }
+        return false
+    }
+
+    // Whether any agent of the thread has a process, or one is to start.
+    fn has_process { t: Thread } -> bool {
+        for a in list::items{ list = t.agents } { if a.run == Run::running { return true } }
+        return false
+    }
+
+    // Whether no agent of the thread has a process, nor one to start.
+    fn is_all_idle { t: Thread } -> bool {
+        for a in list::items{ list = t.agents } { if a.run != Run::idle { return false } }
+        return true
+    }
+
+    // Closes every agent's process of the thread (agent.ctx's watch_process).
+    fn close_all { t: *mut Thread } {
+        for &a in list::items{ list = t.agents } { if a.run == Run::running { a.link.closing = true } }
     }
 
     // A title from a message: its first line, at most TITLE_MOST bytes, ended where a character
@@ -516,72 +714,89 @@ namespace hub {
         return text[..n]
     }
 
-    // Your message to the thread's agent: its `user_text` event, and the message waiting in the
-    // thread's inbox, which wakes the agents' task when no agent runs. A message that comes while
-    // the agent's process is being closed waits for the next one, which the end of that one starts
-    // (agent::settle).
-    fn send { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, text: []u8 } -> ! {
+    // Agent `agent` of the thread, if it is there and wasn't taken out: no_agent otherwise.
+    fn take_live { t: *mut Thread, agent: u32 } -> !*mut Agent from t {
+        let a = get_agent{ t, agent } ifnull { return no_agent{ agent } }
+        if a.removed { return no_agent{ agent } }
+        return a
+    }
+
+    // Your message to the thread's agent `agent`: its `user_text` event, and the message waiting
+    // in the agent's inbox, which wakes the agents' task when no process of it runs. A message
+    // that comes while the agent's process is being closed waits for the next one, which the end
+    // of that one starts (agent::settle).
+    fn send { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8 } -> ! {
         let found = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         if found.archived { return archived_thread{ thread } }
+        let a = try take_live{ t = found, agent }
         let copied = try copy{ value, bytes = text }
-        let ready = list::reserve{ list = &found.inbox, extra = 1 }
+        let ready = list::reserve{ list = &a.inbox, extra = 1 }
         if ready is err{ error } {
             free_bytes{ heap = value.heap, bytes = copied }
             return error
         }
-        let recorded = record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::user_text{ text } }
+        let recorded = record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::user_text{ text } }
         if recorded is err{ error } {
             free_bytes{ heap = value.heap, bytes = copied }
             return error
         }
         let n = try recorded
-        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
-        try list::push{ list = &t.inbox, item = Message{ text = copied, n } }
-        if t.agent == Agent::idle { t.agent = Agent::wanted }
+        let b = find_agent{ value, thread, agent } ifnull { return no_thread{ id = thread } }
+        try list::push{ list = &b.inbox, item = Message{ text = copied, n } }
+        if b.run == Run::idle { b.run = Run::wanted }
     }
 
-    // Takes your message `message` (its `user_text` event's number) out of the thread's inbox,
-    // before its agent has it: its `message_removed` event. not_waiting where it isn't there.
+    // Takes your message `message` (its `user_text` event's number) out of its agent's inbox,
+    // before the agent has it: its `message_removed` event. not_waiting where it isn't there.
     fn remove_message { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, message: u64, time: u64 } -> ! {
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
-        let items = list::items{ list = t.inbox }
-        let mut at: ?usize = null
-        for m at i in items { if m.n == message and at == null { at = i } }
-        let i = at ifnull { return not_waiting{ message } }
-        _ = try record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::message_removed{ message } }
-        let u = find{ value, id = thread } ifnull { return }
-        let left = list::items{ list = u.inbox }
-        let gone = left[i].text
-        for k in i + 1..left.len { left[k - 1] = left[k] }
-        _ = list::pop{ list = &u.inbox }
-        free_bytes{ heap = value.heap, bytes = gone }
+        let mut found: ?u32 = null
+        for a in list::items{ list = t.agents } {
+            for m in list::items{ list = a.inbox } { if m.n == message and found == null { found = a.number } }
+        }
+        let agent = found ifnull { return not_waiting{ message } }
+        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::message_removed{ message } }
+        let a = find_agent{ value, thread, agent } ifnull { return }
+        let left = list::items{ list = a.inbox }
+        for m at i in left {
+            if m.n != message { continue }
+            let gone = m.text
+            for k in i + 1..left.len { left[k - 1] = left[k] }
+            _ = list::pop{ list = &a.inbox }
+            free_bytes{ heap = value.heap, bytes = gone }
+            break
+        }
         // No message left for an agent that wasn't started yet: none is.
-        if u.inbox.len == 0 and u.agent == Agent::wanted { u.agent = Agent::idle }
+        if a.inbox.len == 0 and a.run == Run::wanted { a.run = Run::idle }
     }
 
-    // Asks the agent of thread `thread` to stop its running turn: its writing task sends the
+    // Asks agent `agent` of thread `thread` to stop its running turn: its writing task sends the
     // agent's stop, and the process is killed if that turn hasn't ended soon after (agent.ctx).
     // Its waiting approvals are cancelled too (approval::stop).
-    fn ask_stop { mut value: Hub, thread: u64 } -> ! {
-        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
-        if not t.busy or t.agent != Agent::running { return not_running{ thread } }
-        if t.link.stop == Stop::none {
-            t.link.stop = Stop::asked
-            t.link.stop_turn = t.turn
+    fn ask_stop { mut value: Hub, thread: u64, agent: u32 } -> ! {
+        let a = find_agent{ value, thread, agent } ifnull {
+            if find{ value, id = thread } == null { return no_thread{ id = thread } }
+            return no_agent{ agent }
+        }
+        if not a.busy or a.run != Run::running { return not_running{ thread } }
+        if a.link.stop == Stop::none {
+            a.link.stop = Stop::asked
+            a.link.stop_turn = a.turn
         }
     }
 
-    // Changes the mode of the thread's agent (PLAN.md §4.9): its `mode` event, if it is another;
-    // the agent takes it at its next turn (agent.ctx).
-    fn set_mode { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, mode: proto::Mode, time: u64 } -> ! {
+    // Changes the mode of the thread's agent `agent` (PLAN.md §4.9): its `mode` event, if it is
+    // another; the agent takes it at its next turn (agent.ctx).
+    fn set_mode { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, mode: proto::Mode, time: u64 } -> ! {
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        let a = try take_live{ t, agent }
         if mode == proto::Mode::unknown { return bad_mode }
-        if t.mode == mode { return }
-        _ = try record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::mode{ mode } }
+        if a.mode == mode { return }
+        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::mode{ mode } }
     }
 
-    // A new thread's agent's mode: `mode`, or its project's settings' when null; bad_mode where it
-    // is none of the four.
+    // A new agent's mode: `mode`, or its project's settings' when null; bad_mode where it is none
+    // of the four.
     fn get_start_mode { value: Hub, project: u32, mode: ?proto::Mode } -> !proto::Mode {
         let mut m = proto::Mode::auto_edit
         if let given = mode { m = given } else if let p = find_project{ value, id = project } { m = p.mode }
@@ -589,16 +804,81 @@ namespace hub {
         return m
     }
 
-    // Adds a new thread (add_thread), its agent in `mode`, whose first event says so.
-    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, dir: []u8, cwd: []u8, time: u64 } -> ! {
+    // Adds a new thread (add_thread), its agent 1 a `kind` in `mode`, with `model`, `effort` and
+    // `name`: its first event says so.
+    fn add_new_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, id: u64, project: u32, kind: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, dir: []u8, cwd: []u8, time: u64 } -> ! {
         try add_thread{ &value, &fs, id, project, kind, mode, dir, cwd }
-        _ = try record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::mode{ mode } }
+        _ = try record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::agent_added{ agent = kind, model, effort, mode, name, role = "" } }
     }
 
-    // Drops the messages waiting for the thread's agent.
-    fn drop_inbox { mut value: Hub, thread: u64 } {
-        let t = find{ value, id = thread } ifnull { return }
-        free_messages{ heap = value.heap, list = &t.inbox }
+    // Adds an agent of `kind` to the thread, in `mode` (null: its project's settings'), with
+    // `model`, `effort` and `name` (PLAN.md §4.2): its number, one past the thread's last.
+    fn add_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64 } -> !u32 {
+        if kind != proto::Agent::claude and kind != proto::Agent::codex { return bad_agent }
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        if t.archived { return archived_thread{ thread } }
+        let m = try get_start_mode{ value, project = t.project, mode }
+        let mut last: u32 = 0
+        for a in list::items{ list = t.agents } { last = @max(last, a.number) }
+        if last == 4294967295 { return too_many_agents }
+        let number = last + 1
+        _ = try record{ &value, &fs, &mem, thread, agent = number, time, event = proto::Event::agent_added{ agent = kind, model, effort, mode = m, name, role = "" } }
+        return number
+    }
+
+    // Takes agent `agent` out of the thread: agent_working while its turn runs, or your messages
+    // or its approvals wait; last_agent where it is the only one not taken out (a thread always
+    // has one to send to); its process, if one runs, is closed.
+    fn remove_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64 } -> ! {
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        let a = try take_live{ t, agent }
+        let mut live: u32 = 0
+        for b in list::items{ list = t.agents } { if not b.removed { live = live + 1 } }
+        if live <= 1 { return last_agent{ agent } }
+        if a.busy or a.link.asked or a.inbox.len > 0 or a.link.sent.len > 0 or count_waiting{ t = t.*, agent } > 0 or has_approval{ t = t.*, agent } { return agent_working{ agent } }
+        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::agent_removed }
+        let b = find_agent{ value, thread, agent } ifnull { return }
+        if b.run == Run::running { b.link.closing = true }
+        if b.run == Run::wanted { b.run = Run::idle }
+    }
+
+    // Whether an approval of agent `agent` waits.
+    fn has_approval { t: Thread, agent: u32 } -> bool {
+        for p in list::items{ list = t.approvals } { if p.agent == agent { return true } }
+        return false
+    }
+
+    // Changes agent `agent` (PLAN.md §4.2): its program `kind`, model, effort and name, each kept
+    // where null. Another program ends its session (agent_working while its turn runs or
+    // something waits for it, as for remove_agent): its model and effort are then those given,
+    // else the program's own. Nothing that changes is no event. Its process runs on until it has
+    // nothing to do, and is then closed where it can't take the change (agent.ctx's is_stale).
+    fn change_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, kind: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8, time: u64 } -> ! {
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        let a = try take_live{ t, agent }
+        let program = kind ifnull a.kind
+        if program != proto::Agent::claude and program != proto::Agent::codex { return bad_agent }
+        let switch = program != a.kind
+        if switch and (a.busy or a.link.asked or a.inbox.len > 0 or a.link.sent.len > 0 or count_waiting{ t = t.*, agent } > 0 or has_approval{ t = t.*, agent }) { return agent_working{ agent } }
+        let old_model: []u8 = if switch { "" } else { list::items{ list = a.model } }
+        let old_effort: []u8 = if switch { "" } else { list::items{ list = a.effort } }
+        let m = model ifnull old_model
+        let e = effort ifnull old_effort
+        let k = name ifnull list::items{ list = a.name }
+        if not switch and m == list::items{ list = a.model } and e == list::items{ list = a.effort } and k == list::items{ list = a.name } { return }
+        // The record's text is copied before the agent's lists change under it.
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        try utf8::push_fmt{ &b, text = @fmt("{}{}{}", m, e, k) }
+        let all = utf8::view{ b }.bytes
+        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::agent_changed{ agent = program, model = all[..m.len], effort = all[m.len..m.len + e.len], name = all[m.len + e.len..], fresh = switch } }
+    }
+
+    // Drops the messages waiting for the thread's agent `agent`.
+    fn drop_inbox { mut value: Hub, thread: u64, agent: u32 } {
+        let a = find_agent{ value, thread, agent } ifnull { return }
+        free_messages{ heap = value.heap, list = &a.inbox }
     }
 
     // Frees each message's text and empties the list.

@@ -8,9 +8,10 @@
 //   and sandbox of its mode (§4.9), and when the agent has them the role brief
 //   (developerInstructions) and the zultree tools (config.mcp_servers.zultree).
 // - turn/start for each of your messages (`write_user_text`), with the approval policy and
-//   sandbox of the thread's mode, which Codex keeps from that turn on (so a mode changed between
-//   turns applies from the next); turn/interrupt for a Stop (`write_stop`); and answers to Codex's
-//   requests (from `convert`, through agent::Tell, and approval.ctx's for its approvals).
+//   sandbox of the agent's mode, and its model and effort where it names them, which Codex keeps
+//   from that turn on (so a mode, model or effort changed between turns applies from the
+//   next); turn/interrupt for a Stop (`write_stop`); and answers to Codex's requests (from
+//   `convert`, through agent::Tell, and approval.ctx's for its approvals).
 //
 // A request's id is its method, with a number after a colon for those sent more than once
 // (`turn/start:3`): an error's answer says which request failed. The server keeps the ids whose
@@ -202,7 +203,7 @@ namespace codex {
     struct Headers { Authorization: []u8 }
 
     #json_gen::codec
-    struct TurnStartParams { threadId: []u8, input: []InputItem, approvalPolicy: []u8, sandboxPolicy: SandboxPolicy }
+    struct TurnStartParams { threadId: []u8, input: []InputItem, approvalPolicy: []u8, sandboxPolicy: SandboxPolicy, model: ?[]u8, effort: ?[]u8 }
 
     // turn/start's sandbox, as its policy says it (thread/start's is a name: `sandbox`).
     #json_gen::codec
@@ -323,7 +324,7 @@ namespace codex {
         return ThreadParams{
             threadId = if resume { start.session } else { null },
             cwd = start.cwd,
-            model = start.model,
+            model = if start.model.len > 0 { start.model } else { null },
             approvalPolicy = approval_policy{ mode = start.mode },
             sandbox = sandbox{ mode = start.mode },
             developerInstructions = start.brief,
@@ -332,11 +333,12 @@ namespace codex {
         }
     }
 
-    // Your message: turn/start in Codex's thread `thread`, request `id` (write_id), in `mode`.
-    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, id: []u8, mode: proto::Mode } -> ! {
+    // Your message: turn/start in Codex's thread `thread`, request `id` (write_id), in `mode`,
+    // with `model` and `effort` (empty: not given, so Codex keeps the last turn's, or its own).
+    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, id: []u8, mode: proto::Mode, model: []u8, effort: []u8 } -> ! {
         let input: [1]InputItem = [InputItem::text{ text }]
         try begin_message{ &writer, id, method = "turn/start" }
-        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..], approvalPolicy = approval_policy{ mode }, sandboxPolicy = get_sandbox_policy{ mode } } }
+        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..], approvalPolicy = approval_policy{ mode }, sandboxPolicy = get_sandbox_policy{ mode }, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null } } }
         try end_message{ &writer }
     }
 

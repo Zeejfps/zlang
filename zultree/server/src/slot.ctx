@@ -171,9 +171,9 @@ namespace slot {
         said.lines = 0
         said.hash = 14695981039346656037
         said.size = 0
-        if let out = child.stdout { read_stdout{ &proc, pipe = out, whole, most, &said } iferr err{ error } { return kill_child{ &proc, child, error } } }
+        if let out = child.stdout { read_stdout{ &proc, pipe = out, whole, most, &said } iferr err{ error } { return kill_child{ &proc, &child, error } } }
         said.stdout_len = said.len
-        said.code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, child, error } }
+        said.code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, &child, error } }
         // git wrote through a copy of the handle, which shares its position: back to the start.
         try fs::seek{ &fs, file = err, offset = 0 }
         while said.len < said.out.len {
@@ -183,11 +183,44 @@ namespace slot {
         }
     }
 
+    // Whether a process group could be recorded in the data folder `data` now (groups.ctx): its
+    // groups folder made, and a file written there and removed, named `probe-NAME` (a name that
+    // is no group's: a server that finds one left removes it). Checked before a group's process
+    // starts, so one that couldn't be recorded doesn't run at all. Nothing for an empty `data`.
+    fn check_groups { mut fs: Fs, data: []u8, name: []u8 } -> ! {
+        if data.len == 0 { return }
+        let mut db: [4100]u8
+        let dir = try write_fmt{ into = db[..], text = @fmt("{}/{}", data, groups::FOLDER) }
+        try client::make_dirs{ &fs, dir }
+        let mut pb: [4300]u8
+        let path = try write_fmt{ into = pb[..], text = @fmt("{}/probe-{}", dir, name) }
+        _ = try fs::write_all{ &fs, path, bytes = "" }
+        try fs::remove{ &fs, path }
+    }
+
     // A child whose reading or waiting failed (its task asked to stop: the server stopping) is
-    // killed, with its group where it has one, so nothing of it goes on: `error`, to return.
-    fn kill_child { mut proc: Proc, child: proc::Child, error: error } -> error {
-        _ = proc::kill{ &proc, child } iferr {}
+    // ended (end_child), so nothing of it goes on: `error`, to return.
+    fn kill_child { mut proc: Proc, mut child: proc::Child, error: error } -> error {
+        _ = end_child{ &proc, &child }
         return error
+    }
+
+    // Ends `child` at once, with its group where it has one, and waits for it: whether it was
+    // waited for. One whose kill fails and that hasn't ended, or whose wait fails (its task asked
+    // to stop), is let go of (proc::release, which reaps it once it has ended), never waited
+    // for here: its group's record (groups.ctx) is then to be kept, for the next server to end.
+    fn end_child { mut proc: Proc, mut child: proc::Child } -> bool {
+        if proc::kill{ &proc, child } is err {
+            let ended = proc::wait_for{ &proc, &child, nanoseconds = 0 } iferr null
+            if ended != null { return true }
+            proc::release{ &proc, &child }
+            return false
+        }
+        if proc::wait{ &proc, &child } is err {
+            proc::release{ &proc, &child }
+            return false
+        }
+        return true
     }
 
     // A new empty file in the system's temporary folder for git's standard error: its path, in
@@ -753,18 +786,29 @@ namespace slot {
         let posix: [2][]u8 = ["sh", file]
         let argv: [][]u8 = if windows { shell[..] } else { posix[..] }
         let options = proc::Options{ env = list::items{ list = vars }, dir = if windows { dir } else { slot }, stdin = proc::Stdio::ignore, stdout = proc::Stdio::file{ file = out }, stderr = proc::Stdio::file{ file = out }, group = true, .. }
+        // Its group can be recorded, or it doesn't start (check_groups).
+        let mut kb: [200]u8
+        try check_groups{ &fs, data = run.data, name = try write_fmt{ into = kb[..], text = @fmt("script-{}-{}", run.name, script) } }
         let mut child = try proc::spawn{ &proc, argv, options }
-        // Its group, in the data folder until it has been waited for (groups.ctx).
+        // Its group, in the data folder until it has been waited for (groups.ctx). One that can't
+        // be recorded now (the folder changed since its check) is ended, and the script fails. The record goes only once
+        // the script has been waited for; one killed and let go of (its task asked to stop) is
+        // left to the next server.
         let mut gb: [groups::PATH_MOST]u8
-        let recorded = groups::record{ &proc, &fs, data = run.data, child, into = gb[..] } iferr { gb[..0] }
-        defer groups::forget{ &fs, path = recorded }
+        let recorded = groups::record{ &proc, &fs, data = run.data, child, into = gb[..] } iferr err{ error } { return kill_child{ &proc, &child, error } }
+        let mut reaped = false
+        defer if reaped { groups::forget{ &fs, path = recorded } }
         let mut waited: u64 = 0
         let mut code: i32 = 0
         let mut timed_out = false
         while true {
-            let got = proc::wait_for{ &proc, &child, nanoseconds = SCRIPT_WATCH_NS } iferr err{ error } { return kill_child{ &proc, child, error } }
+            let got = proc::wait_for{ &proc, &child, nanoseconds = SCRIPT_WATCH_NS } iferr err{ error } {
+                reaped = end_child{ &proc, &child }
+                return error
+            }
             if let c = got {
                 code = c
+                reaped = true
                 break
             }
             waited = waited + SCRIPT_WATCH_NS

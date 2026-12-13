@@ -35,6 +35,12 @@ namespace pool {
     const NONE: usize = 18446744073709551615
     // The highest number a slot may have.
     const SLOT_MOST: u32 = 1000
+    // The least and the most a catch-up may hold, in tokens (PLAN.md §4.2). The most, 4 bytes a
+    // token, keeps its `caught_up` event within what a client takes in one message
+    // (client::MESSAGE_MOST, 16 MiB) however its text's bytes are escaped as JSON (6 bytes at
+    // most for one, `\u0001`).
+    const CATCH_UP_LEAST: u32 = 1000
+    const CATCH_UP_MOST: u32 = 500000
 
     // A pool's folder that is a file, or has no slot number left.
     error bad_pool
@@ -294,17 +300,18 @@ namespace pool {
 
     // Makes a new thread of `project`, with an agent of `agent`, in a slot of its pool, on its
     // branch from `base` (null: the settings', or the project's folder's), its agent in `mode`
-    // (null: the settings'), its first event at `time`: its id. Its folder is `threads/<id>` in
+    // (null: the settings'), with `model`, `effort` and `name` (empty: none), its first event at
+    // `time`: its id. Its folder is `threads/<id>` in
     // the data folder `data`. On a failure, `said` holds what git or a script
     // said, and the slot is given back (give_back; broken where it couldn't be made).
-    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, time: u64, mut said: slot::Said } -> !u64 {
+    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, mut said: slot::Said } -> !u64 {
         // A mode none of the four is refused before a slot is touched.
         let start_mode = try sync::with{ guarded = &hub, run = hub::get_start_mode{ project, mode, _ } }
         let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
         let claim = try sync::when{ &threads, guarded = &hub, ready = is_claimable{ project, _ }, run = claim_for{ &threads, &fs, &mem, data, project, thread = id, prefer = "", more, _ } }
         defer free_claim{ &mem, claim }
         try ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said }
-        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, time, claim, &said }
+        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, model, effort, name, time, claim, &said }
         if made is err{ error } {
             let mut wb: [4096]u8
             let n = slot::write_why{ error, said, into = wb[..] }
@@ -314,7 +321,7 @@ namespace pool {
         return id
     }
 
-    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, time: u64, claim: Claim, mut said: slot::Said } -> ! {
+    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, time: u64, claim: Claim, mut said: slot::Said } -> ! {
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -331,7 +338,7 @@ namespace pool {
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
         // event says it too (PLAN.md §4.9), as it is added.
         try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode }
-        try sync::with{ guarded = &hub, run = hub::add_new_thread{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, dir = d, cwd = claim.slot, time, _ } }
+        try sync::with{ guarded = &hub, run = hub::add_new_thread{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, dir = d, cwd = claim.slot, time, _ } }
     }
 
     // ---- archive
@@ -366,7 +373,7 @@ namespace pool {
 
     fn has_no_agent { value: hub::Hub, thread: u64 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return true }
-        return t.agent == hub::Agent::idle
+        return hub::is_all_idle{ t = t.* }
     }
 
     fn nothing { mut value: hub::Hub } -> ! {}
@@ -375,11 +382,11 @@ namespace pool {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
-        if t.busy or t.saving or t.waiting.len > 0 or t.inbox.len > 0 { return hub::thread_running{ thread } }
+        if t.busy or t.saving or t.waiting.len > 0 or hub::has_inbox{ t = t.* } { return hub::thread_running{ thread } }
         t.archived = true
         t.moving = true
-        // Its agent's process, if one runs, is closed (agent.ctx's watch_process).
-        if t.agent == hub::Agent::running { t.link.closing = true }
+        // Its agents' processes, where they run, are closed (agent.ctx's watch_process).
+        hub::close_all{ t }
         value.threads_version = value.threads_version + 1
         let mut n: u32 = 0
         let mut holds = false
@@ -499,7 +506,8 @@ namespace pool {
         hub::free_bytes{ heap = value.heap, bytes = t.cwd }
         t.cwd = try hub::copy{ value, bytes = slot }
         t.moving = false
-        try store::write_meta{ &threads, &fs, &mem, dir = t.dir, id = thread, project = t.project, agent = t.kind, cwd = slot, mode = t.mode }
+        let one = hub::get_agent{ t, agent = 1 } ifnull { return hub::no_agent{ agent = 1 } }
+        try store::write_meta{ &threads, &fs, &mem, dir = t.dir, id = thread, project = t.project, agent = one.kind, cwd = slot, mode = one.mode }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::unarchived{ slot, restored } }
         if why.len > 0 { _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::error{ text = why } } }
     }
@@ -554,12 +562,14 @@ namespace pool {
     error bad_settings{ why: []u8 }
 
     // Whether settings may be a project's: at least 1 slot ready, at least as many slots at most,
-    // each variable NAME=VALUE, and a mode the server knows.
+    // each variable NAME=VALUE, a mode the server knows, and a catch-up of CATCH_UP_LEAST to
+    // CATCH_UP_MOST tokens.
     fn check_settings { settings: proto::Settings } -> ! {
         if settings.mode == proto::Mode::unknown { return bad_settings{ why = "the mode is none of Ask, Auto-edit, Full and Plan" } }
         if settings.ready < 1 { return bad_settings{ why = "keep at least 1 slot ready" } }
         if settings.most < settings.ready { return bad_settings{ why = "the most slots can't be fewer than the slots kept ready" } }
         if settings.most > SLOT_MOST { return bad_settings{ why = "at most 1000 slots" } }
+        if settings.catch_up < CATCH_UP_LEAST or settings.catch_up > CATCH_UP_MOST { return bad_settings{ why = "a catch-up holds 1000 to 500000 tokens" } }
         for v in settings.env {
             let mut eq: usize = 0
             while eq < v.len and v[eq] != '=' { eq = eq + 1 }

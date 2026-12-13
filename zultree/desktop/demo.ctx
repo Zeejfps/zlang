@@ -92,7 +92,7 @@ namespace desk {
                 input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..] },
             proto::Event::user_text{ text = "Then run the end-to-end tests." },
         ]
-        for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, event = e } }
+        for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
@@ -161,7 +161,7 @@ namespace desk {
         let last_time = if d.ago > 0 and now > d.ago { now - d.ago } else { now }
         try list::push{ list = &c.threads, item = client::Thread{
             id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, archived = d.archived, mode = d.mode,
-            process = d.running or d.approvals > 0,
+            process = d.running or d.approvals > 0, first = 1,
         } }
     }
 }

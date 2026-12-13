@@ -149,9 +149,9 @@ namespace client_tests {
         let mut c = client::new_client{ heap = &h }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = "/no/such" }
         try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null }
-        try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, text = "hi" }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, agent = 1, text = "hi" }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"text\":\"hi\"}\n")
+        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"agent\":1,\"text\":\"hi\"}\n")
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"not a git repository\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let note: []u8 = list::items{ list = c.note }
@@ -337,7 +337,7 @@ namespace client_tests {
         try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"a\",\"name\":\"A\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true},{\"id\":\"b\",\"name\":\"B\",\"efforts\":[],\"effort\":\"\",\"default\":false}]}" }
         try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"claude\",\"models\":[{\"id\":\"opus\",\"name\":\"Opus\",\"efforts\":[],\"effort\":\"\",\"default\":true}]}" }
         try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"c\",\"name\":\"C\",\"efforts\":[\"medium\"],\"effort\":\"medium\",\"default\":true}]}" }
-        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"agent\":\"codex\",\"title\":\"hi\",\"status\":\"idle\",\"last_event\":0,\"last_time\":0}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":0,\"last_time\":0,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\",\"removed\":true},{\"number\":2,\"agent\":\"codex\",\"model\":\"c\",\"mode\":\"plan\",\"name\":\"rev\",\"status\":\"running\",\"approvals\":1,\"process\":true}]}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let models = list::items{ list = c.models }
         @require(&t, models.len == 2)
@@ -349,8 +349,17 @@ namespace client_tests {
         @expect(&t, efforts == "medium")
         @expect(&t, models[1].ends.len == 1)
         @expect(&t, models[1].default)
+        // The thread's first agent not taken out is the one its messages go to, for now.
         @require(&t, c.threads.len == 1)
-        @expect(&t, list::items{ list = c.threads }[0].agent == proto::Agent::codex)
+        let th = list::items{ list = c.threads }[0]
+        @expect(&t, th.agent == proto::Agent::codex and th.mode == proto::Mode::plan and th.first == 2)
+        @expect(&t, client::get_first_agent{ client = c, thread = 4 } == 2)
+        @require(&t, c.agents.len == 2)
+        let two = list::items{ list = c.agents }[1]
+        let model: []u8 = list::items{ list = two.model }
+        let name: []u8 = list::items{ list = two.name }
+        @expect(&t, two.thread == 4 and two.number == 2 and model == "c" and name == "rev" and two.running and two.approvals == 1 and two.process)
+        @expect(&t, list::items{ list = c.agents }[0].removed)
     }
 
     // The thread list counts as the server's once one came: before it the client knows no thread
@@ -424,11 +433,11 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let c = client::new_client{ heap = &h }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
-        try client::apply_event{ client = c, &entries, n = 1, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
+        try client::apply_event{ client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
         list::items{ list = entries }[0].text.realloc = refuse_large
         let before = list::items{ list = entries }[0].version
         let long = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
-        let failed = client::apply_event{ client = c, &entries, n = 2, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
+        let failed = client::apply_event{ client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
         @expect(&t, failed)
         @expect(&t, list::items{ list = entries }[0].version != before)
     }
@@ -443,7 +452,7 @@ namespace client_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
-        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"mode\":\"ask\",\"approvals\":1}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":1,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"running\",\"approvals\":1}]}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let th = list::items{ list = c.threads }[0]
         @expect(&t, th.mode == proto::Mode::ask and th.approvals == 1)
@@ -468,9 +477,9 @@ namespace client_tests {
         @expect(&t, b.preview.len == 0 and entry_text{ e = es[2] } == "git status")
 
         try client::ask_answer{ client = &c, &mailbox, &mem, thread = 4, approval = 1, answer = proto::Answer::deny, message = "not there", mode = null }
-        try client::ask_set_mode{ client = &c, &mailbox, &mem, thread = 4, mode = proto::Mode::plan }
+        try client::ask_set_mode{ client = &c, &mailbox, &mem, thread = 4, agent = 1, mode = proto::Mode::plan }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"deny\",\"message\":\"not there\"}\n{\"type\":\"set_mode\",\"request\":2,\"thread\":4,\"mode\":\"plan\"}\n")
+        @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"deny\",\"message\":\"not there\"}\n{\"type\":\"set_mode\",\"request\":2,\"thread\":4,\"agent\":1,\"mode\":\"plan\"}\n")
         let version = es[1].version
         try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"not there\",\"told\":false}}]}" }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"no such thread\"}" }

@@ -9,8 +9,8 @@
 // takes it, when the server answers it at once (`rule`).
 //
 // What "allow for this agent" allows, the same agent of the same thread, from then on, until a
-// stricter mode is set (Plan, then Ask, then Auto-edit, then Full: setting one earlier in that
-// order drops every rule, hub::note):
+// stricter mode is set for that agent (Plan, then Ask, then Auto-edit, then Full: setting one
+// earlier in that order drops every rule of the agent's, hub::note):
 // - A command (Claude's Bash or PowerShell, Codex's commandExecution): the same tool, and a
 //   command that starts with the same words as the approved one's first two (`git status --short`
 //   allows `git status` and `git status -s`, not `git push`). Words are split at spaces and tabs.
@@ -93,6 +93,8 @@ namespace approval {
     const KEEP_PLANNING: []u8 = "The user wants you to keep planning."
     // What Claude is told when its approval is cancelled by a Stop.
     const STOPPED: []u8 = "The user stopped the turn."
+    // What an agent taken out of its thread is told of what it asks.
+    const REMOVED: []u8 = "You were taken out of this zultree thread."
     // What an agent is told, and the thread's `error`, when its approvals' numbers have run out.
     const NO_NUMBERS: []u8 = "this thread has had 4294967295 approvals, which is all zultree numbers: the agent's request was refused"
 
@@ -349,14 +351,24 @@ namespace approval {
         return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
     }
 
-    // The thread's agent's mode is `mode` (a `mode` event, a plan approved): a stricter one than
-    // it was drops every rule (the header).
-    fn set_mode { t: *mut hub::Thread, mode: proto::Mode } {
-        if rank_mode{ mode } < rank_mode{ mode = t.mode } {
-            for &r in list::items{ list = t.rules } { free_rule{ r = &r } }
-            list::clear{ list = &t.rules }
+    // The thread's agent `agent`'s mode is `mode` (a `mode` event, a plan approved): a stricter
+    // one than it was drops every rule of that agent's (the header).
+    fn set_mode { t: *mut hub::Thread, agent: u32, mode: proto::Mode } {
+        let a = hub::get_agent{ t, agent } ifnull { return }
+        if rank_mode{ mode } < rank_mode{ mode = a.mode } {
+            let rules = list::items{ list = t.rules }
+            let mut kept: usize = 0
+            for &r in rules {
+                if r.agent == agent {
+                    free_rule{ &r }
+                } else {
+                    rules[kept] = r
+                    kept = kept + 1
+                }
+            }
+            while t.rules.len > kept { _ = list::pop{ list = &t.rules } }
         }
-        t.mode = mode
+        a.mode = mode
     }
 
     fn free_pending { mut p: Pending } {
@@ -376,36 +388,46 @@ namespace approval {
         return null
     }
 
-    // The waiting approval whose agent's request is `request`; 0 for none.
-    fn find_request { t: *mut hub::Thread, request: []u8 } -> u32 {
-        for p in list::items{ list = t.approvals } { if p.request.len > 0 and list::items{ list = p.request } == request { return p.id } }
+    // The waiting approval of agent `agent` whose request is `request`; 0 for none.
+    fn find_request { t: *mut hub::Thread, agent: u32, request: []u8 } -> u32 {
+        for p in list::items{ list = t.approvals } { if p.agent == agent and p.request.len > 0 and list::items{ list = p.request } == request { return p.id } }
         return 0
     }
 
     // ---- asking, answering, cancelling
 
-    // An agent's request for approval, under the hub's lock: its `approval` event; then it waits,
-    // unless an allow for this agent takes it, and the server answers it. One that comes while a
-    // Stop waits is refused at once; an approval still waiting with the same request id is
-    // withdrawn first (the agent can't be waiting for it).
-    fn take_ask { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, ask: Ask, mut scratch: arena::Arena } -> ! {
-        try withdraw{ &value, &fs, &mem, thread, time, request = ask.request }
+    // Agent `agent`'s request for approval, under the hub's lock: its `approval` event; then it
+    // waits, unless an allow for this agent takes it, and the server answers it. One that comes
+    // while a Stop waits is refused at once; an approval of the agent's still waiting with the
+    // same request id is withdrawn first (the agent can't be waiting for it).
+    fn take_ask { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, ask: Ask, mut scratch: arena::Arena } -> ! {
+        try withdraw{ &value, &fs, &mem, thread, agent, time, request = ask.request }
         let t = hub::find{ value, id = thread } ifnull { return }
+        let a = hub::get_agent{ t, agent } ifnull { return }
+        // An agent taken out asks nothing: its process, being closed, is refused, with no event.
+        if a.removed {
+            let mut h = heap::new{ &mem }
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            _ = try write_answer_line{ &writer, reply = ask.reply, request = ask.request, input = ask.input.text, allow = false, message = REMOVED }
+            try push_line{ &value, thread, agent, line = json::view{ writer } }
+            return
+        }
         if t.last_approval == 4294967295 {
             let mut h = heap::new{ &mem }
             let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
             defer json::free{ &writer }
             _ = try write_answer_line{ &writer, reply = ask.reply, request = ask.request, input = ask.input.text, allow = false, message = NO_NUMBERS }
-            try push_line{ &value, thread, line = json::view{ writer } }
-            _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::error{ text = NO_NUMBERS } }
+            try push_line{ &value, thread, agent, line = json::view{ writer } }
+            _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::error{ text = NO_NUMBERS } }
             return
         }
         let mut patterns = try make_patterns{ ask, cwd = t.cwd, windows = value.windows, &scratch }
         if ask.kind == proto::ApprovalKind::file_edit and patterns.len > 0 and not are_really_inside{ &fs, &mem, paths = ask.paths, cwd = t.cwd, windows = value.windows } { patterns = patterns[..0] }
-        let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent = 1, ask, patterns, windows = value.windows }
-        let stopping = t.link.stop != hub::Stop::none
+        let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent, ask, patterns, windows = value.windows }
+        let stopping = a.link.stop != hub::Stop::none
         let id = t.last_approval + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::approval{ approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval{ approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns } }
         let u = hub::find{ value, id = thread } ifnull { return }
         let p = find_pending{ t = u, approval = id } ifnull { return }
         for c in ask.request { try list::push{ list = &p.request, item = c } }
@@ -418,11 +440,11 @@ namespace approval {
         }
     }
 
-    // The agent took back its request `request` (or made another with its id): the approval
+    // Agent `agent` took back its request `request` (or made another with its id): the approval
     // waiting for it, if one is, is cancelled, with nothing written to the agent.
-    fn withdraw { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, request: []u8 } -> ! {
+    fn withdraw { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, request: []u8 } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return }
-        let id = find_request{ t, request }
+        let id = find_request{ t, agent, request }
         if id == 0 { return }
         try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = "", mode = null, time, write = false }
     }
@@ -448,13 +470,21 @@ namespace approval {
     // line made and room for it kept, then its `approval_answered` event (with a plan approved,
     // the mode it goes on in, then the `mode` event), then the line in the outbox; so a failed
     // event's write sends nothing. A plan approved asks Claude for the mode and waits for its
-    // answer (hub::Link's `mode_request`).
+    // answer (hub::Link's `mode_request`). Its agent is the approval's.
     fn answer_pending { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: []u8, mode: ?proto::Mode, time: u64, write: bool } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return }
         let p = find_pending{ t, approval } ifnull { return }
+        let agent = p.agent
+        let a = hub::get_agent{ t, agent } ifnull {
+            // Its agent isn't the thread's (a log whose `agent_added` couldn't be read): it is
+            // answered in the log alone, as nobody can be told.
+            let said: ?[]u8 = if answer == proto::Answer::deny and message.len > 0 { message } else { null }
+            _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = false, mode = null } }
+            return
+        }
         let allow = answer == proto::Answer::once or answer == proto::Answer::always or answer == proto::Answer::rule
         let plan = p.kind == proto::ApprovalKind::plan and allow
-        let now = if plan { mode ifnull proto::Mode::ask } else { t.mode }
+        let now = if plan { mode ifnull proto::Mode::ask } else { a.mode }
         let send = write and p.request.len > 0
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
@@ -464,17 +494,17 @@ namespace approval {
         let request: []u8 = if plan { try claude::write_request_id{ into = ib[..], prefix = "mode-a", n = approval } } else { "" }
         if plan { try claude::write_mode{ &writer, mode = now, id = request } }
         let line = if send { try hub::copy{ value, bytes = json::view{ writer } } } else { try hub::copy{ value, bytes = "" } }
-        list::reserve{ list = &t.link.outbox, extra = 1 } iferr err{ error } {
+        list::reserve{ list = &a.link.outbox, extra = 1 } iferr err{ error } {
             hub::free_bytes{ heap = value.heap, bytes = line }
             return error
         }
         let said: ?[]u8 = if answer == proto::Answer::deny and message.len > 0 { message } else { null }
-        let recorded = hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan { now } else { null } } }
+        let recorded = hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan { now } else { null } } }
         if recorded is err{ error } {
             hub::free_bytes{ heap = value.heap, bytes = line }
             return error
         }
-        let u = hub::find{ value, id = thread } ifnull { return }
+        let u = hub::find_agent{ value, thread, agent } ifnull { return }
         if send {
             try list::push{ list = &u.link.outbox, item = hub::Message{ text = line, .. } }
         } else {
@@ -484,15 +514,15 @@ namespace approval {
             list::clear{ list = &u.link.mode_request }
             for c in request { try list::push{ list = &u.link.mode_request, item = c } }
             u.link.mode_wanted = now
-            _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::mode{ mode = now } }
+            _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::mode{ mode = now } }
         }
     }
 
-    // A line for the thread's agent, ahead of your messages.
-    fn push_line { mut value: hub::Hub, thread: u64, line: []u8 } -> ! {
-        let t = hub::find{ value, id = thread } ifnull { return }
+    // A line for the thread's agent `agent`, ahead of your messages.
+    fn push_line { mut value: hub::Hub, thread: u64, agent: u32, line: []u8 } -> ! {
+        let a = hub::find_agent{ value, thread, agent } ifnull { return }
         let text = try hub::copy{ value, bytes = line }
-        try list::push{ list = &t.link.outbox, item = hub::Message{ text, .. } }
+        try list::push{ list = &a.link.outbox, item = hub::Message{ text, .. } }
     }
 
     // An approval's answer, as its agent reads it (`reply`, its `request` and Claude's tool's
@@ -515,21 +545,25 @@ namespace approval {
         }
     }
 
-    // Cancels the thread's waiting approvals, each with an `approval_answered` event; `write`:
-    // the agent is answered no first (a Stop's), else it has gone or its turn has ended.
-    fn cancel_all { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, write: bool } -> ! {
+    // Cancels agent `agent`'s waiting approvals (null: every agent's), each with an
+    // `approval_answered` event; `write`: the agent is answered no first (a Stop's), else it has
+    // gone or its turn has ended.
+    fn cancel_all { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: ?u32, time: u64, write: bool } -> ! {
         while true {
             let t = hub::find{ value, id = thread } ifnull { return }
-            if t.approvals.len == 0 { return }
-            let id = list::items{ list = t.approvals }[0].id
+            let mut id: u32 = 0
+            for p in list::items{ list = t.approvals } {
+                if id == 0 and (agent == null or agent == p.agent) { id = p.id }
+            }
+            if id == 0 { return }
             try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write }
         }
     }
 
-    // Stops the thread's running turn (hub::ask_stop), its waiting approvals cancelled first: the
-    // agent is answered no, then stopped.
-    fn stop { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64 } -> ! {
-        try hub::ask_stop{ &value, thread }
-        try cancel_all{ &value, &fs, &mem, thread, time, write = true }
+    // Stops agent `agent`'s running turn (hub::ask_stop), its waiting approvals cancelled first:
+    // the agent is answered no, then stopped.
+    fn stop { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64 } -> ! {
+        try hub::ask_stop{ &value, thread, agent }
+        try cancel_all{ &value, &fs, &mem, thread, agent, time, write = true }
     }
 }

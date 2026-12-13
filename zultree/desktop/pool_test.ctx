@@ -23,6 +23,7 @@ namespace pool_tests {
     fn set_fields { mut fields: desk::ProjectFields, ready: []u8, most: []u8 } -> ! {
         _ = desk::set_field{ field = &fields.ready, text = ready }
         _ = desk::set_field{ field = &fields.most, text = most }
+        _ = desk::set_field{ field = &fields.catch_up, text = "20000" }
         _ = desk::set_field{ field = &fields.pool, text = " D:/pools/zlang " }
         try ui::set_edit_text{ edit = &fields.env, text = "A=1\n\nB=2\n" }
         try ui::set_edit_text{ edit = &fields.setup, text = "mklink /J build ..\\build" }
@@ -38,7 +39,7 @@ namespace pool_tests {
             @expect(&t, false)
             return
         }
-        @expect(&t, s.ready == 2 and s.most == 5)
+        @expect(&t, s.ready == 2 and s.most == 5 and s.catch_up == 20000)
         @expect(&t, s.pool == "D:/pools/zlang")
         @expect(&t, s.env.len == 2 and s.env[1] == "B=2")
         @expect(&t, s.setup == "mklink /J build ..\\build")
@@ -162,7 +163,7 @@ namespace pool_tests {
         @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" })
         @require(&t, app.fields.saving)
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"ask\"}}\n")
+        @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"ask\",\"catch_up\":16000}}\n")
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"project\":1}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, not app.configuring_project)

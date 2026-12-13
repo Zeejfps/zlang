@@ -147,8 +147,8 @@ namespace claude {
     }
 
     // The arguments after Claude's program: stream-json in and out, its approvals asked on its
-    // standard output (`--permission-prompt-tool stdio`), the mode, and the session it resumes, if
-    // it has one. They point into `start`. `--allow-dangerously-skip-permissions` lets the mode be
+    // standard output (`--permission-prompt-tool stdio`), the mode, the model and effort where the
+    // agent names them, and the session it resumes, if it has one. They point into `start`. `--allow-dangerously-skip-permissions` lets the mode be
     // changed to bypassPermissions (Full) while it runs; without it Claude refuses that change
     // (bypass_not_launched). It starts in no mode but the one given.
     fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start } -> ! {
@@ -158,9 +158,13 @@ namespace claude {
         ]
         for a in fixed { try list::push{ list = &argv, item = a } }
         try list::push{ list = &argv, item = mode_name{ mode = start.mode } }
-        if let model = start.model {
+        if start.model.len > 0 {
             try list::push{ list = &argv, item = "--model" }
-            try list::push{ list = &argv, item = model }
+            try list::push{ list = &argv, item = start.model }
+        }
+        if start.effort.len > 0 {
+            try list::push{ list = &argv, item = "--effort" }
+            try list::push{ list = &argv, item = start.effort }
         }
         if let brief = start.brief {
             try list::push{ list = &argv, item = "--append-system-prompt" }

@@ -22,7 +22,7 @@ not worked around in zultree.
 | **Client** | Any program that connects to a server. First the desktop app `zultree`; later an Android app. |
 | **Project** | A git repo on the server's machine. |
 | **Thread** | A conversation inside a project, with one or more agents, working in one worktree. |
-| **Agent** | One Claude or Codex taking part in a thread, with its own model, effort and permission mode. |
+| **Agent** | One Claude or Codex taking part in a thread, with its own model, effort and permission mode, numbered in its thread (1, 2, 3...). |
 | **Turn** | One message to an agent and everything that agent does in reply. |
 | **Slot** | A git worktree in the project's pool. Every thread works in a slot, never in the project folder. |
 | **Todo list** | A project's checklist, in groups, that you and agents can both read and change. |
@@ -137,21 +137,23 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - One process per agent in a thread. It starts when the agent gets a message and stays while
   there is work. After 10 minutes with nothing to do it is closed; the next message starts it again
   and resumes the session.
-  - Nothing to do: no turn runs or was asked, no message waits, no approval waits, its slot isn't
-    being worked on and its last checkpoint is in. The time is the server's `--idle SECONDS`.
+  - Nothing to do: no turn of the agent's runs or was asked, no message waits for it, no approval
+    of its waits, its slot isn't being worked on and its last checkpoint is in. Another agent's
+    turn doesn't count. The time is the server's `--idle SECONDS`.
   - Closing ends the agent's input, which ends Claude and Codex; one that still runs 5 seconds
     later is killed, with everything it started. A message that comes meanwhile waits and starts
     the next process. Clients see whether the process runs (the thread list's `process`).
-  - The new process starts in the thread's mode then (`--permission-mode`, Codex's policy and
-    sandbox on `thread/resume`).
+  - The new process starts in the agent's mode, model and effort then (`--permission-mode`,
+    `--model`, `--effort`; Codex's policy, sandbox and model on `thread/resume`, its model and
+    effort on each `turn/start`).
   - A session that can't be resumed (Claude's `result` that fails before any `system/init`, as for
     a session that is gone; Codex's error answer to `thread/resume`) is a `session_lost` event with
     the agent's words. Claude's process is killed and your messages it had wait again; the next
     process starts a new session. Codex starts a new thread in the same process. The next message
-    starts with a note that the earlier session couldn't be resumed and the new one has none of
-    the thread's messages (catching it up is §4.2's, M5).
-- **Stop:** ask the agent to stop. If the turn has not ended after 5 seconds, kill the agent and
-  everything it started, and mark the turn as interrupted. Messages waiting for the agent stay,
+    starts with a note that the earlier session couldn't be resumed, then the thread so far (a
+    catch-up, §4.2).
+- **Stop:** ask one agent to stop its turn. If the turn has not ended after 5 seconds, kill the
+  agent and everything it started, and mark the turn as interrupted. Messages waiting for the agent stay,
   and none goes to it until the stopped turn has ended; a client can take one out before the
   agent has it (`remove_message`, a `message_removed` event).
 - Stop's 5 seconds start when the Stop comes, whatever the agent is doing, and only the turn it
@@ -161,7 +163,7 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   a turn, and an exit code other than 0, get an error. A process that ends before any turn starts
   while messages wait is started again after 1 second, then 2; after the third such end the
   messages are dropped with an error. A process whose output has ended is killed 5 seconds later.
-- A thread whose agent is neither Claude nor Codex is refused when it is made.
+- A thread or an agent of neither Claude nor Codex is refused when it is made or added.
 - As the server stops (Ctrl-C, SIGTERM, Windows closing the console or shutting down), it starts
   no agent, gives none a message, asks each running turn to stop (cancelling its approvals) and
   closes the other processes; then it closes its connections and its listener. What still runs 5
@@ -181,19 +183,85 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   nothing does. So the server lists each group it starts (an agent's, a script's) in the data
   folder's `groups` folder while it runs, and takes it off once it has ended. A server that
   starts ends what is left of each group listed there, if it is still that group and not one that
-  took its number since, then empties the folder. It ends no other process. A log line that can't be read is kept in
-  `events.jsonl.bad` and replaced by an error event, so the log always loads.
+  took its number since, then empties the folder. It ends no other process. Before a process
+  starts, the server checks that it can list its group (it makes the folder, writes a file there
+  and removes it); where it can't, the process doesn't start, and its start fails (an agent's
+  `error` event, a failed start that is tried again; a script's failure). One whose group can't be
+  listed once it has started (the folder changed in between) is ended and waited for at once, and
+  fails the same way. (std can't start a process held before it runs anything, which would close
+  that gap: it would need `proc::Options` to start one suspended and a `proc::resume`, or the
+  group's mark before the start.) A group is taken
+  off the list only once its process has been waited for: one killed and not waited for (its task
+  stopped as the server stops) stays listed, for the next server. A log line that can't be read is
+  kept in `events.jsonl.bad` and replaced by an error event, so the log always loads; an
+  approval of an agent the log no longer has (its `agent_added` was such a line) is cancelled in
+  the log alone.
 - Writing to an agent that has closed its input fails, and doesn't end the server.
 
 ### 4.2 Several agents in a thread
 
+M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
+
+- A thread has any number of agents. Each has a number in the thread (1, 2, 3... in the order they
+  were added, never reused), a program (Claude or Codex), a model and an effort (empty: the
+  program's own), a mode (§4.9), a name (empty: none; clients show its program and number,
+  "Codex 2"), and a role (empty until roles, M5 step 4).
+- A new thread has agent 1, of the program, mode, model, effort and name the request gives. More
+  are added at any time (`add_agent`), in the mode the request names, else the project's.
 - All agents in a thread share its slot.
-- Each message you send goes to one agent. The composer remembers the last one you picked.
-- When an agent gets a message after other agents have worked, zultree adds what happened since its
-  last turn: the other agents' messages and short summaries of their tool calls, up to a size limit.
-  Anything left out can be read with the "read thread" tool.
-- Switching an agent's model, or between Claude and Codex, works the same way: the new session
-  gets the thread so far, up to the size limit.
+- Each message you send goes to one agent (`send`'s `agent`). The composer remembers the last one
+  you picked (M7 step 2; until then the desktop sends to the thread's first agent not taken out).
+- Each agent has its own: messages waiting, process (started, closed when idle and resumed on its
+  own), session, mode, Stop, approvals and allows for this agent, and files in the thread's folder
+  (agent 1's `raw.jsonl` and `stderr.log`, agent N's `raw-N.jsonl` and `stderr-N.log`). Every event
+  names its agent. The thread list gives each agent with its program, model, effort, mode, name,
+  whether it is working, its approvals waiting and whether its process runs.
+- A thread runs one turn at a time, whichever agent's. A message goes to its agent only when no
+  other agent's turn runs or was asked and no other agent holds a message whose turn hasn't started
+  (Claude takes several at once), and your messages go in the order you sent them, whichever
+  agents they are for: a message waits while an older one to another agent waits. Turns and items
+  are numbered in the thread.
+- **Catching up:** when an agent gets a message after other agents have worked, it starts with a
+  catch-up: the turns other agents ran since this agent's last turn started, oldest first, each
+  with the agent's name, your message that started it, the agent's texts, a line for each tool it
+  called (its kind and its command, file, pattern or query; a Codex file change's paths; how it
+  failed, a command's exit code), its errors, and how it ended if it didn't end done. A text over
+  4,000 bytes keeps its first 1,000 and its last 3,000 bytes.
+  - Its size is the project's catch-up size (16,000 tokens unless changed; 1,000 to 500,000, so its
+    event fits in one message a client takes, 16 MiB, however its text is escaped), a token counted
+    as 4 bytes of its whole text, its frame and notes included. Turns go in newest first while they
+    fit; the newest goes in even alone, cut to the size, and counts only the messages and tool
+    calls it keeps whole. The turns left out are named, and the "read thread" tool (M5 step 3)
+    reads them.
+  - It goes after the notes of a revert or a session lost, before your message. It is written as a
+    `caught_up` event as the message goes: what it held (turns, messages, tool calls, turns left out)
+    and its text. Nothing to catch up on, no catch-up.
+  - It is sent once: an agent has seen what came before its turn once that turn starts, and a
+    process given it doesn't give it again with another message (Claude takes several before their
+    turns start). A message that goes back unstarted to a new process (a process that ended, a
+    session lost) carries a new catch-up, of what its session hasn't seen. A process resumed later
+    is sent nothing again.
+  - A new session (after a session lost, or another program) is caught up on the whole thread, the
+    agent's own turns too ("you"), once, up to the size.
+- **Taking an agent out** (`remove_agent`): refused while its turn runs, or your messages or its
+  approvals wait for it, and for the thread's only agent not taken out (a thread keeps one). Its
+  process is closed; it stays in the list, taken out, with its events, and takes no more messages;
+  what its process still asks for approval is refused, with no event. A thread has at most
+  4,294,967,295 agents in its life; past them, adding one is refused.
+- **Changing an agent** (`change_agent`): its model, effort and name apply from its next turn.
+  Claude's process, once it runs no turn, is closed, and the next starts with the new model and
+  effort, resuming the same session (Claude keeps a session's conversation through another model:
+  §10); Codex gets them on its next `turn/start`, in the same process. Neither needs a catch-up.
+  Codex keeps a model or effort it was given, even through a resume (§10): one set back to the
+  program's own stays as it was until the agent's next new session.
+- **Switching program** (`change_agent`'s `kind`): refused while the agent's turn runs or something
+  waits for it. Its session ends; its model and effort are the ones the request gives, else the
+  program's own. Its process is closed once it holds no turn, whatever it hasn't answered (a
+  process claimed before the switch doesn't start), and nothing that process says of a session
+  after the switch counts, a switch back to the same program included. Its next message starts the
+  program it is now in a new session, caught up on the whole thread.
+- Turns in the catch-up name an agent by the program it was then. A client names each event by its
+  own agent (the desktop's transcript and approval cards too).
 
 ### 4.3 Roles
 
@@ -235,7 +303,9 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - The server turns everything Claude and Codex say into one shared set of events, so clients
   don't need to know which agent they are looking at. Every event names the agent it came from.
   - **Thread:** turn started, turn ended (with usage and cost), error, status changed, agent
-    added, agent changed.
+    added (its program, model, effort, mode, name, role), agent changed (its program, model,
+    effort and name now, and whether its session ended), agent taken out, agent caught up
+    (§4.2).
   - **Content:** your message, agent text (streamed in pieces, then whole), reasoning summary.
   - **Tools:** tool started, tool output (streamed), tool ended. The kinds are command, file edit,
     file read, search, web, MCP, sub-agent, zultree tool, other. A file edit carries its diff; a
@@ -255,8 +325,11 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - Each thread has a folder:
   - `events.jsonl`: the log, one event per line. This is the only source of truth.
   - `raw.jsonl`: every line Claude or Codex sent, exactly as sent. Used to fix bugs and rebuild a
-    log. Clients never see it.
-  - `meta`: title, status, agents and so on. It can always be rebuilt from the log.
+    log. Clients never see it. Agent 1's; agent N's is `raw-N.jsonl`, and its standard error
+    `stderr-N.log` (agent 1's `stderr.log`).
+  - `meta.json`: the project, agent 1's program and the mode it starts in, and where the thread
+    works. Its agents, and any change of agent 1, are the log's: a thread from before several
+    agents loads as one with agent 1, its log unchanged.
 - Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists and
   roles.
 - The project list and the slots of each project's pool live in `state.json`.
@@ -275,9 +348,9 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   pool folder).
 - Project settings: the pool's folder, how many free slots to keep ready (at least 1; default 1),
   the most slots (default 4), the three scripts, environment variables, other `claude` and `codex`
-  programs, the branch new threads start from, and the mode new threads' agents start in (§4.9;
-  default Auto-edit). They are changed in the desktop's Project
-  settings dialog (the project's context menu).
+  programs, the branch new threads start from, the mode new threads' agents start in (§4.9;
+  default Auto-edit), and the catch-up size (§4.2; default 16,000 tokens). They are changed in the
+  desktop's Project settings dialog (the project's context menu).
 - The server makes slots ahead of need, one at a time, while a project has fewer free slots than
   it keeps ready and fewer slots than its most. When all slots are busy and the pool is full,
   zultree asks before making another; while a slot is being made ahead of need, a new thread waits
@@ -321,7 +394,8 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   renamed, lines added and removed (the first 1000 files). The commit's message names the thread,
   the turn and when it ended; when nothing changed it has the same tree, so no file is stored
   again. The thread's start is checkpoint 0, saved when it gets its slot. No message goes to the
-  agent until the turn's checkpoint is logged, so a thread in a slot runs one turn at a time. A
+  agent until the turn's checkpoint is logged, so a thread in a slot runs one turn at a time (and
+  any thread, across its agents: §4.2). A
   checkpoint that fails says why and the messages go on; a log entry that can't be written is
   tried three times, then the turn goes on without it. A link in the slot that git doesn't ignore
   fails a checkpoint. If the server stops between a checkpoint's ref and its log entry, the ref is
@@ -354,8 +428,9 @@ Every agent has a mode, and the mode can change between turns:
 | **Full** | nothing | `bypassPermissions` | `never` + `danger-full-access` |
 | **Plan** | read only, writes a plan | `plan` | `never` + `read-only` |
 
-- The mode is the thread's agent's, kept in its log (a `mode` event, the thread's first). A new
-  thread's agent starts in the mode the request names, else the project's setting (Auto-edit
+- The mode is each agent's, kept in its log (its `agent_added` event, then `mode` events; a
+  thread from before several agents has its `mode` event first). A new thread's agent, and an
+  agent added, starts in the mode the request names, else the project's setting (Auto-edit
   unless changed). A thread from before modes ran in Full and stays so until changed.
 - A change of mode applies from the agent's next turn. Claude is asked before your next message
   (its control request `set_permission_mode`, which it takes while it runs; it is started with
@@ -384,8 +459,8 @@ Every agent has a mode, and the mode can change between turns:
   a plan, a sub-agent's request (Claude's `agent_id`, another Codex thread or turn), an MCP form
   that names no tool, Codex's input to a running command, its `humanCommand`, a network host, and
   a file change asking for a root. The server answers what a rule allows itself (`rule`). The
-  rules come from the log, so they last through a restart; setting a stricter mode (Plan, Ask,
-  Auto-edit, Full, in that order) drops them. A file a link leads out of the slot isn't inside
+  rules come from the log, so they last through a restart; setting a stricter mode for the agent
+  (Plan, Ask, Auto-edit, Full, in that order) drops its rules. A file a link leads out of the slot isn't inside
   it: a file in a folder that is a link to one outside the slot, or a file that is itself such a
   link. The server follows the links in the part of the path that is there.
 - A deny's message goes to Claude with its deny. Codex's `decline` takes no message: the event
@@ -515,8 +590,9 @@ Every agent has a mode, and the mode can change between turns:
 - On connect, the client gets the thread list with title, status, agents, last activity and any
   waiting approval, the project's todo lists, and the models each agent offers (Codex's come once
   a Codex process has started).
-- Messages that change things (new thread, add agent, send message, answer approval, stop, archive,
-  revert, change mode, edit todo item) get a reply saying whether they worked.
+- Messages that change things (new thread, add, change or take out an agent, send message, answer
+  approval, stop, archive, revert, change mode, edit todo item) get a reply saying whether they
+  worked. A message to an agent, its Stop and its mode name it by its number.
 - A reply can carry a question (a pool that is full, a slot with changes to throw away, a revert).
   The client asks the user, and sends the request again with the answer.
 - Diffs: `changes{thread, turn, first}` lists the files a turn changed (turn 0: everything the
@@ -806,7 +882,7 @@ The live tests: `kotor/tools/ctxc test zultree/server live_claude -- claude` and
 
 ### M5: Building blocks
 
-- [ ] 1. Several agents in a thread, catching an agent up, switching model or provider.
+- [x] 1. Several agents in a thread, catching an agent up, switching model or provider.
 - [ ] 2. Todo lists.
 - [ ] 3. The zultree tools over MCP, with thread tokens and device tokens.
 - [ ] 4. Roles: saving, versions, copying, and the research step for a new role.
@@ -948,6 +1024,8 @@ in `zultree/fixtures/`.
    `default_tools_approval_mode = "approve"`.
 4. **Memory in slots:** in a worktree slot Claude uses the main repo's memory folder, so memory is
    shared. `.claude/settings.local.json` is a separate file in each slot.
+8. **Another model on resume** (checked 2026-12-13, Claude Code 2.1.346): `--resume` with another
+   `--model` and `--effort` keeps the session and its conversation, the turn on the new model.
 5. **Trust:** neither agent asked to trust a new slot folder.
 6. **Resume across slots:** works for both. A Claude session from slot 1 resumed in slot 2, and a
    Codex thread resumed with a new `cwd`.
@@ -966,4 +1044,5 @@ in `zultree/fixtures/`.
 - The server writes its own log file in the data folder.
 - Claude and Codex are found on `PATH` unless a project says otherwise.
 - A project's pool keeps 1 free slot ready and has at most 4 slots.
-- The size limit for catching an agent up is 16,000 tokens, set per project.
+- The size limit for catching an agent up is 16,000 tokens (a token counted as 4 bytes), set per
+  project (`catch_up` in its settings; the Project settings dialog's "Catch-up size").

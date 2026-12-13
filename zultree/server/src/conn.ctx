@@ -187,33 +187,54 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..] } }
                 }
             }
-            new_thread{ request, project, agent, base, more, mode } => {
+            new_thread{ request, project, agent, base, more, mode, model, effort, name } => {
                 if agent != proto::Agent::claude and agent != proto::Agent::codex {
                     try reply{ &net, &threads, &mem, &sender, request, error = "this server runs Claude and Codex only", project = null, thread = null }
                     return
                 }
                 let mut said: slot::Said
                 let time = agent::read_time{ &clock }
-                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, mode, time, &said }
+                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent, base, more, mode, model = model ifnull "", effort = effort ifnull "", name = name ifnull "", time, &said }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
-            send{ request, thread, text } => {
+            send{ request, thread, agent = number, text } => {
                 let time = agent::read_time{ &clock }
-                let sent = sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time, text, _ } }
+                let sent = sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = number, time, text, _ } }
                 match sent {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                }
+            }
+            add_agent{ request, thread, agent = kind, mode, model, effort, name } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = hub::add_agent{ &fs, &mem, thread, kind, mode, model = model ifnull "", effort = effort ifnull "", name = name ifnull "", time, _ } } {
+                    ok{ value } => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = null, agent = value } } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                }
+            }
+            remove_agent{ request, thread, agent = number } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = hub::remove_agent{ &fs, &mem, thread, agent = number, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                }
+            }
+            change_agent{ request, thread, agent = number, kind, model, effort, name } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread, agent = number, kind, model, effort, name, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
-            stop{ request, thread } => {
+            stop{ request, thread, agent = number } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread, time, _ } } {
+                match sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread, agent = number, time, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             remove_message{ request, thread, message } => {
@@ -223,11 +244,11 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is hub::not_waiting { "that message isn't waiting: the agent has it, it ran, or it was removed" } else { why[..0] } } }
                 }
             }
-            set_mode{ request, thread, mode } => {
+            set_mode{ request, thread, agent = number, mode } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread, mode, time, _ } } {
+                match sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread, agent = number, mode, time, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is hub::bad_mode { "that mode is none of Ask, Auto-edit, Full and Plan" } else { why[..0] } } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             answer{ request, thread, approval = number, answer, message, mode } => {
@@ -321,7 +342,7 @@ namespace conn {
                     ok{ value } => {
                         // Not sure yet: the client asks, and sends it again.
                         let question: ?proto::Question = if value { null } else { proto::Question::revert{ turn } }
-                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question } }
+                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question, agent = null } }
                     }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
@@ -334,7 +355,7 @@ namespace conn {
             revoke{ request, device = gone, sure } => {
                 // A device revoking itself is asked first.
                 if gone == device and not sure {
-                    try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone } } }
+                    try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone }, agent = null } }
                     return
                 }
                 match sync::with{ guarded = &hub, run = revoke_device{ &threads, &fs, &mem, data = server.data, id = gone, _ } } {
@@ -423,9 +444,31 @@ namespace conn {
         } else {
             let n = slot::write_why{ error, said, into = why[..] }
             if error is slot::has_changes { question = proto::Question::discard{ why = why[..n], changes = said.hash } }
-            return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question } }
+            return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question, agent = null } }
         }
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question } }
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question, agent = null } }
+    }
+
+    // Why a request about an agent was refused, in words, into `into` (empty: the error's name).
+    fn write_agent_failure { error: error, into: []mut u8 } -> []u8 {
+        let mut fixed = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
+        if error is hub::no_agent{ agent } {
+            utf8::push_fmt{ &b, text = @fmt("the thread has no agent {}", agent) } iferr {}
+        } else if error is hub::agent_working{ agent } {
+            utf8::push_fmt{ &b, text = @fmt("agent {} is working: its turn runs, or messages or approvals wait for it; stop it first, or wait", agent) } iferr {}
+        } else if error is hub::last_agent{ agent } {
+            utf8::push_fmt{ &b, text = @fmt("agent {} is the thread's only agent: a thread keeps one", agent) } iferr {}
+        } else if error is hub::too_many_agents {
+            utf8::push_fmt{ &b, text = @fmt("the thread has had 4294967295 agents, which is all zultree numbers") } iferr {}
+        } else if error is hub::bad_agent {
+            utf8::push_fmt{ &b, text = @fmt("this server runs Claude and Codex only") } iferr {}
+        } else if error is hub::bad_mode {
+            utf8::push_fmt{ &b, text = @fmt("that mode is none of Ask, Auto-edit, Full and Plan") } iferr {}
+        } else if error is hub::archived_thread {
+            utf8::push_fmt{ &b, text = @fmt("the thread is archived: unarchive it first") } iferr {}
+        }
+        return utf8::view{ b }.bytes
     }
 
     // Why an answer to an approval was refused, in words, into `into` (empty: the error's name).
@@ -443,7 +486,7 @@ namespace conn {
     }
 
     fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null } }
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null, agent = null } }
     }
 
     // A reply that a request failed: `why` if there is one, otherwise the error's name.
@@ -643,19 +686,38 @@ namespace conn {
         let threads = list::items{ list = value.threads }
         let out = try alloc::make(proto::Thread, heap::Heap){ realloc = heap::alloc, heap = &h, count = threads.len }
         defer _ = alloc::resize(proto::Thread, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+        let mut count: usize = 0
+        for t in threads { count = count + t.agents.len }
+        let all = try alloc::make(proto::ThreadAgent, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        defer _ = alloc::resize(proto::ThreadAgent, heap::Heap){ realloc = heap::alloc, heap = &h, mem = all, count = 0 }
+        let mut at: usize = 0
         for t at i in threads {
+            let from = at
+            let mut process = false
+            for a in list::items{ list = t.agents } {
+                let mut approvals: u32 = 0
+                for p in list::items{ list = t.approvals } { if p.agent == a.number { approvals = approvals + 1 } }
+                let working = a.busy or hub::count_waiting{ t, agent = a.number } > 0
+                all[at] = proto::ThreadAgent{
+                    number = a.number, agent = a.kind, model = list::items{ list = a.model }, effort = list::items{ list = a.effort },
+                    mode = a.mode, name = list::items{ list = a.name }, role = list::items{ list = a.role },
+                    status = if working { proto::Status::running } else { proto::Status::idle },
+                    approvals, process = a.process, removed = a.removed,
+                }
+                if a.process { process = true }
+                at = at + 1
+            }
             out[i] = proto::Thread{
                 id = t.id,
                 project = t.project,
-                agent = t.kind,
                 title = list::items{ list = t.title },
                 status = if t.busy or t.waiting.len > 0 { proto::Status::running } else { proto::Status::idle },
                 last_event = log::count{ lines = t.lines },
                 last_time = t.last_time,
                 archived = t.archived,
-                mode = t.mode,
                 approvals = @as(u32, t.approvals.len),
-                process = t.process,
+                process,
+                agents = all[from..at],
             }
         }
         try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }

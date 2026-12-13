@@ -1,0 +1,357 @@
+// A thread's turns as text for an agent to read (PLAN.md §4.2): what catches an agent up
+// (`write_catch_up`), and, from M5 step 3, what the read_thread tool reads (`write_turn`, a turn
+// at a time).
+//
+// A turn is written from the thread's log: a line that names it, its agent and number, then
+// your message that started it, the agent's texts (whole, not their pieces; reasoning left out)
+// and a line for each tool it called: its kind's name and a short summary of its input (a
+// command, a file, a pattern, a query, a Codex file change's paths), with how it ended where it
+// failed; then the errors, and how the turn ended where it didn't end done. A message or text
+// over ITEM_MOST bytes keeps its first ITEM_HEAD bytes and its last bytes, ITEM_MOST in all, and
+// says how many were left out between; a tool's summary is at most TOOL_MOST bytes, on one line.
+//
+// A catch-up holds the turns after the agent's last one (hub::Agent's `seen`) that other agents
+// ran; for a new session (`fresh`: another program, a session lost), every turn of the thread,
+// its own too ("you"). Its size is the project's `catch_up` tokens, a token counted as
+// BYTES_PER_TOKEN bytes of the text: the turns go in newest first while they fit, and the newest
+// goes in even alone over it, cut to it. The turns left out are named, with the read_thread tool
+// that reads them.
+
+use std::{arena, heap, json, list, utf8}
+
+namespace transcript {
+    const ITEM_MOST: usize = 4000
+    const ITEM_HEAD: usize = 1000
+    const TOOL_MOST: usize = 200
+    const BYTES_PER_TOKEN: usize = 4
+
+    // What a catch-up held (proto::Event's `caught_up`).
+    struct CatchUp { after: u32, through: u32, fresh: bool, turns: u32, messages: u32, tools: u32, left: u32 }
+
+    // What a turn's text held: your message and the agent's texts, and its tool calls.
+    struct Counts { messages: u32 = 0, tools: u32 = 0 }
+
+    // Where a message or a tool call of a turn's text ends in it (write_turn's `pieces`), so a
+    // turn cut short counts only what it kept whole.
+    struct Piece { end: usize, tool: bool }
+
+    // Agent `a`'s name for people: its name, or its program (`kind`: the one it was then) and
+    // number ("Codex 2").
+    fn write_name { a: hub::Agent, kind: proto::Agent, mut out: list::List(u8, heap::Heap) } -> ! {
+        if a.name.len > 0 { return push{ &out, bytes = list::items{ list = a.name } } }
+        try push{ &out, bytes = if kind == proto::Agent::codex { "Codex" } else { "Claude" } }
+        try push_number{ &out, prefix = " ", n = a.number }
+    }
+
+    fn push { mut out: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ list = &out, extra = bytes.len }
+        for c in bytes { try list::push{ list = &out, item = c } }
+    }
+
+    fn push_number { mut out: list::List(u8, heap::Heap), prefix: []u8, n: u64 } -> ! {
+        let mut buf: [32]u8
+        try push{ &out, bytes = slot::write_fmt{ into = buf[..], text = @fmt("{}{}", prefix, n) } iferr "" }
+    }
+
+    // `text`, cut as the header says, on lines of its own.
+    fn push_item { mut out: list::List(u8, heap::Heap), text: []u8 } -> ! {
+        if text.len <= ITEM_MOST {
+            try push{ &out, bytes = text }
+            return
+        }
+        let s = utf8::of{ chars = text }
+        let mut head = ITEM_HEAD
+        while head > 0 and not utf8::is_boundary{ s, i = head } { head = head - 1 }
+        let mut tail = text.len - (ITEM_MOST - ITEM_HEAD)
+        while tail < text.len and not utf8::is_boundary{ s, i = tail } { tail = tail + 1 }
+        try push{ &out, bytes = text[..head] }
+        try push_number{ &out, prefix = "\n[... ", n = @as(u64, tail - head) }
+        try push{ &out, bytes = " bytes left out ...]\n" }
+        try push{ &out, bytes = text[tail..] }
+    }
+
+    // A tool's summary, on one line, at most TOOL_MOST bytes, ended where a character starts.
+    fn push_summary { mut out: list::List(u8, heap::Heap), text: []u8 } -> ! {
+        let s = utf8::of{ chars = text }
+        let mut n = @min(text.len, TOOL_MOST)
+        while n > 0 and n < text.len and not utf8::is_boundary{ s, i = n } { n = n - 1 }
+        for c in text[..n] { try list::push{ list = &out, item = if c == '\n' or c == '\r' or c == '\t' { ' ' } else { c } } }
+        if n < text.len { try push{ &out, bytes = "..." } }
+    }
+
+    // What a tool's input says it does (the header): the first of its fields that names it, or a
+    // file change's paths; empty for none.
+    fn find_summary { input: json::Raw, mut scratch: arena::Arena } -> []u8 from input and scratch {
+        let mut reader = json::Reader{ input = input.text, .. }
+        let first = json::read_token{ &reader } iferr { return "" }
+        if first is begin_array {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            while true {
+                let next = json::peek_token{ reader } iferr { break }
+                if not (next is begin_object) { break }
+                let path = read_field{ &reader, &scratch, names = ["path"] } iferr { break }
+                if path.len > 0 { utf8::push_fmt{ &b, text = @fmt("{}{}", if b.bytes.len > 0 { ", " } else { "" }, path) } iferr { break } }
+            }
+            return utf8::view{ b }.bytes
+        }
+        if not (first is begin_object) { return "" }
+        let mut whole = json::Reader{ input = input.text, .. }
+        return read_field{ reader = &whole, &scratch, names = ["command", "file_path", "notebook_path", "path", "pattern", "query", "url", "description"] } iferr ""
+    }
+
+    // The object the reader is at: the value of the first of its fields named one of `names`
+    // that is a string, decoded; the rest of the object is read. Empty for none.
+    fn read_field { mut reader: json::Reader, mut scratch: arena::Arena, names: [][]u8 } -> ![]u8 from reader and scratch {
+        if not (try json::read_token{ &reader } is begin_object) { return "" }
+        let mut found: []u8 = ""
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text } = k else { break }
+            let mut wanted = false
+            for name in names { if json::match_string{ text, s = name } { wanted = true } }
+            if not wanted or found.len > 0 {
+                try json::skip_value{ &reader }
+                continue
+            }
+            let v = try json::read_token{ &reader }
+            match v {
+                string{ text = raw, escaped } => {
+                    if not escaped {
+                        found = raw
+                    } else {
+                        let into = try std::alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = raw.len }
+                        found = (try json::decode_string{ text = raw, into }).bytes
+                    }
+                }
+                begin_object => { try skip_rest{ &reader } }
+                begin_array => { try skip_rest{ &reader } }
+                else => {}
+            }
+        }
+        return found
+    }
+
+    // The rest of an object or an array whose start was read.
+    fn skip_rest { mut reader: json::Reader } -> ! {
+        let mut depth: u32 = 1
+        while depth > 0 {
+            let token = try json::read_token{ &reader }
+            match token {
+                begin_object => { depth = depth + 1 }
+                begin_array => { depth = depth + 1 }
+                end_object => { depth = depth - 1 }
+                end_array => { depth = depth - 1 }
+                end => { return }
+                else => {}
+            }
+        }
+    }
+
+    // Writes turn `mark` of the thread, as the header says, to `out`. `you`: the agent it is
+    // written for ran it. Its events are read into `scratch`. Each message and tool call it
+    // writes is added to `pieces`, where it ends in `out`.
+    fn write_turn { t: hub::Thread, mark: hub::TurnMark, you: bool, mut out: list::List(u8, heap::Heap), mut pieces: list::List(Piece, heap::Heap), mut scratch: arena::Arena } -> !Counts {
+        let mut counts = Counts{ .. }
+        let mut name = list::new(u8){ realloc = heap::alloc, heap = out.heap }
+        defer list::free{ list = &name }
+        if you {
+            try push{ out = &name, bytes = "you" }
+        } else {
+            let a = find_agent{ t, agent = mark.agent }
+            if let found = a { try write_name{ a = found, kind = mark.kind, out = &name } } else { try push_number{ out = &name, prefix = "agent ", n = mark.agent } }
+        }
+        let who = list::items{ list = name }
+        try push_number{ &out, prefix = "### Turn ", n = mark.turn }
+        try push{ &out, bytes = ": " }
+        try push{ &out, bytes = who }
+        try push{ &out, bytes = "\n" }
+        let count = log::count{ lines = t.lines }
+        if mark.prompt > 0 and mark.prompt <= count {
+            let m = arena::mark{ heap = scratch }
+            let mut reader = json::Reader{ input = log::get{ lines = t.lines, n = mark.prompt }, .. }
+            if proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } is ok{ value } {
+                if value.event is user_text{ text } {
+                    try push{ &out, bytes = "User: " }
+                    try push_item{ &out, text }
+                    try push{ &out, bytes = "\n" }
+                    counts.messages = counts.messages + 1
+                    try list::push{ list = &pieces, item = Piece{ end = out.len, tool = false } }
+                }
+            }
+            arena::restore{ heap = &scratch, to = m }
+        }
+        let last = if mark.end == 0 or mark.end > count { count } else { mark.end }
+        let mut n = mark.start
+        while n <= last and n > 0 {
+            let m = arena::mark{ heap = scratch }
+            defer arena::restore{ heap = &scratch, to = m }
+            let mut reader = json::Reader{ input = log::get{ lines = t.lines, n }, .. }
+            n = n + 1
+            let record = proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
+            if (record.agent ifnull 0) != mark.agent { continue }
+            match record.event {
+                text{ text } => {
+                    try push{ &out, bytes = who }
+                    try push{ &out, bytes = ": " }
+                    try push_item{ &out, text }
+                    try push{ &out, bytes = "\n" }
+                    counts.messages = counts.messages + 1
+                    try list::push{ list = &pieces, item = Piece{ end = out.len, tool = false } }
+                }
+                tool_started{ name = tool, kind, input } => {
+                    try push{ &out, bytes = "  [" }
+                    try push{ &out, bytes = name_of{ kind } }
+                    try push{ &out, bytes = "] " }
+                    let summary = find_summary{ input, &scratch }
+                    try push_summary{ &out, text = if summary.len > 0 { summary } else { tool } }
+                    try push{ &out, bytes = "\n" }
+                    counts.tools = counts.tools + 1
+                    try list::push{ list = &pieces, item = Piece{ end = out.len, tool = true } }
+                }
+                tool_ended{ failed, exit_code } => {
+                    if failed {
+                        try push{ &out, bytes = "  (it failed" }
+                        if let code = exit_code {
+                            let mut cb: [40]u8
+                            try push{ &out, bytes = slot::write_fmt{ into = cb[..], text = @fmt(", exit code {}", code) } iferr "" }
+                        }
+                        try push{ &out, bytes = ")\n" }
+                    }
+                }
+                error{ text } => {
+                    try push{ &out, bytes = "  (error: " }
+                    try push_summary{ &out, text }
+                    try push{ &out, bytes = ")\n" }
+                }
+                turn_ended{ end } => {
+                    if end == proto::TurnEnd::interrupted { try push{ &out, bytes = "  (the turn was stopped)\n" } }
+                    if end == proto::TurnEnd::failed { try push{ &out, bytes = "  (the turn failed)\n" } }
+                }
+                else => {}
+            }
+        }
+        return counts
+    }
+
+    fn find_agent { t: hub::Thread, agent: u32 } -> ?hub::Agent {
+        for a in list::items{ list = t.agents } { if a.number == agent { return a } }
+        return null
+    }
+
+    // A tool kind's name, as a turn's text gives it.
+    fn name_of { kind: proto::ToolKind } -> []u8 {
+        return match kind {
+            command => "command", file_edit => "edit", file_read => "read", search => "search", web => "web",
+            mcp => "mcp", sub_agent => "sub-agent", zultree => "zultree", other => "tool", unknown => "tool",
+        }
+    }
+
+    // The catch-up's frame: its start (a new session's or not), and its end.
+    const FRESH_HEAD: []u8 = "<zultree-catch-up>\nThis is a new session in a zultree thread that several agents may share, so it starts with what happened in the thread so far, oldest first. Your earlier turns in it are marked \"you\".\n"
+    const HEAD: []u8 = "<zultree-catch-up>\nOther agents in this zultree thread worked since your last turn. What happened, oldest first:\n"
+    const TAIL: []u8 = "</zultree-catch-up>\n\n"
+    const CUT_NOTE: []u8 = "\n[... the rest of this turn is left out for length: the read_thread tool reads it.]\n\n"
+    // The most the note of the turns left out takes (its numbers at their longest).
+    const LEFT_MOST: usize = 160
+
+    // Writes agent `agent`'s catch-up (the header) to `out`, at most `most` tokens, its frame and
+    // notes included: what it held, or null where there is nothing to catch it up on (and nothing
+    // is written). `fresh`: its session is new; `after`: the last turn it has seen otherwise. A
+    // turn cut short counts the messages and tool calls it kept whole.
+    fn write_catch_up { t: hub::Thread, agent: u32, fresh: bool, after: u32, most: u32, mut out: list::List(u8, heap::Heap), mut scratch: arena::Arena } -> !?CatchUp {
+        let marks = list::items{ list = t.turns }
+        let mut picked = list::new(usize){ realloc = heap::alloc, heap = out.heap }
+        defer list::free{ list = &picked }
+        for mk at i in marks {
+            if mk.end == 0 { continue }
+            if not fresh and (mk.agent == agent or mk.turn <= after) { continue }
+            try list::push{ list = &picked, item = i }
+        }
+        if picked.len == 0 { return null }
+        // What the turns may take: the size, less the frame and the notes.
+        let head: []u8 = if fresh { FRESH_HEAD } else { HEAD }
+        let frame = head.len + LEFT_MOST + 1 + CUT_NOTE.len + TAIL.len
+        let whole = @as(usize, most) * BYTES_PER_TOKEN
+        let limit = if whole > frame { whole - frame } else { 0 }
+        // Each turn's text, newest first, while they fit; where each ends in `texts`, and its
+        // pieces.
+        let mut texts = list::new(u8){ realloc = heap::alloc, heap = out.heap }
+        defer list::free{ list = &texts }
+        let mut ends = list::new(usize){ realloc = heap::alloc, heap = out.heap }
+        defer list::free{ list = &ends }
+        let mut pieces = list::new(Piece){ realloc = heap::alloc, heap = out.heap }
+        defer list::free{ list = &pieces }
+        let mut size: usize = 0
+        let mut done = CatchUp{ after = if fresh { 0 } else { after }, through = 0, fresh, turns = 0, messages = 0, tools = 0, left = 0 }
+        let order = list::items{ list = picked }
+        let mut k = order.len
+        let mut kept: usize = 0
+        // The newest turn's pieces, for a cut.
+        let mut first_pieces: usize = 0
+        while k > 0 {
+            k = k - 1
+            let mk = marks[order[k]]
+            let from = texts.len
+            let had = pieces.len
+            let counts = try write_turn{ t, mark = mk, you = mk.agent == agent, out = &texts, &pieces, &scratch }
+            try push{ out = &texts, bytes = "\n" }
+            let len = texts.len - from
+            if kept > 0 and size + len > limit {
+                while texts.len > from { _ = list::pop{ list = &texts } }
+                while pieces.len > had { _ = list::pop{ list = &pieces } }
+                break
+            }
+            if kept == 0 { first_pieces = pieces.len }
+            if done.through == 0 { done.through = mk.turn }
+            try list::push{ list = &ends, item = texts.len }
+            size = size + len
+            kept = kept + 1
+            done.turns = done.turns + 1
+            done.messages = done.messages + counts.messages
+            done.tools = done.tools + counts.tools
+        }
+        done.left = @as(u32, order.len - kept)
+        let all = list::items{ list = texts }
+        let cut = list::items{ list = ends }
+        // The newest turn alone over the size is cut to it, at a character's start: what it
+        // keeps whole counts.
+        let mut newest = cut[0]
+        if newest > limit {
+            let s = utf8::of{ chars = all[..cut[0]] }
+            let mut n = limit
+            while n > 0 and not utf8::is_boundary{ s, i = n } { n = n - 1 }
+            newest = n
+            for p in list::items{ list = pieces }[..first_pieces] {
+                if p.end <= newest { continue }
+                if p.tool { done.tools = done.tools - 1 } else { done.messages = done.messages - 1 }
+            }
+        }
+        // The frame, then the turns kept, oldest first.
+        try push{ &out, bytes = head }
+        if done.left > 0 {
+            let first_left = marks[order[0]].turn
+            let last_left = marks[order[order.len - kept - 1]].turn
+            try push_number{ &out, prefix = "(", n = done.left }
+            try push{ &out, bytes = if done.left == 1 { " earlier turn is" } else { " earlier turns are" } }
+            try push_number{ &out, prefix = " left out for length: turns ", n = first_left }
+            try push_number{ &out, prefix = " to ", n = last_left }
+            try push{ &out, bytes = ". The read_thread tool reads them.)\n" }
+        }
+        try push{ &out, bytes = "\n" }
+        // ends[j] is where the j-th kept turn (newest first) ends in `texts`, which holds them
+        // newest first: turn j runs from ends[j - 1] (0 for the first) to ends[j].
+        let mut j = cut.len
+        while j > 0 {
+            j = j - 1
+            let start = if j == 0 { 0 } else { cut[j - 1] }
+            if j == 0 and newest < cut[0] {
+                try push{ &out, bytes = all[..newest] }
+                try push{ &out, bytes = CUT_NOTE }
+            } else {
+                try push{ &out, bytes = all[start..cut[j]] }
+            }
+        }
+        try push{ &out, bytes = TAIL }
+        return done
+    }
+}

@@ -6,11 +6,11 @@
 // whole to a new file, then renamed over the old.
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
-// rest: its title, its agent's session (Claude's session or Codex's thread, which a new process
-// resumes), its last item and turn, whether it is archived, its checkpoints, a turn whose
-// checkpoint is still due (ckpt.ctx takes it), its agent's mode and the rules its allows for this
-// agent made (approval.ctx). An approval left waiting is cancelled, and a turn left running ends
-// interrupted. A slot being made or removed as the
+// rest: its title, its agents (agent 1 the one meta.json names, until the log says), each one's
+// session (Claude's session or Codex's thread, which a new process resumes), mode and the rules
+// its allows for this agent made (approval.ctx), its last item and turn, its turns, whether it is
+// archived, its checkpoints, and a turn whose checkpoint is still due (ckpt.ctx takes it). An
+// approval left waiting is cancelled, and a turn left running ends interrupted. A slot being made or removed as the
 // server stopped is saved broken. A state.json from before the pool (a project's one `slot`)
 // reads as slot 1, if it was made; then `reconcile` puts right what a stop part way left.
 
@@ -30,8 +30,9 @@ namespace store {
     const STOPPED_MAKING: []u8 = "the server stopped while the slot was being made"
     const STOPPED_REMOVING: []u8 = "the server stopped while the slot was being removed"
 
-    // A thread's meta.json: its project, its agent, where it works, and the mode its agent starts
-    // in until its log says (a thread from before modes has none: Full, as it ran).
+    // A thread's meta.json: its project, its agent 1's program, where it works, and the mode its
+    // agent 1 starts in until its log says (a thread from before modes has none: Full, as it ran).
+    // Its other agents, and any change of agent 1, are its log's.
     #json_gen::codec
     struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full }
 
@@ -271,28 +272,36 @@ namespace store {
             arena::restore{ heap = &scratch, to = m }
         }
         // An approval waiting when the server stopped was cancelled then (PLAN.md §4.9), a turn
-        // running ended then, and messages its agent hadn't run won't run: the log says so, each
+        // running ended then, and messages its agents hadn't run won't run: the log says so, each
         // message by its number (a client marks it), then how many.
         let time = t.last_time
-        let turn = t.turn
-        let busy = t.busy
         let pending = t.waiting.len
-        try approval::cancel_all{ &value, &fs, &mem, thread = id, time, write = false }
-        if busy {
-            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        try approval::cancel_all{ &value, &fs, &mem, thread = id, agent = null, time, write = false }
+        let mut k: usize = 0
+        while true {
+            let u = hub::find{ value, id } ifnull { return }
+            if k >= u.agents.len { break }
+            let a = list::at{ list = u.agents, i = k }
+            k = k + 1
+            if not a.busy { continue }
+            let agent = a.number
+            let turn = a.turn
+            _ = try hub::record{ &value, &fs, &mem, thread = id, agent, time, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
         }
+        let mut last_agent: u32 = 1
         while true {
             let w = hub::find{ value, id } ifnull { return }
             if w.waiting.len == 0 { break }
             let message = list::items{ list = w.waiting }[0]
-            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::message_removed{ message } }
+            last_agent = message.agent
+            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = message.agent, time, event = proto::Event::message_removed{ message = message.n } }
         }
         if pending > 0 {
             let mut buf: [128]u8
             let mut f = fixed::new{ buf = buf[..] }
             let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
             try utf8::push_fmt{ &b, text = @fmt("{} of your messages didn't run: the server stopped", pending) }
-            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::error{ text = utf8::view{ b }.bytes } }
+            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = if pending == 1 { last_agent } else { null }, time, event = proto::Event::error{ text = utf8::view{ b }.bytes } }
         }
         let u = hub::find{ value, id } ifnull { return }
         u.busy = false

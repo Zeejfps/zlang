@@ -180,7 +180,7 @@ namespace idle_tests {
     // Whether the thread's agent's process is closed, after `n` turns ended.
     fn is_closed { value: hub::Hub, thread: u64, n: u32 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.agent == hub::Agent::idle and t.ended >= n
+        return hub::is_all_idle{ t = t.* } and t.ended >= n
     }
 
     fn wait_closed { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
@@ -192,8 +192,8 @@ namespace idle_tests {
     }
 
     fn is_closing { value: hub::Hub, thread: u64 } -> bool {
-        let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.link.closing
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return false }
+        return a.link.closing
     }
 
     fn has_approval { value: hub::Hub, thread: u64 } -> bool {
@@ -203,7 +203,7 @@ namespace idle_tests {
 
     fn is_running { value: hub::Hub, thread: u64 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.agent == hub::Agent::running
+        return hub::has_process{ t = t.* }
     }
 
     fn get_last_event { value: hub::Hub, thread: u64 } -> u64 {
@@ -279,7 +279,7 @@ namespace idle_tests {
         @expect(&t, took >= IDLE_NS - SECOND / 10)
         @expect(&t, took < 3 * SECOND)
         @expect(&t, try is_ended_beat{ &fs, &threads, &mem, dir })
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::ask, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "two" }
         try wait_closed{ &threads, &hub, thread = id, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
@@ -339,44 +339,45 @@ namespace idle_tests {
     // waiting or taken, an approval, its slot worked on, a checkpoint due, a line or a request
     // waiting, a mode asked, a Stop, an opening not done.
     fn check_idle { mut t: Test, mut value: hub::Hub, thread: u64 } -> ! {
-        let u = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let w = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let u = hub::get_agent{ t = w, agent = 1 } ifnull { return hub::no_thread{ id = thread } }
         u.link.open = true
-        @expect(&t, agent::is_idle{ t = u.* })
+        @expect(&t, agent::is_idle{ t = w.*, a = u.* })
         u.busy = true
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         u.busy = false
         u.link.asked = true
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         u.link.asked = false
-        u.saving = true
-        @expect(&t, not agent::is_idle{ t = u.* })
-        u.saving = false
-        u.moving = true
-        @expect(&t, not agent::is_idle{ t = u.* })
-        u.moving = false
+        w.saving = true
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
+        w.saving = false
+        w.moving = true
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
+        w.moving = false
         u.link.stop = hub::Stop::asked
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         u.link.stop = hub::Stop::none
         u.link.open = false
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         u.link.open = true
         try list::push{ list = &u.link.mode_request, item = 'm' }
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         list::clear{ list = &u.link.mode_request }
         try list::push{ list = &u.inbox, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 1 } }
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         hub::free_messages{ heap = value.heap, list = &u.inbox }
         try list::push{ list = &u.link.sent, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 1 } }
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         hub::free_messages{ heap = value.heap, list = &u.link.sent }
         try list::push{ list = &u.link.outbox, item = hub::Message{ text = try hub::copy{ value, bytes = "line" }, .. } }
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         hub::free_messages{ heap = value.heap, list = &u.link.outbox }
         try list::push{ list = &u.link.requests, item = hub::Message{ text = try hub::copy{ value, bytes = "turn/start:1" }, .. } }
-        @expect(&t, not agent::is_idle{ t = u.* })
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         hub::free_messages{ heap = value.heap, list = &u.link.requests }
-        try approval::add_pending{ t = u, agent = 1, approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", patterns = [] }
-        @expect(&t, not agent::is_idle{ t = u.* })
+        try approval::add_pending{ t = w, agent = 1, approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", patterns = [] }
+        @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
     }
 
     #test
@@ -457,7 +458,7 @@ namespace idle_tests {
             try wait_closed{ &threads, &hub, thread = id, n = 1 }
             _ = task::cancel{ &threads, task = &agents }
         }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, mode = proto::Mode::ask, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let command: [2][]u8 = [program, resumed]
         let mut agents: task::Task(!)
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..], stop_ns = 5 * SECOND, idle_ns = IDLE_NS }, _ } }
@@ -592,7 +593,7 @@ namespace idle_tests {
         @expect(&t, sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread = id, message = second, time = 0, _ } } is hub::not_waiting)
         @expect(&t, sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread = id, message = first, time = 0, _ } } is hub::not_waiting)
         @expect(&t, sync::with{ guarded = &hub, run = get_pending{ thread = id, _ } } == 1)
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = agent_tests::wait_turns{ &threads, &hub, thread = id, n = 2, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = get_pending{ thread = id, _ } } == 0)
         _ = task::cancel{ &threads, task = &agents }
@@ -632,7 +633,7 @@ namespace idle_tests {
         task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..], stop_ns = SECOND / 2, idle_ns = agent::IDLE_NS }, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "work" }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = wait_until{ &threads, &hub, ready = has_approval{ thread = id, _ }, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, time = 0, _ } }
+        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, _ } }
         try wait_closed{ &threads, &hub, thread = id, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
 

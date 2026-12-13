@@ -17,8 +17,10 @@ namespace proto {
     // slots, archive and unarchive, and a reply's question. 4: checkpoints, diffs and revert. 5:
     // modes and approvals (PLAN.md §4.9). 6: a thread's agent's process, a session that couldn't
     // be resumed, and removing a waiting message (§4.1). 7: the paired devices listed and revoked,
-    // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2).
-    const VERSION: u32 = 7
+    // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2). 8:
+    // several agents in a thread, each with its model and effort, catching an agent up, and
+    // changing an agent's model or program (§4.2).
+    const VERSION: u32 = 8
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -38,11 +40,13 @@ namespace proto {
         new_pair_code{ request: u32 },
         // Adds the git repo at `path`, a path on the server's machine, as a project.
         add_project{ request: u32, path: []u8 },
-        // Starts a thread in the project, in a slot of its pool, with an agent of `agent`, on a
-        // new branch from `base` (null: the project's settings say; else the branch the project's
-        // folder has checked out), in mode `mode` (null: the project's settings' `mode`). `more`:
-        // the answer yes to a reply's pool_full question, a slot made past the project's most.
-        new_thread{ request: u32, project: u32, agent: Agent, base: ?[]u8, more: bool, mode: ?Mode },
+        // Starts a thread in the project, in a slot of its pool, with an agent of `agent` (its
+        // agent 1), on a new branch from `base` (null: the project's settings say; else the
+        // branch the project's folder has checked out), in mode `mode` (null: the project's
+        // settings' `mode`), with model `model` and effort `effort` (null or empty: the
+        // program's own) and the name `name` (null or empty: none). `more`: the answer yes to a
+        // reply's pool_full question, a slot made past the project's most.
+        new_thread{ request: u32, project: u32, agent: Agent, base: ?[]u8, more: bool, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
         // Archives the thread: its uncommitted work saved, its slot given back to the pool.
         archive{ request: u32, thread: u64 },
         // Unarchives the thread: a slot again (its old one if free), its work put back. `more` as
@@ -56,12 +60,24 @@ namespace proto {
         // the answer yes to a reply's discard question, its `changes` (0: none may go); its
         // changes are thrown away only while they are still those.
         remove_slot{ request: u32, project: u32, slot: u32, discard: u64 },
-        // Your message to the thread's agent.
-        send{ request: u32, thread: u64, text: []u8 },
+        // Your message to the thread's agent `agent` (its number in the thread).
+        send{ request: u32, thread: u64, agent: u32, text: []u8 },
+        // Adds an agent to the thread (PLAN.md §4.2), of `agent`, its mode, model, effort and
+        // name as new_thread's: answered with its number (the reply's `agent`).
+        add_agent{ request: u32, thread: u64, agent: Agent, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
+        // Takes agent `agent` out of the thread: refused while its turn runs, your messages wait
+        // for it or its approvals wait. Its process is closed; its events stay in the log.
+        remove_agent{ request: u32, thread: u64, agent: u32 },
+        // Changes agent `agent` of the thread (PLAN.md §4.2): its program `kind`, its model, its
+        // effort and its name, each kept where null (a model or effort "" is the program's own).
+        // Another program ends its session (refused while its turn runs), and its model and
+        // effort are then the ones given, else the program's own; its next message starts a new
+        // session, caught up on the thread.
+        change_agent{ request: u32, thread: u64, agent: u32, kind: ?Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
         // Follows a thread: every event after number `after`, then each new one.
         subscribe{ thread: u64, after: u64 },
-        // Stops the thread's running turn (PLAN.md §4.1). Messages waiting for the agent stay.
-        stop{ request: u32, thread: u64 },
+        // Stops agent `agent`'s running turn (PLAN.md §4.1). Messages waiting for it stay.
+        stop{ request: u32, thread: u64, agent: u32 },
         // Takes your message `message` (its `user_text` event's number) out of those waiting for
         // the thread's agent, before the agent has it: its `message_removed` event says so. One
         // the agent has taken, or that ran, stays.
@@ -79,8 +95,8 @@ namespace proto {
         // thread started). `sure`: the answer yes to the reply's revert question; without it the
         // server only checks that it can, and asks.
         revert{ request: u32, thread: u64, turn: u32, sure: bool },
-        // Changes the mode of the thread's agent (PLAN.md §4.9), from its next turn on.
-        set_mode{ request: u32, thread: u64, mode: Mode },
+        // Changes the mode of the thread's agent `agent` (PLAN.md §4.9), from its next turn on.
+        set_mode{ request: u32, thread: u64, agent: u32, mode: Mode },
         // Answers the thread's waiting approval `approval` (an `approval` event's): allow once,
         // allow for this agent, or deny, with `message` for the agent (a deny's why). A plan's
         // approval (kind plan) is approved `once`, its agent then in mode `mode`, which it must
@@ -126,10 +142,10 @@ namespace proto {
         // Events of a thread, in order.
         events{ thread: u64, records: []Record },
         // The answer to the request numbered `request`: `error` says why it failed, and is null
-        // when it worked; `project` and `thread` are what it made. `question`: what to ask before
-        // the request is sent again with its answer (new_thread's and unarchive's `more`,
-        // remove_slot's `discard`).
-        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64, question: ?Question },
+        // when it worked; `project`, `thread` and `agent` are what it made (add_agent's: the new
+        // agent's number). `question`: what to ask before the request is sent again with its
+        // answer (new_thread's and unarchive's `more`, remove_slot's `discard`).
+        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64, question: ?Question, agent: ?u32 },
         // The answer to get_settings: the project's settings.
         settings{ request: u32, project: u32, settings: Settings },
         // Every project, on connecting and when one is added.
@@ -183,7 +199,8 @@ namespace proto {
     // is made, before it is removed, and each time it is handed to a thread ("" for none); the
     // variables its scripts and agents get, each NAME=VALUE; the claude and codex programs its
     // agents run ("" for the server's); the branch a new thread starts from ("" for the branch the
-    // project's folder has checked out); and the mode a new thread's agent starts in (§4.9).
+    // project's folder has checked out); the mode a new thread's agent starts in (§4.9); and the
+    // most a catch-up holds, in tokens, a token counted as 4 bytes (§4.2).
     #json_gen::codec
     struct Settings {
         pool: []u8 = "",
@@ -197,6 +214,7 @@ namespace proto {
         codex: []u8 = "",
         branch: []u8 = "",
         mode: Mode = Mode::auto_edit,
+        catch_up: u32 = 16000,
     }
 
     // What a reply asks before its request is sent again: whether to make a slot past the
@@ -207,14 +225,22 @@ namespace proto {
     #json_gen::codec
     union Question { pool_full{ slots: u32, most: u32 }, discard{ why: []u8, changes: u64 }, revert{ turn: u32 }, revoke_self{ device: u32 }, unknown }
 
-    // A thread: its project, its agent, its title (the first line of its first message, empty
-    // before one), whether its agent is working, its last event's number and time, whether it is
-    // archived, its agent's mode, how many of its approvals wait for an answer, and whether its
-    // agent's process runs (`process`: false before its first message, and once it was closed
-    // after the server's idle time, PLAN.md §4.1; the next message starts it, resuming its
-    // session). Working, it runs; idle, it may run or not.
+    // A thread: its project, its title (the first line of its first message, empty before one),
+    // whether an agent of it is working, its last event's number and time, whether it is
+    // archived, how many of its approvals wait for an answer, whether an agent's process runs,
+    // and its agents, in the order they were added, those taken out too.
     #json_gen::codec
-    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, mode: Mode = Mode::full, approvals: u32 = 0, process: bool = false }
+    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, approvals: u32 = 0, process: bool = false, agents: []ThreadAgent = slice::empty(ThreadAgent){} }
+
+    // An agent of a thread (PLAN.md §4.2): its number in the thread (what records and requests
+    // name it by), its program, model and effort ("": the program's own), its mode, its name
+    // ("": none; a client shows its program and number), its role (none yet: M5 step 4),
+    // whether it is working (a turn runs, or your messages wait for it), how many of its
+    // approvals wait, whether its process runs (false before its first message, and once it was
+    // closed after the server's idle time, PLAN.md §4.1; the next message starts it, resuming
+    // its session; working, it runs), and whether it was taken out of the thread.
+    #json_gen::codec
+    struct ThreadAgent { number: u32, agent: Agent, model: []u8 = "", effort: []u8 = "", mode: Mode, name: []u8 = "", role: []u8 = "", status: Status, approvals: u32 = 0, process: bool = false, removed: bool = false }
 
     // Which program an agent is.
     #json_gen::codec
@@ -320,13 +346,31 @@ namespace proto {
         // whether the agent could be given it (`told`; Codex takes no message with a refusal),
         // and for a plan approved, the mode its agent is in now.
         approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode },
+        // An agent was added to the thread, its number the record's `agent`: its program, model,
+        // effort, mode, name and role, as add_agent's (PLAN.md §4.2). A thread's first agent's
+        // is its first event; a thread from before several agents has none: its agent 1 is the
+        // one its meta.json names.
+        agent_added{ agent: Agent, model: []u8, effort: []u8, mode: Mode, name: []u8, role: []u8 },
+        // The record's agent changed: its program, model, effort and name now. `fresh`: its
+        // session ended (another program): its next message starts a new one, caught up on the
+        // thread.
+        agent_changed{ agent: Agent, model: []u8, effort: []u8, name: []u8, fresh: bool },
+        // The record's agent was taken out of the thread.
+        agent_removed,
+        // The record's agent was caught up (PLAN.md §4.2): the message it was given starts with
+        // `text`, what happened in the turns after `after` up to `through` (other agents'; with
+        // `fresh`, a new session's, the whole thread's, its own turns too): `turns` turns,
+        // holding `messages` messages (yours and the agents' texts) and `tools` tool calls.
+        // `left`: older turns left out for its size, which the read_thread tool reads.
+        caught_up{ after: u32, through: u32, fresh: bool, turns: u32, messages: u32, tools: u32, left: u32, text: []u8 },
         // Your message `message` (its `user_text` event's number) won't run: it was taken out
         // (remove_message), or dropped, with an `error` that says why, as the agent's process
         // ended before its turn started.
         message_removed{ message: u64 },
         // The agent's session `session` couldn't be resumed (`why`, in the agent's words: the
-        // session is gone, or the agent changed): it starts a new session, without the thread's
-        // history, and your next message to it starts with a note that says so (PLAN.md §4.1).
+        // session is gone, or the agent changed): it starts a new session, and your next message
+        // to it starts with a note that says so, and with the thread so far (a catch-up, PLAN.md
+        // §4.1, §4.2).
         session_lost{ session: []u8, why: []u8 },
         // Something from an agent that no other event fits: the line it sent.
         other{ raw: json::Raw },

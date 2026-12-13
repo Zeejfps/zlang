@@ -5,9 +5,10 @@
 // A transcript is the thread's events as entries a person reads (`Entry`): your messages (each
 // waiting until its turn starts, or removed), an agent's text (its pieces joined as they stream,
 // then replaced by the whole), its reasoning, a tool it ran and how it ended, a turn's end with
-// its usage, errors, the agent's mode, a session the agent couldn't resume, and its approvals
-// (PLAN.md §4.9), each with its answer once it has one. Events of other kinds change nothing
-// here. `received` is the number of the last event taken, from which a reconnect
+// its usage, errors, the agent's mode, a session the agent couldn't resume, its approvals
+// (PLAN.md §4.9), each with its answer once it has one, and what an agent was caught up on
+// (PLAN.md §4.2). Each entry says the agent it came from or went to. Events of other kinds change
+// nothing here. `received` is the number of the last event taken, from which a reconnect
 // follows the thread again.
 //
 // Every list and text here is from the client's heap, which outlives it.
@@ -22,7 +23,7 @@ namespace client {
     // The scratch memory one message is read into.
     const SCRATCH_MOST: usize = 268435456
 
-    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost }
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost, caught_up }
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
     // the item it is (proto::Event's `item`) and whether it is whole. The thread archived: its
@@ -32,15 +33,17 @@ namespace client {
     // what the turn came to (`ended`), which a client writes in its own words, and once its
     // checkpoint is in (`saved`), how many files the turn changed (`files`); a checkpoint that
     // failed leaves it unsaved, with why as its text. The agent's mode: the mode (`mode`), no
-    // text. An approval: what it would do (its summary) as its text, its number as its item,
+    // text: where it is set, and where the agent was added. An approval: what it would do (its summary) as its text, its number as its item,
     // whole once answered, and the rest in `approval`. Your message: its `user_text` event's
     // number (`message`, which remove_message names), whether it waits for its turn (`waiting`:
     // until a turn starts for it, it is removed, or the thread is listed idle) and whether it
-    // was removed, or dropped, without running (`removed`). A session lost: why, as its text.
+    // was removed, or dropped, without running (`removed`). A session lost: why, as its text. An
+    // agent caught up: what it was given, as its text, and how many messages that held as its
+    // item. `agent`: the agent's number in the thread (0: the thread's own event).
     // `version` counts its changes (a piece added, the whole set, a tool's end, its checkpoint,
     // an approval's answer, a message's turn starting or its removal), so a window redoes only
     // what changed.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false }
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0 }
 
     // An approval of a transcript's (proto::Event's `approval`), from the client's heap: what it
     // is for, the tool, what the tool would write (an edit's text, a tool's input; cut at
@@ -72,12 +75,19 @@ namespace client {
     // A slot of a project's pool, as the server lists it (proto::Slot).
     struct Slot { n: u32, path: list::List(u8, heap::Heap), state: proto::SlotState, thread: u64, why: list::List(u8, heap::Heap) }
 
-    // A thread as the server lists it, with its agent's program and mode. `approvals`: how many
-    // of its agents' approvals wait for an answer; `parent`: the thread whose agent started it (0:
-    // a person did), which the protocol doesn't carry yet (PLAN.md M5 step 3), so a listed thread
-    // has none; the desktop app shows it when it is there. `process`: its agent's process runs
-    // (not before its first message, nor once closed after the server's idle time).
-    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full, process: bool = false }
+    // A thread as the server lists it. `first`: its first agent that wasn't taken out, the one
+    // a message goes to until the composer picks one (PLAN.md §6.3, M7 step 2), and `agent` and
+    // `mode` that agent's program and mode; its agents are the client's `agents`. `approvals`:
+    // how many of its agents' approvals wait for an answer; `parent`: the thread whose agent
+    // started it (0: a person did), which the protocol doesn't carry yet (PLAN.md M5 step 3), so a
+    // listed thread has none; the desktop app shows it when it is there. `process`: an agent's
+    // process runs (not before its first message, nor once closed after the server's idle time).
+    struct Thread { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0, archived: bool = false, mode: proto::Mode = proto::Mode::full, process: bool = false, first: u32 = 1 }
+
+    // An agent of a listed thread (proto::ThreadAgent): its thread, its number, program, model and
+    // effort (empty: the program's own), mode, name (empty: none), whether it is working, how many
+    // of its approvals wait, whether its process runs, and whether it was taken out.
+    struct Agent { thread: u64, number: u32, agent: proto::Agent, model: list::List(u8, heap::Heap), effort: list::List(u8, heap::Heap), mode: proto::Mode, name: list::List(u8, heap::Heap), running: bool, approvals: u32, process: bool, removed: bool }
 
     // A model an agent offers, as the server lists it (proto::Model): its id, its name, its
     // reasoning efforts (their names one after another, each ending at `ends`), the effort it
@@ -87,8 +97,8 @@ namespace client {
     // What a request asked for, to act on its reply, and what it was sent with, to send it again
     // with a question's answer: the project, the thread, the slot, the agent, and a new thread's
     // base branch (`base`, if `has_base`); the device to revoke.
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke }
-    const ASKED_COUNT: usize = 17
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent }
+    const ASKED_COUNT: usize = 20
     struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: proto::Agent = proto::Agent::claude, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0 }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
@@ -140,13 +150,14 @@ namespace client {
         pool: list::List(u8, heap::Heap), ready: u32, most: u32,
         setup: list::List(u8, heap::Heap), teardown: list::List(u8, heap::Heap), handout: list::List(u8, heap::Heap),
         env: list::List(u8, heap::Heap), claude: list::List(u8, heap::Heap), codex: list::List(u8, heap::Heap), branch: list::List(u8, heap::Heap),
-        mode: proto::Mode,
+        mode: proto::Mode, catch_up: u32 = 16000,
     }
 
     struct Client {
         heap: *mut heap::Heap,
         projects: list::List(Project, heap::Heap),
         threads: list::List(Thread, heap::Heap),
+        agents: list::List(Agent, heap::Heap),  // the listed threads' agents, by thread, each thread's in order
         models: list::List(Model, heap::Heap),  // every agent's models, as the server last listed each agent's
         transcripts: list::List(Transcript, heap::Heap),
         pending: list::List(Pending, heap::Heap),
@@ -156,6 +167,7 @@ namespace client {
         why: list::List(u8, heap::Heap),        // why the connection is down or refused
         note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
         made_thread: u64,                       // a thread the last new_thread made, 0 once taken
+        made_agent: u32,                        // an agent the last add_agent added, 0 once taken
         finished: list::List(Finished, heap::Heap),     // turns that ended in a followed thread since the app last took them
         answers: [ASKED_COUNT]Answer,           // each kind of request's last, and its reply
         questions: list::List(Question, heap::Heap),    // what replies asked, oldest first, each until it is answered
@@ -171,6 +183,7 @@ namespace client {
             heap,
             projects = list::new(Project){ realloc = heap::alloc, heap },
             threads = list::new(Thread){ realloc = heap::alloc, heap },
+            agents = list::new(Agent){ realloc = heap::alloc, heap },
             models = list::new(Model){ realloc = heap::alloc, heap },
             transcripts = list::new(Transcript){ realloc = heap::alloc, heap },
             pending = list::new(Pending){ realloc = heap::alloc, heap },
@@ -180,6 +193,7 @@ namespace client {
             why = list::new(u8){ realloc = heap::alloc, heap },
             note = list::new(u8){ realloc = heap::alloc, heap },
             made_thread = 0,
+            made_agent = 0,
             finished = list::new(Finished){ realloc = heap::alloc, heap },
             answers = [Answer{ request = 0, done = false, error = list::new(u8){ realloc = heap::alloc, heap } }; ASKED_COUNT],
             questions = list::new(Question){ realloc = heap::alloc, heap },
@@ -187,7 +201,7 @@ namespace client {
                 project = 0, have = false, pool = list::new(u8){ realloc = heap::alloc, heap }, ready = 1, most = 4,
                 setup = list::new(u8){ realloc = heap::alloc, heap }, teardown = list::new(u8){ realloc = heap::alloc, heap }, handout = list::new(u8){ realloc = heap::alloc, heap },
                 env = list::new(u8){ realloc = heap::alloc, heap }, claude = list::new(u8){ realloc = heap::alloc, heap }, codex = list::new(u8){ realloc = heap::alloc, heap }, branch = list::new(u8){ realloc = heap::alloc, heap },
-                mode = proto::Mode::auto_edit,
+                mode = proto::Mode::auto_edit, catch_up = 16000,
             },
             changes = Changes{
                 thread = 0, turn = 0, request = 0, have = false, stale = false, from = list::new(u8){ realloc = heap::alloc, heap }, to = list::new(u8){ realloc = heap::alloc, heap },
@@ -308,12 +322,24 @@ namespace client {
                 client.listings = client.listings + 1
                 for &t in list::items{ list = client.threads } { list::free{ list = &t.title } }
                 list::clear{ list = &client.threads }
+                for &a in list::items{ list = client.agents } { free_agent{ agent = &a } }
+                list::clear{ list = &client.agents }
                 for t in threads {
                     let mut title = new_text{ client }
                     try add_text{ text = &title, bytes = t.title }
+                    let mut first: ?proto::ThreadAgent = null
+                    for a in t.agents {
+                        if first == null and not a.removed { first = a }
+                        let mut agent = Agent{ thread = t.id, number = a.number, agent = a.agent, model = new_text{ client }, effort = new_text{ client }, mode = a.mode, name = new_text{ client }, running = a.status == proto::Status::running, approvals = a.approvals, process = a.process, removed = a.removed }
+                        try add_text{ text = &agent.model, bytes = a.model }
+                        try add_text{ text = &agent.effort, bytes = a.effort }
+                        try add_text{ text = &agent.name, bytes = a.name }
+                        try list::push{ list = &client.agents, item = agent }
+                    }
+                    let one = first ifnull proto::ThreadAgent{ number = 1, agent = proto::Agent::claude, mode = proto::Mode::full, status = proto::Status::idle, .. }
                     try list::push{ list = &client.threads, item = Thread{
-                        id = t.id, project = t.project, agent = t.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived,
-                        mode = t.mode, approvals = t.approvals, process = t.process, ..
+                        id = t.id, project = t.project, agent = one.agent, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, archived = t.archived,
+                        mode = one.mode, approvals = t.approvals, process = t.process, first = one.number, ..
                     } }
                     // A thread listed idle has no message waiting: one the server dropped without
                     // an event (as it loaded a log a stop left) stops waiting too.
@@ -333,7 +359,7 @@ namespace client {
                 for r in records {
                     if r.n <= tr.received { continue }     // sent before, on another connection
                     tr.received = r.n
-                    try apply_event{ client, &tr.entries, n = r.n, event = r.event }
+                    try apply_event{ client, &tr.entries, n = r.n, agent = r.agent ifnull 0, event = r.event }
                     if (r.event is checkpoint or r.event is reverted) and client.changes.thread == thread and client.changes.turn == 0 and client.changes.have { client.changes.stale = true }
                     if tr.bounded and r.n > tr.live_after {
                         if r.event is turn_ended{ turn, end, usage } { try list::push{ list = &client.finished, item = Finished{ thread, ended = to_turn_ended{ turn, end, usage } } } }
@@ -378,7 +404,7 @@ namespace client {
                 answer.done = true
                 try set_devices{ &client, devices }
             }
-            reply{ request, error, thread, question } => {
+            reply{ request, error, thread, question, agent } => {
                 let pending = take_pending{ &client, request } ifnull { return }
                 let asked = pending.asked
                 let answer = &client.answers[@as(u8, asked)]
@@ -411,12 +437,16 @@ namespace client {
                         changes => " (asking for the changes)", file_diff => " (asking for a file's diff)", revert => " (reverting)",
                         answer => " (answering an approval)", set_mode => " (changing the mode)", remove_message => " (removing a message)",
                         devices => " (listing the devices)", revoke => " (revoking a device)",
+                        add_agent => " (adding an agent)", remove_agent => " (taking an agent out)", change_agent => " (changing an agent)",
                     } }
                 } else {
                     list::clear{ list = &client.note }
                     if asked == Asked::revoke { client.devices.stale = true }
                     if asked == Asked::new_thread {
                         if let id = thread { client.made_thread = id }
+                    }
+                    if asked == Asked::add_agent {
+                        if let number = agent { client.made_agent = number }
                     }
                 }
             }
@@ -452,6 +482,7 @@ namespace client {
         try set_text{ text = &s.codex, bytes = settings.codex }
         try set_text{ text = &s.branch, bytes = settings.branch }
         s.mode = settings.mode
+        s.catch_up = settings.catch_up
     }
 
     // What a reply asked, kept with its request until it is answered.
@@ -648,17 +679,25 @@ namespace client {
     }
 
     // Event `n` of the thread, in its transcript's entries.
-    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, event: proto::Event } -> ! {
+    // Event `n` of a thread, from or to agent `agent` (0: the thread's own), into its entries.
+    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, event: proto::Event } -> ! {
+        let from = entries.len
+        try apply_one{ client, &entries, n, agent, event }
+        for k in from..entries.len { list::at{ list = entries, i = k }.agent = agent }
+    }
+
+    fn apply_one { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, event: proto::Event } -> ! {
         match event {
             user_text{ text } => {
                 let mut t = new_text{ client }
                 try add_text{ text = &t, bytes = text }
                 try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, .. } }
             }
+            caught_up{ messages, text } => { try add_entry{ client, &entries, kind = Kind::caught_up, item = messages, whole = true, text } }
             turn_started => {
-                // Its message is the oldest that waits.
+                // Its message is its agent's oldest that waits.
                 for &e in list::items{ list = entries } {
-                    if e.kind != Kind::you or not e.waiting { continue }
+                    if e.kind != Kind::you or not e.waiting or e.agent != agent { continue }
                     e.waiting = false
                     e.version = e.version +% 1
                     break
@@ -709,6 +748,8 @@ namespace client {
             reverted{ turn, ref } => { try add_entry{ client, &entries, kind = Kind::reverted, item = turn, whole = true, text = ref } }
             unarchived{ slot, restored } => { try add_entry{ client, &entries, kind = Kind::unarchived, item = @as(u32, restored), whole = true, text = slot } }
             mode{ mode } => { try list::push{ list = &entries, item = Entry{ kind = Kind::mode, text = new_text{ client }, item = 0, whole = true, failed = false, mode, .. } } }
+            // An agent added: the mode it starts in.
+            agent_added{ mode } => { try list::push{ list = &entries, item = Entry{ kind = Kind::mode, text = new_text{ client }, item = 0, whole = true, failed = false, mode, .. } } }
             approval{ approval = id, kind, tool, summary, input, patterns } => {
                 let mut a = Approval{
                     kind, tool = new_text{ client }, preview = new_text{ client }, patterns = new_text{ client },
@@ -956,7 +997,7 @@ namespace client {
         let request = try take_pending_request{ &client, pending }
         let base: ?[]u8 = if pending.has_base { pending.base[..pending.base_len] } else { null }
         let message = match pending.asked {
-            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = null },
+            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = null, model = null, effort = null, name = null },
             archive => proto::ToServer::archive{ request, thread = pending.thread },
             unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },
             get_settings => proto::ToServer::get_settings{ request, project = pending.project },
@@ -1052,10 +1093,18 @@ namespace client {
         try queue{ &mailbox, &mem, message = proto::ToServer::remove_message{ request, thread, message } }
     }
 
-    // Stops the thread's running turn.
-    fn ask_stop { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
+    // Stops agent `agent`'s running turn.
+    fn ask_stop { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32 } -> ! {
         let request = try take_request{ &client, asked = Asked::stop }
-        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread, agent } }
+    }
+
+    // Stops the running turn of each agent of the thread that is working.
+    fn ask_stop_all { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
+        for k in 0..client.agents.len {
+            let a = list::items{ list = client.agents }[k]
+            if a.thread == thread and a.running and not a.removed { try ask_stop{ &client, &mailbox, &mem, thread, agent = a.number } }
+        }
     }
 
     // Answers the thread's approval `approval` (PLAN.md §4.9): `answer` once, always (allow for
@@ -1078,16 +1127,57 @@ namespace client {
         a.sent = sent
     }
 
-    // Changes the mode of the thread's agent, from its next turn on.
-    fn ask_set_mode { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, mode: proto::Mode } -> ! {
+    // Changes the mode of the thread's agent `agent`, from its next turn on.
+    fn ask_set_mode { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, mode: proto::Mode } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::set_mode, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::set_mode{ request, thread, mode } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::set_mode{ request, thread, agent, mode } }
     }
 
-    // Your message to the thread's agent.
-    fn ask_send { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, text: []u8 } -> ! {
+    // Your message to the thread's agent `agent`.
+    fn ask_send { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, text: []u8 } -> ! {
         let request = try take_request{ &client, asked = Asked::send }
-        try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, text } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, agent, text } }
+    }
+
+    // Adds an agent of `agent` to the thread, with `model` and `effort` (null: the program's own)
+    // and `name` (null: none), in the project's mode; its number comes back in `made_agent`.
+    fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::add_agent, thread, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::add_agent{ request, thread, agent, mode = null, model, effort, name } }
+    }
+
+    // Takes agent `agent` out of the thread.
+    fn ask_remove_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::remove_agent, thread, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::remove_agent{ request, thread, agent } }
+    }
+
+    // Changes agent `agent` of the thread: its program `kind`, model, effort and name, each kept
+    // where null.
+    fn ask_change_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, kind: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::change_agent, thread, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::change_agent{ request, thread, agent, kind, model, effort, name } }
+    }
+
+    // The agent the last add_agent added, once.
+    fn take_made_agent { mut client: Client } -> ?u32 {
+        let n = client.made_agent
+        if n == 0 { return null }
+        client.made_agent = 0
+        return n
+    }
+
+    // The agent a message to the thread goes to until the composer picks one: its first that
+    // wasn't taken out (1 for a thread the client hasn't listed).
+    fn get_first_agent { client: Client, thread: u64 } -> u32 {
+        for t in list::items{ list = client.threads } { if t.id == thread { return t.first } }
+        return 1
+    }
+
+    fn free_agent { mut agent: Agent } {
+        list::free{ list = &agent.model }
+        list::free{ list = &agent.effort }
+        list::free{ list = &agent.name }
     }
 
     // Follows the thread, if the client doesn't already: its transcript, from its first event; its

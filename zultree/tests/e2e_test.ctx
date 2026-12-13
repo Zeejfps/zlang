@@ -10,7 +10,8 @@
 // tool asks for an approval (PLAN.md §4.9), which a second client answers first, denied with a
 // message; the first client's answer after it is refused, and both see the answer. A server
 // that dies with a turn running leaves no process behind, and the next one ends the turn
-// interrupted (PLAN.md §4.1, M4 step 5).
+// interrupted (PLAN.md §4.1, M4 step 5). A thread with a Claude and a Codex agent shows the
+// catch-up Codex was given, and each entry's agent (PLAN.md §4.2, M5 step 1).
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -163,7 +164,7 @@ namespace e2e_tests {
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::archive }.error.len == 0)
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_archived_listed })
         @expect(&t, fs::size{ &fs, path = work } is fs::not_found)
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, text = "still there?" }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "still there?" }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = send_done })
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::send }.error.len > 0)
 
@@ -266,7 +267,7 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, text = prompt }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = prompt }
         if deny {
             // A second client follows the thread: both see the approval waiting; the second's
             // answer counts, the first's after it is refused, and both see the answer.
@@ -419,7 +420,7 @@ namespace e2e_tests {
         @expect(&t, text.len > 0 and text[text.len - 7..] == "+first\n")
 
         // Turn 2, then all the thread's changes.
-        try client::ask_send{ client = &c, &mailbox, &mem, thread, text = "Now extra.txt" }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "Now extra.txt" }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_saved{ turn = 2, files = 2, _ } })
         try client::ask_changes{ client = &c, &mailbox, &mem, thread, turn = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_changes })
@@ -543,7 +544,7 @@ namespace e2e_tests {
             try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link }
             try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
-            try client::ask_send{ client = &c, &mailbox, &mem, thread = 1, text = "work" }
+            try client::ask_send{ client = &c, &mailbox, &mem, thread = 1, agent = 1, text = "work" }
             let start = clock::read_monotonic{ &clock }
             while get_size{ &fs, path = beat } == 0 and clock::read_monotonic{ &clock } - start < DEADLINE_NS {
                 _ = try client::take_inbox{ client = &c, &mem, &mailbox }
@@ -578,5 +579,171 @@ namespace e2e_tests {
         defer _ = task::cancel{ &threads, task = &link }
         try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
         @expect(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_interrupted_turn })
+    }
+    // ---- two agents in a thread (PLAN.md §4.2, M5 step 1)
+
+    const TWO_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"c-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"The answer is 42.\"}]}}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    const TWO_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 4, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":4,\"result\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"Claude said 42.\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-1\",\"status\":\"completed\"}}}"}
+        \\
+
+    fn has_two_agents { c: client::Client } -> bool { return c.agents.len == 2 }
+    fn has_made_agent { c: client::Client } -> bool { return c.made_agent != 0 }
+    fn count_turns { c: client::Client } -> u32 {
+        let mut n: u32 = 0
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } { if e.kind == client::Kind::turn { n = n + 1 } }
+        }
+        return n
+    }
+    fn has_two_turns { c: client::Client } -> bool { return count_turns{ c } >= 2 }
+    fn has_one_turn { c: client::Client } -> bool { return count_turns{ c } >= 1 }
+    fn change_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::change_agent }.done }
+    fn remove_done { c: client::Client } -> bool { return client::get_answer{ client = c, asked = client::Asked::remove_agent }.done }
+    fn has_new_model { c: client::Client } -> bool {
+        if c.agents.len != 2 { return false }
+        let model: []u8 = list::items{ list = list::items{ list = c.agents }[1].model }
+        return model == "gpt-x"
+    }
+    fn is_two_removed { c: client::Client } -> bool { return c.agents.len == 2 and list::items{ list = c.agents }[1].removed }
+
+    // A recording written beside this test as NAME.jsonl: its path.
+    fn write_recording { mut t: Test, mut fs: Fs, mut b: utf8::Builder(heap::Heap), name: []u8, text: []u8 } -> ![]u8 {
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}.jsonl", test::dir{ &t }, name) }
+        let path = utf8::view{ b }.bytes
+        _ = try fs::write_all{ &fs, path, bytes = text }
+        return path
+    }
+
+    // Through the client: a Claude thread gets a Codex agent; Claude answers, then Codex, caught
+    // up on Claude's turn, which its transcript shows; each entry says its agent, and the thread
+    // list both agents. Codex's model changed, then Codex taken out, shows in the list, and a
+    // message to it is refused.
+    #test
+    fn two_agents_work_in_a_thread_through_the_client { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let fake = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds fakeagent" }
+            return
+        }
+        let has_git = proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { -1 }
+        if has_git != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "e2e_two_data" }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "e2e_two_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try path_in{ &t, b = &pb, name = "e2e_two_repo-pool" }
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = pool }
+        remove_tree{ &fs, &mem, dir = repo }
+        defer remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = pool }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let claude = try write_recording{ &t, &fs, b = &cb, name = "e2e_two_claude", text = TWO_CLAUDE }
+        defer _ = fs::remove{ &fs, path = claude } iferr {}
+        let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let codex = try write_recording{ &t, &fs, b = &xb, name = "e2e_two_codex", text = TWO_CODEX }
+        defer _ = fs::remove{ &fs, path = codex } iferr {}
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+        try git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
+        try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        let argv: [13][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", claude, "--codex", fake, "--codex-arg", codex]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        let project = list::items{ list = c.projects }[0].id
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
+        try client::follow{ client = &c, &mailbox, &mem, thread }
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, model = null, effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_agent })
+        @expect(&t, client::take_made_agent{ client = &c } == 2)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_agents })
+        let two = list::items{ list = c.agents }[1]
+        @expect(&t, two.thread == thread and two.number == 2 and two.agent == proto::Agent::codex and two.mode == proto::Mode::auto_edit)
+        @expect(&t, client::get_first_agent{ client = c, thread } == 1)
+
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "What is the answer?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_one_turn })
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 2, text = "What did Claude say?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_turns })
+        let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
+        let mut caught = false
+        let mut asked_two = false
+        let mut codex_said = false
+        for e in list::items{ list = tr.entries } {
+            if e.kind == client::Kind::caught_up {
+                @expect(&t, e.agent == 2 and e.item == 2)
+                let text: []u8 = list::items{ list = e.text }
+                @expect(&t, agent_contains{ text, part = "Claude 1: The answer is 42." })
+                caught = true
+            }
+            if e.kind == client::Kind::you and e.agent == 2 { asked_two = true }
+            if e.kind == client::Kind::agent and e.agent == 2 and text_of{ e } == "Claude said 42." { codex_said = true }
+        }
+        @expect(&t, caught and asked_two and codex_said)
+
+        try client::ask_change_agent{ client = &c, &mailbox, &mem, thread, agent = 2, kind = null, model = "gpt-x", effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = change_done })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::change_agent }.error.len == 0)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_new_model })
+        try client::ask_remove_agent{ client = &c, &mailbox, &mem, thread, agent = 2 }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = remove_done })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::remove_agent }.error.len == 0)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_two_removed })
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 2, text = "Still there?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = send_done })
+        let refused: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::send }.error }
+        @expect(&t, refused == "the thread has no agent 2")
+    }
+
+    fn agent_contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
     }
 }

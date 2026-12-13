@@ -44,13 +44,32 @@ namespace approval_cards {
     // insides).
     fn add_thread_4 { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, events: []u8 } -> ! {
         try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"mode\":\"ask\",\"approvals\":1}]}" }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":1,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"running\",\"process\":false}]}]}" }
         try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
         try pool_tests::apply{ &app, &mailbox, &mem, text = events }
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
     }
 
     const COMMAND: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"mode\",\"mode\":\"ask\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"status?\"}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status --short\",\"input\":{\"command\":\"git status --short\"},\"patterns\":[\"git status\"]}}]}"
+
+    // In a thread of Claude 1 and Codex 2, Codex's approval card and text say Codex, Claude's
+    // say Claude.
+    #test
+    fn each_entry_names_its_own_agent { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":1,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":2,\"agent\":\"codex\",\"mode\":\"ask\",\"status\":\"running\",\"approvals\":1}]}]}" }
+        try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"from claude\"}},{\"n\":2,\"time\":2,\"agent\":2,\"event\":{\"type\":\"text\",\"item\":2,\"text\":\"from codex\"}},{\"n\":3,\"time\":3,\"agent\":2,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"make\",\"input\":{\"command\":\"make\"},\"patterns\":[\"make\"]}}]}" }
+        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let mut p = try make_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex wants to run a command" })
+        @expect(&t, not has_shape{ ui = p.ui, text = "Claude wants to run a command" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex" } and has_shape{ ui = p.ui, text = "Claude" })
+    }
 
     // A command's card: who wants to run what, its three buttons; Allow once sends its answer,
     // and the buttons wait for its event; answered, the card says how, without buttons.
@@ -142,7 +161,7 @@ namespace approval_cards {
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "mode" })
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "Full" })
         let picked: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
-        @expect(&t, picked == "{\"type\":\"set_mode\",\"request\":2,\"thread\":4,\"mode\":\"full\"}\n")
+        @expect(&t, picked == "{\"type\":\"set_mode\",\"request\":2,\"thread\":4,\"agent\":1,\"mode\":\"full\"}\n")
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
 
@@ -157,7 +176,7 @@ namespace approval_cards {
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 60, scale = 1.0, dt = 0.125, clipboard = 16 }
         for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
         @expect(&t, has_shape{ ui, text = "1 approval waiting" })
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":4,\"last_time\":10,\"mode\":\"ask\",\"approvals\":0}]}" }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":4,\"last_time\":10,\"approvals\":0,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"running\",\"process\":false}]}]}" }
         for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
         @expect(&t, not has_shape{ ui, text = "1 approval waiting" })
     }
@@ -198,7 +217,7 @@ namespace approval_cards {
         @expect(&t, has_shape{ ui = p.ui, text = "Removed: it won't run." })
         @expect(&t, not has_shape{ ui = p.ui, text = "Waiting for the agent" })
         @expect(&t, find_labeled{ ui = p.ui, label = "remove" } == null)
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":5,\"last_time\":10,\"mode\":\"ask\",\"process\":false}]}" }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":5,\"last_time\":10,\"process\":false,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\",\"process\":false}]}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, has_shape{ ui = p.ui, text = "agent closed" })
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)

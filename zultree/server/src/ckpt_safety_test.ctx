@@ -220,14 +220,14 @@ namespace ckpt_safety_tests {
         return list::items{ list = t.alls }[at]
     }
 
-    fn set_agent { mut value: hub::Hub, thread: u64, agent: hub::Agent } {
-        let t = hub::find{ value, id = thread } ifnull { return }
-        t.agent = agent
+    fn set_agent { mut value: hub::Hub, thread: u64, agent: hub::Run } {
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return }
+        a.run = agent
     }
 
     fn is_closing { value: hub::Hub, thread: u64 } -> bool {
-        let t = hub::find{ value, id = thread } ifnull { return false }
-        return t.link.closing
+        let a = hub::find_agent{ value, thread, agent = 1 } ifnull { return false }
+        return a.link.closing
     }
 
     fn revert_quietly { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
@@ -276,13 +276,13 @@ namespace ckpt_safety_tests {
         @expect(&t, ckpt::write_file{ &proc, &fs, &mem, &hub, request = 3, thread, from = first.from.hex[..first.from.len], to = second.to.hex[..second.to.len], path = "fresh.txt", old = "", writer = &w3, &said } is ok)
 
         // The agent's process runs: the revert ends it, and waits.
-        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Agent::running, _ } }
+        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Run::running, _ } }
         let mut reverting: task::Task(!)
         try task::start_concurrent{ &threads, task = &reverting, run = revert_quietly{ &threads, &proc, &fs, &mem, &hub, thread, _ } }
         thread::sleep{ &threads, nanoseconds = 500000000 }
         @expect(&t, sync::with{ guarded = &hub, run = is_closing{ thread, _ } })
         @expect(&t, slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "fresh.txt" } })
-        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Agent::idle, _ } }
+        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Run::idle, _ } }
         task::wait{ &threads, task = &reverting } iferr err{ error } { slot_tests::fail_with{ &t, error } }
         @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "fresh.txt" } })
     }

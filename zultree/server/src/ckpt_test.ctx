@@ -253,38 +253,39 @@ namespace ckpt_tests {
 
     fn takes { value: hub::Hub, thread: u64 } -> bool {
         let t = hub::find{ value, id = thread } ifnull { return false }
-        return agent::takes_message{ t = t.* }
+        let a = hub::get_agent{ t, agent = 1 } ifnull { return false }
+        return agent::takes_message{ t = t.*, a = a.* }
     }
 
     // The thread's agent's process as it is once it has opened, and is idle.
     fn open_link { mut value: hub::Hub, thread: u64 } {
-        let t = hub::find{ value, id = thread } ifnull { return }
+        let t = hub::find_agent{ value, thread, agent = 1 } ifnull { return }
         t.link.open = true
     }
 
     // The first message waiting for the thread's agent, copied.
     fn first_message { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]u8 {
-        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let t = hub::find_agent{ value, thread, agent = 1 } ifnull { return hub::no_thread{ id = thread } }
         if t.inbox.len == 0 { return try pool::copy_out{ &mem, bytes = "" } }
         return try pool::copy_out{ &mem, bytes = list::items{ list = t.inbox }[0].text }
     }
 
     // The line the thread's agent is written next (agent.ctx), and the agent ready for another.
-    fn take_line { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]u8 {
+    fn take_line { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut clock: Clock, thread: u64 } -> ![]u8 {
         let mut count: u32 = 0
-        let taken = try agent::take_next{ &value, &mem, &count, thread }
-        let t = hub::find{ value, id = thread } ifnull { return taken.line }
+        let taken = try agent::take_next{ &value, &fs, &mem, &clock, &count, thread, agent = 1 }
+        let t = hub::find_agent{ value, thread, agent = 1 } ifnull { return taken.line }
         t.link.asked = false
         return taken.line
     }
 
     fn set_reverted { mut value: hub::Hub, thread: u64, reverted: bool } {
-        let t = hub::find{ value, id = thread } ifnull { return }
+        let t = hub::find_agent{ value, thread, agent = 1 } ifnull { return }
         t.reverted = reverted
     }
 
     fn drop_messages { mut value: hub::Hub, thread: u64 } {
-        hub::drop_inbox{ &value, thread }
+        hub::drop_inbox{ &value, thread, agent = 1 }
         let t = hub::find{ value, id = thread } ifnull { return }
         list::clear{ list = &t.waiting }
     }
@@ -325,7 +326,7 @@ namespace ckpt_tests {
         try write{ &fs, heap = &h, dir = slot, name = "one.txt", bytes = "1\n" }
         try sync::with{ guarded = &hub, run = record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
         // Its checkpoint is due: the next message waits (and an archive or a revert would).
-        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 6, text = "next", _ } }
+        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = 1, time = 6, text = "next", _ } }
         @expect(&t, sync::with{ guarded = &hub, run = is_saving{ thread, _ } })
         @expect(&t, not sync::with{ guarded = &hub, run = takes{ thread, _ } })
         save_due{ &t, &threads, &proc, &fs, &mem, &clock, &hub }
@@ -342,22 +343,22 @@ namespace ckpt_tests {
         @expect(&t, ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn = 3, sure = false, time = 7, &said } is ckpt::no_checkpoint{ turn == 3 })
         @expect(&t, ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn = 0, sure = true, time = 7, &said } is ok{ value == true })
         @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "one.txt" } })
-        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 8, text = "and now?", _ } }
-        let told: []u8 = try sync::with{ guarded = &hub, run = take_line{ &mem, thread, _ } }
+        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = 1, time = 8, text = "and now?", _ } }
+        let told: []u8 = try sync::with{ guarded = &hub, run = take_line{ &fs, &mem, &clock, thread, _ } }
         @expect(&t, slot_tests::has{ text = told, part = "(zultree: the files were reverted to how they were when this thread started.)\\n\\nand now?" })
         // A message sent while a revert runs, before its event: it tells the agent too.
         sync::with{ guarded = &hub, run = set_reverted{ thread, reverted = false, _ } }
         sync::with{ guarded = &hub, run = drop_messages{ thread, _ } }
-        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 9, text = "meanwhile", _ } }
+        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = 1, time = 9, text = "meanwhile", _ } }
         let base_oid = try sync::with{ guarded = &hub, run = get_last{ thread, _ } }
         try sync::with{ guarded = &hub, run = record{ &fs, &mem, thread, event = proto::Event::reverted{ turn = 0, commit = base_oid.hex[..base_oid.len], saved = base_oid.hex[..base_oid.len], ref = "refs/agent-ckpt/1/before-revert-1" }, _ } }
-        let raced: []u8 = try sync::with{ guarded = &hub, run = take_line{ &mem, thread, _ } }
+        let raced: []u8 = try sync::with{ guarded = &hub, run = take_line{ &fs, &mem, &clock, thread, _ } }
         @expect(&t, slot_tests::has{ text = raced, part = "when this thread started.)\\n\\nmeanwhile" })
         // Once a turn has started, the agent was told: no note.
         sync::with{ guarded = &hub, run = set_reverted{ thread, reverted = false, _ } }
         sync::with{ guarded = &hub, run = drop_messages{ thread, _ } }
-        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 9, text = "plain", _ } }
-        let plain: []u8 = try sync::with{ guarded = &hub, run = take_line{ &mem, thread, _ } }
+        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = 1, time = 9, text = "plain", _ } }
+        let plain: []u8 = try sync::with{ guarded = &hub, run = take_line{ &fs, &mem, &clock, thread, _ } }
         @expect(&t, not slot_tests::has{ text = plain, part = "zultree:" } and slot_tests::has{ text = plain, part = "plain" })
         sync::with{ guarded = &hub, run = drop_messages{ thread, _ } }
         let after: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread, _ } }

@@ -141,7 +141,13 @@ entry-error = Error
 # A session the agent couldn't resume (the session gone, or the agent changed).
 entry-session-lost = New session
 # @arg why: []u8
-entry-session-lost-text = The agent's earlier session couldn't be resumed ({ $why }). It started a new one, without this thread's earlier messages, and your next message to it says so.
+entry-session-lost-text = The agent's earlier session couldn't be resumed ({ $why }). It started a new one, and your next message to it says so, with what happened in this thread so far.
+# What an agent was told of other agents' turns before your message (its text under it).
+# @arg messages: i64
+entry-caught-up = { $messages ->
+    [one] Caught up on { $messages } message
+   *[other] Caught up on { $messages } messages
+}
 # Your message, under it: while it waits for the agent's turn, with the button that takes it
 # out; and once it was taken out (or dropped) without running.
 entry-waiting = Waiting for the agent
@@ -396,6 +402,7 @@ project-settings-branch = Base branch
 project-settings-branch-hint = The branch the project's folder has checked out
 project-settings-mode = New threads' mode
 project-settings-mode-tip = The mode a new thread's agent starts in: what it asks before
+project-settings-catch-up = Catch-up size, in tokens
 project-settings-claude = Claude program
 project-settings-codex = Codex program
 project-settings-program-hint = The server's
@@ -410,7 +417,7 @@ project-settings-handout-hint = Runs each time a slot is handed to a thread
 project-settings-scripts = Scripts run in the slot: a batch file run by cmd on Windows, a script run by sh elsewhere, with the variables above and ZULTREE_REPO, ZULTREE_SLOT and ZULTREE_THREAD.
 project-settings-slots = Slots
 project-settings-no-slots = No slots yet.
-project-settings-bad-number = Slots kept ready and most slots are whole numbers, at least 1, and most is no fewer than ready.
+project-settings-bad-number = Slots kept ready, most slots and the catch-up size are whole numbers, at least 1, and most is no fewer than ready.
 project-settings-saving = Saving…
 project-settings-too-long = A setting is longer than this dialog takes: it can't be saved from here.
 # A slot's state in Project settings.
