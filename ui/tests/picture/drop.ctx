@@ -1,0 +1,122 @@
+// Dropped files (plan section 12.16, ui/core/transfer.ctx): routed to the topmost target under the
+// point, through what takes no files, to none behind a modal; `hovering` between the begin and the end.
+use std::{Mem, Test, heap, slice}
+
+fn center_of { r: ui::Rect } -> ui::Point { return ui::Point{ x = r.x + r.w / 2, y = r.y + r.h / 2 } }
+
+#test
+fn drops_on_the_target_under_the_point { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    let right = center_of{ r = find_rect{ ui = r.ui, path = "right" } }
+    let paths: [1][]u8 = ["C:/pictures/one.png"]
+    ui_test::drop_files{ ui = &r.ui, paths = paths[..], x = right.x, y = right.y }
+    step{ &r, &s }
+    // The right one took it, and nothing else saw it.
+    @expect(&t, s.right_drops == 1)
+    @expect(&t, s.left_drops == 0)
+    @expect(&t, s.unclaimed == 0)
+    // The left target's button takes no files: a drop on it goes to the target behind it.
+    let button = center_of{ r = find_rect{ ui = r.ui, path = "inside" } }
+    @require(&t, button.x > 0)
+    ui_test::drop_files{ ui = &r.ui, paths = paths[..], x = button.x, y = button.y }
+    step{ &r, &s }
+    @expect(&t, s.left_drops == 1)
+    @expect(&t, s.right_drops == 1)
+    @expect(&t, slice::eq_bytes{ a = s.left_paths[..s.left_len], b = "C:/pictures/one.png\x00" })
+    // One frame has the drop: the next has none.
+    step{ &r, &s }
+    @expect(&t, s.left_drops == 1)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn leaves_a_drop_off_every_target_to_the_program { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    let paths: [2][]u8 = ["/home/a/x.gif", "/home/a/y z.webp"]
+    ui_test::drop_files{ ui = &r.ui, paths = paths[..], x = 290, y = 390 }
+    step{ &r, &s }
+    @expect(&t, s.left_drops == 0 and s.right_drops == 0)
+    @require(&t, s.unclaimed == 2)
+    let d = get_unclaimed{ s = &s }
+    // Its paths in order, its point.
+    @expect(&t, d.count == 2)
+    @expect(&t, slice::eq_bytes{ a = ui::get_drop_path{ drop = d, index = 0 }, b = "/home/a/x.gif" })
+    @expect(&t, slice::eq_bytes{ a = ui::get_drop_path{ drop = d, index = 1 }, b = "/home/a/y z.webp" })
+    @expect(&t, ui::get_drop_path{ drop = d, index = 2 }.len == 0)
+    @expect(&t, d.x == 290 and d.y == 390)
+}
+
+#test
+fn gives_no_target_behind_a_modal_the_drop { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    let left = center_of{ r = find_rect{ ui = r.ui, path = "left" } }
+    s.modal = true
+    step_n{ &r, &s, n = 2 }
+    let paths: [1][]u8 = ["a.png"]
+    ui_test::drop_files{ ui = &r.ui, paths = paths[..], x = left.x, y = left.y }
+    step{ &r, &s }
+    // The modal covers the target: it is no region, and the drop is the program's.
+    @expect(&t, s.left_drops == 0)
+    @expect(&t, s.unclaimed == 1)
+}
+
+#test
+fn shows_files_over_the_window_until_they_are_let_go { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, not s.left_over)
+    // A host that can tell sends the begin while the files are dragged: every target shows it.
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_begin }
+    step{ &r, &s }
+    @expect(&t, s.left_over and s.right_over)
+    @expect(&t, ui::is_dragging_files{ ui = r.ui })
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_file{ path = "one.png" } }
+    step{ &r, &s }
+    @expect(&t, s.left_over)
+    // A zero byte makes no path, and an empty one none.
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_file{ path = "bad\x00.png" } }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_file{ path = "" } }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_file{ path = "two.png" } }
+    let right = center_of{ r = find_rect{ ui = r.ui, path = "right" } }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_end{ x = right.x, y = right.y } }
+    step{ &r, &s }
+    // The paths that came over the frames between, the begin's first, in one drop.
+    @expect(&t, not s.left_over)
+    @expect(&t, s.right_drops == 1)
+    step{ &r, &s }
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn keeps_the_paths_of_frames_between_the_begin_and_the_end { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_begin }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_file{ path = "one.png" } }
+    step{ &r, &s }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_file{ path = "two.png" } }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::drop_end{ x = 290, y = 390 } }
+    step{ &r, &s }
+    let d = get_unclaimed{ s = &s }
+    @expect(&t, d.count == 2)
+    @expect(&t, slice::eq_bytes{ a = ui::get_drop_path{ drop = d, index = 0 }, b = "one.png" })
+    @expect(&t, slice::eq_bytes{ a = ui::get_drop_path{ drop = d, index = 1 }, b = "two.png" })
+}

@@ -1,0 +1,107 @@
+// image: pictures read from the bytes of a file or of a clipboard, std alone, no UI (ui/PLAN.md
+// section 12.16). Every decoder makes the same thing, `Pixels`: 8-bit RGBA, straight alpha, the top
+// row first, width * height * 4 bytes on the caller's allocator.
+//
+//   PNG    every colour type and depth, interlaced too, tRNS (png/'s reader, `png::decode_rgba`)
+//   JPEG   baseline and progressive, Huffman coded, 8-bit, gray, YCbCr at any sampling, Adobe
+//          CMYK and YCCK; the EXIF orientation applied (jpeg.ctx)
+//   GIF    the first frame, over a transparent canvas the size of the logical screen (gif.ctx)
+//   BMP    a file, and a Windows DIB (a clipboard's CF_DIB and CF_DIBV5: no file header) (bmp.ctx)
+//   WebP   lossy (VP8) and lossless (VP8L), with an alpha chunk; an animation's first frame (webp.ctx)
+//
+// Bad data is an error, never a panic, and never memory past the limits: a decoder reads the size
+// first and checks it (`check_size`) before it allocates for pixels. What it reads is held to what
+// the bytes are, so a file cut short or changed fails with `malformed`.
+//
+// The writers are `png::encode_compressed` (lossless, PNG's deflate) and `encode_jpeg` (baseline
+// 4:2:0); `scale_pixels` makes a smaller picture (an area average, with alpha weighted).
+
+use std::{alloc, slice}
+
+namespace image {
+    // A picture decoded: 8-bit RGBA, straight alpha, the top row first.
+    struct Pixels { width: u32 = 0, height: u32 = 0, rgba: []mut u8 = slice::empty(u8){} }
+
+    // What the bytes are. `dib` is a Windows device-independent bitmap: a BMP's info header and
+    // what follows, without the file header (the clipboard's CF_DIB and CF_DIBV5); it has no
+    // signature, so it is never found, only told.
+    enum Kind: u8 { unknown, png, jpeg, gif, bmp, webp, dib }
+
+    error malformed{ why: []u8 }
+    error unsupported{ why: []u8 }
+    error too_large{ why: []u8 }
+
+    // How large a picture a decoder takes: a side, and pixels in all. A decode's memory at its
+    // peak is at most 8 bytes a pixel (the RGBA it makes and as much again of work) and a fixed
+    // amount besides, for every format (each decoder's file says its own), so the defaults, 16384 a
+    // side and 32 Mpx, hold a decode to about 256 MB (a progressive CMYK JPEG, 8.17 a pixel, is the
+    // one past it, by 6 MB) and its time to the pixels' and the bytes'.
+    struct Limits { max_side: u32 = 16384, max_pixels: u64 = 33554432 }
+
+    // What the bytes are, by their signature; `unknown` for none of these.
+    fn find_kind { bytes: []u8 } -> Kind {
+        if bytes.len >= 8 and bytes[..8] == "\x89PNG\r\n\x1a\n" { return Kind::png }
+        if bytes.len >= 3 and bytes[0] == 0xFF and bytes[1] == 0xD8 and bytes[2] == 0xFF { return Kind::jpeg }
+        if bytes.len >= 6 and (bytes[..6] == "GIF87a" or bytes[..6] == "GIF89a") { return Kind::gif }
+        if bytes.len >= 2 and bytes[..2] == "BM" { return Kind::bmp }
+        if bytes.len >= 12 and bytes[..4] == "RIFF" and bytes[8..12] == "WEBP" { return Kind::webp }
+        return Kind::unknown
+    }
+
+    // A kind's media type, as a file of it is sent (`image/png`); "" for unknown and dib, which
+    // are sent as no file.
+    fn get_media_type { kind: Kind } -> []u8 {
+        return match kind {
+            png => "image/png", jpeg => "image/jpeg", gif => "image/gif", bmp => "image/bmp", webp => "image/webp",
+            unknown | dib => "",
+        }
+    }
+
+    // `kind` decoded (unknown: found from the bytes first).
+    fn decode(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, kind: Kind, limits: Limits } -> error(malformed, unsupported, too_large, alloc::out_of_memory)!Pixels {
+        let k = if kind == Kind::unknown { find_kind{ bytes } } else { kind }
+        return match k {
+            png => decode_png(S){ realloc, &heap, bytes, limits },
+            jpeg => decode_jpeg(S){ realloc, &heap, bytes, limits },
+            gif => decode_gif(S){ realloc, &heap, bytes, limits },
+            bmp => decode_bmp(S){ realloc, &heap, bytes, limits },
+            dib => decode_dib(S){ realloc, &heap, bytes, limits },
+            webp => decode_webp(S){ realloc, &heap, bytes, limits },
+            unknown => unsupported{ why = "not a picture this reads (PNG, JPEG, GIF, BMP, WebP)" },
+        }
+    }
+
+    // A PNG through png's reader, which has its own errors and limit; this one's is checked too.
+    fn decode_png(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, limits: Limits } -> error(malformed, unsupported, too_large, alloc::out_of_memory)!Pixels {
+        let size = png::read_size{ bytes } iferr err{ error } { return malformed{ why = "not a PNG header" } }
+        try check_size{ width = size.width, height = size.height, limits }
+        let d = png::decode_rgba(S){ realloc, &heap, bytes } iferr err{ error } {
+            return match error {
+                png::malformed{ why } => malformed{ why },
+                png::unsupported{ why } => unsupported{ why },
+                alloc::out_of_memory => alloc::out_of_memory,
+            }
+        }
+        return Pixels{ width = d.width, height = d.height, rgba = d.data }
+    }
+
+    // Gives a picture's memory back.
+    fn free_pixels(S) { realloc: alloc::Fn(S), mut heap: S, mut pixels: Pixels } {
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = pixels.rgba, count = 0 }
+        pixels = Pixels{ .. }
+    }
+
+    // Fails unless a picture of this size is within `limits` and not empty: what every decoder
+    // asks before it allocates for pixels.
+    fn check_size { width: u32, height: u32, limits: Limits } -> error(malformed, too_large)! {
+        if width == 0 or height == 0 { return malformed{ why = "an empty picture" } }
+        if width > limits.max_side or height > limits.max_side { return too_large{ why = "a side over the limit" } }
+        if @as(u64, width) * @as(u64, height) > limits.max_pixels { return too_large{ why = "more pixels than the limit" } }
+    }
+
+    // RGBA memory for a picture of a size `check_size` passed, zeroed (transparent black).
+    fn make_pixels(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32 } -> error(alloc::out_of_memory)!Pixels {
+        let rgba = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 }
+        return Pixels{ width, height, rgba }
+    }
+}

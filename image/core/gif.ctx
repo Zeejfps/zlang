@@ -1,0 +1,234 @@
+// image: GIF, GIF87a and GIF89a. The first image is read, drawn on a canvas the size of the logical
+// screen, transparent where it doesn't reach; a first image that reaches past the screen's right
+// or bottom edge makes the canvas that much larger (as browsers show it), and a screen of 0 by 0
+// is the image's own size. Global and local colour tables; the Graphic Control Extension before
+// the image gives its transparent index; other extensions (comments, NETSCAPE looping, plain text)
+// are skipped. Interlaced rows are put in their places.
+//
+// LZW: codes from 1 bit over the minimum code size up to 12 bits, the table cleared by a clear
+// code; a full table without a clear goes on at 12 bits adding nothing (a "deferred clear"); a code
+// one past the table's end is the previous string and its own first byte (KwKwK). Image data that
+// ends early, without the end code, leaves the rest of the image transparent. A code past the
+// table's end, a first code that isn't a colour, or a colour index past the colour table is
+// `malformed`.
+
+use std::{alloc}
+
+namespace image {
+    // A GIF's bytes, read forward.
+    struct GifReader { bytes: []u8, at: usize }
+
+    fn read_gif_u8 { mut r: GifReader } -> error(malformed)!u8 {
+        if r.at >= r.bytes.len { return malformed{ why = "the GIF ends early" } }
+        r.at = r.at + 1
+        return r.bytes[r.at - 1]
+    }
+
+    fn read_gif_u16 { mut r: GifReader } -> error(malformed)!u32 {
+        let lo = try read_gif_u8{ &r }
+        let hi = try read_gif_u8{ &r }
+        return @as(u32, lo) | (@as(u32, hi) << 8)
+    }
+
+    // The next n bytes.
+    fn read_gif_bytes { mut r: GifReader, n: usize } -> error(malformed)![]u8 from r {
+        if r.bytes.len - r.at < n { return malformed{ why = "the GIF ends early" } }
+        r.at = r.at + n
+        return r.bytes[r.at - n..r.at]
+    }
+
+    // Steps over data sub-blocks, to and past their 0 terminator.
+    fn skip_sub_blocks { mut r: GifReader } -> error(malformed)! {
+        while true {
+            let n = try read_gif_u8{ &r }
+            if n == 0 { return }
+            _ = try read_gif_bytes{ &r, n = @as(usize, n) }
+        }
+    }
+
+    // A colour table's bytes (3 a colour) when `flags` has one: 2^(size + 1) colours.
+    fn read_colour_table { mut r: GifReader, flags: u8 } -> error(malformed)![]u8 from r {
+        if (flags & 0x80) == 0 { return r.bytes[0..0] }
+        let count = @as(usize, 1) << ((flags & 7) + 1)
+        return try read_gif_bytes{ &r, n = count * 3 }
+    }
+
+    // The image data's codes, a sub-block at a time: `left` bytes are left in the current one, and
+    // `ended` once the 0 terminator is read.
+    struct CodeReader { r: GifReader, left: usize, ended: bool, buf: u32, count: u32 }
+
+    // The next code of `size` bits; null at the end of the data.
+    fn read_code { mut c: CodeReader, size: u32 } -> error(malformed)!?u32 {
+        while c.count < size {
+            if c.ended { return null }
+            if c.left == 0 {
+                let n = try read_gif_u8{ &c.r }
+                if n == 0 {
+                    c.ended = true
+                    return null
+                }
+                c.left = @as(usize, n)
+            }
+            let b = try read_gif_u8{ &c.r }
+            c.left = c.left - 1
+            c.buf = c.buf | (@as(u32, b) << c.count)
+            c.count = c.count + 8
+        }
+        let code = c.buf & ((@as(u32, 1) << size) - 1)
+        c.buf = c.buf >> size
+        c.count = c.count - size
+        return code
+    }
+
+    // The LZW table: each code's string is its prefix's string and its last byte; `first` is the
+    // string's first byte and `len` its length.
+    struct LzwTable { prefix: [4096]u16, last: [4096]u8, first: [4096]u8, len: [4096]u16 }
+
+    // Writes code's string at out[at..], cut at out's end; the string's length.
+    fn put_lzw_string { t: LzwTable, code: u32, out: []mut u8, at: usize } -> usize {
+        let n = @as(usize, t.len[code])
+        let mut k = code
+        let mut i = n
+        while i > 0 {
+            i = i - 1
+            if at + i < out.len { out[at + i] = t.last[k] }
+            k = @as(u32, t.prefix[k])
+        }
+        return n
+    }
+
+    // The image data into `out`, one colour index a pixel in the order they come; the indices
+    // written (fewer than out.len when the data ends early).
+    fn decode_lzw { mut c: CodeReader, min_size: u32, out: []mut u8, mut t: LzwTable } -> error(malformed)!usize {
+        let clear = @as(u32, 1) << min_size
+        let end = clear + 1
+        for i in 0..clear {
+            t.prefix[i] = 0
+            t.last[i] = @trunc(u8, i)
+            t.first[i] = @trunc(u8, i)
+            t.len[i] = 1
+        }
+        let mut size = min_size + 1
+        let mut next = clear + 2
+        let mut prev: ?u32 = null
+        let mut at: usize = 0
+        while at < out.len {
+            let code = try read_code{ &c, size } ifnull { break }
+            if code == clear {
+                size = min_size + 1
+                next = clear + 2
+                prev = null
+                continue
+            }
+            if code == end { break }
+            let p = prev
+            if p == null {
+                if code >= clear { return malformed{ why = "a GIF's first code isn't a colour" } }
+                at = at + put_lzw_string{ t, code, out, at }
+                prev = code
+                continue
+            }
+            let first: u8 = if code < next {
+                t.first[code]
+            } else if code == next {
+                t.first[p]
+            } else {
+                return malformed{ why = "a GIF code past the table" }
+            }
+            if next < 4096 {
+                t.prefix[next] = @trunc(u16, p)
+                t.last[next] = first
+                t.first[next] = t.first[p]
+                t.len[next] = t.len[p] + 1
+                next = next + 1
+                if next == (@as(u32, 1) << size) and size < 12 { size = size + 1 }
+            }
+            if code >= next { return malformed{ why = "a GIF code past the table" } }
+            at = at + put_lzw_string{ t, code, out, at }
+            prev = code
+        }
+        return @min(at, out.len)
+    }
+
+    fn decode_gif(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, limits: Limits } -> error(malformed, unsupported, too_large, alloc::out_of_memory)!Pixels {
+        let mut r = GifReader{ bytes, at = 0 }
+        let signature = try read_gif_bytes{ &r, n = 6 }
+        if signature != "GIF87a" and signature != "GIF89a" { return malformed{ why = "not a GIF signature" } }
+        let screen_width = try read_gif_u16{ &r }
+        let screen_height = try read_gif_u16{ &r }
+        let screen_flags = try read_gif_u8{ &r }
+        _ = try read_gif_bytes{ &r, n = 2 }                   // background colour, aspect ratio
+        let global = try read_colour_table{ &r, flags = screen_flags }
+        let mut transparent: i32 = -1                        // none
+        while true {
+            let kind = try read_gif_u8{ &r }
+            if kind == 0x3B { return malformed{ why = "a GIF without an image" } }
+            if kind == 0x21 {
+                let label = try read_gif_u8{ &r }
+                if label == 0xF9 {
+                    let n = try read_gif_u8{ &r }
+                    if n < 4 { return malformed{ why = "a short graphic control extension" } }
+                    let body = try read_gif_bytes{ &r, n = @as(usize, n) }
+                    transparent = if (body[0] & 1) != 0 { @as(i32, body[3]) } else { -1 }
+                }
+                try skip_sub_blocks{ &r }
+                continue
+            }
+            if kind != 0x2C { return malformed{ why = "an unknown GIF block" } }
+            let left = try read_gif_u16{ &r }
+            let top = try read_gif_u16{ &r }
+            let width = try read_gif_u16{ &r }
+            let height = try read_gif_u16{ &r }
+            let flags = try read_gif_u8{ &r }
+            let local = try read_colour_table{ &r, flags }
+            let colours = if local.len > 0 { local } else { global }
+            if colours.len == 0 { return unsupported{ why = "a GIF without a colour table" } }
+            let min_size = @as(u32, try read_gif_u8{ &r })
+            if min_size < 1 or min_size > 8 { return malformed{ why = "a GIF's LZW code size isn't 1 to 8" } }
+            let canvas_width = @max(screen_width, left + width)
+            let canvas_height = @max(screen_height, top + height)
+            try check_size{ width = canvas_width, height = canvas_height, limits }
+            if width == 0 or height == 0 {
+                return try make_pixels(S){ realloc, &heap, width = canvas_width, height = canvas_height }
+            }
+            let count = @as(usize, width) * @as(usize, height)
+            let indices = try alloc::make(u8, S){ realloc, &heap, count }
+            defer _ = alloc::resize(u8, S){ realloc, &heap, mem = indices, count = 0 }
+            let mut table: LzwTable
+            let mut c = CodeReader{ r, left = 0, ended = false, buf = 0, count = 0 }
+            let got = try decode_lzw{ &c, min_size, out = indices, t = &table }
+            let mut pixels = try make_pixels(S){ realloc, &heap, width = canvas_width, height = canvas_height }
+            let interlaced = (flags & 0x40) != 0
+            for k in 0..got {
+                let index = indices[k]
+                if @as(i32, index) == transparent { continue }
+                if @as(usize, index) * 3 >= colours.len {
+                    free_pixels(S){ realloc, &heap, pixels = &pixels }
+                    return malformed{ why = "a colour index past the GIF's colour table" }
+                }
+                let row = @as(u32, k / @as(usize, width))
+                let x = @as(usize, left) + k % @as(usize, width)
+                let y = @as(usize, top) + @as(usize, if interlaced { find_interlaced_row{ row, height } } else { row })
+                let o = (y * @as(usize, canvas_width) + x) * 4
+                pixels.rgba[o] = colours[@as(usize, index) * 3]
+                pixels.rgba[o + 1] = colours[@as(usize, index) * 3 + 1]
+                pixels.rgba[o + 2] = colours[@as(usize, index) * 3 + 2]
+                pixels.rgba[o + 3] = 255
+            }
+            return pixels
+        }
+        return malformed{ why = "a GIF without an image" }
+    }
+
+    // The image row that the n-th row of an interlaced GIF is: every 8th from 0, every 8th from
+    // 4, every 4th from 2, every 2nd from 1.
+    fn find_interlaced_row { row: u32, height: u32 } -> u32 {
+        let pass1 = (height + 7) / 8
+        if row < pass1 { return row * 8 }
+        let pass2 = (height + 3) / 8
+        if row < pass1 + pass2 { return (row - pass1) * 8 + 4 }
+        let pass3 = (height + 1) / 4
+        if row < pass1 + pass2 + pass3 { return (row - pass1 - pass2) * 4 + 2 }
+        return (row - pass1 - pass2 - pass3) * 2 + 1
+    }
+}

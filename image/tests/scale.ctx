@@ -1,0 +1,76 @@
+// image's scaler: fit_size's shapes and edges, and scale_pixels' averages (by area, alpha
+// weighted, the sides held).
+use std::{Mem, Test, heap}
+
+namespace image_tests {
+    #test
+    fn fits_a_size_to_its_box { mut t: Test } {
+        // Wide: the width limits, the height follows the shape, rounded.
+        @expect(&t, image::fit_size{ width = 4000, height = 3000, most_width = 256, most_height = 256 } == image::Size{ width = 256, height = 192 })
+        // Tall: the height limits.
+        @expect(&t, image::fit_size{ width = 1000, height = 3000, most_width = 256, most_height = 256 } == image::Size{ width = 85, height = 256 })
+        // Already inside: as it is, never larger.
+        @expect(&t, image::fit_size{ width = 40, height = 30, most_width = 256, most_height = 256 } == image::Size{ width = 40, height = 30 })
+        // A line a pixel high stays a pixel high.
+        @expect(&t, image::fit_size{ width = 10000, height = 1, most_width = 100, most_height = 100 } == image::Size{ width = 100, height = 1 })
+        // The extremes: the largest sides, an empty box, an empty picture.
+        @expect(&t, image::fit_size{ width = 0xFFFFFFFF, height = 0xFFFFFFFF, most_width = 0xFFFFFFFF, most_height = 7 } == image::Size{ width = 7, height = 7 })
+        @expect(&t, image::fit_size{ width = 50, height = 20, most_width = 0, most_height = 0 } == image::Size{ width = 1, height = 1 })
+        @expect(&t, image::fit_size{ width = 0, height = 20, most_width = 10, most_height = 10 } == image::Size{ width = 0, height = 0 })
+    }
+
+    #test
+    fn averages_areas_with_alpha_weighted { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // 2 by 2: red opaque, green opaque, blue opaque, white transparent. The colour is the mean of
+        // the three opaque ones (the transparent white adds none of its colour), alpha the mean.
+        let mut src = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, width = 2, height = 2 }
+        let px: []u8 = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 0]
+        for b at i in px { src.rgba[i] = b }
+        let one = try image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, pixels = src, width = 1, height = 1 }
+        @require(&t, one.width == 1 and one.height == 1)
+        @expect(&t, one.rgba[0] == 85)
+        @expect(&t, one.rgba[1] == 85)
+        @expect(&t, one.rgba[2] == 85)
+        @expect(&t, one.rgba[3] == 191)
+        // Asked larger: held to the source's size.
+        let same = try image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, pixels = src, width = 9, height = 9 }
+        @expect(&t, same.width == 2 and same.height == 2)
+        @expect(&t, same.rgba[..] == src.rgba[..])
+    }
+
+    #test
+    fn keeps_a_flat_picture_flat_at_any_ratio { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut src = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, width = 97, height = 61 }
+        for i in 0..97 * 61 {
+            src.rgba[i * 4] = 10
+            src.rgba[i * 4 + 1] = 200
+            src.rgba[i * 4 + 2] = 77
+            src.rgba[i * 4 + 3] = 128
+        }
+        // Ratios that are not whole: every pixel of the result is the source's one colour.
+        let out = try image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, pixels = src, width = 30, height = 7 }
+        let mut flat = true
+        for i in 0..30 * 7 {
+            if out.rgba[i * 4] != 10 or out.rgba[i * 4 + 1] != 200 or out.rgba[i * 4 + 2] != 77 or out.rgba[i * 4 + 3] != 128 { flat = false }
+        }
+        @expect(&t, flat)
+    }
+
+    #test
+    fn averages_a_step_by_its_covered_share { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // A row of 3: black, black, white (opaque), to 2 pixels: each covers 1.5 source pixels. The
+        // first is all black; the second half black, one white: (0 * 0.5 + 255 * 1) / 1.5 = 170.
+        let mut src = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, width = 3, height = 1 }
+        for i in 0..3 { src.rgba[i * 4 + 3] = 255 }
+        src.rgba[8] = 255
+        src.rgba[9] = 255
+        src.rgba[10] = 255
+        let out = try image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, pixels = src, width = 2, height = 1 }
+        @expect(&t, out.rgba[0] == 0)
+        @expect(&t, out.rgba[4] == 170)
+        @expect(&t, out.rgba[7] == 255)
+    }
+}

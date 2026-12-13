@@ -1,0 +1,481 @@
+// PNG through image::decode (png's read_size and decode_rgba): every colour type and depth,
+// Adam7, tRNS, against references and golden sums; bad files refused; png::encode_compressed read
+// back, its size and its speed. The helpers here (a sample against its reference, a sample cut
+// and changed) serve gif.ctx and bmp.ctx too.
+//
+// samples/png_*.png were written by the script in samples/LICENSE.txt: a 61 x 47 picture (gradients,
+// a hard-edged block, a diagonal line, alpha rising across it and a transparent hole), each row
+// with the next of the five filters, the IDAT in three chunks, with gAMA and tEXt to skip. Their
+// references (NAME.ref.png) are 8-bit RGBA, PIL's; the golden sums are FNV-1a (sum_pixels) of the
+// reference's pixels, as the script prints them.
+use std::{Clock, Fs, Mem, Test, alloc, clock, crc32, fixed, heap, slice, utf8}
+
+namespace image_tests {
+    // samples/NAME decoded (as `kind`) equals samples/NAME's reference (NAME without its
+    // extension, then .ref.png), and its pixels sum to `sum`.
+    fn check_lossless_sample { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, kind: image::Kind, sum: u64 } -> ! {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        let got = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind, limits = image::Limits{ .. } }
+        let mut dot = name.len
+        for c at i in name { if c == '.' { dot = i } }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}.ref.png", name[..dot]) }
+        let ref_bytes = try read_sample{ &t, &fs, heap, name = utf8::view{ b }.bytes }
+        let want = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes = ref_bytes, kind = image::Kind::png, limits = image::Limits{ .. } }
+        @expect(&t, got.width == want.width and got.height == want.height)
+        @expect(&t, find_largest_difference{ a = got, b = want } == 0)
+        @expect(&t, sum_pixels{ pixels = got } == sum)
+    }
+
+    // A deterministic stream of numbers: Knuth's MMIX LCG, its high bits.
+    fn step_lcg { mut state: u64 } -> u32 {
+        state = state *% 6364136223846793005 +% 1442695040888963407
+        return @trunc(u32, state >> 33)
+    }
+
+    // A PNG's chunk CRCs made right again after a change, so the change reaches past them.
+    fn fix_png_crcs { bytes: []mut u8 } {
+        let mut at: usize = 8
+        while bytes.len >= at + 12 {
+            let len = (@as(usize, bytes[at]) << 24) | (@as(usize, bytes[at + 1]) << 16) | (@as(usize, bytes[at + 2]) << 8) | @as(usize, bytes[at + 3])
+            if len > bytes.len - at - 12 { return }
+            let crc = crc32::update{ crc = 0, bytes = bytes[at + 4..at + 8 + len] }
+            bytes[at + 8 + len] = @trunc(u8, crc >> 24)
+            bytes[at + 9 + len] = @trunc(u8, crc >> 16)
+            bytes[at + 10 + len] = @trunc(u8, crc >> 8)
+            bytes[at + 11 + len] = @trunc(u8, crc)
+            at = at + 12 + len
+        }
+    }
+
+    // Decodes `bytes` as `kind` under small limits; a picture is freed. Whatever it gives, it
+    // returns: an error or a picture, never a panic.
+    fn try_decode { heap: *mut heap::Heap, bytes: []u8, kind: image::Kind } -> bool {
+        let limits = image::Limits{ max_side = 4096, max_pixels = 1 << 20 }
+        let mut p = image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind, limits } iferr { return false }
+        image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &p }
+        return true
+    }
+
+    // samples/NAME cut at many lengths, then changed at a few random bytes `runs` times (a PNG's
+    // CRCs fixed after half of them): each decode is an error or a picture. A cut copy is never a
+    // picture for PNG and BMP, where the end is known.
+    fn check_mangled_sample { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, kind: image::Kind, runs: u32 } -> ! {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        @require(&t, try_decode{ heap, bytes, kind })
+        let step = @max(bytes.len / 300, 1)
+        let mut cut_ok: u32 = 0
+        let mut n: usize = 0
+        while n < bytes.len {
+            if try_decode{ heap, bytes = bytes[..n], kind } { cut_ok = cut_ok + 1 }
+            n = n + (if n < 64 { 1 } else { step })
+        }
+        if kind == image::Kind::png { @expect(&t, cut_ok == 0) }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = copy, count = 0 }
+        let mut state: u64 = 12345
+        let mut decoded: u32 = 0
+        for run in 0..runs {
+            slice::copy(u8){ dst = copy, src = bytes }
+            let changes = 1 + step_lcg{ &state } % 4
+            for _ in 0..changes {
+                let at = @as(usize, step_lcg{ &state }) % bytes.len
+                copy[at] = @trunc(u8, step_lcg{ &state })
+            }
+            if kind == image::Kind::png and run % 2 == 0 { fix_png_crcs{ bytes = copy } }
+            if try_decode{ heap, bytes = copy, kind } { decoded = decoded + 1 }
+        }
+        @expect(&t, decoded <= runs)
+    }
+
+    #test
+    fn png_gray1 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray1.png", kind = image::Kind::png, sum = 0x9922f4d71342b928 }
+    }
+    #test
+    fn png_gray2 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray2.png", kind = image::Kind::png, sum = 0x57f4d70504661cf6 }
+    }
+    #test
+    fn png_gray4 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray4.png", kind = image::Kind::png, sum = 0x7850845d47662cfe }
+    }
+    #test
+    fn png_gray8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray8.png", kind = image::Kind::png, sum = 0x7a02d59ba3453578 }
+    }
+    #test
+    fn png_gray16 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray16.png", kind = image::Kind::png, sum = 0xd188b3ac194fafde }
+    }
+    #test
+    fn png_gray8_with_a_transparent_gray { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray8_trns.png", kind = image::Kind::png, sum = 0xb63639f1989a4720 }
+    }
+    #test
+    fn png_gray16_with_a_transparent_gray { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray16_trns.png", kind = image::Kind::png, sum = 0x207cd952eef80ba7 }
+    }
+    #test
+    fn png_rgb8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgb8.png", kind = image::Kind::png, sum = 0xfdbafd6c6270adaf }
+    }
+    #test
+    fn png_rgb16 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgb16.png", kind = image::Kind::png, sum = 0xfdbafd6c6270adaf }
+    }
+    #test
+    fn png_rgb8_with_a_transparent_colour { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgb8_trns.png", kind = image::Kind::png, sum = 0xb35aa84fbe1a1f7f }
+    }
+    #test
+    fn png_palette1 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_pal1.png", kind = image::Kind::png, sum = 0x748ce610965f68a1 }
+    }
+    #test
+    fn png_palette2 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_pal2.png", kind = image::Kind::png, sum = 0x8d63a03437ed9cb9 }
+    }
+    #test
+    fn png_palette4 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_pal4.png", kind = image::Kind::png, sum = 0x8e7ca72c3ec9bf46 }
+    }
+    #test
+    fn png_palette8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_pal8.png", kind = image::Kind::png, sum = 0xd9a09acc4e79fe3b }
+    }
+    #test
+    fn png_gray_alpha8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_ga8.png", kind = image::Kind::png, sum = 0x41eebf9a9a260ff6 }
+    }
+    #test
+    fn png_gray_alpha16 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_ga16.png", kind = image::Kind::png, sum = 0x41eebf9a9a260ff6 }
+    }
+    #test
+    fn png_rgba8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgba8.png", kind = image::Kind::png, sum = 0xce3f5e0c6ca108cb }
+    }
+    #test
+    fn png_rgba16 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgba16.png", kind = image::Kind::png, sum = 0xce3f5e0c6ca108cb }
+    }
+    #test
+    fn png_adam7_rgba8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgba8_adam7.png", kind = image::Kind::png, sum = 0xce3f5e0c6ca108cb }
+    }
+    #test
+    fn png_adam7_gray1 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_gray1_adam7.png", kind = image::Kind::png, sum = 0x9922f4d71342b928 }
+    }
+    #test
+    fn png_adam7_palette4 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_pal4_adam7.png", kind = image::Kind::png, sum = 0x8e7ca72c3ec9bf46 }
+    }
+    #test
+    fn png_adam7_rgb16 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "png_rgb16_adam7.png", kind = image::Kind::png, sum = 0xfdbafd6c6270adaf }
+    }
+
+    // png::decode, the native formats, still reads what it read, and Adam7 too.
+    #test
+    fn png_native_decode_reads_rgba8_and_adam7 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let plain = try read_sample{ &t, &fs, heap = &h, name = "png_rgba8.png" }
+        let laced = try read_sample{ &t, &fs, heap = &h, name = "png_rgba8_adam7.png" }
+        let a = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = plain }
+        let b = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = laced }
+        @expect(&t, a.format == png::Format::rgba8 and b.format == png::Format::rgba8)
+        @expect(&t, a.data[..] == b.data[..])
+        let pal = try read_sample{ &t, &fs, heap = &h, name = "png_pal8.png" }
+        @expect(&t, png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = pal } is png::unsupported)
+        let size = try png::read_size{ bytes = plain }
+        @expect(&t, size.width == 61 and size.height == 47)
+    }
+
+    #test
+    fn png_samples_cut_and_changed_are_errors_or_pictures { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [7][]u8 = ["png_gray1.png", "png_gray16_trns.png", "png_rgb8_trns.png", "png_pal4_adam7.png", "png_ga16.png", "png_rgba8_adam7.png", "png_pal8.png"]
+        for name in names { try check_mangled_sample{ &t, &fs, heap = &h, name, kind = image::Kind::png, runs = 300 } }
+    }
+
+    // Over the limits: too_large before any pixel memory, so a 4 KiB allocator is enough.
+    #test
+    fn png_over_the_limits_is_too_large { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let bytes = try read_sample{ &t, &fs, heap = &h, name = "png_rgba8.png" }
+        let mut buf: [4096]u8
+        let mut small = fixed::new{ buf = buf[..] }
+        let limits = image::Limits{ max_side = 60, max_pixels = 1000000 }
+        @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes, kind = image::Kind::png, limits } is image::too_large)
+        let few = image::Limits{ max_side = 1000, max_pixels = 2000 }
+        @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes, kind = image::Kind::png, limits = few } is image::too_large)
+    }
+
+    // A wrong CRC, IDAT that inflates short or long, a palette index past PLTE: errors.
+    #test
+    fn png_broken_chunks_are_errors { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let good = try read_sample{ &t, &fs, heap = &h, name = "png_gray8.png" }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = good.len }
+        slice::copy(u8){ dst = copy, src = good }
+        copy[29] = copy[29] ^ 1                               // IHDR's CRC
+        @expect(&t, png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = copy } is png::malformed)
+        @expect(&t, png::read_size{ bytes = copy } is png::malformed)
+        // IHDR one row taller: the stream inflates short. One row shorter: it runs long.
+        for change in [1, -1] {
+            slice::copy(u8){ dst = copy, src = good }
+            copy[23] = @trunc(u8, @as(i32, copy[23]) + change)
+            fix_png_crcs{ bytes = copy }
+            @expect(&t, png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = copy } is png::malformed)
+        }
+        // A 4-colour palette picture, 4 x 1, whose PLTE has 3 colours: index 3 is past it. Its IDAT
+        // is a stored block of [0, 0x1B] (filter 0, indices 0, 1, 2, 3); the CRCs are made here.
+        let past: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x04\x00\x00\x00\x01\x02\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09PLTE\xff\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x0dIDAT\x78\x01\x01\x02\x00\xfd\xff\x00\x1b\x00\x1d\x00\x1c\x00\x00\x00\x00\x00\x00\x00\x00IEND\x00\x00\x00\x00"
+        // The same with indices 0, 1, 2, 2 (0x1A).
+        let within: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x04\x00\x00\x00\x01\x02\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09PLTE\xff\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x0dIDAT\x78\x01\x01\x02\x00\xfd\xff\x00\x1a\x00\x1c\x00\x1b\x00\x00\x00\x00\x00\x00\x00\x00IEND\x00\x00\x00\x00"
+        let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = past.len }
+        slice::copy(u8){ dst = bytes, src = past }
+        fix_png_crcs{ bytes }
+        @expect(&t, png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes } is png::malformed)
+        slice::copy(u8){ dst = bytes, src = within }
+        fix_png_crcs{ bytes }
+        let d = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        let want: []u8 = "\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x00\x00\xff\xff"
+        @expect(&t, d.data[..] == want)
+    }
+
+    // A million empty fixed-Huffman blocks (5 MB) before a 1 x 1 gray picture's two bytes: each
+    // block costs a constant, so it decodes in well under a second (3.9 s when each fixed block
+    // built its own tables). Minimal dynamic blocks, 11 bytes each, cost about 0.65 s for 5 MB:
+    // a code's table is the size of its longest code, so a small code fills a small table.
+    #test
+    fn png_many_empty_blocks_are_quick { mut t: Test, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let head: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x00\x00\x00\x00"
+        // Each 5 bytes are four blocks: BFINAL 0, BTYPE 01, end of block (7 zero bits).
+        let unit: []u8 = "\x02\x08\x20\x80\x00"
+        // A last fixed block of literals 0 and 0x80, then the Adler-32 of those two bytes.
+        let tail: []u8 = "\x63\x68\x00\x00\x00\x82\x00\x81"
+        let blocks: usize = 250000
+        let zlen = 2 + blocks * 5 + tail.len
+        let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = head.len + 8 + zlen + 4 + 12 }
+        slice::copy(u8){ dst = bytes, src = head }
+        let mut at = head.len
+        for k in 0..4 { bytes[at + k] = @trunc(u8, zlen >> @as(u32, 24 - k * 8)) }
+        slice::copy(u8){ dst = bytes[at + 4..], src = "IDAT\x78\x9c" }
+        at = at + 10
+        for _ in 0..blocks {
+            slice::copy(u8){ dst = bytes[at..], src = unit }
+            at = at + 5
+        }
+        slice::copy(u8){ dst = bytes[at..], src = tail }
+        at = at + tail.len + 4
+        slice::copy(u8){ dst = bytes[at..], src = "\x00\x00\x00\x00IEND" }
+        fix_png_crcs{ bytes }
+        let start = clock::read_monotonic{ &clock }
+        let d = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        let took = clock::read_monotonic{ &clock } - start
+        let want: []u8 = "\x80\x80\x80\xff"
+        @expect(&t, d.data[..] == want)
+        @expect(&t, took < 1000000000)
+    }
+
+    // An allocator that counts: the bytes live and the most there were at once.
+    struct Counted { heap: heap::Heap, live: usize, peak: usize }
+
+    fn count_alloc { mut heap: Counted, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+        let got = heap::alloc{ heap = &heap.heap, mem, new, align } ifnull { return null }
+        heap.live = heap.live + new - mem.len
+        heap.peak = @max(heap.peak, heap.live)
+        return got
+    }
+
+    // The most bytes decode_rgba holds at once for a sample, less its picture: what it costs
+    // beyond 4 bytes a pixel.
+    fn measure_png_peak { mut t: Test, mut fs: Fs, mut mem: Mem, name: []u8 } -> !usize {
+        let mut h = heap::new{ &mem }
+        let bytes = try read_sample{ &t, &fs, heap = &h, name }
+        let mut counted = Counted{ heap = heap::new{ &mem }, live = 0, peak = 0 }
+        let d = try png::decode_rgba(Counted){ realloc = count_alloc, heap = &counted, bytes }
+        @expect(&t, counted.live == d.data.len)
+        return counted.peak
+    }
+
+    // The memory rule: a decode's peak is at most 8 bytes a pixel and a fixed amount (here, a
+    // byte a row of filter bytes and less). Measured on the 61 x 47 samples (2867 pixels), in
+    // bytes a pixel: RGBA16 8.01, RGB16 6.01, gray+alpha 16 4.01, RGBA8 4.01 (each packed in
+    // place in the filtered rows); RGB8 7.01, gray+alpha 8 6.01, gray16 6.01, gray8 and palette 8
+    // 5.01, palette and gray at 4, 2 and 1 bits 4.52, 4.27, 4.14 (the rows, and the picture beside
+    // them); Adam7 RGBA8 and RGB16 8.00 (packed, then placed), Adam7 palette 4 4.53, gray 1 4.16.
+    #test
+    fn png_decode_peak_is_at_most_8_bytes_a_pixel { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let names: [22][]u8 = [
+            "png_gray1.png", "png_gray2.png", "png_gray4.png", "png_gray8.png", "png_gray16.png", "png_gray8_trns.png",
+            "png_gray16_trns.png", "png_rgb8.png", "png_rgb16.png", "png_rgb8_trns.png", "png_pal1.png", "png_pal2.png",
+            "png_pal4.png", "png_pal8.png", "png_ga8.png", "png_ga16.png", "png_rgba8.png", "png_rgba16.png",
+            "png_rgba8_adam7.png", "png_gray1_adam7.png", "png_pal4_adam7.png", "png_rgb16_adam7.png",
+        ]
+        for name in names {
+            let peak = try measure_png_peak{ &t, &fs, &mem, name }
+            @expect(&t, peak <= 61 * 47 * 8 + 47 * 2)
+        }
+    }
+
+    // A 4000 x 4000 RGBA16 PNG (128 MB of rows) whose IDAT is 30 bytes: refused before anything
+    // is allocated.
+    #test
+    fn png_short_data_for_a_large_picture_allocates_nothing { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let src: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x0f\xa0\x00\x00\x0f\xa0\x10\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x1eIDAT\x78\x9c\x63\x60\x18\x05\xa3\x60\x14\x0c\x77\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00IEND\x00\x00\x00\x00"
+        let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = src.len }
+        slice::copy(u8){ dst = bytes, src }
+        fix_png_crcs{ bytes }
+        let mut counted = Counted{ heap = heap::new{ &mem }, live = 0, peak = 0 }
+        @expect(&t, png::decode_rgba(Counted){ realloc = count_alloc, heap = &counted, bytes } is png::malformed)
+        @expect(&t, counted.peak == 0)
+    }
+
+    // ---- png::encode_compressed
+
+    // A picture a screen might show: flat backgrounds, panels with borders, lines of "text" (short
+    // dark runs of a hashed pattern), a gradient bar and a photo-like noisy patch.
+    fn make_screenshot { width: u32, height: u32, rgba: []mut u8 } {
+        let w = @as(usize, width)
+        for y in 0..@as(usize, height) {
+            for x in 0..w {
+                let o = (y * w + x) * 4
+                let mut c: [4]u8 = [236, 238, 241, 255]
+                let in_panel = x % 640 > 40 and x % 640 < 600 and y % 400 > 30 and y % 400 < 370
+                if in_panel { c = [255, 255, 255, 255] }
+                if in_panel and (x % 640 == 41 or x % 640 == 599 or y % 400 == 31 or y % 400 == 369) { c = [200, 202, 206, 255] }
+                let line = y % 18
+                if in_panel and line >= 4 and line < 14 and x % 640 > 60 and x % 640 < 560 {
+                    let word = (x / 37 + y / 18 * 7) % 11
+                    let hash = (x *% 2654435761 +% (y / 2) *% 40503) >> 7
+                    if word < 8 and hash % 3 == 0 { c = [30, 32, 36, 255] }
+                }
+                if y % 400 < 24 { c = [@trunc(u8, 60 + x * 100 / w), 90, 160, 255] }
+                if x % 640 >= 450 and x % 640 < 580 and y % 400 >= 200 and y % 400 < 330 {
+                    let n = (x *% 1103515245 +% y *% 12345) >> 9
+                    c = [@trunc(u8, n), @trunc(u8, n >> 8), @trunc(u8, x + y), 255]
+                }
+                rgba[o] = c[0]
+                rgba[o + 1] = c[1]
+                rgba[o + 2] = c[2]
+                rgba[o + 3] = c[3]
+            }
+        }
+    }
+
+    // RGBA noise, or a smooth picture with alpha, of any size.
+    fn make_test_picture { width: u32, height: u32, noisy: bool, rgba: []mut u8 } {
+        let mut state: u64 = 99
+        for i in 0..@as(usize, width) * @as(usize, height) {
+            let x = i % @as(usize, width)
+            let y = i / @as(usize, width)
+            if noisy {
+                let v = step_lcg{ &state }
+                rgba[i * 4] = @trunc(u8, v)
+                rgba[i * 4 + 1] = @trunc(u8, v >> 8)
+                rgba[i * 4 + 2] = @trunc(u8, v >> 16)
+                rgba[i * 4 + 3] = @trunc(u8, v >> 24)
+            } else {
+                rgba[i * 4] = @trunc(u8, x)
+                rgba[i * 4 + 1] = @trunc(u8, y * 3)
+                rgba[i * 4 + 2] = @trunc(u8, (x + y) / 2)
+                rgba[i * 4 + 3] = @trunc(u8, 255 - x / 2)
+            }
+        }
+    }
+
+    // Encodes, decodes with decode_rgba, compares (RGB: alpha read back opaque).
+    fn check_round_trip { mut t: Test, heap: *mut heap::Heap, width: u32, height: u32, noisy: bool, alpha: bool } -> ! {
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = @as(usize, width) * @as(usize, height) * 4 }
+        make_test_picture{ width, height, noisy, rgba }
+        let bytes = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap, image = png::Image{ width, height, rgba }, alpha }
+        let d = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap, bytes }
+        @require(&t, d.width == width and d.height == height)
+        let mut wrong: usize = 0
+        for b at i in rgba {
+            let want = if alpha or i % 4 != 3 { b } else { 255 }
+            if d.data[i] != want { wrong = wrong + 1 }
+        }
+        @expect(&t, wrong == 0)
+    }
+
+    #test
+    fn png_encode_compressed_round_trips { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        for alpha in [true, false] {
+            try check_round_trip{ &t, heap = &h, width = 1, height = 1, noisy = true, alpha }
+            try check_round_trip{ &t, heap = &h, width = 7, height = 5, noisy = false, alpha }
+            try check_round_trip{ &t, heap = &h, width = 33, height = 1, noisy = true, alpha }
+            try check_round_trip{ &t, heap = &h, width = 300, height = 200, noisy = true, alpha }
+            try check_round_trip{ &t, heap = &h, width = 300, height = 200, noisy = false, alpha }
+        }
+    }
+
+    // A 1000 x 800 screenshot-like picture, RGB: 2,400,800 bytes of filtered rows. It compresses
+    // to 19,979 bytes; zlib at its default level 6 makes 19,922 of the same rows, level 9 17,048.
+    // (At 2576 x 1449: 89,817 bytes against zlib 6's 89,931; a real 3840 x 2160 desktop: 7.60 MB
+    // against zlib 6's 7.60 MB.) Held here within 1.3 of zlib 6.
+    #test
+    fn png_encode_compressed_compresses_a_screenshot { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 1000 * 800 * 4 }
+        make_screenshot{ width = 1000, height = 800, rgba }
+        let bytes = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap = &h, image = png::Image{ width = 1000, height = 800, rgba }, alpha = false }
+        @expect(&t, bytes.len < 26000)
+        let d = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        @expect(&t, d.data[..] == rgba[..])
+    }
+
+    // Speed in the test build: a 2576 x 1449 screenshot encodes (about 0.3 s here; a real 3840 x
+    // 2160 desktop 1.4 s), and a 2000 x 1500 RGBA picture decodes (about 0.05 s), each held well
+    // within a few seconds.
+    #test
+    fn png_encode_and_decode_are_quick { mut t: Test, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 2576 * 1449 * 4 }
+        make_screenshot{ width = 2576, height = 1449, rgba }
+        let start = clock::read_monotonic{ &clock }
+        let bytes = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap = &h, image = png::Image{ width = 2576, height = 1449, rgba }, alpha = false }
+        let encoded = clock::read_monotonic{ &clock }
+        @expect(&t, encoded - start < 3000000000)
+        @expect(&t, bytes.len < 5000000)
+
+        let big = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 2000 * 1500 * 4 }
+        make_screenshot{ width = 2000, height = 1500, rgba = big }
+        for i in 0..2000 * 1500 { big[i * 4 + 3] = @trunc(u8, i / 7) }
+        let file = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap = &h, image = png::Image{ width = 2000, height = 1500, rgba = big }, alpha = true }
+        let before = clock::read_monotonic{ &clock }
+        let d = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = file }
+        let after = clock::read_monotonic{ &clock }
+        @expect(&t, after - before < 1500000000)
+        @expect(&t, d.data[..] == big[..])
+    }
+}

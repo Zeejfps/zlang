@@ -1,0 +1,43 @@
+// image's tests: one file a format (png.ctx, jpeg.ctx, gif.ctx, bmp.ctx, webp.ctx), scale.ctx,
+// and what they share here: a sample read from samples/, a checksum of pixels.
+use std::{Fs, Test, fs, heap, list, test, utf8}
+
+namespace image_tests {
+    // samples/NAME read whole.
+    fn read_sample { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/samples/{}", test::dir{ &t }, name) }
+        let file = try fs::open{ &fs, path = utf8::view{ b }.bytes, mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        let mut chunk: [65536]u8
+        while true {
+            let got = try fs::read{ &fs, file, into = chunk[..] }
+            if got == 0 { break }
+            for c in chunk[..got] { try list::push{ list = &out, item = c } }
+        }
+        return list::items{ list = out }
+    }
+
+    // FNV-1a over a picture's size and its bytes: what a golden checksum is.
+    fn sum_pixels { pixels: image::Pixels } -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325
+        h = (h ^ @as(u64, pixels.width)) *% 0x100000001b3
+        h = (h ^ @as(u64, pixels.height)) *% 0x100000001b3
+        for b in pixels.rgba { h = (h ^ @as(u64, b)) *% 0x100000001b3 }
+        return h
+    }
+
+    // The largest difference of one channel between two pictures of one size; 256 when their
+    // sizes differ.
+    fn find_largest_difference { a: image::Pixels, b: image::Pixels } -> u32 {
+        if a.width != b.width or a.height != b.height or a.rgba.len != b.rgba.len { return 256 }
+        let mut most: u32 = 0
+        for x at i in a.rgba {
+            let y = b.rgba[i]
+            let d: u32 = if x > y { @as(u32, x - y) } else { @as(u32, y - x) }
+            if d > most { most = d }
+        }
+        return most
+    }
+}

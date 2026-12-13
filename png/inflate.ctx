@@ -1,0 +1,337 @@
+// png: inflate (RFC 1950 zlib around RFC 1951 deflate), the reader's decompressor.
+//
+// Bits come from a 64-bit buffer refilled eight bytes at a time. A Huffman code is decoded by one
+// lookup in a 1024-entry table indexed by the next 10 bits, which holds every code of 10 bits or
+// fewer; a longer code (rare: only rare symbols get one) is decoded canonically, a bit at a time,
+// from the same buffered bits. A match is copied in runs: a distance at least its length is one
+// copy, a shorter one repeats its period, each run twice the last.
+//
+// The output is the caller's buffer, exactly the stream's size: a stream that ends short of it,
+// or would run past it, is `malformed`.
+
+use std::{slice}
+
+namespace png {
+    // A deflate stream's bits, least significant first. `buf` holds `count` of them, taken from
+    // `src` up to `at`; the bits above `count` are the stream's next ones or zero. `src` is one
+    // piece of the stream: a PNG's stream goes on in the IDAT chunks of `file` from `next` (each
+    // chunk's length already checked), so it is read in place, never copied together.
+    struct Bits { src: []u8, at: usize, buf: u64, count: u32, file: []u8, next: usize }
+
+    // Moves `src` to the next IDAT chunk with bytes in it; false where the IDAT chunks end.
+    fn take_next_piece { mut s: Bits } -> bool {
+        while s.file.len >= s.next + 12 and s.file[s.next + 4..s.next + 8] == "IDAT" {
+            let len = @as(usize, read_be32{ b = s.file, at = s.next })
+            if len > s.file.len - s.next - 12 { return false }
+            s.src = s.file[s.next + 8..s.next + 8 + len]
+            s.at = 0
+            s.next = s.next + 12 + len
+            if len > 0 { return true }
+        }
+        return false
+    }
+
+    // Tops `buf` up to at least 56 bits, or to what is left of the stream.
+    fn refill { mut s: Bits } {
+        if s.src.len - s.at >= 8 {
+            let b = s.src[s.at..s.at + 8]
+            let word = @as(u64, b[0]) | (@as(u64, b[1]) << 8) | (@as(u64, b[2]) << 16) | (@as(u64, b[3]) << 24)
+                | (@as(u64, b[4]) << 32) | (@as(u64, b[5]) << 40) | (@as(u64, b[6]) << 48) | (@as(u64, b[7]) << 56)
+            // The word's bytes that don't fit are dropped here and read again by the next refill.
+            s.buf = s.buf | (word <<% s.count)
+            let taken = (63 - s.count) >> 3
+            s.at = s.at + @as(usize, taken)
+            s.count = s.count + taken * 8
+            return
+        }
+        while s.count <= 56 {
+            if s.at >= s.src.len {
+                if not take_next_piece{ &s } { return }
+                continue
+            }
+            s.buf = s.buf | (@as(u64, s.src[s.at]) << s.count)
+            s.at = s.at + 1
+            s.count = s.count + 8
+        }
+    }
+
+    // The next n (0..32) bits, least significant first.
+    fn read_bits { mut s: Bits, n: u32 } -> error(malformed)!u32 {
+        if s.count < n {
+            refill{ &s }
+            if s.count < n { return malformed{ why = "the compressed data ends early" } }
+        }
+        let v = s.buf & ((@as(u64, 1) << n) - 1)
+        s.buf = s.buf >> n
+        s.count = s.count - n
+        return @as(u32, v)
+    }
+
+    // Bits of a code the fast table holds.
+    const FAST_BITS: u32 = 10
+
+    // A canonical Huffman code: how many codes of each length, the symbols in code order, and the
+    // fast table: for the next `mask` bits (10, or the longest code's length if shorter, so that a
+    // small code fills a small table), (symbol << 4) | length of the code they start with, or 0
+    // where that code is longer than 10 bits or is no code.
+    struct Huffman { counts: [16]u16, symbols: [320]u16, fast: [1024]u16, mask: u32 }
+
+    // `code`'s low `len` bits in the other order: deflate sends a code's first bit first.
+    fn reverse_bits { code: u32, len: u32 } -> u32 {
+        let mut r: u32 = 0
+        for i in 0..len { r = (r << 1) | ((code >> i) & 1) }
+        return r
+    }
+
+    // Builds the code from each symbol's length (0: unused). Over-subscribed lengths are an error;
+    // an incomplete code is allowed (a single distance code is one).
+    fn build_huffman { lengths: []u8 } -> error(malformed)!Huffman {
+        let mut h: Huffman
+        for len in lengths {
+            if len > 15 { return malformed{ why = "a Huffman code longer than 15 bits" } }
+            h.counts[len] = h.counts[len] + 1
+        }
+        if @as(usize, h.counts[0]) == lengths.len { return h }
+        let mut left: i32 = 1
+        for len in 1..16 {
+            left = left * 2 - @as(i32, h.counts[len])
+            if left < 0 { return malformed{ why = "an over-subscribed Huffman code" } }
+        }
+        let mut offsets: [16]u16
+        for len in 1..15 { offsets[len + 1] = offsets[len] + h.counts[len] }
+        for len at sym in lengths {
+            if len != 0 {
+                h.symbols[offsets[len]] = @as(u16, sym)
+                offsets[len] = offsets[len] + 1
+            }
+        }
+        let mut longest: u32 = 1
+        for len in 1..16 { if h.counts[len] > 0 { longest = @as(u32, len) } }
+        let size = @as(u32, 1) << @min(longest, FAST_BITS)
+        h.mask = size - 1
+        // The codes of each length count up from the first, in symbol order.
+        let mut code: u32 = 0
+        let mut index: usize = 0
+        for len in 1..16 {
+            for _ in 0..h.counts[len] {
+                if len <= FAST_BITS {
+                    let entry = (h.symbols[index] << 4) | @as(u16, len)
+                    let mut fill = reverse_bits{ code, len = @as(u32, len) }
+                    while fill < size {
+                        h.fast[fill] = entry
+                        fill = fill + (@as(u32, 1) << len)
+                    }
+                }
+                code = code + 1
+                index = index + 1
+            }
+            code = code << 1
+        }
+        return h
+    }
+
+    fn decode_symbol { mut s: Bits, h: Huffman } -> error(malformed)!u16 {
+        if s.count < 15 { refill{ &s } }
+        let entry = h.fast[s.buf & @as(u64, h.mask)]
+        if entry != 0 {
+            let len = @as(u32, entry & 15)
+            if len > s.count { return malformed{ why = "the compressed data ends early" } }
+            s.buf = s.buf >> len
+            s.count = s.count - len
+            return entry >> 4
+        }
+        return decode_long_symbol{ &s, h }
+    }
+
+    // A code longer than the fast table's, or no code: canonically, a bit at a time.
+    fn decode_long_symbol { mut s: Bits, h: Huffman } -> error(malformed)!u16 {
+        let mut code: i32 = 0
+        let mut first: i32 = 0
+        let mut index: i32 = 0
+        for len in 1..16 {
+            if len > s.count { return malformed{ why = "the compressed data ends early" } }
+            code = code | @as(i32, (s.buf >> (len - 1)) & 1)
+            let count = @as(i32, h.counts[len])
+            if code - count < first {
+                s.buf = s.buf >> len
+                s.count = s.count - len
+                return h.symbols[index + (code - first)]
+            }
+            index = index + count
+            first = (first + count) << 1
+            code = code << 1
+        }
+        return malformed{ why = "a Huffman code that isn't in the table" }
+    }
+
+    const LENGTH_BASE: [29]u16 = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    const LENGTH_EXTRA: [29]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    const DIST_BASE: [30]u16 = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    const DIST_EXTRA: [30]u8 = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    const CODE_LENGTH_ORDER: [19]u8 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+    // The fixed Huffman block's code lengths: 288 literal/length codes, then 30 distance codes.
+    fn make_fixed_lengths {} -> [318]u8 {
+        let mut lengths: [318]u8
+        for i in 0..144 { lengths[i] = 8 }
+        for i in 144..256 { lengths[i] = 9 }
+        for i in 256..280 { lengths[i] = 7 }
+        for i in 280..288 { lengths[i] = 8 }
+        for i in 288..318 { lengths[i] = 5 }
+        return lengths
+    }
+
+    const FIXED_LENGTHS: [318]u8 = make_fixed_lengths{}
+
+    // The zlib stream `src` inflated into `out`, which it must fill exactly; the Adler-32 checked.
+    fn inflate_zlib { src: []u8, out: []mut u8 } -> error(malformed, unsupported)! {
+        let mut s = Bits{ src, at = 0, buf = 0, count = 0, file = src[0..0], next = 0 }
+        return try inflate_stream{ &s, out }
+    }
+
+    // The zlib stream `s` reads inflated into `out`, which it must fill exactly: the header, the
+    // blocks, the Adler-32, which is checked.
+    fn inflate_stream { mut s: Bits, out: []mut u8 } -> error(malformed, unsupported)! {
+        let cmf = try read_bits{ &s, n = 8 }
+        let flg = try read_bits{ &s, n = 8 }
+        if (cmf & 0x0F) != 8 { return malformed{ why = "zlib method is not deflate" } }
+        if (cmf >> 4) > 7 { return malformed{ why = "zlib window over 32K" } }
+        if ((cmf << 8) | flg) % 31 != 0 { return malformed{ why = "zlib header check fails" } }
+        if (flg & 0x20) != 0 { return unsupported{ why = "a zlib preset dictionary" } }
+        let n = try inflate{ &s, out }
+        if n != out.len { return malformed{ why = "the image data is short" } }
+        drop_to_byte{ &s }
+        let mut adler: u32 = 0
+        for _ in 0..4 { adler = (adler << 8) | try read_bits{ &s, n = 8 } }
+        if adler32{ adler = 1, bytes = out } != adler { return malformed{ why = "the Adler-32 is wrong" } }
+    }
+
+    // Drops the bits to the next byte boundary.
+    fn drop_to_byte { mut s: Bits } {
+        let n = s.count % 8
+        s.buf = s.buf >> n
+        s.count = s.count - n
+    }
+
+    // Inflates into `out`; returns the bytes written. More than out.len is an error. Every block
+    // costs a bounded time besides its bytes: the fixed code's tables are built once, here.
+    fn inflate { mut s: Bits, out: []mut u8 } -> error(malformed)!usize {
+        let mut n: usize = 0
+        let mut fixed_lit: Huffman
+        let mut fixed_dist: Huffman
+        let mut fixed_built = false
+        while true {
+            let last = try read_bits{ &s, n = 1 }
+            let kind = try read_bits{ &s, n = 2 }
+            if kind == 0 {
+                // Stored: to a byte boundary, LEN and NLEN, then the bytes: those still in the
+                // buffer first, then the rest from the pieces as they are.
+                drop_to_byte{ &s }
+                let len = @as(usize, try read_bits{ &s, n = 16 })
+                let nlen = @as(usize, try read_bits{ &s, n = 16 })
+                if len != (~nlen & 0xFFFF) { return malformed{ why = "a stored block's length check fails" } }
+                if out.len - n < len { return malformed{ why = "more image data than the image holds" } }
+                let mut left = len
+                while left > 0 and s.count >= 8 {
+                    out[n] = @trunc(u8, try read_bits{ &s, n = 8 })
+                    n = n + 1
+                    left = left - 1
+                }
+                // The buffer's bits past `count` are bytes the copy below takes: they go.
+                if s.count == 0 { s.buf = 0 }
+                while left > 0 {
+                    if s.at >= s.src.len {
+                        if not take_next_piece{ &s } { return malformed{ why = "a stored block is cut short" } }
+                    }
+                    let take = @min(left, s.src.len - s.at)
+                    slice::copy(u8){ dst = out[n..n + take], src = s.src[s.at..s.at + take] }
+                    s.at = s.at + take
+                    n = n + take
+                    left = left - take
+                }
+            } else if kind == 1 {
+                if not fixed_built {
+                    fixed_lit = try build_huffman{ lengths = FIXED_LENGTHS[..288] }
+                    fixed_dist = try build_huffman{ lengths = FIXED_LENGTHS[288..] }
+                    fixed_built = true
+                }
+                n = try inflate_codes{ &s, out, n, lit = fixed_lit, dist = fixed_dist }
+            } else if kind == 2 {
+                let nlen = @as(usize, try read_bits{ &s, n = 5 }) + 257
+                let ndist = @as(usize, try read_bits{ &s, n = 5 }) + 1
+                let ncode = @as(usize, try read_bits{ &s, n = 4 }) + 4
+                if nlen > 286 or ndist > 30 { return malformed{ why = "too many Huffman codes" } }
+                let mut code_lengths: [19]u8
+                for i in 0..ncode { code_lengths[CODE_LENGTH_ORDER[i]] = @as(u8, try read_bits{ &s, n = 3 }) }
+                let lencode = try build_huffman{ lengths = code_lengths[..] }
+                let mut lengths: [320]u8
+                let mut i: usize = 0
+                while i < nlen + ndist {
+                    let sym = try decode_symbol{ &s, h = lencode }
+                    if sym < 16 {
+                        lengths[i] = @as(u8, sym)
+                        i = i + 1
+                    } else {
+                        let mut value: u8 = 0
+                        let mut repeat: usize = 0
+                        if sym == 16 {
+                            if i == 0 { return malformed{ why = "a repeat with nothing before it" } }
+                            value = lengths[i - 1]
+                            repeat = 3 + @as(usize, try read_bits{ &s, n = 2 })
+                        } else if sym == 17 {
+                            repeat = 3 + @as(usize, try read_bits{ &s, n = 3 })
+                        } else {
+                            repeat = 11 + @as(usize, try read_bits{ &s, n = 7 })
+                        }
+                        if i + repeat > nlen + ndist { return malformed{ why = "code lengths run past their count" } }
+                        for _ in 0..repeat {
+                            lengths[i] = value
+                            i = i + 1
+                        }
+                    }
+                }
+                if lengths[256] == 0 { return malformed{ why = "no end-of-block code" } }
+                let lit = try build_huffman{ lengths = lengths[..nlen] }
+                let dist = try build_huffman{ lengths = lengths[nlen..nlen + ndist] }
+                n = try inflate_codes{ &s, out, n, lit, dist }
+            } else {
+                return malformed{ why = "a reserved block type" }
+            }
+            if last == 1 { break }
+        }
+        return n
+    }
+
+    // One Huffman block's symbols into out from `n`; returns the new end.
+    fn inflate_codes { mut s: Bits, out: []mut u8, n: usize, lit: Huffman, dist: Huffman } -> error(malformed)!usize {
+        let mut at = n
+        while true {
+            let sym = try decode_symbol{ &s, h = lit }
+            if sym < 256 {
+                if at >= out.len { return malformed{ why = "more image data than the image holds" } }
+                out[at] = @trunc(u8, sym)
+                at = at + 1
+            } else if sym == 256 {
+                break
+            } else {
+                let k = @as(usize, sym - 257)
+                if k >= 29 { return malformed{ why = "a bad length code" } }
+                let mut len = @as(usize, LENGTH_BASE[k]) + @as(usize, try read_bits{ &s, n = @as(u32, LENGTH_EXTRA[k]) })
+                let d = @as(usize, try decode_symbol{ &s, h = dist })
+                if d >= 30 { return malformed{ why = "a bad distance code" } }
+                let back = @as(usize, DIST_BASE[d]) + @as(usize, try read_bits{ &s, n = @as(u32, DIST_EXTRA[d]) })
+                if back > at { return malformed{ why = "a distance before the start" } }
+                if out.len - at < len { return malformed{ why = "more image data than the image holds" } }
+                // out[from..at] repeats with period `back`, so each copy may take all of it.
+                let from = at - back
+                while len > 0 {
+                    let run = @min(len, at - from)
+                    slice::copy(u8){ dst = out[at..at + run], src = out[from..from + run] }
+                    at = at + run
+                    len = len - run
+                }
+            }
+        }
+        return at
+    }
+}

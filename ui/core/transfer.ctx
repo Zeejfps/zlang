@@ -1,0 +1,499 @@
+// ui::transfer: what comes into a window from outside it other than keys and the pointer (plan
+// section 12.16): a picture pasted from the clipboard, files dropped on the window, and the store
+// a program's pictures become textures in.
+//
+// A pasted picture. A widget that takes pictures asks for a paste with `ask_paste_image` instead
+// of `ask_paste` (the editor with `EditorRules.images`, on Ctrl+V and its menu's Paste); the host
+// answers with `Event::paste_image` when the clipboard holds a picture, else with `Event::paste` of
+// its text, so a clipboard that holds both (a picture copied from a browser holds its address too)
+// pastes the picture where a picture is taken and the text everywhere else. The bytes are a file's
+// (PNG, JPEG, ...) or a Windows DIB (`dib`), copied at the push, as a paste's text is, onto the
+// heap the program gave (`give_heap`): without one a picture is dropped and counted. One picture a
+// frame: a second one pushed before the frame replaces the first. The core never decodes it: the
+// program does (the `image` package), so the core stays std's alone.
+//
+// Dropped files. A host pushes `drop_begin` when files start to come, a `drop_file` for each (its
+// path, UTF-8; copied at the push), and `drop_end` with the point they were let go at, in device
+// pixels. Between the begin and the end the window has files over it (`FileTarget.hovering`):
+// what can take them shows it. The frame after the end has the drop: it goes to the topmost drop
+// target (`accept_file_drop`, an element's id) of the last frame whose region holds the point,
+// what is over the target and takes no files letting it through, and a target behind a modal
+// layer has no region; `take_file_drop` takes a drop no target took (or any drop, before the
+// targets are recorded). SDL2's hosts send all three together when the files are let go, with no
+// place while they are dragged: there the targets never show `hovering`, and the point is where
+// the pointer is when the drop comes (ui/sdl/host.ctx).
+//
+// Pictures as textures. The core calls nothing (section 2.8), so a widget that shows a program's
+// picture asks the Ui for a texture of it (`ask_image`: its pixels copied onto the program's heap,
+// a ticket back), and the host makes the texture after the frame (`take_upload`, `finish_upload`)
+// and draws another; the widget takes it from its ticket (`take_image`) in a later frame and draws
+// it, and gives it back with `release_image`, which the host frees after it has drawn that frame
+// (`take_release`: the frame still drew it). Tickets carry their Ui's window key, so a picture
+// moved to another window asks again there; the first Ui gives back what it made and nobody took. A host that makes none (a game's renderer that draws the gallery) leaves the
+// tickets waiting: the widget draws its stand-in. ui/desk makes them in the OpenGL device every
+// window shares; the scripted driver makes numbered stand-ins, and counts them.
+use std::{alloc, heap, slice}
+
+namespace ui {
+    // A picture the host pasted: the bytes of a file of it, or a Windows device-independent bitmap
+    // (`dib`: a BMP's info header and pixels without the file header, the clipboard's CF_DIB and
+    // CF_DIBV5). Valid until the next begin_frame.
+    struct PastedImage { bytes: []u8 = "", dib: bool = false }
+
+    // Files dropped on the window: `count` paths, each followed by a zero byte, in `paths` (read one
+    // with `get_drop_path`), and the point they were let go at, device pixels. Valid until the next
+    // begin_frame.
+    struct FileDrop { paths: []u8 = "", count: u32 = 0, x: i32 = 0, y: i32 = 0 }
+
+    // What a drop target sees this frame: files are over the window (`hovering`: show that this
+    // takes them), and the drop it took, if this frame has one for it.
+    struct FileTarget { hovering: bool = false, drop: ?FileDrop = null }
+
+    // The most drop targets a frame records; more are not targets, and are counted as dropped.
+    const MAX_DROP_TARGETS: usize = 64
+
+    // Asks the host for the clipboard's picture, or its text when it holds no picture: the answer is
+    // `Event::paste_image` (take it with `take_paste_image`) or `Event::paste` (`take_paste`).
+    fn ask_paste_image { mut ui: Ui } {
+        ui.input.asked.paste = true
+        ui.input.asked.paste_image = true
+    }
+
+    // Whether the host pasted a picture for this frame that nobody has taken.
+    fn has_paste_image { ui: Ui } -> bool { return ui.transfer.now_image and not input::is_blocked{ ui } }
+
+    // The picture the host pasted for this frame, taken (a second call has none). Null behind the
+    // last frame's modal tree, as a paste's text is.
+    fn take_paste_image { mut ui: Ui } -> ?PastedImage {
+        if input::is_blocked{ ui } or not ui.transfer.now_image { return null }
+        ui.transfer.now_image = false
+        return PastedImage{ bytes = ui.transfer.image[..ui.transfer.image_len], dib = ui.transfer.image_dib }
+    }
+
+    // Says the element `id` (recorded this frame, with an id) takes dropped files: it is a target
+    // from the next frame on, and what it gets back is whether files are over the window and the
+    // drop this frame has for it.
+    fn accept_file_drop { mut ui: Ui, id: Id } -> FileTarget {
+        if id == NO_ID { return FileTarget{ hovering = ui.transfer.now_hovering, drop = null } }
+        if ui.transfer.target_count < MAX_DROP_TARGETS {
+            ui.transfer.targets[ui.transfer.target_count] = id
+            ui.transfer.target_count = ui.transfer.target_count + 1
+        } else {
+            report_drop{ &ui, kind = ProblemKind::targets_full }
+        }
+        let mut drop: ?FileDrop = null
+        if ui.transfer.now_dropped and ui.transfer.winner == id {
+            ui.transfer.now_dropped = false
+            drop = transfer::get_drop{ ui }
+        }
+        return FileTarget{ hovering = ui.transfer.now_hovering, drop }
+    }
+
+    // The drop this frame has that no target took (yet), taken.
+    fn take_file_drop { mut ui: Ui } -> ?FileDrop {
+        if not ui.transfer.now_dropped { return null }
+        ui.transfer.now_dropped = false
+        return transfer::get_drop{ ui }
+    }
+
+    // Whether files are over the window this frame (a host that can tell: section 12.16).
+    fn is_dragging_files { ui: Ui } -> bool { return ui.transfer.now_hovering }
+
+    // The path at `index` of a drop ("" past its count).
+    fn get_drop_path { drop: FileDrop, index: u32 } -> []u8 {
+        let mut at: usize = 0
+        let mut i: u32 = 0
+        while at < drop.paths.len {
+            let mut end = at
+            while end < drop.paths.len and drop.paths[end] != 0 { end = end + 1 }
+            if i == index { return drop.paths[at..end] }
+            i = i + 1
+            at = end + 1
+        }
+        return ""
+    }
+
+    // ---- pictures as textures
+
+    // A picture the host is to make a texture of: RGBA8, straight alpha, the top row first;
+    // `smooth`: filtered when drawn at another size. `rgba` is valid until finish_upload.
+    struct Upload { ticket: u64 = 0, width: u32 = 0, height: u32 = 0, rgba: []u8 = "", smooth: bool = true }
+
+    // What became of a ticket: still waiting for the host, made (the texture is the asker's now,
+    // and the ticket is forgotten), failed (forgotten too), or a ticket this Ui does not have (it
+    // was asked of another window's Ui, was forgotten, or is 0). A ticket names its Ui: its high
+    // half is the Ui's window key (`set_window_key`), so two windows' tickets are never equal.
+    // A texture made and not taken within EXPIRE_FRAMES of its Ui's frames is given back by the Ui
+    // itself (its asker was freed, or went to another window, where it asked again).
+    union ImageAnswer { waiting, made{ image: Image }, failed, unknown }
+
+    // The most pictures waiting for the host at once, and textures waiting to be freed; more are
+    // refused (ticket 0) or kept to the next frame, and counted as dropped.
+    const MAX_UPLOADS: usize = 64
+    const MAX_RELEASES: usize = 256
+    const EXPIRE_FRAMES: u64 = 120
+
+    // The key this Ui's tickets carry: a host with several windows gives each window's Ui its own
+    // (ui/desk: the window's slot and one), before the frame.
+    fn set_window_key { mut ui: Ui, key: u32 } { ui.transfer.key = key }
+
+    // Asks for a texture of a picture `width` by `height` (`rgba` RGBA8, straight alpha, the top
+    // row first; copied now, onto the heap the program gave). Its ticket, or 0 when it cannot be
+    // asked (no heap or memory, a picture of no pixels or too few bytes, MAX_UPLOADS waiting).
+    fn ask_image { mut ui: Ui, width: u32, height: u32, rgba: []u8, smooth: bool } -> u64 {
+        let need = @as(u64, width) * @as(u64, height) * 4 ifoverflow { return 0 }
+        if width == 0 or height == 0 or @as(u64, rgba.len) < need { return 0 }
+        let mut slot = MAX_UPLOADS
+        for e at i in ui.transfer.uploads { if e.state == transfer::UploadState::free { slot = i; break } }
+        if slot == MAX_UPLOADS {
+            report_drop{ &ui, kind = ProblemKind::uploads_full }
+            return 0
+        }
+        let n = @as(usize, need)
+        let mut e = ui.transfer.uploads[slot]
+        if not grow_bytes{ heap = ui.heap, buf = &e.bytes, owned = &e.owned, keep = 0, need = n } {
+            report_drop{ &ui, kind = ProblemKind::uploads_full }
+            return 0
+        }
+        slice::copy(u8){ dst = e.bytes[..n], src = rgba[..n] }
+        ui.transfer.next_ticket = if ui.transfer.next_ticket == 0xFFFFFFFF { 1 } else { ui.transfer.next_ticket + 1 }
+        e.ticket = (@as(u64, ui.transfer.key) << 32) | @as(u64, ui.transfer.next_ticket)
+        e.cancelled = false
+        e.width = width
+        e.height = height
+        e.smooth = smooth
+        e.state = transfer::UploadState::waiting
+        e.image = Image{ .. }
+        ui.transfer.uploads[slot] = e
+        return e.ticket
+    }
+
+    // What became of a ticket (ImageAnswer); a made or failed one is forgotten as it is answered.
+    fn take_image { mut ui: Ui, ticket: u64 } -> ImageAnswer {
+        let slot = transfer::find_upload{ ui, ticket } ifnull { return ImageAnswer::unknown }
+        let e = ui.transfer.uploads[slot]
+        match e.state {
+            made => {
+                transfer::forget_upload{ &ui, slot }
+                return ImageAnswer::made{ image = e.image }
+            }
+            failed => {
+                transfer::forget_upload{ &ui, slot }
+                return ImageAnswer::failed
+            }
+            else => { return ImageAnswer::waiting }
+        }
+    }
+
+    // A ticket no longer wanted: forgotten, and a texture the host made for it released. One the
+    // host holds (taken, not finished) keeps its pixels until finish_upload, which then releases
+    // what it made.
+    fn cancel_image { mut ui: Ui, ticket: u64 } {
+        let slot = transfer::find_upload{ ui, ticket } ifnull { return }
+        let e = ui.transfer.uploads[slot]
+        if e.state == transfer::UploadState::handed {
+            ui.transfer.uploads[slot].cancelled = true
+            return
+        }
+        if e.state == transfer::UploadState::made { release_image{ &ui, image = e.image } }
+        transfer::forget_upload{ &ui, slot }
+    }
+
+    // A texture no longer drawn: the host frees it after the frame has been drawn (id 0, none, is
+    // ignored). Past MAX_RELEASES waiting it is kept on the program's heap; with no heap or memory
+    // for that it is counted as dropped (its texture lives until the backend closes).
+    fn release_image { mut ui: Ui, image: Image } {
+        if image.id == 0 { return }
+        if ui.transfer.release_count < MAX_RELEASES {
+            ui.transfer.releases[ui.transfer.release_count] = image
+            ui.transfer.release_count = ui.transfer.release_count + 1
+            return
+        }
+        if not transfer::keep_over{ &ui, image } { report_drop{ &ui, kind = ProblemKind::uploads_full } }
+    }
+
+    // The host's side, after a frame: the next picture waiting for its texture (its bytes valid
+    // until finish_upload), or null.
+    fn take_upload { mut ui: Ui } -> ?Upload {
+        for &e in ui.transfer.uploads {
+            if e.state != transfer::UploadState::waiting { continue }
+            e.state = transfer::UploadState::handed
+            let n = @as(usize, e.width) * @as(usize, e.height) * 4
+            return Upload{ ticket = e.ticket, width = e.width, height = e.height, rgba = e.bytes[..n], smooth = e.smooth }
+        }
+        return null
+    }
+
+    // What the host made of an upload: its texture, or null when it could not. The copy of the
+    // pixels goes back to the heap. A ticket cancelled meanwhile has its texture given back to the
+    // host at once (`take_release`).
+    fn finish_upload { mut ui: Ui, ticket: u64, image: ?Image } {
+        let slot = transfer::find_upload{ ui, ticket } ifnull {
+            if let i = image { release_image{ &ui, image = i } }
+            return
+        }
+        if ui.transfer.uploads[slot].cancelled {
+            transfer::forget_upload{ &ui, slot }
+            if let i = image { release_image{ &ui, image = i } }
+            return
+        }
+        let mut e = ui.transfer.uploads[slot]
+        transfer::free_bytes{ ui, bytes = &e.bytes, owned = &e.owned }
+        e.made_at = ui.frame
+        if let i = image {
+            e.state = transfer::UploadState::made
+            e.image = i
+        } else {
+            e.state = transfer::UploadState::failed
+        }
+        ui.transfer.uploads[slot] = e
+    }
+
+    // The host's side, after the frame was drawn: the next texture to free, or null. Every texture
+    // given back comes here once.
+    fn take_release { mut ui: Ui } -> ?Image {
+        if ui.transfer.release_count == 0 {
+            if ui.transfer.over_count == 0 { return null }
+            ui.transfer.over_count = ui.transfer.over_count - 1
+            return ui.transfer.over[ui.transfer.over_count]
+        }
+        ui.transfer.release_count = ui.transfer.release_count - 1
+        return ui.transfer.releases[ui.transfer.release_count]
+    }
+
+    namespace transfer {
+        struct State {
+            // The picture pushed for the next frame, and this frame's; the buffers swap.
+            pending_image: []mut u8, pending_len: usize, pending_dib: bool, pending_has: bool, pending_owned: bool,
+            image: []mut u8, image_len: usize, image_dib: bool, now_image: bool, image_owned: bool,
+            // The paths pushed since the last drop_begin (`incoming`); the drops ended and not yet a
+            // frame's, in order (`ready`: each a DropHead and its paths); this frame's drop's paths.
+            incoming: []mut u8, incoming_len: usize, incoming_count: u32, incoming_owned: bool,
+            pending_hovering: bool,
+            ready: []mut u8, ready_len: usize, ready_owned: bool,
+            paths: []mut u8, paths_len: usize, count: u32, paths_owned: bool,
+            now_hovering: bool, now_dropped: bool, drop_x: i32, drop_y: i32,
+            winner: Id,                                 // the target this frame's drop goes to
+            targets: []mut Id, target_count: usize,     // this frame's targets
+            last_targets: []mut Id, last_count: usize,  // the last frame's
+            uploads: []mut Upload_, next_ticket: u32,   // pictures asked for as textures (ask_image)
+            key: u32,                                   // the window key tickets carry (set_window_key)
+            releases: []mut Image, release_count: usize,   // textures given back (release_image)
+            over: []mut Image, over_count: usize,       // textures given back past MAX_RELEASES, on the program's heap
+        }
+
+        // A drop in `ready`: its point, its paths' count and their bytes' length, then the bytes.
+        const DROP_HEAD: usize = 16
+
+        enum UploadState: u8 { free, waiting, handed, made, failed }
+
+        // A ticket's entry: the picture's copy until the host made it, then its texture.
+        struct Upload_ {
+            ticket: u64 = 0, width: u32 = 0, height: u32 = 0, smooth: bool = true,
+            bytes: []mut u8 = slice::empty(u8){}, owned: bool = false,
+            state: UploadState = UploadState::free, image: Image = Image{ .. },
+            cancelled: bool = false,        // cancelled while the host held it: released when it finishes
+            made_at: u64 = 0,               // the Ui's frame it was made or failed in (EXPIRE_FRAMES)
+        }
+
+        // A texture past MAX_RELEASES, kept on the program's heap; false with none or no memory.
+        fn keep_over { mut ui: Ui, image: Image } -> bool {
+            if ui.transfer.over_count == ui.transfer.over.len {
+                let h = ui.heap ifnull { return false }
+                let grown = alloc::make(Image, heap::Heap){ realloc = heap::alloc, heap = h, count = @max(ui.transfer.over.len * 2, 16) } iferr { return false }
+                slice::copy(Image){ dst = grown[..ui.transfer.over_count], src = ui.transfer.over[..ui.transfer.over_count] }
+                if ui.transfer.over.len > 0 { _ = alloc::resize(Image, heap::Heap){ realloc = heap::alloc, heap = h, mem = ui.transfer.over, count = 0 } iferr {} }
+                ui.transfer.over = grown
+            }
+            ui.transfer.over[ui.transfer.over_count] = image
+            ui.transfer.over_count = ui.transfer.over_count + 1
+            return true
+        }
+
+        fn find_upload { ui: Ui, ticket: u64 } -> ?usize {
+            if ticket == 0 { return null }
+            for e at i in ui.transfer.uploads { if e.state != UploadState::free and e.ticket == ticket { return i } }
+            return null
+        }
+
+        fn forget_upload { mut ui: Ui, slot: usize } {
+            let mut e = ui.transfer.uploads[slot]
+            free_bytes{ ui, bytes = &e.bytes, owned = &e.owned }
+            ui.transfer.uploads[slot] = Upload_{ .. }
+        }
+
+        // A buffer the heap gave back to it (not kept: a picture's copy is large and seldom).
+        fn free_bytes { ui: Ui, mut bytes: []mut u8, mut owned: bool } {
+            if owned {
+                if let h = ui.heap { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = h, mem = bytes, count = 0 } iferr {} }
+            }
+            bytes = slice::empty(u8){}
+            owned = false
+        }
+
+        fn make_state(S) { realloc: alloc::Fn(S), mut heap: S, cap: Capacity } -> !State {
+            let targets = try alloc::make(Id, S){ realloc, &heap, count = MAX_DROP_TARGETS }
+            let last_targets = try alloc::make(Id, S){ realloc, &heap, count = MAX_DROP_TARGETS }
+            let uploads = try alloc::make(Upload_, S){ realloc, &heap, count = MAX_UPLOADS }
+            let releases = try alloc::make(Image, S){ realloc, &heap, count = MAX_RELEASES }
+            return State{
+                pending_image = slice::empty(u8){}, pending_len = 0, pending_dib = false, pending_has = false, pending_owned = false,
+                image = slice::empty(u8){}, image_len = 0, image_dib = false, now_image = false, image_owned = false,
+                incoming = slice::empty(u8){}, incoming_len = 0, incoming_count = 0, incoming_owned = false, pending_hovering = false,
+                ready = slice::empty(u8){}, ready_len = 0, ready_owned = false,
+                paths = slice::empty(u8){}, paths_len = 0, count = 0, paths_owned = false,
+                now_hovering = false, now_dropped = false, drop_x = 0, drop_y = 0, winner = NO_ID,
+                targets, target_count = 0, last_targets, last_count = 0,
+                uploads, next_ticket = 0, key = 0, releases, release_count = 0, over = slice::empty(Image){}, over_count = 0,
+            }
+        }
+
+        // A pasted picture, copied for the next frame onto the program's heap.
+        fn push_image { mut ui: Ui, bytes: []u8, dib: bool } {
+            if not grow_bytes{ heap = ui.heap, buf = &ui.transfer.pending_image, owned = &ui.transfer.pending_owned, keep = 0, need = bytes.len } {
+                input::count_lost{ &ui }
+                return
+            }
+            slice::copy(u8){ dst = ui.transfer.pending_image[..bytes.len], src = bytes }
+            ui.transfer.pending_len = bytes.len
+            ui.transfer.pending_dib = dib
+            ui.transfer.pending_has = true
+        }
+
+        // Files start to come: the paths gathered from here are a new drop's (a drop ended and not
+        // yet a frame's keeps its own).
+        fn begin_drop { mut ui: Ui } {
+            if not ui.transfer.pending_hovering {
+                ui.transfer.incoming_len = 0
+                ui.transfer.incoming_count = 0
+            }
+            ui.transfer.pending_hovering = true
+        }
+
+        // A dropped file's path, after the ones before it, each followed by a zero byte. A path with
+        // a zero byte in it is no path, and is left out.
+        fn add_path { mut ui: Ui, path: []u8 } {
+            if not ui.transfer.pending_hovering { begin_drop{ &ui } }
+            for b in path { if b == 0 { return } }
+            if path.len == 0 { return }
+            let at = ui.transfer.incoming_len
+            let need = at + path.len + 1
+            if not grow_bytes{ heap = ui.heap, buf = &ui.transfer.incoming, owned = &ui.transfer.incoming_owned, keep = at, need } {
+                input::count_lost{ &ui }
+                return
+            }
+            slice::copy(u8){ dst = ui.transfer.incoming[at..at + path.len], src = path }
+            ui.transfer.incoming[at + path.len] = 0
+            ui.transfer.incoming_len = need
+            ui.transfer.incoming_count = ui.transfer.incoming_count + 1
+        }
+
+        // The drop ends at (x, y): its point and paths go after the drops waiting for a frame.
+        fn end_drop { mut ui: Ui, x: i32, y: i32 } {
+            ui.transfer.pending_hovering = false
+            let n = ui.transfer.incoming_len
+            let at = ui.transfer.ready_len
+            if not grow_bytes{ heap = ui.heap, buf = &ui.transfer.ready, owned = &ui.transfer.ready_owned, keep = at, need = at + DROP_HEAD + n } {
+                if ui.transfer.incoming_count > 0 { input::count_lost{ &ui } }
+                return
+            }
+            put_word{ bytes = ui.transfer.ready, at, v = @trunc(u32, clamp_i32{ v = x, lo = -MAX_PIXELS, hi = MAX_PIXELS }) }
+            put_word{ bytes = ui.transfer.ready, at = at + 4, v = @trunc(u32, clamp_i32{ v = y, lo = -MAX_PIXELS, hi = MAX_PIXELS }) }
+            put_word{ bytes = ui.transfer.ready, at = at + 8, v = ui.transfer.incoming_count }
+            put_word{ bytes = ui.transfer.ready, at = at + 12, v = @as(u32, n) }
+            slice::copy(u8){ dst = ui.transfer.ready[at + DROP_HEAD..at + DROP_HEAD + n], src = ui.transfer.incoming[..n] }
+            ui.transfer.ready_len = at + DROP_HEAD + n
+            ui.transfer.incoming_len = 0
+            ui.transfer.incoming_count = 0
+        }
+
+        fn put_word { bytes: []mut u8, at: usize, v: u32 } {
+            for k in 0..4 { bytes[at + k] = @trunc(u8, v >> @as(u32, k * 8)) }
+        }
+
+        fn get_word { bytes: []u8, at: usize } -> u32 {
+            let mut v: u32 = 0
+            for k in 0..4 { v = v | (@as(u32, bytes[at + k]) << @as(u32, k * 8)) }
+            return v
+        }
+
+        // The first drop waiting becomes this frame's; one more waiting asks for the next frame.
+        fn take_ready_drop { mut ui: Ui } {
+            if ui.transfer.ready_len < DROP_HEAD { return }
+            let r = ui.transfer.ready
+            let n = @as(usize, get_word{ bytes = r, at = 12 })
+            if not grow_bytes{ heap = ui.heap, buf = &ui.transfer.paths, owned = &ui.transfer.paths_owned, keep = 0, need = n } {
+                ui.transfer.ready_len = 0
+                return
+            }
+            slice::copy(u8){ dst = ui.transfer.paths[..n], src = r[DROP_HEAD..DROP_HEAD + n] }
+            ui.transfer.paths_len = n
+            ui.transfer.count = get_word{ bytes = r, at = 8 }
+            ui.transfer.drop_x = @trunc(i32, get_word{ bytes = r, at = 0 })
+            ui.transfer.drop_y = @trunc(i32, get_word{ bytes = r, at = 4 })
+            let rest = ui.transfer.ready_len - DROP_HEAD - n
+            for i in 0..rest { r[i] = r[DROP_HEAD + n + i] }
+            ui.transfer.ready_len = rest
+            ui.transfer.now_dropped = ui.transfer.count > 0
+            ui.transfer.winner = find_target{ ui, x = ui.transfer.drop_x, y = ui.transfer.drop_y }
+            if rest > 0 { ask_wake{ &ui, after = 0.0 } }
+        }
+
+        fn get_drop { ui: Ui } -> FileDrop {
+            return FileDrop{ paths = ui.transfer.paths[..ui.transfer.paths_len], count = ui.transfer.count, x = ui.transfer.drop_x, y = ui.transfer.drop_y }
+        }
+
+        // begin_frame, after input's: the pending picture and a finished drop become the frame's,
+        // and the drop's target is found among the last frame's targets and regions.
+        fn reset_state { mut ui: Ui } {
+            let last = ui.transfer.last_targets
+            ui.transfer.last_targets = ui.transfer.targets
+            ui.transfer.targets = last
+            ui.transfer.last_count = ui.transfer.target_count
+            ui.transfer.target_count = 0
+            ui.transfer.now_image = false
+            if ui.transfer.pending_has {
+                let b = ui.transfer.image
+                let owned = ui.transfer.image_owned
+                ui.transfer.image = ui.transfer.pending_image
+                ui.transfer.image_owned = ui.transfer.pending_owned
+                ui.transfer.pending_image = b
+                ui.transfer.pending_owned = owned
+                ui.transfer.image_len = ui.transfer.pending_len
+                ui.transfer.image_dib = ui.transfer.pending_dib
+                ui.transfer.now_image = true
+                ui.transfer.pending_has = false
+                ui.transfer.pending_len = 0
+            }
+            ui.transfer.now_hovering = ui.transfer.pending_hovering
+            ui.transfer.now_dropped = false
+            ui.transfer.winner = NO_ID
+            take_ready_drop{ &ui }
+            expire_uploads{ &ui }
+        }
+
+        // Textures made (or failed) and not taken for EXPIRE_FRAMES of this Ui's frames: given back.
+        fn expire_uploads { mut ui: Ui } {
+            for i in 0..ui.transfer.uploads.len {
+                let e = ui.transfer.uploads[i]
+                if e.state != UploadState::made and e.state != UploadState::failed { continue }
+                if ui.frame -% e.made_at < EXPIRE_FRAMES { continue }
+                if e.state == UploadState::made { release_image{ &ui, image = e.image } }
+                forget_upload{ &ui, slot = i }
+            }
+        }
+
+        // The topmost of the last frame's targets whose region holds the point: the last frame's
+        // regions from the top down, those of elements that are no target passed through.
+        fn find_target { ui: Ui, x: i32, y: i32 } -> Id {
+            let mut i = ui.emit.hit_count
+            while i > 0 {
+                i = i - 1
+                let h = ui.emit.hits[i]
+                if not interact::contains{ r = h.area, x, y } { continue }
+                for k in 0..ui.transfer.last_count { if ui.transfer.last_targets[k] == h.id { return h.id } }
+            }
+            return NO_ID
+        }
+    }
+}

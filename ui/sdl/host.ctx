@@ -41,6 +41,10 @@ namespace ui_sdl {
         // and the main one, plan section 12.6), not on a second.
         _ = SDL_SetHint{ &sdl, name = "SDL_MOUSE_FOCUS_CLICKTHROUGH", value = "1" }
         if SDL_Init{ &sdl, flags = INIT_VIDEO } != 0 { return failed{ call = "SDL_Init" } }
+        // Files dropped on a window (plan section 12.16): every drop event on.
+        _ = SDL_EventState{ &sdl, kind = DROPBEGIN, state = ENABLE }
+        _ = SDL_EventState{ &sdl, kind = DROPFILE, state = ENABLE }
+        _ = SDL_EventState{ &sdl, kind = DROPCOMPLETE, state = ENABLE }
     }
 
     fn quit { mut sdl: Sdl } { SDL_Quit{ &sdl } }
@@ -92,12 +96,19 @@ namespace ui_sdl {
         copy: []mut u8,                            // the clipboard text going out, NUL-terminated for SDL
         paste: []mut u8, paste_len: usize, has_paste: bool,   // the clipboard text coming in
         long_paste: ?*mut u8,                      // a paste longer than `paste`, in SDL's own buffer until the next is read
-        paste_window: Window,                      // the window whose frame asked for the paste
+        text_windows: u32, image_windows: u32,     // the windows (a bit a slot) whose frames asked for a paste: its text, its picture
         cut: u64,                                  // clipboard bytes that did not fit `copy` (SDL had no memory for a buffer of their own)
         watch: SystemWatch,                        // the system's theme: how it is asked, and its last answer
         title: *mut TitleWatch,                    // title bars' drags taken from the OS (title.ctx), on the heap
         follow: TitleFollow,                       // the title bar's drag the loop follows
+        clip: ClipboardCalls,                      // how a picture is read from the clipboard (clipboard_*.ctx), opened at the first
+        image: ?*mut u8, image_len: usize,         // the clipboard's picture coming in, in SDL's memory
+        image_dib: bool, has_image: bool,
+        dropped: ?*mut u8,                         // the path of the last DROPFILE handed over, SDL's, freed at the next event
     }
+
+    // The platforms' ways to the clipboard's pictures (macOS's is the theme's runtime, MacosWatch).
+    struct ClipboardCalls { opened: bool = false, windows: WindowsClipboard = WindowsClipboard{ .. }, x11: X11Clipboard = X11Clipboard{ .. } }
 
     // The system's choice of theme.
     enum SystemTheme: u8 { dark, light }
@@ -159,8 +170,9 @@ namespace ui_sdl {
             monitors = [Monitor{ .. }; 16], monitor_count = 0, owners = OwnerCalls{ .. },
             looks = Looks{ .. },
             focused = MAIN_WINDOW, text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
-            copy, paste, paste_len = 0, has_paste = false, long_paste = null, paste_window = MAIN_WINDOW, cut = 0, watch,
+            copy, paste, paste_len = 0, has_paste = false, long_paste = null, text_windows = 0, image_windows = 0, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
+            clip = ClipboardCalls{ .. }, image = null, image_len = 0, image_dib = false, has_image = false, dropped = null,
         }
         host.windows[0] = WindowSlot{
             sdl = window, id = SDL_GetWindowID{ &sdl, window }, generation = 0, kind = WindowKind::normal,
@@ -268,6 +280,9 @@ namespace ui_sdl {
     fn close_window { mut sdl: Sdl, mut host: Host } {
         free_cursors{ &sdl, looks = &host.looks }
         drop_long_paste{ &sdl, &host }
+        drop_image{ &sdl, &host }
+        drop_dropped{ &sdl, &host }
+        close_clipboard{ &sdl, clip = &host.clip }
         if host.text_input { SDL_StopTextInput{ &sdl } }
         if host.held != 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
         stop_watch{ &sdl, watch = &host.watch }
@@ -462,6 +477,13 @@ namespace ui_sdl {
         button{ down: bool, button: u8, clicks: u8, x: i32, y: i32 },
         wheel{ dx: f32, dy: f32 },                 // positive dy away from the user
         paste{ text: []u8 },                       // the clipboard, answering Requests.paste; the host's bytes, valid until the next apply_requests
+        paste_image{ bytes: []u8, dib: bool },     // the clipboard's picture, answering Requests.paste with paste_image; valid until the next apply_requests
+        // Files dropped on the window (SDL_DROPBEGIN, SDL_DROPFILE, SDL_DROPCOMPLETE), the begin and
+        // the end at the pointer's place then, device pixels of the window (SDL2 gives none: route
+        // reads the pointer). A path is valid until the next event is taken.
+        drop_begin{ x: i32, y: i32 },
+        drop_file{ path: []u8 },
+        drop_end{ x: i32, y: i32 },
         theme_changed{ theme: SystemTheme },       // the system's dark or light choice changed (get_system_theme)
         woken,                                     // another thread woke the host (wake.ctx): no window's
         other{ kind: u32 },                        // anything else, by SDL's event type
@@ -505,21 +527,67 @@ namespace ui_sdl {
         return null
     }
 
+    // The next answer to a paste a window asked for, to that window: each window that asked gets
+    // its own (two windows asking in one round each get theirs); a window since closed gets none.
     fn take_paste { mut host: Host } -> ?Routed {
-        if not host.has_paste { return null }
-        host.has_paste = false
-        let window = if find_slot{ host, window = host.paste_window } != null { host.paste_window } else { MAIN_WINDOW }
-        if let p = host.long_paste { return Routed{ window, event = Event::paste{ text = @slice(p, host.paste_len) } } }
-        return Routed{ window, event = Event::paste{ text = host.paste[..host.paste_len] } }
+        while host.image_windows != 0 {
+            let slot = take_lowest_bit{ bits = &host.image_windows }
+            let p = host.image ifnull { continue }
+            if host.windows[slot].sdl == null or not host.has_image { continue }
+            return Routed{ window = make_handle{ host, slot }, event = Event::paste_image{ bytes = @slice(p, host.image_len), dib = host.image_dib } }
+        }
+        while host.text_windows != 0 {
+            let slot = take_lowest_bit{ bits = &host.text_windows }
+            if host.windows[slot].sdl == null or not host.has_paste { continue }
+            let window = make_handle{ host, slot }
+            if let p = host.long_paste { return Routed{ window, event = Event::paste{ text = @slice(p, host.paste_len) } } }
+            return Routed{ window, event = Event::paste{ text = host.paste[..host.paste_len] } }
+        }
+        return null
+    }
+
+    // The lowest set bit's index, cleared.
+    fn take_lowest_bit { mut bits: u32 } -> usize {
+        for i in 0..32 {
+            let b = @as(u32, 1) << @as(u32, i)
+            if (bits & b) != 0 {
+                bits = bits & ~b
+                return i
+            }
+        }
+        return 0
+    }
+
+    // Says the clipboard's text (`image` false) or picture read last is for `window`'s next
+    // events (apply_requests does; a program that reads the clipboard for itself too).
+    fn note_paste { mut host: Host, window: Window, image: bool } {
+        let slot = find_slot{ host, window } ifnull { return }
+        let b = @as(u32, 1) << @as(u32, slot)
+        if image { host.image_windows = host.image_windows | b } else { host.text_windows = host.text_windows | b }
     }
 
     // A raw event as the host hands it over: its window found by SDL's id, the pointer kept while
     // a button is held, a window raised when it gains the focus, the monitors read again (and the
     // windows on one that went placed again) when they change.
     fn route { mut sdl: Sdl, mut host: Host, raw: RawEvent } -> Routed {
+        drop_dropped{ &sdl, &host }
         if let c = take_theme_event{ &sdl, &host, raw } { return Routed{ window = null, event = c } }
-        let event = decode{ &sdl, raw }
-        let window = find_window{ host, id = get_event_window_id{ raw } }
+        let mut event = decode{ &sdl, raw }
+        let id = get_event_window_id{ raw }
+        let mut window = find_window{ host, id }
+        if is_drop_event{ event } {
+            if raw.kind == DROPFILE { host.dropped = raw.drop.file }
+            // A drop names its window from SDL 2.0.5: a window since closed takes it nowhere (never
+            // the one under the pointer now). Only a drop that names none goes to the window under
+            // the pointer.
+            if id != 0 and window == null { return Routed{ window = null, event = Event::other{ kind = raw.kind } } }
+            let p = get_drop_point{ &sdl, host }
+            if window == null and not p.relative { window = find_window_at{ &sdl, host, x = p.x, y = p.y } }
+            if let w = window {
+                let at = if p.relative { to_relative_pixels{ &sdl, host, window = w, x = p.x, y = p.y } } else { to_window_pixels{ &sdl, host, window = w, x = p.x, y = p.y } }
+                event = place_drop{ event, x = at.x, y = at.y }
+            }
+        }
         let kind = if let w = window { get_window_kind{ host, window = w } } else { WindowKind::normal }
         match event {
             button{ down, button } => {
@@ -551,7 +619,7 @@ namespace ui_sdl {
         if kind == MOUSEMOTION { return raw.motion.window_id }
         if kind == MOUSEBUTTONDOWN or kind == MOUSEBUTTONUP { return raw.button.window_id }
         if kind == MOUSEWHEEL { return raw.wheel.window_id }
-        if kind == DROPFILE or kind == DROPTEXT { return raw.drop.window_id }
+        if kind == DROPFILE or kind == DROPTEXT or kind == DROPBEGIN or kind == DROPCOMPLETE { return raw.drop.window_id }
         return 0
     }
 
@@ -599,7 +667,17 @@ namespace ui_sdl {
             let sign: f32 = if w.direction == 1 { -1.0 } else { 1.0 }
             return Event::wheel{ dx = w.precise_x * sign, dy = w.precise_y * sign }
         }
-        if kind == DROPFILE or kind == DROPTEXT { SDL_free{ &sdl, mem = raw.drop.file } }
+        // A dropped file's path stays SDL's until route frees it at the next event; dropped text
+        // is not taken (plan section 12.16) and freed at once.
+        if kind == DROPBEGIN { return Event::drop_begin{ x = 0, y = 0 } }
+        if kind == DROPCOMPLETE { return Event::drop_end{ x = 0, y = 0 } }
+        if kind == DROPFILE {
+            let p = raw.drop.file ifnull { return Event::other{ kind } }
+            let mut len: usize = 0
+            while (p + len).* != 0 { len = len + 1 }
+            return Event::drop_file{ path = @slice(p, len) }
+        }
+        if kind == DROPTEXT { SDL_free{ &sdl, mem = raw.drop.file } }
         // A user event the host did not take for its own (the macOS theme's, before this) is a
         // waker's.
         if kind >= USEREVENT and kind < LASTEVENT { return Event::woken }
@@ -637,6 +715,10 @@ namespace ui_sdl {
             }
             text{ bytes, len } => { return ui::Event::text{ bytes, len } }
             paste{ text } => { return ui::Event::paste{ text } }
+            paste_image{ bytes, dib } => { return ui::Event::paste_image{ bytes, dib } }
+            drop_begin => { return ui::Event::drop_begin }
+            drop_file{ path } => { return ui::Event::drop_file{ path } }
+            drop_end{ x, y } => { return ui::Event::drop_end{ x, y } }
             focus{ gained } => { return ui::Event::focus{ gained } }
             else => { return null }
         }
@@ -737,8 +819,11 @@ namespace ui_sdl {
         }
         if requests.copy.len > 0 { set_clipboard{ &sdl, &host, text = requests.copy } }
         if requests.paste {
-            read_clipboard{ &sdl, &host }
-            host.paste_window = window
+            // A paste that takes pictures gets the clipboard's picture when it holds one, its text
+            // otherwise (plan section 12.16).
+            let image = requests.paste_image and read_clipboard_image{ &sdl, &host }
+            if not image { read_clipboard{ &sdl, &host } }
+            note_paste{ &host, window, image }
         }
     }
 
@@ -838,5 +923,122 @@ namespace ui_sdl {
     fn drop_long_paste { mut sdl: Sdl, mut host: Host } {
         if let p = host.long_paste { SDL_free{ &sdl, mem = p } }
         host.long_paste = null
+    }
+
+    // ---- pictures and drops (plan section 12.16)
+
+    // Whether a host event is one of a drop's.
+    fn is_drop_event { event: Event } -> bool {
+        return match event { drop_begin | drop_file | drop_end => true, else => false }
+    }
+
+    // A drop's begin or end at (x, y), device pixels of its window; any other event as it is.
+    fn place_drop { event: Event, x: i32, y: i32 } -> Event {
+        return match event {
+            drop_begin => Event::drop_begin{ x, y },
+            drop_end => Event::drop_end{ x, y },
+            else => event,
+        }
+    }
+
+    fn drop_dropped { mut sdl: Sdl, mut host: Host } {
+        if let p = host.dropped { SDL_free{ &sdl, mem = p } }
+        host.dropped = null
+    }
+
+    fn drop_image { mut sdl: Sdl, mut host: Host } {
+        if let p = host.image { SDL_free{ &sdl, mem = p } }
+        host.image = null
+        host.image_len = 0
+        host.has_image = false
+    }
+
+    // The clipboard's picture into the host, for `take_paste` to hand over as Event::paste_image:
+    // true when the clipboard held one (clipboard_windows.ctx, clipboard_macos.ctx,
+    // clipboard_x11.ctx). The platform's calls are opened at the first.
+    fn read_clipboard_image { mut sdl: Sdl, mut host: Host } -> bool {
+        drop_image{ &sdl, &host }
+        if not host.clip.opened {
+            host.clip.opened = true
+            match target::OS {
+                windows => { host.clip.windows = open_windows_clipboard{ &sdl } }
+                linux => { host.clip.x11 = open_x11_clipboard{ &sdl } }
+                macos => {}
+            }
+        }
+        return match target::OS {
+            windows => read_windows_image{ &sdl, &host },
+            macos => read_macos_image{ &sdl, &host },
+            linux => read_x11_image{ &sdl, &host },
+        }
+    }
+
+    fn close_clipboard { mut sdl: Sdl, mut clip: ClipboardCalls } {
+        close_windows_clipboard{ &sdl, clip = &clip.windows }
+        close_x11_clipboard{ &sdl, clip = &clip.x11 }
+        clip.opened = false
+    }
+
+    // A copy of a picture's bytes (the OS's, valid only while it holds them) in SDL's memory, for
+    // the next take_paste. False for none, or no memory.
+    fn keep_image { mut sdl: Sdl, mut host: Host, bytes: []u8, dib: bool } -> bool {
+        drop_image{ &sdl, &host }
+        if bytes.len == 0 { return false }
+        let p = SDL_malloc{ &sdl, size = bytes.len } ifnull { return false }
+        slice::copy(u8){ dst = @slice(p, bytes.len), src = bytes }
+        host.image = p
+        host.image_len = bytes.len
+        host.image_dib = dib
+        host.has_image = true
+        return true
+    }
+
+    // Where the pointer is for a drop: on the desktop, or (`relative`) in the coordinates of the
+    // window that has the mouse, on Wayland, where a program is told no desktop position (SDL2's
+    // global mouse state there is the focused window's). SDL2 gives a drop no place: the host
+    // reads the pointer as it routes the drop, which is in the same pump of the OS's events as the
+    // drop (on Windows, WM_DROPFILES waits in the queue until that pump).
+    struct DropPoint { x: i32 = 0, y: i32 = 0, relative: bool = false }
+
+    fn get_drop_point { mut sdl: Sdl, host: Host } -> DropPoint {
+        if is_wayland{ &sdl } {
+            let mut x: i32 = 0
+            let mut y: i32 = 0
+            _ = SDL_GetMouseState{ &sdl, x = &x, y = &y }
+            return DropPoint{ x, y, relative = true }
+        }
+        let p = get_screen_pointer{ &sdl }
+        return DropPoint{ x = p.x, y = p.y, relative = false }
+    }
+
+    // A point in a window's own coordinates in its device pixels.
+    fn to_relative_pixels { mut sdl: Sdl, host: Host, window: Window, x: i32, y: i32 } -> Point {
+        let s = get_sizes{ &sdl, host, window, zoom = 1.0 }.pointer_scale
+        return Point{ x = ui::floor_pixels{ v = @as(f32, x) * s }, y = ui::floor_pixels{ v = @as(f32, y) * s } }
+    }
+
+    // Whether SDL draws through Wayland itself (not XWayland).
+    fn is_wayland { mut sdl: Sdl } -> bool {
+        if target::OS != Os::linux { return false }
+        let name = SDL_GetCurrentVideoDriver{ &sdl } ifnull { return false }
+        let want: []u8 = "wayland"
+        for i in 0..want.len { if (name + i).* != want[i] { return false } }
+        return (name + want.len).* == 0
+    }
+
+    // How long a PNG's bytes are by its own chunks, to the end of IEND; null when they are no
+    // PNG, or end before IEND. What the Windows clipboard's "PNG" is cut to: its memory is
+    // rounded up (GlobalSize), and what follows the file is no part of it.
+    fn find_png_length { bytes: []u8 } -> ?usize {
+        if bytes.len < 8 or bytes[..8] != "\x89PNG\r\n\x1a\n" { return null }
+        let mut at: usize = 8
+        while bytes.len - at >= 12 {
+            let len = (@as(usize, bytes[at]) << 24) | (@as(usize, bytes[at + 1]) << 16) | (@as(usize, bytes[at + 2]) << 8) | @as(usize, bytes[at + 3])
+            if len > bytes.len - at - 12 { return null }
+            let end = at + 12 + len
+            if bytes[at + 4..at + 8] == "IEND" { return end }
+            at = end
+        }
+        return null
     }
 }

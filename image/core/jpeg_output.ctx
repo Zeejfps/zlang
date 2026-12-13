@@ -1,0 +1,460 @@
+// image: JPEG, the decoded coefficients to pixels (jpeg.ctx reads the file). The steps are
+// libjpeg-turbo's, which PIL uses, so the pictures are the same bits as PIL's:
+//   - a progressive file's coefficients become the planes a strip (an iMCU row) at a time, each
+//     strip's coefficients given back once no strip still to make needs them. Where the file's
+//     scans left some of the first 9 AC coefficients unknown or not to their last bit (a file that
+//     ends early), the blocks are smoothed first as libjpeg-turbo's decompress_smooth_data does it:
+//     each such coefficient still 0 is estimated from the DC values of the 5 by 5 blocks around,
+//     and with no AC known at all the DC too;
+//   - the IDCT is libjpeg's accurate integer one (jidctint.c, "islow"), with its range limit;
+//   - chroma is upsampled as libjpeg's "fancy" upsampler does it: a triangle filter for a
+//     component at half the width (h2v1), half the height (h1v2) or both (h2v2), the edges
+//     repeated; plain repetition for other whole ratios, and for h2v1 and h2v2 when the component
+//     is 2 samples wide or less; the nearest sample for a ratio that isn't whole, which libjpeg
+//     refuses;
+//   - YCbCr to RGB is jdcolor.c's fixed-point arithmetic; CMYK, stored inverted as Adobe writes it
+//     (and as PIL assumes for every 4-component JPEG), becomes RGB as PIL converts it: each of R,
+//     G, B is (255 - K) * (255 - C) / 255;
+//   - the EXIF orientation is applied as the rows are written.
+
+use std::{alloc, slice}
+
+namespace image {
+    // A progressive file's planes from its coefficients, a strip (an iMCU row) at a time across
+    // the components, smoothed where libjpeg-turbo smooths. A strip's coefficients are given back
+    // once the strip two below it is made: smoothing looks two block rows up. A component no scan
+    // had has no plane, and is read as 128.
+    fn make_planes(S) { realloc: alloc::Fn(S), mut heap: S, mut frame: Frame } -> ! {
+        let smooth = can_smooth{ frame }
+        for &c in frame.comps {
+            if c.coefs.len > 0 { c.plane = try alloc::make([]mut u8, S){ realloc, &heap, count = frame.mcuy } }
+        }
+        for r in 0..frame.mcuy {
+            for k in 0..frame.count {
+                if frame.comps[k].coefs.len == 0 { continue }
+                let size = frame.comps[k].bw * 64 * frame.comps[k].v
+                frame.comps[k].plane[r] = try alloc::make(u8, S){ realloc, &heap, count = size }
+                make_strip{ c = frame.comps[k], r, mcuy = frame.mcuy, smooth, previous = r > frame.last_good, scans = frame.scans }
+                if r >= 2 {
+                    _ = alloc::resize(i16, S){ realloc, &heap, mem = frame.comps[k].coefs[r - 2], count = 0 }
+                    frame.comps[k].coefs[r - 2] = slice::empty(i16){}
+                }
+            }
+        }
+        for &c in frame.comps { free_strips(i16, S){ realloc, &heap, strips = &c.coefs } }
+    }
+
+    // Whether libjpeg-turbo smooths the blocks (jdcoefct.c's smoothing_ok): a progressive file
+    // whose every component has had a DC scan, with none of the quantization values the estimates
+    // divide by 0, where some of the first 9 AC coefficients are unknown or not to their last bit.
+    fn can_smooth { frame: Frame } -> bool {
+        if not frame.progressive { return false }
+        let mut useful = false
+        for k in 0..frame.count {
+            let c = frame.comps[k]
+            if not c.latched { return false }
+            for z in [0, 1, 8, 16, 9, 2, 3, 10, 17, 24] {
+                if c.quant[z] == 0 { return false }
+            }
+            if c.bits[0] < 0 { return false }
+            for z in 1..10 {
+                if c.bits[z] != 0 { useful = true }
+            }
+        }
+        return useful
+    }
+
+    // Strip r of component c's plane from its coefficients: the blocks in the picture, as
+    // libjpeg's output pass makes them (decompress_data, or decompress_smooth_data when `smooth`).
+    // Rows after the last a scan reached with data (`previous`) are smoothed by the progress
+    // before the last scan, as libjpeg does for an incomplete scan.
+    fn make_strip { c: Component, r: usize, mcuy: usize, smooth: bool, previous: bool, scans: u32 } {
+        let stride = c.bw * 8
+        let wide = (c.width + 7) / 8
+        let high = (c.height + 7) / 8
+        // libjpeg's block rows of this iMCU row: v, or in the last row the ones in the picture.
+        let mut rows = c.v
+        if r + 1 == mcuy and high % c.v != 0 { rows = high % c.v }
+        let mut bits: [10]i32
+        for z in 0..10 {
+            bits[z] = if not previous { c.bits[z] } else if z == 0 { c.bits[0] } else if scans > 1 { c.prev_bits[z] } else { -1 }
+        }
+        let mut change_dc = true
+        for z in 1..10 {
+            if bits[z] != -1 { change_dc = false }
+        }
+        for br in 0..rows {
+            let row = r * c.v + br
+            // The rows above and below, as libjpeg picks them: its count of block rows is this
+            // iMCU row's times the number of rows, so in the last row none below is used.
+            let at_row = r * rows + br
+            let all = rows * mcuy
+            let up = if at_row > 0 { row - 1 } else { row }
+            let up2 = if at_row > 1 { row - 2 } else { up }
+            let down = if at_row + 1 < all { row + 1 } else { row }
+            let down2 = if at_row + 2 < all { row + 2 } else { down }
+            let near: [5]usize = [up2, up, row, down, down2]
+            for bx in 0..wide {
+                let at = (br * c.bw + bx) * 64
+                let block = c.coefs[r][at..at + 64]
+                let out_at = br * 8 * stride + bx * 8
+                if not smooth {
+                    idct_block{ coefs = block, quant = c.quant, out = c.plane[r], at = out_at, stride }
+                    continue
+                }
+                // The DC values of the 5 by 5 blocks around, the edges repeated.
+                let mut d: [25]i64
+                for i in 0..5 {
+                    for j in 0..5 {
+                        let col = @min(@max(bx + j, 2) - 2, wide - 1)
+                        d[i * 5 + j] = @as(i64, read_dc{ c, row = near[i], col })
+                    }
+                }
+                let mut ws: [64]i16
+                for x at i in block { ws[i] = x }
+                smooth_block{ ws = ws[..], d, q = c.quant, bits, change_dc }
+                idct_block{ coefs = ws[..], quant = c.quant, out = c.plane[r], at = out_at, stride }
+            }
+        }
+    }
+
+    fn read_dc { c: Component, row: usize, col: usize } -> i16 {
+        return c.coefs[row / c.v][((row % c.v) * c.bw + col) * 64]
+    }
+
+    // libjpeg-turbo's estimates for a block's unknown low coefficients (decompress_smooth_data):
+    // each of the first 9 AC coefficients that is still 0 and not known to its last bit is
+    // estimated from the DC values around (d, row by row, d[12] the block's own), and with no AC
+    // known at all (`change_dc`), from a Gaussian-like kernel over the 5 by 5 blocks, the DC too.
+    fn smooth_block { ws: []mut i16, d: [25]i64, q: [64]u16, bits: [10]i32, change_dc: bool } {
+        // AC01
+        if bits[1] != 0 and ws[1] == 0 {
+            let num = @as(i64, q[0]) * (if change_dc { -d[0] - d[1] + d[3] + d[4] - 3 * d[5] + 13 * d[6] - 13 * d[8] + 3 * d[9] - 3 * d[10] + 38 * d[11] - 38 * d[13] + 3 * d[14] - 3 * d[15] + 13 * d[16] - 13 * d[18] + 3 * d[19] - d[20] - d[21] + d[23] + d[24] } else { -7 * d[10] + 50 * d[11] - 50 * d[13] + 7 * d[14] })
+            ws[1] = predict{ num, q = q[1], al = bits[1] }
+        }
+        // AC10
+        if bits[2] != 0 and ws[8] == 0 {
+            let num = @as(i64, q[0]) * (if change_dc { -d[0] - 3 * d[1] - 3 * d[2] - 3 * d[3] - d[4] - d[5] + 13 * d[6] + 38 * d[7] + 13 * d[8] - d[9] + d[15] - 13 * d[16] - 38 * d[17] - 13 * d[18] + d[19] + d[20] + 3 * d[21] + 3 * d[22] + 3 * d[23] + d[24] } else { -7 * d[2] + 50 * d[7] - 50 * d[17] + 7 * d[22] })
+            ws[8] = predict{ num, q = q[8], al = bits[2] }
+        }
+        // AC20
+        if bits[3] != 0 and ws[16] == 0 {
+            let num = @as(i64, q[0]) * (if change_dc { d[2] + 2 * d[6] + 7 * d[7] + 2 * d[8] - 5 * d[11] - 14 * d[12] - 5 * d[13] + 2 * d[16] + 7 * d[17] + 2 * d[18] + d[22] } else { -d[2] + 13 * d[7] - 24 * d[12] + 13 * d[17] - d[22] })
+            ws[16] = predict{ num, q = q[16], al = bits[3] }
+        }
+        // AC11
+        if bits[4] != 0 and ws[9] == 0 {
+            let num = @as(i64, q[0]) * (if change_dc { -d[0] + d[4] + 9 * d[6] - 9 * d[8] - 9 * d[16] + 9 * d[18] + d[20] - d[24] } else { d[9] + d[15] - 10 * d[16] + 10 * d[18] - d[1] - d[19] + d[21] - d[23] + d[3] - d[5] + 10 * d[6] - 10 * d[8] })
+            ws[9] = predict{ num, q = q[9], al = bits[4] }
+        }
+        // AC02
+        if bits[5] != 0 and ws[2] == 0 {
+            let num = @as(i64, q[0]) * (if change_dc { 2 * d[6] - 5 * d[7] + 2 * d[8] + d[10] + 7 * d[11] - 14 * d[12] + 7 * d[13] + d[14] + 2 * d[16] - 5 * d[17] + 2 * d[18] } else { -d[10] + 13 * d[11] - 24 * d[12] + 13 * d[13] - d[14] })
+            ws[2] = predict{ num, q = q[2], al = bits[5] }
+        }
+        if change_dc {
+            // AC03
+            if bits[6] != 0 and ws[3] == 0 {
+                let num = @as(i64, q[0]) * (d[6] - d[8] + 2 * d[11] - 2 * d[13] + d[16] - d[18])
+                ws[3] = predict{ num, q = q[3], al = bits[6] }
+            }
+            // AC12
+            if bits[7] != 0 and ws[10] == 0 {
+                let num = @as(i64, q[0]) * (d[6] - 3 * d[7] + d[8] - d[16] + 3 * d[17] - d[18])
+                ws[10] = predict{ num, q = q[10], al = bits[7] }
+            }
+            // AC21
+            if bits[8] != 0 and ws[17] == 0 {
+                let num = @as(i64, q[0]) * (d[6] - d[8] - 3 * d[11] + 3 * d[13] + d[16] - d[18])
+                ws[17] = predict{ num, q = q[17], al = bits[8] }
+            }
+            // AC30
+            if bits[9] != 0 and ws[24] == 0 {
+                let num = @as(i64, q[0]) * (d[6] + 2 * d[7] + d[8] - d[16] - 2 * d[17] - d[18])
+                ws[24] = predict{ num, q = q[24], al = bits[9] }
+            }
+            // DC
+            let num = @as(i64, q[0]) * (-2 * d[0] - 6 * d[1] - 8 * d[2] - 6 * d[3] - 2 * d[4] - 6 * d[5] + 6 * d[6] + 42 * d[7] + 6 * d[8] - 6 * d[9] - 8 * d[10] + 42 * d[11] + 152 * d[12] + 42 * d[13] - 8 * d[14] - 6 * d[15] + 6 * d[16] + 42 * d[17] + 6 * d[18] - 6 * d[19] - 2 * d[20] - 6 * d[21] - 8 * d[22] - 6 * d[23] - 2 * d[24])
+            ws[0] = predict{ num, q = q[0], al = 0 }
+        }
+    }
+
+    // An estimate's value: num / (q * 256), rounded to nearest, held under 1 << al when the
+    // coefficient is known to al bits.
+    fn predict { num: i64, q: u16, al: i32 } -> i16 {
+        let qq = @as(i64, q)
+        let mut pred = if num >= 0 { ((qq << 7) + num) / (qq << 8) } else { ((qq << 7) - num) / (qq << 8) }
+        if al > 0 and pred >= (@as(i64, 1) << al) { pred = (@as(i64, 1) << al) - 1 }
+        if num < 0 { pred = -pred }
+        return @trunc(i16, pred)
+    }
+
+    // libjpeg's accurate integer IDCT (jidctint.c, jpeg_idct_islow): 13-bit fixed-point
+    // constants, two passes (columns, then rows) with 2 extra bits kept between them, and
+    // libjpeg's shortcuts for a column or row of zero AC coefficients. The 8 by 8 samples go to
+    // out[at..], `stride` bytes a row. The arithmetic is 64-bit, so no coefficient overflows.
+    fn idct_block { coefs: []i16, quant: [64]u16, out: []mut u8, at: usize, stride: usize } {
+        let mut ws: [64]i64
+        for col in 0..8 {
+            if coefs[col + 8] == 0 and coefs[col + 16] == 0 and coefs[col + 24] == 0 and coefs[col + 32] == 0
+                and coefs[col + 40] == 0 and coefs[col + 48] == 0 and coefs[col + 56] == 0 {
+                let dc = @as(i64, coefs[col]) * @as(i64, quant[col]) * 4
+                for row in 0..8 { ws[row * 8 + col] = dc }
+                continue
+            }
+            let d0 = @as(i64, coefs[col]) * @as(i64, quant[col])
+            let d1 = @as(i64, coefs[col + 8]) * @as(i64, quant[col + 8])
+            let d2 = @as(i64, coefs[col + 16]) * @as(i64, quant[col + 16])
+            let d3 = @as(i64, coefs[col + 24]) * @as(i64, quant[col + 24])
+            let d4 = @as(i64, coefs[col + 32]) * @as(i64, quant[col + 32])
+            let d5 = @as(i64, coefs[col + 40]) * @as(i64, quant[col + 40])
+            let d6 = @as(i64, coefs[col + 48]) * @as(i64, quant[col + 48])
+            let d7 = @as(i64, coefs[col + 56]) * @as(i64, quant[col + 56])
+            let o = transform_1d{ d0, d1, d2, d3, d4, d5, d6, d7 }
+            for row in 0..8 { ws[row * 8 + col] = (o[row] + 1024) >> 11 }
+        }
+        for row in 0..8 {
+            let w = row * 8
+            let base = at + row * stride
+            if ws[w + 1] == 0 and ws[w + 2] == 0 and ws[w + 3] == 0 and ws[w + 4] == 0
+                and ws[w + 5] == 0 and ws[w + 6] == 0 and ws[w + 7] == 0 {
+                let v = RANGE_LIMIT[@as(usize, ((ws[w] + 16) >> 5) & 1023)]
+                for c in 0..8 { out[base + c] = v }
+                continue
+            }
+            let o = transform_1d{ d0 = ws[w], d1 = ws[w + 1], d2 = ws[w + 2], d3 = ws[w + 3], d4 = ws[w + 4], d5 = ws[w + 5], d6 = ws[w + 6], d7 = ws[w + 7] }
+            for c in 0..8 { out[base + c] = RANGE_LIMIT[@as(usize, ((o[c] + 131072) >> 18) & 1023)] }
+        }
+    }
+
+    // One 8-point IDCT of jidctint.c, before its descaling: the outputs are 2^13 times too large.
+    fn transform_1d { d0: i64, d1: i64, d2: i64, d3: i64, d4: i64, d5: i64, d6: i64, d7: i64 } -> [8]i64 {
+        // Even part.
+        let z1 = (d2 + d6) * 4433
+        let t2 = z1 - d6 * 15137
+        let t3 = z1 + d2 * 6270
+        let t0 = (d0 + d4) * 8192
+        let t1 = (d0 - d4) * 8192
+        let t10 = t0 + t3
+        let t13 = t0 - t3
+        let t11 = t1 + t2
+        let t12 = t1 - t2
+        // Odd part.
+        let y1 = d7 + d1
+        let y2 = d5 + d3
+        let y3 = d7 + d3
+        let y4 = d5 + d1
+        let y5 = (y3 + y4) * 9633
+        let u1 = y1 * -7373
+        let u2 = y2 * -20995
+        let u3 = y3 * -16069 + y5
+        let u4 = y4 * -3196 + y5
+        let s0 = d7 * 2446 + u1 + u3
+        let s1 = d5 * 16819 + u2 + u4
+        let s2 = d3 * 25172 + u2 + u3
+        let s3 = d1 * 12299 + u1 + u4
+        return [t10 + s3, t11 + s2, t12 + s1, t13 + s0, t13 - s0, t12 - s1, t11 - s2, t10 - s3]
+    }
+
+    // The planes upsampled, converted to RGBA and placed by the orientation into `out`. `rows`
+    // holds one upsampled row of each component, `row_len` bytes each.
+    fn write_pixels { frame: Frame, color: Color, orientation: u32, rows: []mut u8, row_len: usize, out: []mut u8 } {
+        let w = frame.width
+        let h = frame.height
+        let wi = @as(i64, w)
+        let hi = @as(i64, h)
+        let r0 = rows[0..row_len]
+        let r1 = rows[row_len..2 * row_len]
+        let r2 = rows[2 * row_len..3 * row_len]
+        let r3 = rows[3 * row_len..4 * row_len]
+        let gray = rows[4 * row_len..5 * row_len]
+        for y in 0..h {
+            upsample_row{ c = frame.comps[0], hmax = frame.hmax, vmax = frame.vmax, y, gray, out = r0 }
+            if frame.count >= 3 {
+                upsample_row{ c = frame.comps[1], hmax = frame.hmax, vmax = frame.vmax, y, gray, out = r1 }
+                upsample_row{ c = frame.comps[2], hmax = frame.hmax, vmax = frame.vmax, y, gray, out = r2 }
+            }
+            if frame.count == 4 { upsample_row{ c = frame.comps[3], hmax = frame.hmax, vmax = frame.vmax, y, gray, out = r3 } }
+            // Where pixel 0 of this row goes, and how far each next pixel is, in bytes.
+            let yi = @as(i64, y)
+            let place: [2]i64 = match orientation {
+                2 => [(yi * wi + wi - 1) * 4, -4],
+                3 => [((hi - 1 - yi) * wi + wi - 1) * 4, -4],
+                4 => [(hi - 1 - yi) * wi * 4, 4],
+                5 => [yi * 4, hi * 4],
+                6 => [(hi - 1 - yi) * 4, hi * 4],
+                7 => [((wi - 1) * hi + hi - 1 - yi) * 4, -hi * 4],
+                8 => [((wi - 1) * hi + yi) * 4, -hi * 4],
+                else => [yi * wi * 4, 4],
+            }
+            convert_row{ color, r0, r1, r2, r3, width = w, out, start = place[0], step = place[1] }
+        }
+    }
+
+    // One row of pixels from the components' upsampled rows into `out`, pixel x at
+    // start + x * step.
+    fn convert_row { color: Color, r0: []u8, r1: []u8, r2: []u8, r3: []u8, width: usize, out: []mut u8, start: i64, step: i64 } {
+        let mut at = start
+        match color {
+            gray => {
+                for x in 0..width {
+                    let i = @as(usize, at)
+                    let g = r0[x]
+                    out[i] = g
+                    out[i + 1] = g
+                    out[i + 2] = g
+                    out[i + 3] = 255
+                    at = at + step
+                }
+            }
+            rgb => {
+                for x in 0..width {
+                    let i = @as(usize, at)
+                    out[i] = r0[x]
+                    out[i + 1] = r1[x]
+                    out[i + 2] = r2[x]
+                    out[i + 3] = 255
+                    at = at + step
+                }
+            }
+            ycc => {
+                for x in 0..width {
+                    let i = @as(usize, at)
+                    let rgb = convert_ycc{ y = r0[x], cb = r1[x], cr = r2[x] }
+                    out[i] = rgb[0]
+                    out[i + 1] = rgb[1]
+                    out[i + 2] = rgb[2]
+                    out[i + 3] = 255
+                    at = at + step
+                }
+            }
+            cmyk => {
+                // Stored inverted: the sample is 255 - C, and 255 - K.
+                for x in 0..width {
+                    let i = @as(usize, at)
+                    let nk = @as(i32, r3[x])
+                    out[i] = convert_cmyk{ c = 255 - @as(i32, r0[x]), nk }
+                    out[i + 1] = convert_cmyk{ c = 255 - @as(i32, r1[x]), nk }
+                    out[i + 2] = convert_cmyk{ c = 255 - @as(i32, r2[x]), nk }
+                    out[i + 3] = 255
+                    at = at + step
+                }
+            }
+            ycck => {
+                // YCC is the inverted C, M, Y as RGB is (R = 255 - stored C = C), K as for CMYK.
+                for x in 0..width {
+                    let i = @as(usize, at)
+                    let rgb = convert_ycc{ y = r0[x], cb = r1[x], cr = r2[x] }
+                    let nk = @as(i32, r3[x])
+                    out[i] = convert_cmyk{ c = @as(i32, rgb[0]), nk }
+                    out[i + 1] = convert_cmyk{ c = @as(i32, rgb[1]), nk }
+                    out[i + 2] = convert_cmyk{ c = @as(i32, rgb[2]), nk }
+                    out[i + 3] = 255
+                    at = at + step
+                }
+            }
+        }
+    }
+
+    // jdcolor.c's YCbCr to RGB: 16-bit fixed point, rounded as libjpeg rounds.
+    fn convert_ycc { y: u8, cb: u8, cr: u8 } -> [3]u8 {
+        let yy = @as(i32, y)
+        let b = @as(i32, cb) - 128
+        let r = @as(i32, cr) - 128
+        let red = yy + ((91881 * r + 32768) >> 16)
+        let green = yy + ((-22554 * b - 46802 * r + 32768) >> 16)
+        let blue = yy + ((116130 * b + 32768) >> 16)
+        return [@as(u8, @clamp(red, 0, 255)), @as(u8, @clamp(green, 0, 255)), @as(u8, @clamp(blue, 0, 255))]
+    }
+
+    // PIL's CMYK to RGB for one channel: nk - c * nk / 255, rounded as PIL's MULDIV255.
+    fn convert_cmyk { c: i32, nk: i32 } -> u8 {
+        let t = c * nk + 128
+        return @as(u8, @clamp(nk - (((t >> 8) + t) >> 8), 0, 255))
+    }
+
+    // Sample row `row` of component c's plane, bw * 8 bytes; `gray` (128s) for a component no
+    // scan had.
+    fn find_row { c: Component, row: usize, gray: []u8 } -> []u8 {
+        let stride = c.bw * 8
+        if c.plane.len == 0 { return gray[..stride] }
+        let in_strip = row % (c.v * 8)
+        return c.plane[row / (c.v * 8)][in_strip * stride..(in_strip + 1) * stride]
+    }
+
+    // Output row y (0 to the picture's height - 1) of component c, `hmax` / c.h times as wide
+    // and `vmax` / c.v times as high as its samples, into out[..the picture's width].
+    fn upsample_row { c: Component, hmax: usize, vmax: usize, y: usize, gray: []u8, out: []mut u8 } {
+        let w = c.width
+        if c.h == hmax and c.v == vmax {
+            slice::copy(u8){ dst = out[..w], src = find_row{ c, row = y, gray }[..w] }
+            return
+        }
+        let half_h = c.h * 2 == hmax
+        let half_v = c.v * 2 == vmax
+        if half_h and c.v == vmax and w > 2 {
+            // h2v1: each sample makes two, 3/4 of it and 1/4 of its neighbour on that side.
+            let row = find_row{ c, row = y, gray }[..w]
+            out[0] = row[0]
+            out[1] = @as(u8, (@as(u32, row[0]) * 3 + @as(u32, row[1]) + 2) >> 2)
+            for i in 1..w - 1 {
+                let s = @as(u32, row[i]) * 3
+                out[2 * i] = @as(u8, (s + @as(u32, row[i - 1]) + 1) >> 2)
+                out[2 * i + 1] = @as(u8, (s + @as(u32, row[i + 1]) + 2) >> 2)
+            }
+            out[2 * w - 2] = @as(u8, (@as(u32, row[w - 1]) * 3 + @as(u32, row[w - 2]) + 1) >> 2)
+            out[2 * w - 1] = row[w - 1]
+            return
+        }
+        if c.h == hmax and half_v {
+            // h1v2: 3/4 of the nearer row and 1/4 of the other, the edge rows repeated.
+            let r = y / 2
+            let other = if y % 2 == 0 { if r == 0 { 0 } else { r - 1 } } else { @min(r + 1, c.height - 1) }
+            let bias: u32 = if y % 2 == 0 { 1 } else { 2 }
+            let near = find_row{ c, row = r, gray }[..w]
+            let far = find_row{ c, row = other, gray }[..w]
+            for x in 0..w { out[x] = @as(u8, (@as(u32, near[x]) * 3 + @as(u32, far[x]) + bias) >> 2) }
+            return
+        }
+        if half_h and half_v and w > 2 {
+            // h2v2: the vertical blend first (column sums, 3 near + 1 far), then the horizontal.
+            let r = y / 2
+            let other = if y % 2 == 0 { if r == 0 { 0 } else { r - 1 } } else { @min(r + 1, c.height - 1) }
+            let near = find_row{ c, row = r, gray }[..w]
+            let far = find_row{ c, row = other, gray }[..w]
+            let mut last = @as(u32, near[0]) * 3 + @as(u32, far[0])
+            let mut this = last
+            let mut next = @as(u32, near[1]) * 3 + @as(u32, far[1])
+            out[0] = @as(u8, (this * 4 + 8) >> 4)
+            out[1] = @as(u8, (this * 3 + next + 7) >> 4)
+            for i in 1..w - 1 {
+                last = this
+                this = next
+                next = @as(u32, near[i + 1]) * 3 + @as(u32, far[i + 1])
+                out[2 * i] = @as(u8, (this * 3 + last + 8) >> 4)
+                out[2 * i + 1] = @as(u8, (this * 3 + next + 7) >> 4)
+            }
+            out[2 * w - 2] = @as(u8, (next * 3 + this + 8) >> 4)
+            out[2 * w - 1] = @as(u8, (next * 4 + 7) >> 4)
+            return
+        }
+        if hmax % c.h == 0 and vmax % c.v == 0 {
+            // A whole ratio: each sample repeated.
+            let rh = hmax / c.h
+            let row = find_row{ c, row = y / (vmax / c.v), gray }
+            let mut o: usize = 0
+            for x in 0..w {
+                let s = row[x]
+                for _ in 0..rh {
+                    out[o] = s
+                    o = o + 1
+                }
+            }
+            return
+        }
+        // Any other ratio: the nearest sample.
+        let row = find_row{ c, row = y * c.v / vmax, gray }
+        let out_w = (w * hmax) / c.h
+        for x in 0..out_w { out[x] = row[@min(x * c.h / hmax, w - 1)] }
+    }
+}

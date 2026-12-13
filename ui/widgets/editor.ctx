@@ -67,6 +67,11 @@ namespace ui {
         enter: EnterKey = EnterKey::newline,
         tab: TabKey = TabKey::spaces, tab_spaces: u32 = 4,
         read_only: bool = false,
+        // Ctrl+V and the menu's Paste take the clipboard's picture before its text (plan section
+        // 12.16): `Editing.image` says a picture came, which the program takes (`take_paste_image`),
+        // and the text is left alone; Ctrl+Shift+V
+        // pastes the text whatever else the clipboard holds.
+        images: bool = false,
     }
 
     // An editor's text and what goes with it, the program's (make_text_edit). `version` changes with
@@ -91,7 +96,7 @@ namespace ui {
 
     // What an editor answers for a frame: Enter submitted it (EnterKey::submit), the text changed,
     // Up on its first line or Down on its last (no Shift), it has the focus.
-    struct Editing { submitted: bool = false, changed: bool = false, up_at_top: bool = false, down_at_end: bool = false, focused: bool = false }
+    struct Editing { submitted: bool = false, changed: bool = false, up_at_top: bool = false, down_at_end: bool = false, focused: bool = false, image: bool = false }
 
     // The most bytes of an editor's text its node holds.
     const EDITOR_NODE_TEXT: usize = 1024
@@ -181,6 +186,7 @@ namespace ui {
         f.breaks = true
         f.tab_width = rules.tab_spaces
         f.read_only = rules.read_only
+        f.images = rules.images
         f.up = edit.up
         let mut values = load_state{ &ui, id }
         field::load_marks{ &f, values }
@@ -207,6 +213,7 @@ namespace ui {
             // Input after Enter submitted or Tab left for the focus is the next frame's, in its
             // order: the program has taken the text by then, the focus has moved.
             if f.stopped { carry_input{ &ui, from = f.stop_at } }
+            out.image = f.image
             edit.bytes.len = text.len
             editor::sync_lines{ &ui, &f, &edit, look }
         }

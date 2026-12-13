@@ -37,6 +37,14 @@ namespace ui {
         text{ bytes: [32]u8, len: u8 },                    // committed text, in the focused font's encoding
         paste{ text: []u8 },                               // the host's answer to Requests.paste; copied at the push
         focus{ gained: bool },
+        // The host's answer to Requests.paste with Requests.paste_image when the clipboard holds a
+        // picture: a file's bytes, or a Windows DIB (`dib`); copied at the push (transfer.ctx).
+        paste_image{ bytes: []u8, dib: bool },
+        // Files dropped on the window (transfer.ctx): they start to come, one path each (UTF-8;
+        // copied at the push), and they are all in, let go at (x, y), device pixels.
+        drop_begin,
+        drop_file{ path: []u8 },
+        drop_end{ x: i32, y: i32 },
     }
     // The pointer's look (plan section 12.9). Each is the OS's own cursor where the OS has one:
     // `arrow` the ordinary pointer; `text` the I-beam over text that can be typed or selected;
@@ -56,6 +64,7 @@ namespace ui {
         wants_pointer: bool = false, wants_keys: bool = false,
         text_input: bool = false, text_rect: Rect = Rect{ .. },   // turn OS text input on; where the caret is, in device pixels
         copy: []u8 = "", paste: bool = false,                     // set the clipboard; send me a paste event
+        paste_image: bool = false,                                // with `paste`: a picture on the clipboard comes before its text (Event::paste_image)
         animating: bool = false,                                  // something moves with time: draw another frame
         // Something changes at a known time (a caret's blink, a tooltip's delay): draw a frame this
         // many seconds of frame time after this one, or sooner. Null: nothing is waiting. With

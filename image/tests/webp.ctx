@@ -1,0 +1,499 @@
+// WebP: samples against references and golden sums (made by the script in samples/LICENSE.txt,
+// each reference dwebp's PNG of it, or Pillow's first frame for an animation), hand-made files
+// for the container and the lossless codes, and bad files refused, never a panic.
+//
+//   webp_lossy                 cwebp's default (quality 75), 128 x 96
+//   webp_lossy_odd             61 x 37, quality 90: the last macroblocks cropped
+//   webp_lossy_parts           eight token partitions, four segments
+//   webp_lossy_simple          the simple loop filter, sharpness 3
+//   webp_lossy_strong          the normal filter at 80, sharpness 6, quality 30
+//   webp_lossy_nofilter        no loop filter, quality 95
+//   webp_lossy_alpha*          VP8X with ALPH: lossless alpha with the gradient filter (cwebp's
+//                              default), the vertical ("best"), none; raw alpha; and alpha
+//                              quantised to 50 (the pre-processing bit) with the horizontal filter
+//   webp_lossless_*            -z 0, 5 and 9 (subtract green, predictor, colour transforms, colour
+//                              cache, meta codes), stripes that use every predictor mode, and 2-,
+//                              3-, 11- and 40-colour palettes (8, 4, 2 and 1 pixels a byte)
+//   webp_anim*                 Pillow's lossy and lossless two-frame animations, and webpmux's with
+//                              a lossless first frame at (10, 20) on a 70 x 50 canvas
+//   webp_large_*               1600 x 1200 lossy and lossless, for the speed check
+//
+// Every reference is matched exactly, lossy ones too: the decoder does what libwebp does, to the
+// bit (vp8.ctx's top comment).
+use std::{Clock, Fs, Mem, Test, alloc, clock, fixed, heap, list, slice, utf8}
+
+namespace image_tests {
+    // samples/NAME.webp decoded equals samples/NAME.ref.png, and its pixels sum to `sum`.
+    fn check_webp_sample { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, sum: u64 } -> ! {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}.webp", name) }
+        let bytes = try read_sample{ &t, &fs, heap, name = utf8::view{ b }.bytes }
+        let got = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::unknown, limits = image::Limits{ .. } }
+        let mut r = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ b = &r, text = @fmt("{}.ref.png", name) }
+        let ref_bytes = try read_sample{ &t, &fs, heap, name = utf8::view{ b = r }.bytes }
+        let want = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes = ref_bytes, kind = image::Kind::png, limits = image::Limits{ .. } }
+        @expect(&t, got.width == want.width and got.height == want.height)
+        @expect(&t, find_largest_difference{ a = got, b = want } == 0)
+        @expect(&t, sum_pixels{ pixels = got } == sum)
+    }
+
+    #test
+    fn webp_lossy_default { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy", sum = 0xac01020ff892f113 }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_odd", sum = 0x7cc0063700b344f4 }
+    }
+
+    #test
+    fn webp_lossy_partitions_and_segments { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_parts", sum = 0x6bf6f0b2c82297e4 }
+    }
+
+    #test
+    fn webp_lossy_loop_filters { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_simple", sum = 0x57d0d9a85ed27047 }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_strong", sum = 0x96b863316fad45f4 }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_nofilter", sum = 0x739b8c39953bca0c }
+    }
+
+    #test
+    fn webp_lossy_with_alpha { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_alpha", sum = 0x028ae6f43d48f3db }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_alpha_raw", sum = 0x517d08f5adee8d5b }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_alpha_none", sum = 0x517d08f5adee8d5b }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_alpha_best", sum = 0x5c38a15e36495cea }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossy_alpha_horizontal", sum = 0xdbe29a33cde4f385 }
+    }
+
+    #test
+    fn webp_lossless { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_z0", sum = 0xaaed3d42db50ceda }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_z5", sum = 0x5ffe606c109ad26b }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_z9", sum = 0x226d29fef0448a1d }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_modes", sum = 0xcd23ff437332302f }
+    }
+
+    #test
+    fn webp_lossless_palettes { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_pal3", sum = 0x6e7d24889224d375 }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_pal11", sum = 0x8a5ecaf0648ac2ec }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_pal2", sum = 0xbdd0c36af8d5e43c }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_lossless_pal40", sum = 0x99dff2a19432be20 }
+    }
+
+    #test
+    fn webp_animation_gives_its_first_frame { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_anim", sum = 0x9143a702b75a6275 }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_anim_lossless", sum = 0x377f9d6f99d7dd00 }
+        try check_webp_sample{ &t, &fs, heap = &h, name = "webp_anim_offset", sum = 0x5d7517bc0ebc8c9c }
+    }
+}
+
+// Hand-made files and bad files.
+namespace image_tests {
+    fn decode_webp_bytes { heap: *mut heap::Heap, bytes: []u8 } -> !image::Pixels {
+        return image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::unknown, limits = image::Limits{ .. } }
+    }
+
+    // samples/NAME read into memory that can be changed.
+    fn read_webp_copy { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> ![]mut u8 {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        slice::copy(u8){ dst = copy, src = bytes }
+        return copy
+    }
+
+    fn put_webp_le32 { bytes: []mut u8, at: usize, v: u32 } {
+        for i in 0..4 { bytes[at + i] = @trunc(u8, v >> (8 * @as(u32, i))) }
+    }
+
+    fn push_webp_le32 { mut out: list::List(u8, heap::Heap), v: u32 } -> ! {
+        for i in 0..4 { try list::push{ list = &out, item = @trunc(u8, v >> (8 * @as(u32, i))) } }
+    }
+
+    // A chunk: its tag, size and payload, and a zero after an odd payload.
+    fn push_webp_chunk { mut out: list::List(u8, heap::Heap), tag: []u8, body: []u8 } -> ! {
+        for c in tag { try list::push{ list = &out, item = c } }
+        try push_webp_le32{ &out, v = @as(u32, body.len) }
+        for c in body { try list::push{ list = &out, item = c } }
+        if (body.len & 1) == 1 { try list::push{ list = &out, item = 0 } }
+    }
+
+    // A RIFF WebP file of these chunks (already pushed, each with its header) after "WEBP".
+    fn make_webp_riff { heap: *mut heap::Heap, chunks: []u8 } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        for c in "RIFF" { try list::push{ list = &out, item = c } }
+        try push_webp_le32{ &out, v = @as(u32, 4 + chunks.len) }
+        for c in "WEBP" { try list::push{ list = &out, item = c } }
+        for c in chunks { try list::push{ list = &out, item = c } }
+        return list::items{ list = out }
+    }
+
+    // The chunk of a simple file (VP8 or VP8L, from offset 12), whole.
+    fn find_webp_first_chunk { bytes: []u8 } -> []u8 {
+        let size = @as(usize, bytes[16]) | (@as(usize, bytes[17]) << 8) | (@as(usize, bytes[18]) << 16)
+        return bytes[12..20 + size + (size & 1)]
+    }
+
+    #test
+    fn webp_container_sizes_and_chunks { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let lossy = try read_webp_copy{ &t, &fs, heap = &h, name = "webp_lossy.webp" }
+        let lossy_sum: u64 = 0xac01020ff892f113
+        @require(&t, sum_pixels{ pixels = try decode_webp_bytes{ heap = &h, bytes = lossy } } == lossy_sum)
+        // A RIFF size one past the file, and one below the least.
+        let riff = @as(u32, lossy.len - 8)
+        put_webp_le32{ bytes = lossy, at = 4, v = riff + 1 }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::malformed)
+        put_webp_le32{ bytes = lossy, at = 4, v = 11 }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::malformed)
+        put_webp_le32{ bytes = lossy, at = 4, v = riff }
+        // Bytes after the RIFF size are ignored.
+        let mut longer = list::new(u8){ realloc = heap::alloc, heap = &h }
+        for c in lossy { try list::push{ list = &longer, item = c } }
+        for c in "junk!!!" { try list::push{ list = &longer, item = c } }
+        @expect(&t, sum_pixels{ pixels = try decode_webp_bytes{ heap = &h, bytes = list::items{ list = longer } } } == lossy_sum)
+        // A chunk size past the file.
+        put_webp_le32{ bytes = lossy, at = 16, v = @as(u32, lossy.len) }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::malformed)
+        put_webp_le32{ bytes = lossy, at = 16, v = riff - 12 }
+        // A first chunk that is no picture nor VP8X.
+        lossy[12] = 'A'
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::malformed)
+        lossy[12] = 'V'
+
+        // VP8X, an unknown chunk of an odd size (padded), the lossy picture: the same picture.
+        let mut chunks = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let vp8x: [10]u8 = [0, 0, 0, 0, 127, 0, 0, 95, 0, 0]
+        try push_webp_chunk{ out = &chunks, tag = "VP8X", body = vp8x[..] }
+        try push_webp_chunk{ out = &chunks, tag = "ABCD", body = "odd" }
+        for c in find_webp_first_chunk{ bytes = lossy } { try list::push{ list = &chunks, item = c } }
+        let extended = try make_webp_riff{ heap = &h, chunks = list::items{ list = chunks } }
+        @expect(&t, sum_pixels{ pixels = try decode_webp_bytes{ heap = &h, bytes = extended } } == lossy_sum)
+        // VP8X, then an odd chunk at the end without its pad byte, and no picture.
+        let mut no_pad = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try push_webp_chunk{ out = &no_pad, tag = "VP8X", body = vp8x[..] }
+        for c in "ABCD\x03\x00\x00\x00odd" { try list::push{ list = &no_pad, item = c } }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = try make_webp_riff{ heap = &h, chunks = list::items{ list = no_pad } } } is image::malformed)
+        // An animation whose first frame (1 x 1 at 0, 0) ends in an odd ALPH without its pad.
+        let mut frame_end = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let vp8x_anim: [10]u8 = [0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        try push_webp_chunk{ out = &frame_end, tag = "VP8X", body = vp8x_anim[..] }
+        try push_webp_chunk{ out = &frame_end, tag = "ANMF", body = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00ALPH\x01\x00\x00\x00\x00" }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = try make_webp_riff{ heap = &h, chunks = list::items{ list = frame_end } } } is image::malformed)
+        // The same with the canvas a pixel narrower than the picture, and VP8X of 9 bytes.
+        let narrow = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = extended.len }
+        slice::copy(u8){ dst = narrow, src = extended }
+        narrow[24] = 126
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = narrow } is image::malformed)
+        narrow[24] = 127
+        narrow[16] = 9
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = narrow } is image::malformed)
+
+        // A lossless picture keeps its own alpha: an ALPH chunk beside it is skipped.
+        let lossless = try read_sample{ &t, &fs, heap = &h, name = "webp_lossless_z9.webp" }
+        let mut with_alph = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let vp8x_l: [10]u8 = [0x10, 0, 0, 0, 127, 0, 0, 95, 0, 0]
+        try push_webp_chunk{ out = &with_alph, tag = "VP8X", body = vp8x_l[..] }
+        try push_webp_chunk{ out = &with_alph, tag = "ALPH", body = "\x03garbage" }
+        for c in find_webp_first_chunk{ bytes = lossless } { try list::push{ list = &with_alph, item = c } }
+        let file = try make_webp_riff{ heap = &h, chunks = list::items{ list = with_alph } }
+        @expect(&t, sum_pixels{ pixels = try decode_webp_bytes{ heap = &h, bytes = file } } == sum_pixels{ pixels = try decode_webp_bytes{ heap = &h, bytes = lossless } })
+    }
+
+    #test
+    fn webp_frames_that_are_not_key_frames_are_refused { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let lossy = try read_webp_copy{ &t, &fs, heap = &h, name = "webp_lossy.webp" }
+        // The frame tag's first bit: an inter frame.
+        lossy[20] = lossy[20] | 1
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::malformed)
+        // A key frame not shown.
+        lossy[20] = (lossy[20] & 0xFE) & 0xEF
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::unsupported)
+        // No start code.
+        lossy[20] = lossy[20] | 0x10
+        lossy[23] = 0x9C
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = lossy } is image::malformed)
+    }
+
+    #test
+    fn webp_over_the_limits_is_too_large { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut buf: [4096]u8
+        let mut small = fixed::new{ buf = buf[..] }
+        let limits = image::Limits{ max_side = 64, max_pixels = 1000000 }
+        let names: [3][]u8 = ["webp_lossy.webp", "webp_lossless_z9.webp", "webp_anim.webp"]
+        for name in names {
+            let bytes = try read_sample{ &t, &fs, heap = &h, name }
+            @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes, kind = image::Kind::webp, limits } is image::too_large)
+        }
+        // A VP8X canvas of 2^24 by 2^24, a still picture's and an animation's.
+        let names_x: [2][]u8 = ["webp_lossy_alpha.webp", "webp_anim.webp"]
+        for name in names_x {
+            let bytes = try read_webp_copy{ &t, &fs, heap = &h, name }
+            for i in 24..30 { bytes[i] = 0xFF }
+            @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes, kind = image::Kind::webp, limits = image::Limits{ .. } } is image::too_large)
+        }
+    }
+
+    // Bits least significant first, as VP8L reads them.
+    struct WebpBits { bytes: [64]u8, count: usize }
+
+    fn put_webp_bits { mut w: WebpBits, v: u32, n: u32 } {
+        for i in 0..n {
+            if ((v >> i) & 1) == 1 { w.bytes[w.count >> 3] = w.bytes[w.count >> 3] | (@as(u8, 1) << (w.count & 7)) }
+            w.count = w.count + 1
+        }
+    }
+
+    // A 1 x 1 VP8L header, no transform.
+    fn start_webp_lossless {} -> WebpBits {
+        let mut w: WebpBits
+        put_webp_bits{ &w, v = 0x2F, n = 8 }
+        put_webp_bits{ &w, v = 0, n = 14 + 14 + 1 + 3 }
+        put_webp_bits{ &w, v = 0, n = 1 }
+        return w
+    }
+
+    // A simple code of one 8-bit symbol.
+    fn put_webp_single_code { mut w: WebpBits, symbol: u32 } {
+        put_webp_bits{ &w, v = 1, n = 1 }
+        put_webp_bits{ &w, v = 0, n = 1 }
+        put_webp_bits{ &w, v = 1, n = 1 }
+        put_webp_bits{ &w, v = symbol, n = 8 }
+    }
+
+    // A normal code (as green's) whose code-length code has `lengths` for symbols 17, 18, 0, 1,
+    // 2 (the first `count` of them), then `max_symbol` - 2 in 2 bits, then `symbols`' bits.
+    fn put_webp_normal_code { mut w: WebpBits, lengths: [5]u32, count: u32, max_symbol: u32, symbols: u32, symbol_bits: u32 } {
+        put_webp_bits{ &w, v = 0, n = 1 }
+        put_webp_bits{ &w, v = count - 4, n = 4 }
+        for i in 0..count { put_webp_bits{ &w, v = lengths[i], n = 3 } }
+        put_webp_bits{ &w, v = 1, n = 1 }
+        put_webp_bits{ &w, v = 0, n = 3 }
+        put_webp_bits{ &w, v = max_symbol - 2, n = 2 }
+        put_webp_bits{ &w, v = symbols, n = symbol_bits }
+    }
+
+    fn make_webp_lossless_file { heap: *mut heap::Heap, w: WebpBits } -> ![]u8 {
+        let mut chunks = list::new(u8){ realloc = heap::alloc, heap }
+        try push_webp_chunk{ out = &chunks, tag = "VP8L", body = w.bytes[..] }
+        return make_webp_riff{ heap, chunks = list::items{ list = chunks } }
+    }
+
+    #test
+    fn webp_lossless_codes_by_hand { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // One pixel, every code a single symbol: green 0x40, red 0x80, blue 0xC0, alpha 0xFF.
+        let mut w = start_webp_lossless{}
+        put_webp_bits{ &w, v = 0, n = 2 }
+        put_webp_single_code{ &w, symbol = 0x40 }
+        put_webp_single_code{ &w, symbol = 0x80 }
+        put_webp_single_code{ &w, symbol = 0xC0 }
+        put_webp_single_code{ &w, symbol = 0xFF }
+        put_webp_single_code{ &w, symbol = 0 }
+        let p = try decode_webp_bytes{ heap = &h, bytes = try make_webp_lossless_file{ heap = &h, w } }
+        @require(&t, p.width == 1 and p.height == 1)
+        @expect(&t, p.rgba[0] == 0x80 and p.rgba[1] == 0x40 and p.rgba[2] == 0xC0 and p.rgba[3] == 0xFF)
+        // Green by a normal code: symbols 0 and 1 of length 1 (code lengths coded with 0 and 1 of
+        // length 1), then the pixel's green bit, 1.
+        let mut g = start_webp_lossless{}
+        put_webp_bits{ w = &g, v = 0, n = 2 }
+        put_webp_normal_code{ w = &g, lengths = [0, 0, 1, 1, 0], count = 4, max_symbol = 2, symbols = 0b11, symbol_bits = 2 }
+        put_webp_single_code{ w = &g, symbol = 0x80 }
+        put_webp_single_code{ w = &g, symbol = 0xC0 }
+        put_webp_single_code{ w = &g, symbol = 0xFF }
+        put_webp_single_code{ w = &g, symbol = 0 }
+        put_webp_bits{ w = &g, v = 1, n = 1 }
+        let q = try decode_webp_bytes{ heap = &h, bytes = try make_webp_lossless_file{ heap = &h, w = g } }
+        @expect(&t, q.rgba[1] == 1)
+        // Green of three symbols of length 1: over-subscribed.
+        let mut o = start_webp_lossless{}
+        put_webp_bits{ w = &o, v = 0, n = 2 }
+        put_webp_normal_code{ w = &o, lengths = [0, 0, 0, 1, 0], count = 4, max_symbol = 3, symbols = 0, symbol_bits = 0 }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = try make_webp_lossless_file{ heap = &h, w = o } } is image::malformed)
+        // Green of lengths 1 and 2 alone: incomplete.
+        let mut i = start_webp_lossless{}
+        put_webp_bits{ w = &i, v = 0, n = 2 }
+        put_webp_normal_code{ w = &i, lengths = [0, 0, 0, 1, 1], count = 5, max_symbol = 2, symbols = 0b10, symbol_bits = 2 }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = try make_webp_lossless_file{ heap = &h, w = i } } is image::malformed)
+        // A colour cache of 0 bits and of 12: out of range.
+        let cache_bits: [2]u32 = [0, 12]
+        for bits in cache_bits {
+            let mut c = start_webp_lossless{}
+            put_webp_bits{ w = &c, v = 1, n = 1 }
+            put_webp_bits{ w = &c, v = bits, n = 4 }
+            @expect(&t, decode_webp_bytes{ heap = &h, bytes = try make_webp_lossless_file{ heap = &h, w = c } } is image::malformed)
+        }
+        // A transform twice.
+        let mut d = start_webp_lossless{}
+        d.count = d.count - 1
+        put_webp_bits{ w = &d, v = 0b101, n = 3 }
+        put_webp_bits{ w = &d, v = 0b101, n = 3 }
+        @expect(&t, decode_webp_bytes{ heap = &h, bytes = try make_webp_lossless_file{ heap = &h, w = d } } is image::malformed)
+    }
+
+    fn step_webp_lcg { mut state: u64 } -> u32 {
+        state = state *% 6364136223846793005 +% 1442695040888963407
+        return @trunc(u32, state >> 33)
+    }
+
+    // Decodes under small limits and frees a picture: true for a picture, false for an error.
+    fn try_decode_webp { heap: *mut heap::Heap, bytes: []u8 } -> bool {
+        let limits = image::Limits{ max_side = 4096, max_pixels = 1 << 20 }
+        let mut p = image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::webp, limits } iferr { return false }
+        image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &p }
+        return true
+    }
+
+    // samples/NAME cut at every length to 64 and at 300 more (never a picture: the RIFF size is
+    // past the end), then changed at 1 to 4 random bytes `runs` times (an error or a picture);
+    // every decode gives back all it took.
+    fn check_mangled_webp { mut t: Test, mut fs: Fs, mem: Mem, heap: *mut heap::Heap, name: []u8, runs: u32 } -> ! {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = copy, count = 0 }
+        let live = heap::count_live{ mem }
+        @require(&t, try_decode_webp{ heap, bytes })
+        let step = @max(bytes.len / 300, 1)
+        let mut cut_ok: u32 = 0
+        let mut n: usize = 0
+        while n < bytes.len {
+            if try_decode_webp{ heap, bytes = bytes[..n] } { cut_ok = cut_ok + 1 }
+            n = n + (if n < 64 { 1 } else { step })
+        }
+        @expect(&t, cut_ok == 0)
+        let mut state: u64 = 12345 +% @as(u64, bytes.len)
+        let mut decoded: u32 = 0
+        for _ in 0..runs {
+            slice::copy(u8){ dst = copy, src = bytes }
+            let changes = 1 + step_webp_lcg{ &state } % 4
+            for _ in 0..changes {
+                // Most changes past the headers, a few in them.
+                let at = if step_webp_lcg{ &state } % 8 == 0 { @as(usize, step_webp_lcg{ &state }) % @min(bytes.len, 64) } else { @as(usize, step_webp_lcg{ &state }) % bytes.len }
+                copy[at] = @trunc(u8, step_webp_lcg{ &state })
+            }
+            if try_decode_webp{ heap, bytes = copy } { decoded = decoded + 1 }
+        }
+        @expect(&t, decoded <= runs)
+        @expect(&t, heap::count_live{ mem }.bytes == live.bytes)
+    }
+
+    #test
+    fn webp_lossy_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [6][]u8 = ["webp_lossy.webp", "webp_lossy_odd.webp", "webp_lossy_parts.webp", "webp_lossy_simple.webp", "webp_lossy_strong.webp", "webp_lossy_nofilter.webp"]
+        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+    }
+
+    #test
+    fn webp_alpha_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [5][]u8 = ["webp_lossy_alpha.webp", "webp_lossy_alpha_raw.webp", "webp_lossy_alpha_none.webp", "webp_lossy_alpha_best.webp", "webp_lossy_alpha_horizontal.webp"]
+        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+    }
+
+    #test
+    fn webp_lossless_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [8][]u8 = ["webp_lossless_z0.webp", "webp_lossless_z5.webp", "webp_lossless_z9.webp", "webp_lossless_modes.webp", "webp_lossless_pal2.webp", "webp_lossless_pal3.webp", "webp_lossless_pal11.webp", "webp_lossless_pal40.webp"]
+        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+    }
+
+    #test
+    fn webp_animation_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [3][]u8 = ["webp_anim.webp", "webp_anim_lossless.webp", "webp_anim_offset.webp"]
+        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+    }
+
+    // Speed in the test build: 1600 x 1200 lossy and lossless pictures (a smooth gradient, made by
+    // cwebp: see samples/LICENSE.txt) each decode well within 3 s (about 0.05 s here; a noisy
+    // 2000 x 1500 picture, too big to keep, took 0.2 s lossy at 3.4 MB and 0.1 s lossless at 8.6 MB).
+    #test
+    fn webp_large_pictures_are_quick { mut t: Test, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [2][]u8 = ["webp_large_lossy.webp", "webp_large_lossless.webp"]
+        let sums: [2]u64 = [0xc86406925857b091, 0xe67369cfa5001206]
+        for name at i in names {
+            let bytes = try read_sample{ &t, &fs, heap = &h, name }
+            let before = clock::read_monotonic{ &clock }
+            let p = try decode_webp_bytes{ heap = &h, bytes }
+            let after = clock::read_monotonic{ &clock }
+            @expect(&t, after - before < 3000000000)
+            @expect(&t, p.width == 1600 and p.height == 1200)
+            @expect(&t, sum_pixels{ pixels = p } == sums[i])
+        }
+    }
+}
+
+// Memory: a decode's peak is at most 8 bytes a pixel of its picture (or canvas) plus a fixed
+// WEBP_FIXED_BYTES: the lossless prefix codes' 4 MB budget, their groups' offsets (20 bytes a
+// group, 65536 at most) and the entropy image's numbering (256 KB), or the lossy decoder's two
+// macroblock rows of planes (48 bytes a column). Measured (peak / pixels, the fixed part
+// included): 1600 x 1200 lossy 4.04 B/px, lossless 4.03, lossy with lossless alpha 4.04 (a
+// file made once, not kept), an animation whose 800 x 600 lossy first frame is at an offset of
+// its 1600 x 1200 canvas 5.0 of the canvas (canvas and frame, 4 bytes a pixel each, at most 8);
+// the small samples here 5.4 to 6.4, the fixed part showing.
+namespace image_tests {
+    const WEBP_FIXED_BYTES: usize = 6291456
+
+    // samples/NAME decoded through a counting heap (png.ctx's Counted): its peak bytes and the picture's pixels (0
+    // for an error), whether it was too large, and the decode's time in milliseconds.
+    struct WebpMeasure { peak: usize, pixels: usize, ok: bool, too_large: bool, ms: u64 }
+
+    fn measure_webp { mut t: Test, mut fs: Fs, mut mem: Mem, mut clock: Clock, heap: *mut heap::Heap, name: []u8 } -> !WebpMeasure {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        let mut counting = Counted{ heap = heap::new{ &mem }, live = 0, peak = 0 }
+        let before = clock::read_monotonic{ &clock }
+        let r = image::decode(Counted){ realloc = count_alloc, heap = &counting, bytes, kind = image::Kind::webp, limits = image::Limits{ .. } }
+        let after = clock::read_monotonic{ &clock }
+        let mut m = WebpMeasure{ peak = counting.peak, pixels = 0, ok = false, too_large = r is image::too_large, ms = (after - before) / 1000000 }
+        if r is ok{ value } {
+            m.pixels = @as(usize, value.width) * @as(usize, value.height)
+            m.ok = true
+            let mut p = value
+            image::free_pixels(Counted){ realloc = count_alloc, heap = &counting, pixels = &p }
+        }
+        @expect(&t, counting.live == 0)
+        return m
+    }
+
+    #test
+    fn webp_decodes_within_8_bytes_a_pixel { mut t: Test, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [6][]u8 = ["webp_large_lossy.webp", "webp_lossy_alpha.webp", "webp_large_lossless.webp", "webp_anim_offset.webp", "webp_anim.webp", "webp_lossless_z5.webp"]
+        for name in names {
+            let m = try measure_webp{ &t, &fs, &mem, &clock, heap = &h, name }
+            @require(&t, m.ok)
+            @expect(&t, m.peak <= 8 * m.pixels + WEBP_FIXED_BYTES)
+        }
+        // A large picture's decode takes little beyond its own 4 bytes a pixel: the lossless
+        // words are the picture's memory, and the lossy planes two rows of macroblocks.
+        let large: [2][]u8 = ["webp_large_lossy.webp", "webp_large_lossless.webp"]
+        for name in large {
+            let m = try measure_webp{ &t, &fs, &mem, &clock, heap = &h, name }
+            @expect(&t, m.peak <= 4 * m.pixels + 1048576)
+        }
+    }
+
+    // A 256 x 256 lossless picture whose entropy image gives each of 4096 groups a tile (made by
+    // the review's generator: see samples/LICENSE.txt): their tables (21 MB, built as they come)
+    // are past the budget, so it is too large, quickly and within the bound.
+    #test
+    fn webp_many_prefix_code_groups_stay_within_the_budget { mut t: Test, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let m = try measure_webp{ &t, &fs, &mem, &clock, heap = &h, name = "webp_hostile_groups.webp" }
+        @expect(&t, m.too_large)
+        @expect(&t, m.peak <= 8 * 256 * 256 + WEBP_FIXED_BYTES)
+        @expect(&t, m.ms < 1000)
+    }
+}

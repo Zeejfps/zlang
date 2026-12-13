@@ -146,6 +146,7 @@ fn run {
     try gallery::give_list_memory{ page = &g.list, heap = rows_heap }
     try gallery::give_editor_memory{ page = &g.editor, heap = rows_heap }
     try gallery::give_markdown_memory{ page = &g.markdown, heap = rows_heap }
+    try gallery::give_images_memory{ page = &g.images, heap = rows_heap }
     g.theme = opts.host.theme
     g.system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
     if let title = opts.page {
@@ -175,6 +176,11 @@ fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mu
         frame => { gallery::show_gallery{ &ui, g = &demo.gallery } }
         drawn{ window } => {
             demo.gallery.stats = ui.stats
+            // Files dropped on the images page are read after the frame (a page has no file system).
+            if gallery::has_wanted_pictures{ page = demo.gallery.images } {
+                gallery::read_wanted_pictures{ page = &demo.gallery.images, &fs }
+                return ui_desk::Reply{ changed = true, .. }
+            }
             if not desk.headless {
                 let dark = gallery::is_gallery_dark{ g = demo.gallery }
                 if demo.title_dark != dark {

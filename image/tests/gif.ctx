@@ -1,0 +1,131 @@
+// GIF: samples against references and golden sums (made by the script in samples/LICENSE.txt;
+// the references are what the first image is, on its canvas), hand-made files for the LZW edge
+// cases and the canvas, and bad files refused.
+//
+//   gif_palette     a 64-colour global table, a transparent index, a comment extension
+//   gif_interlaced  interlaced, a local table, a 40 x 30 image at (7, 5) on a 61 x 47 screen (the
+//                   rest transparent), a NETSCAPE looping extension
+//   gif_anim        two images: the first is read
+//   gif_noisy       256 noisy colours: the LZW table fills and the codes go on at 12 bits without
+//                   a clear (a deferred clear), KwKwK codes among them
+//   gif_pil         PIL's own writer (interlaced, a transparent index)
+use std::{Fs, Mem, Test, alloc, fixed, heap}
+
+namespace image_tests {
+    #test
+    fn gif_palette_with_a_transparent_index { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "gif_palette.gif", kind = image::Kind::gif, sum = 0x17f88413b7f17245 }
+    }
+    #test
+    fn gif_interlaced_smaller_than_its_screen { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "gif_interlaced.gif", kind = image::Kind::gif, sum = 0xbdaa8d598b516dfb }
+    }
+    #test
+    fn gif_animation_gives_its_first_frame { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "gif_anim.gif", kind = image::Kind::gif, sum = 0x53b723532526b271 }
+    }
+    #test
+    fn gif_full_table_without_a_clear { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "gif_noisy.gif", kind = image::Kind::gif, sum = 0xd61d1785ff4de6d7 }
+    }
+    #test
+    fn gif_written_by_pil { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "gif_pil.gif", kind = image::Kind::gif, sum = 0xa346cbbe19cda061 }
+    }
+
+    // A 2-colour (red, blue) GIF: a screen, then an image at (left, top) of w x h whose LZW
+    // (minimum code size 2) is `data`, one sub-block.
+    fn make_small_gif { heap: *mut heap::Heap, screen: [2]u8, at: [2]u8, size: [2]u8, data: []u8 } -> ![]u8 {
+        let head: []u8 = "GIF89a"
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = 6 + 7 + 6 + 10 + 2 + data.len + 2 }
+        let mut n: usize = 0
+        for b in head { out[n] = b; n = n + 1 }
+        let screen_part: [7]u8 = [screen[0], 0, screen[1], 0, 0x80, 0, 0]
+        let table: [6]u8 = [255, 0, 0, 0, 0, 255]
+        let image_part: [10]u8 = [0x2C, at[0], 0, at[1], 0, size[0], 0, size[1], 0, 0]
+        for b in screen_part { out[n] = b; n = n + 1 }
+        for b in table { out[n] = b; n = n + 1 }
+        for b in image_part { out[n] = b; n = n + 1 }
+        out[n] = 2
+        out[n + 1] = @trunc(u8, data.len)
+        n = n + 2
+        for b in data { out[n] = b; n = n + 1 }
+        out[n] = 0
+        out[n + 1] = 0x3B
+        return out
+    }
+
+    fn decode_gif_bytes { heap: *mut heap::Heap, bytes: []u8 } -> !image::Pixels {
+        return image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::unknown, limits = image::Limits{ .. } }
+    }
+
+    const RED: [4]u8 = [255, 0, 0, 255]
+    const BLUE: [4]u8 = [0, 0, 255, 255]
+    const CLEAR: [4]u8 = [0, 0, 0, 0]
+
+    fn read_pixel { p: image::Pixels, x: u32, y: u32 } -> [4]u8 {
+        let o = (@as(usize, y) * @as(usize, p.width) + @as(usize, x)) * 4
+        return [p.rgba[o], p.rgba[o + 1], p.rgba[o + 2], p.rgba[o + 3]]
+    }
+
+    #test
+    fn gif_lzw_edges_and_the_canvas { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // Red, blue, blue, red: clear, 0, 1, 1, 0, end.
+        let p = try decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [2, 2], at = [0, 0], size = [2, 2], data = "\x44\x02\x05" } }
+        @require(&t, p.width == 2 and p.height == 2)
+        @expect(&t, read_pixel{ p, x = 0, y = 0 } == RED and read_pixel{ p, x = 1, y = 0 } == BLUE)
+        @expect(&t, read_pixel{ p, x = 0, y = 1 } == BLUE and read_pixel{ p, x = 1, y = 1 } == RED)
+        // Nine blues: 1, then KwKwK codes (each one past the table's end), on a 3 x 3 image.
+        let k = try decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [3, 3], at = [0, 0], size = [3, 3], data = "\x8c\x7f\x05" } }
+        let mut blue: u32 = 0
+        for y in 0..3 { for x in 0..3 { if read_pixel{ p = k, x = @as(u32, x), y = @as(u32, y) } == BLUE { blue = blue + 1 } } }
+        @expect(&t, blue == 9)
+        // The 2 x 2 image at (1, 1) on a 2 x 2 screen: the canvas grows to 3 x 3, the rest clear.
+        let g = try decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [2, 2], at = [1, 1], size = [2, 2], data = "\x44\x02\x05" } }
+        @require(&t, g.width == 3 and g.height == 3)
+        @expect(&t, read_pixel{ p = g, x = 0, y = 0 } == CLEAR and read_pixel{ p = g, x = 1, y = 1 } == RED and read_pixel{ p = g, x = 2, y = 2 } == RED)
+        // A screen of 0 x 0: the image's size.
+        let z = try decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [0, 0], at = [0, 0], size = [2, 2], data = "\x44\x02\x05" } }
+        @expect(&t, z.width == 2 and z.height == 2)
+        // Data that stops after one colour, without the end code: the rest is transparent.
+        let e = try decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [2, 2], at = [0, 0], size = [2, 2], data = "\x44" } }
+        @expect(&t, read_pixel{ p = e, x = 0, y = 0 } == RED and read_pixel{ p = e, x = 1, y = 0 } == CLEAR and read_pixel{ p = e, x = 1, y = 1 } == CLEAR)
+        // Clear, 0, then 7 where the next code is 6: past the table.
+        @expect(&t, decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [2, 2], at = [0, 0], size = [2, 2], data = "\xc4\x01" } } is image::malformed)
+        // Clear, then 2 (an index past the 2-colour table): the code is a colour of the code size,
+        // not of the table.
+        @expect(&t, decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [1, 1], at = [0, 0], size = [1, 1], data = "\x14\x0a" } } is image::malformed)
+        // A first code that is the end code's neighbour (6, not a colour).
+        @expect(&t, decode_gif_bytes{ heap = &h, bytes = try make_small_gif{ heap = &h, screen = [1, 1], at = [0, 0], size = [1, 1], data = "\x34" } } is image::malformed)
+    }
+
+    #test
+    fn gif_samples_cut_and_changed_are_errors_or_pictures { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [5][]u8 = ["gif_palette.gif", "gif_interlaced.gif", "gif_anim.gif", "gif_noisy.gif", "gif_pil.gif"]
+        for name in names { try check_mangled_sample{ &t, &fs, heap = &h, name, kind = image::Kind::gif, runs = 300 } }
+    }
+
+    #test
+    fn gif_over_the_limits_is_too_large { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let bytes = try read_sample{ &t, &fs, heap = &h, name = "gif_noisy.gif" }
+        let mut buf: [4096]u8
+        let mut small = fixed::new{ buf = buf[..] }
+        let limits = image::Limits{ max_side = 64, max_pixels = 1000000 }
+        @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes, kind = image::Kind::gif, limits } is image::too_large)
+        // A screen of 60000 x 60000 with a 1 x 1 image: the canvas is the screen, refused.
+        let big = try make_small_gif{ heap = &h, screen = [1, 1], at = [0, 0], size = [1, 1], data = "\x04\x05" }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = big.len }
+        for b at i in big { copy[i] = b }
+        copy[7] = 0xEA
+        copy[9] = 0xEA
+        @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes = copy, kind = image::Kind::gif, limits = image::Limits{ .. } } is image::too_large)
+    }
+}

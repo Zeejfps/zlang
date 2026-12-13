@@ -108,3 +108,6 @@ edit-select-all = Select all
 markdown-copy-code = Copy code
 # The tooltip for a moment after it copied.
 markdown-copied = Copied
+
+# A picture's view over the window (ui/picture, plan section 12.16): its close button's tooltip.
+picture-close = Close the picture (Esc)

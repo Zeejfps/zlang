@@ -18,8 +18,13 @@ namespace desk {
     const NAME_ROOM: usize = 64
 
     // An unsent message of a thread's composer (kept while the app runs): the composer's text, its
-    // caret and its undo history, on the app's heap.
-    struct Draft { thread: u64, edit: ui::TextEdit }
+    // caret and its undo history, on the app's heap; its pictures (attach.ctx), the one shown whole
+    // (NO_VIEW: none), and the notes of the pictures the last paste or drop did not add.
+    struct Draft {
+        thread: u64, edit: ui::TextEdit,
+        attachments: list::List(Attachment, heap::Heap), viewing: usize,
+        notes: list::List(u8, heap::Heap),
+    }
 
     // How a thread's transcript is shown (kept while the app runs; panels.ctx): its rows, the
     // entries from `from` on (older ones are added above as the view nears the top), each row's
@@ -52,6 +57,9 @@ namespace desk {
         drafts: list::List(Draft, heap::Heap),
         views: list::List(TranscriptView, heap::Heap),
         opened: list::List(u8, heap::Heap),     // a link clicked in a transcript: the host opens it (main.ctx) and empties this
+        dropped: list::List(u8, heap::Heap),    // files dropped on a thread's tab, each path followed by a zero byte: the host reads them into the draft (read_dropped_pictures)
+        dropped_thread: u64,                    // that thread
+        released: list::List(ui::Image, heap::Heap),   // textures of pictures whose draft went with no Ui at hand: the next frame gives them back
         // Threads' tree as a row list (panels.ctx), its rows made each frame, and the scratch
         // lists that makes them with; a thread to show (its project unfolded, its row in view), the
         // thread followed when Threads last looked, the key of a row to bring into view and of one
@@ -76,6 +84,8 @@ namespace desk {
             filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, add_server = 0, name = [0; 64], name_len = 0,
             drafts = list::new(Draft){ realloc = heap::alloc, heap }, views = list::new(TranscriptView){ realloc = heap::alloc, heap },
             opened = list::new(u8){ realloc = heap::alloc, heap },
+            dropped = list::new(u8){ realloc = heap::alloc, heap }, dropped_thread = 0,
+            released = list::new(ui::Image){ realloc = heap::alloc, heap },
             tree_cache = ui::make_row_cache{ heap, guess = 28.0, follow = false },
             tree_rows = list::new(TreeRow){ realloc = heap::alloc, heap }, tree_keys = list::new(u64){ realloc = heap::alloc, heap },
             tree_order = list::new(usize){ realloc = heap::alloc, heap },
@@ -189,6 +199,7 @@ namespace desk {
             }
             let mut gone = list::items{ list = app.drafts }[i]
             ui::free_text_edit{ edit = &gone.edit }
+            free_draft_pictures{ &app, draft = &gone }
             let items = list::items{ list = app.drafts }
             items[i] = items[items.len - 1]
             app.drafts.len = app.drafts.len - 1
@@ -303,7 +314,12 @@ namespace desk {
     // The draft of `thread`'s composer, made empty the first time.
     fn find_draft { mut app: App, thread: u64 } -> ?*mut Draft from app {
         for &d in list::items{ list = app.drafts } { if d.thread == thread { return &d } }
-        list::push{ list = &app.drafts, item = Draft{ thread, edit = ui::make_text_edit{ heap = app.heap } } } iferr { return null }
+        let draft = Draft{
+            thread, edit = ui::make_text_edit{ heap = app.heap },
+            attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }, viewing = NO_VIEW,
+            notes = list::new(u8){ realloc = heap::alloc, heap = app.heap },
+        }
+        list::push{ list = &app.drafts, item = draft } iferr { return null }
         let items = list::items{ list = app.drafts }
         return &items[items.len - 1]
     }

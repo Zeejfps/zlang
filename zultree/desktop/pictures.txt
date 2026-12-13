@@ -1,0 +1,13 @@
+# The composer's pictures (attach.ctx, ui/PLAN.md section 12.16), photographed: files dropped on a
+# thread's tab (pictures of three formats and a file that is no picture), a picture shown whole.
+# From the repository's root:
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --thread 9 --headless --app-data ui/out/zultree-pictures-data --script zultree/desktop/pictures.txt
+frames 4
+drop 640 500 image/tests/samples/jpeg_3x2.jpg image/tests/samples/gif_palette.gif image/tests/samples/bmp_32_v5.bmp zultree/desktop/build.ctx
+frames 4
+shot ui/out/zultree-pictures.png
+click "#0/picture"
+frames 3
+shot ui/out/zultree-pictures-view.png
+key escape
+frames 2

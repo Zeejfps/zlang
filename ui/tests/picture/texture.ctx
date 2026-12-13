@@ -1,0 +1,186 @@
+// Textures by ticket (plan section 12.16, ui/core/transfer.ctx) and the pictures shown through them
+// (ui/picture): thumbnails at scales 1 and 1.5, made again at another scale, the view fitted, and
+// every texture made given back.
+use std::{Mem, Test, heap}
+
+const FRAME: ui::FrameInfo = ui::FrameInfo{ width = 100, height = 100, scale = 1.0, dt = 0.1 }
+
+#test
+fn answers_a_ticket_once_the_host_made_its_texture { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    ui::give_heap{ &ui, heap = &h }
+    let rgba: [16]u8 = [1; 16]
+    ui::begin_frame{ &ui, frame = FRAME }
+    let ticket = ui::ask_image{ &ui, width = 2, height = 2, rgba = rgba[..], smooth = true }
+    @require(&t, ticket != 0)
+    @expect(&t, ui::take_image{ &ui, ticket } is waiting)
+    ui::end_frame{ &ui }
+    // The host's side: the picture's copy, made into a texture.
+    let u = ui::take_upload{ &ui } ifnull ui::Upload{ .. }
+    @expect(&t, u.ticket == ticket and u.width == 2 and u.height == 2 and u.rgba.len == 16)
+    @expect(&t, ui::take_upload{ &ui } == null)
+    ui::finish_upload{ &ui, ticket, image = ui::Image{ id = 7, width = 2, height = 2 } }
+    ui::begin_frame{ &ui, frame = FRAME }
+    let made = ui::take_image{ &ui, ticket }
+    @expect(&t, made is made{ image } and image.id == 7)
+    // Answered once: the ticket is forgotten.
+    @expect(&t, ui::take_image{ &ui, ticket } is unknown)
+    ui::release_image{ &ui, image = ui::Image{ id = 7, width = 2, height = 2 } }
+    ui::end_frame{ &ui }
+    let freed = ui::take_release{ &ui } ifnull ui::Image{ .. }
+    @expect(&t, freed.id == 7)
+    @expect(&t, ui::take_release{ &ui } == null)
+}
+
+#test
+fn answers_failed_and_releases_what_was_cancelled { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    ui::give_heap{ &ui, heap = &h }
+    let rgba: [4]u8 = [9; 4]
+    ui::begin_frame{ &ui, frame = FRAME }
+    let a = ui::ask_image{ &ui, width = 1, height = 1, rgba = rgba[..], smooth = false }
+    let b = ui::ask_image{ &ui, width = 1, height = 1, rgba = rgba[..], smooth = false }
+    let c = ui::ask_image{ &ui, width = 1, height = 1, rgba = rgba[..], smooth = false }
+    // Too few bytes, or no pixels: no ticket.
+    @expect(&t, ui::ask_image{ &ui, width = 2, height = 2, rgba = rgba[..], smooth = false } == 0)
+    @expect(&t, ui::ask_image{ &ui, width = 0, height = 2, rgba = rgba[..], smooth = false } == 0)
+    // Cancelled before the host saw it: never uploaded.
+    ui::cancel_image{ &ui, ticket = c }
+    ui::end_frame{ &ui }
+    let first = ui::take_upload{ &ui } ifnull ui::Upload{ .. }
+    let second = ui::take_upload{ &ui } ifnull ui::Upload{ .. }
+    @expect(&t, ui::take_upload{ &ui } == null)
+    @expect(&t, first.ticket == a and second.ticket == b)
+    ui::finish_upload{ &ui, ticket = a, image = null }
+    ui::finish_upload{ &ui, ticket = b, image = ui::Image{ id = 3, width = 1, height = 1 } }
+    ui::begin_frame{ &ui, frame = FRAME }
+    @expect(&t, ui::take_image{ &ui, ticket = a } is failed)
+    // Made but cancelled before it was taken: its texture goes back.
+    ui::cancel_image{ &ui, ticket = b }
+    ui::end_frame{ &ui }
+    let back = ui::take_release{ &ui } ifnull ui::Image{ .. }
+    @expect(&t, back.id == 3)
+}
+
+#test
+fn refuses_a_ticket_past_the_most_waiting_and_counts_it { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    let rgba: [4]u8 = [9; 4]
+    ui::begin_frame{ &ui, frame = FRAME }
+    // No heap: nowhere to copy it.
+    @expect(&t, ui::ask_image{ &ui, width = 1, height = 1, rgba = rgba[..], smooth = false } == 0)
+    ui::give_heap{ &ui, heap = &h }
+    let mut asked: usize = 0
+    for _ in 0..ui::MAX_UPLOADS + 3 { if ui::ask_image{ &ui, width = 1, height = 1, rgba = rgba[..], smooth = false } != 0 { asked = asked + 1 } }
+    ui::end_frame{ &ui }
+    @expect(&t, asked == ui::MAX_UPLOADS)
+    @expect(&t, ui.stats.dropped == 4)
+}
+
+// A 300 by 200 picture's thumbnail at `scale`: its texture's size and where it is drawn.
+fn check_thumbnail { mut t: Test, mut mem: Mem, scale: f32, side: i32, w: i32, h: i32 } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &hp, scale }
+    let mut s = make_scene{ heap = &hp }
+    s.pic = try make_pattern{ heap = &hp, width = 300, height = 200 }
+    s.thumb = true
+    step{ &r, &s }
+    // The first frame asks; the driver made it after the frame; the next draws it.
+    @expect(&t, r.d.images_made == 1)
+    @expect(&t, find_images{ ui = r.ui }.count == 0)
+    step{ &r, &s }
+    let shapes = find_images{ ui = r.ui }
+    let box = find_rect{ ui = r.ui, path = "thumb" }
+    @expect(&t, box.w == side and box.h == side)
+    @require(&t, shapes.count == 1)
+    // Exactly its pixels, centred: the spare pixels split, the odd one after.
+    @expect(&t, shapes.rects[0] == ui::Rect{ x = box.x + (side - w) / 2, y = box.y + (side - h) / 2, w, h })
+    @expect(&t, s.pic.thumb.width == @as(u32, w) and s.pic.thumb.height == @as(u32, h))
+    @expect(&t, r.d.images_made == 1)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn draws_a_thumbnail_at_its_pixels_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_thumbnail{ &t, &mem, scale = 1.0, side = 64, w = 64, h = 43 }
+}
+
+#test
+fn draws_a_thumbnail_at_its_pixels_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_thumbnail{ &t, &mem, scale = 1.5, side = 96, w = 96, h = 64 }
+}
+
+#test
+fn makes_the_thumbnail_again_at_another_scale_and_frees_the_old { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &hp, scale = 1.0 }
+    let mut s = make_scene{ heap = &hp }
+    s.pic = try make_pattern{ heap = &hp, width = 300, height = 200 }
+    s.thumb = true
+    step_n{ &r, &s, n = 3 }
+    @expect(&t, r.d.images_made == 1 and r.d.images_freed == 0)
+    r.d.info.scale = 1.5
+    step_n{ &r, &s, n = 3 }
+    // The 64 by 43 one given back, a 96 by 64 one made; nothing made again while the scale stays.
+    @expect(&t, r.d.images_made == 2)
+    @expect(&t, r.d.images_freed == 1)
+    @expect(&t, s.pic.thumb.width == 96)
+    // Freeing the picture gives its texture back.
+    ui_pic::free_picture{ ui = &r.ui, heap = &hp, pic = &s.pic }
+    s.thumb = false
+    step{ &r, &s }
+    @expect(&t, r.d.images_freed == 2)
+    @expect(&t, s.pic.pixels.rgba.len == 0)
+}
+
+#test
+fn fits_the_view_in_the_window_and_closes_on_escape { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &hp, scale = 1.0 }
+    let mut s = make_scene{ heap = &hp }
+    s.pic = try make_pattern{ heap = &hp, width = 600, height = 400 }
+    s.thumb = true
+    step_n{ &r, &s, n = 2 }
+    // A click on the thumbnail opens the view.
+    @require(&t, ui_test::click{ d = &r.d, ui = &r.ui, path = "thumb", show = show_scene{ &s, _ } })
+    @expect(&t, s.view)
+    step_n{ &r, &s, n = 2 }
+    // 300 by 400 less 32 a side: 236 by 336; the picture's shape fitted, 236 by 157, centred.
+    @expect(&t, s.pic.view.width == 236 and s.pic.view.height == 157)
+    let shapes = find_images{ ui = r.ui }
+    @require(&t, shapes.count == 2)
+    @expect(&t, shapes.rects[1] == ui::Rect{ x = 32, y = 121, w = 236, h = 157 })
+    let made = r.d.images_made
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::escape, mods = 0 }
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, not s.view)
+    @expect(&t, s.closed == 1)
+    @expect(&t, r.d.images_made == made)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn draws_a_small_picture_a_unit_a_pixel_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &hp, scale = 1.5 }
+    let mut s = make_scene{ heap = &hp }
+    s.pic = try make_pattern{ heap = &hp, width = 40, height = 30 }
+    s.thumb = true
+    step_n{ &r, &s, n = 2 }
+    let shapes = find_images{ ui = r.ui }
+    let box = find_rect{ ui = r.ui, path = "thumb" }
+    @require(&t, shapes.count == 1)
+    // 40 by 30 units are 60 by 45 pixels, drawn from the picture's own 40 by 30 texels.
+    @expect(&t, shapes.rects[0] == ui::Rect{ x = box.x + 18, y = box.y + 25, w = 60, h = 45 })
+    @expect(&t, s.pic.thumb.width == 40 and s.pic.thumb.height == 30)
+}

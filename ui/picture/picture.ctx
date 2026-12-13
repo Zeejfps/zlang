@@ -1,0 +1,208 @@
+// ui_pic: a program's pictures shown (plan section 12.16), over image/core (namespace `image`,
+// outside ui/: decoders and the scaler, no UI). The one package that names both: ui/core knows
+// only textures by ticket (`ui::ask_image`), and image knows no Ui.
+//
+// A `Picture` is the program's: the decoded pixels (on its heap) and two renditions made from
+// them, each a texture of the pixels averaged down to exactly the device pixels it is drawn at, so a
+// picture shrunk is never aliased:
+//
+//   thumb  a thumbnail, fitted in a square `side` logical units across (`add_thumbnail`)
+//   view   the whole picture fitted in the window (`add_picture_view`), at most its own size
+//
+// A picture's pixel is a logical unit (`fit_picture`): drawn at most that large, so a small picture
+// at scale 1.5 is drawn from its own pixels half as large again, filtered (the one case the GPU
+// scales: up, never down).
+//
+// A rendition is made again only when its size in pixels changes (another scale, another
+// window size): the pixels are averaged down (`image::scale_pixels`), asked for as a texture, the
+// copy freed (the Ui copied it), and the texture taken from its ticket in a later frame; until
+// then the widget draws its place in the control's colour. Its old texture is released when a new
+// one is asked, and both when the picture is freed (`free_picture`): the program frees a picture
+// it drops, with a Ui of the window it was last drawn in.
+//
+// A ticket asked of one window's Ui and taken in another's (the picture moved to another
+// window) is answered `unknown` there and asked again; the first window's texture is released
+// when that Ui frees the picture or never, if the picture never goes back there: a texture of a
+// thumbnail's size, at most once a move.
+
+use std::{alloc, heap}
+
+namespace ui_pic {
+    // A rendition: its size in pixels (0: none yet), the ticket it waits on, the texture it has.
+    struct Rendition { width: u32 = 0, height: u32 = 0, ticket: u64 = 0, image: ui::Image = ui::Image{ .. }, failed: bool = false }
+
+    // A decoded picture and how it is shown. `kind` is what it was read from, `bytes` the size of
+    // that file or clipboard's bytes.
+    struct Picture {
+        pixels: image::Pixels = image::Pixels{ .. },
+        kind: image::Kind = image::Kind::unknown,
+        bytes: usize = 0,
+        thumb: Rendition = Rendition{ .. },
+        view: Rendition = Rendition{ .. },
+    }
+
+    // `bytes` (a file's, or a DIB's when `kind` is dib) decoded into a picture on `heap`.
+    fn read_picture { heap: *mut heap::Heap, bytes: []u8, kind: image::Kind, limits: image::Limits } -> error(image::malformed, image::unsupported, image::too_large, alloc::out_of_memory)!Picture {
+        let k = if kind == image::Kind::unknown { image::find_kind{ bytes } } else { kind }
+        let pixels = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = k, limits }
+        return Picture{ pixels, kind = k, bytes = bytes.len, .. }
+    }
+
+    // Gives a picture's textures back to the Ui and its pixels to the heap; it is empty after.
+    fn free_picture { mut ui: ui::Ui, heap: *mut heap::Heap, mut pic: Picture } {
+        drop_rendition{ &ui, r = &pic.thumb }
+        drop_rendition{ &ui, r = &pic.view }
+        image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &pic.pixels }
+        pic = Picture{ .. }
+    }
+
+    fn drop_rendition { mut ui: ui::Ui, mut r: Rendition } {
+        ui::cancel_image{ &ui, ticket = r.ticket }
+        ui::release_image{ &ui, image = r.image }
+        r = Rendition{ .. }
+    }
+
+    // The rendition at `width` by `height` pixels: made when its size changed, its texture taken
+    // when the host has made it. The texture, or null while there is none.
+    fn show_rendition { mut ui: ui::Ui, heap: *mut heap::Heap, source: image::Pixels, mut r: Rendition, width: u32, height: u32 } -> ?ui::Image {
+        if width == 0 or height == 0 { return null }
+        if r.width != width or r.height != height {
+            drop_rendition{ &ui, r = &r }
+            r.width = width
+            r.height = height
+            ask_rendition{ &ui, heap, source, r = &r }
+        }
+        // A ticket the Ui could not give (MAX_UPLOADS waiting, no memory for the copy): asked again
+        // each frame until it is given.
+        if r.ticket == 0 and r.image.id == 0 and not r.failed { ask_rendition{ &ui, heap, source, r = &r } }
+        if r.ticket != 0 {
+            match ui::take_image{ &ui, ticket = r.ticket } {
+                made{ image } => {
+                    r.image = image
+                    r.ticket = 0
+                }
+                failed => {
+                    r.failed = true
+                    r.ticket = 0
+                }
+                unknown => { ask_rendition{ &ui, heap, source, r = &r } }
+                waiting => {}
+            }
+        }
+        if r.image.id == 0 { return null }
+        return r.image
+    }
+
+    // The source scaled to the rendition's size, asked for as a texture; the scaled copy freed (the
+    // Ui keeps its own until the host made the texture). A picture of its rendition's size is asked
+    // as it is.
+    fn ask_rendition { mut ui: ui::Ui, heap: *mut heap::Heap, source: image::Pixels, mut r: Rendition } {
+        if source.width == r.width and source.height == r.height {
+            r.ticket = ui::ask_image{ &ui, width = r.width, height = r.height, rgba = source.rgba, smooth = true }
+        } else {
+            let mut scaled = image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = source, width = r.width, height = r.height } iferr {
+                r.failed = true
+                return
+            }
+            r.ticket = ui::ask_image{ &ui, width = scaled.width, height = scaled.height, rgba = scaled.rgba, smooth = true }
+            image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &scaled }
+        }
+    }
+
+    // How a picture is drawn in a room: the rectangle's size (`drawn`, device pixels) and its
+    // texture's (`texels`, never more than the picture's own). A picture's pixel is a logical unit
+    // (section 2.0), so at scale 1.5 a small picture is drawn half as large again, from its own
+    // pixels, filtered; a large one is fitted to the room and its texture made that size.
+    struct Fit { drawn: image::Size = image::Size{ .. }, texels: image::Size = image::Size{ .. } }
+
+    fn fit_picture { ui: ui::Ui, pic: Picture, most_width: i32, most_height: i32 } -> Fit {
+        let w = @as(u32, @max(ui::round_pixels{ v = @as(f32, pic.pixels.width) * ui.scale }, 1))
+        let h = @as(u32, @max(ui::round_pixels{ v = @as(f32, pic.pixels.height) * ui.scale }, 1))
+        let drawn = image::fit_size{ width = w, height = h, most_width = @as(u32, @max(most_width, 1)), most_height = @as(u32, @max(most_height, 1)) }
+        // The drawn size itself when the picture has the pixels for it, else the picture's own.
+        let has = pic.pixels.width >= drawn.width and pic.pixels.height >= drawn.height
+        return Fit{ drawn, texels = if has { drawn } else { image::Size{ width = pic.pixels.width, height = pic.pixels.height } } }
+    }
+
+    // A thumbnail: a square `side` logical units across in the control's colour, rounded, the
+    // picture fitted in it and centred, pressed as a button (Enter and Space click it too; the
+    // program opens the view). Its node is an image named `label`.
+    fn add_thumbnail { mut ui: ui::Ui, heap: *mut heap::Heap, mut pic: Picture, label: []u8, side: f32, opts: ui::Opts } -> bool {
+        let t = ui.theme
+        let name = ui::get_widget_name{ opts, label }
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::make_press_opts{ ui, opts } }
+        let activated = opts.enabled and ui::take_activation{ &ui, it }
+        let box = ui::to_pixels{ ui, length = side }
+        let fit = fit_picture{ ui, pic, most_width = box, most_height = box }
+        let shown = show_rendition{ &ui, heap, source = pic.pixels, r = &pic.thumb, width = fit.texels.width, height = fit.texels.height }
+        let base = ui::Box{
+            width = ui::fix{ size = side }, height = ui::fix{ size = side },
+            fill = if it.hovered and opts.enabled { ui::get_control_hovered{ theme = t } } else { t.control },
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width },
+            radius = ui::round{ radius = t.radius }, clip = true, ..
+        }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::merge_box{ box = opts.box, base } }
+        if let image = shown {
+            let w = @as(i32, fit.drawn.width)
+            let h = @as(i32, fit.drawn.height)
+            // Centred; a pixel left over goes after (rounded down before).
+            let rect = ui::Rect{ x = (box - w) / 2, y = (box - h) / 2, w, h }
+            ui::paint_rounded_image{ &ui, rect, region = ui::Region{ image, width = @as(i32, fit.texels.width), height = @as(i32, fit.texels.height), .. }, tint = get_tint{ opts }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = t.radius } } }
+        }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::image, label = name, value = 0.0, flags = ui::get_widget_flags{ opts, it } }
+        ui::finish_widget{ &ui, id, it, opts }
+        return it.clicked or activated
+    }
+
+    fn get_tint { opts: ui::Opts } -> ui::Color {
+        return if opts.enabled { ui::Color{ r = 255, g = 255, b = 255, .. } } else { ui::Color{ r = 255, g = 255, b = 255, a = 96 } }
+    }
+
+    // The margin around a picture in its view, logical units.
+    const VIEW_MARGIN: f32 = 32.0
+
+    // The picture whole, over the window: a modal with the scrim, the picture fitted in the surface
+    // less VIEW_MARGIN on each side and never larger than its pixels as logical units, centred. A click anywhere, Escape
+    // or the close button closes it: true the frame that happens (the program stops showing it).
+    fn add_picture_view { mut ui: ui::Ui, heap: *mut heap::Heap, mut pic: Picture, label: []u8 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let margin = ui::to_pixels{ ui, length = VIEW_MARGIN }
+        let room_w = @max(ui::sub_pixels{ a = ui.info.width, b = 2 * margin }, 1)
+        let room_h = @max(ui::sub_pixels{ a = ui.info.height, b = 2 * margin }, 1)
+        let fit = fit_picture{ ui, pic, most_width = room_w, most_height = room_h }
+        let shown = show_rendition{ &ui, heap, source = pic.pixels, r = &pic.view, width = fit.texels.width, height = fit.texels.height }
+        let modal_id = ui::make_id{ ui, name = label }
+        let modal = ui::begin_modal{ &ui, id = label, opts = ui::Opts{ .. } }
+        let escaped = ui::take_key{ &ui, key = ui::Key::escape, mods = 0 }
+        let scope = ui::push_id{ &ui, name = label }
+        let close_id = ui::make_id{ ui, name = "close" }
+        let picture_id = ui::make_id{ ui, name = "picture" }
+        let close = ui::press{ &ui, id = close_id, opts = ui::PressOpts{ .. } }
+        let backdrop = ui::press{ &ui, id = picture_id, opts = ui::PressOpts{ focusable = false, .. } }
+        let w = @as(i32, fit.drawn.width)
+        let h = @as(i32, fit.drawn.height)
+        let frame = ui::begin_element{ &ui, id = picture_id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix_pixels{ size = w }, height = ui::fix_pixels{ size = h }, fill = t.control, .. } }
+        if let image = shown { ui::paint_region{ &ui, rect = ui::Rect{ x = 0, y = 0, w, h }, region = ui::Region{ image, width = @as(i32, fit.texels.width), height = @as(i32, fit.texels.height), .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. } } }
+        ui::end{ &ui, scope = frame }
+        // The close button, at the surface's top right corner.
+        let bside = ui::get_title_button_side{ theme = t } + 8.0
+        let corner = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            pixels = ui::Rect{ x = ui::sub_pixels{ a = ui.info.width, b = margin / 2 + ui::to_pixels{ ui, length = bside } }, y = margin / 2, w = ui::to_pixels{ ui, length = bside }, h = ui::to_pixels{ ui, length = bside } }, ..
+        } }
+        // Enter or Space on the focused button closes it too: taken here, inside the modal.
+        let keyed = ui::take_activation{ &ui, it = close }
+        ui::add_title_button{ &ui, it = close, icon = ui::lucide::x, size = ui::get_mark_size{ theme = t } + 4.0, side = bside, label = "close", enabled = true, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = close_id, text = ui::tr::picture_close{ lang } }
+        ui::end{ &ui, scope = corner }
+        ui::describe{ &ui, id = picture_id, role = ui::Role::image, label = "picture", value = 0.0, flags = 0 }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = modal }
+        // A press on the scrim or the picture closes it on its release, as a click.
+        let scrim = ui::get_hover{ ui } == modal_id and ui::is_released{ ui, button = 0 }
+        return close.clicked or backdrop.clicked or scrim or escaped or keyed
+    }
+}

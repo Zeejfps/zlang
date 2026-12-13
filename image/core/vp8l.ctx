@@ -1,0 +1,771 @@
+// image: WebP lossless (VP8L), the WebP Lossless Bitstream Specification (RFC 9649), decoded as
+// libwebp 1.5's vp8l_dec.c decodes it, so a picture comes out exactly as dwebp's does.
+//
+// A stream is a header (the signature 0x2F, the width and height less one in 14 bits each, the
+// alpha hint, a 3-bit version that is 0), then the transforms (predictor, colour, subtract green,
+// colour indexing, each at most once), then the picture as an entropy-coded image: a colour
+// cache's size, the meta prefix codes (an entropy image that picks a group of five codes for each
+// tile), and the pixels, each a literal, an LZ77 backward reference or a colour cache hit. A
+// transform's own data is an image too, coded the same way without transforms or meta codes. An
+// ALPH chunk's lossless alpha is such a stream without the header, its green channel the alpha.
+//
+// What libwebp decides, this decides too: bits read past the end read as zero and make the
+// stream malformed; a prefix code must be complete (but a code of one symbol takes no bits);
+// predictor modes 14 and 15 predict black; a colour index past the palette is transparent black;
+// a colour cache has 1 to 11 bits; a backward reference before the start or past the end is
+// malformed; an entropy image's unused groups are read and checked but not kept, and a stream
+// too short to hold its groups' codes (20 bits each at the least) is refused before they are
+// read. Prefix codes are read through lookup tables, 8 bits then a second level, as libwebp's.
+
+use std::{alloc, slice}
+
+namespace image {
+    namespace webp {
+        // The biggest alphabet: 256 green values, 24 length codes and a 2048-entry colour cache.
+        const MAX_ALPHABET: usize = 2328
+        const ROOT_BITS: u32 = 8
+        // The most lookup entries a complete code's table takes (8 bits at the root, codes of 15
+        // bits at most, libwebp's kTableSize): 630 for red, blue and alpha, 410 for distance, and
+        // for green by the colour cache's bits.
+        const RGB_TABLE_MAX: usize = 630
+        const DISTANCE_TABLE_MAX: usize = 410
+        const GREEN_TABLE_MAX: [12]u16 = [654, 656, 658, 662, 670, 686, 718, 782, 912, 1168, 1680, 2704]
+        // The lookup entries a stream's prefix codes may take beyond 1 a picture's 4 pixels (a
+        // byte a pixel): 1M entries, 4 MB. An entropy image of many groups that needs more is
+        // too large, though its tables could be built (libwebp takes up to 12 KB a group).
+        const TABLE_BUDGET_FIXED: usize = 1048576
+        const NO_GROUP: u32 = 0xFFFFFFFF
+
+        const CODE_LENGTH_ORDER: [19]u8 = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+        // The 120 short distance codes: each is (dy << 4) | (8 - dx), as libwebp's kCodeToPlane.
+        const CODE_TO_PLANE: [120]u8 = [
+            0x18, 0x07, 0x17, 0x19, 0x28, 0x06, 0x27, 0x29, 0x16, 0x1a, 0x26, 0x2a,
+            0x38, 0x05, 0x37, 0x39, 0x15, 0x1b, 0x36, 0x3a, 0x25, 0x2b, 0x48, 0x04,
+            0x47, 0x49, 0x14, 0x1c, 0x35, 0x3b, 0x46, 0x4a, 0x24, 0x2c, 0x58, 0x45,
+            0x4b, 0x34, 0x3c, 0x03, 0x57, 0x59, 0x13, 0x1d, 0x56, 0x5a, 0x23, 0x2d,
+            0x44, 0x4c, 0x55, 0x5b, 0x33, 0x3d, 0x68, 0x02, 0x67, 0x69, 0x12, 0x1e,
+            0x66, 0x6a, 0x22, 0x2e, 0x54, 0x5c, 0x43, 0x4d, 0x65, 0x6b, 0x32, 0x3e,
+            0x78, 0x01, 0x77, 0x79, 0x53, 0x5d, 0x11, 0x1f, 0x64, 0x6c, 0x42, 0x4e,
+            0x76, 0x7a, 0x21, 0x2f, 0x75, 0x7b, 0x31, 0x3f, 0x63, 0x6d, 0x52, 0x5e,
+            0x00, 0x74, 0x7c, 0x41, 0x4f, 0x10, 0x20, 0x62, 0x6e, 0x30, 0x73, 0x7d,
+            0x51, 0x5f, 0x40, 0x72, 0x7e, 0x61, 0x6f, 0x50, 0x71, 0x7f, 0x60, 0x70,
+        ]
+
+        // The bits of a lossless stream, least significant first: 64 bits in `val`, of which
+        // `bit_pos` are used; `pos` is the next byte to load. Past the end the bits are zero and
+        // `eos` is set, as libwebp's VP8LBitReader.
+        struct LosslessBits { src: []u8, val: u64 = 0, pos: usize = 0, bit_pos: u32 = 0, eos: bool = false }
+
+        // A stream's reader with the scratch its prefix codes are built in, and how many lookup
+        // entries its prefix codes may take.
+        struct Lossless {
+            b: LosslessBits,
+            table_budget: usize,
+            lengths: [2328]u8,
+            sorted: [2328]u16,
+        }
+
+        // A stream's prefix codes: `groups` holds five tables' offsets into `tables` for each group
+        // kept, and `image` the group of each tile of 2^`tile_bits` pixels, `tiles` to a row
+        // (empty: one group for the whole picture).
+        struct PrefixCodes {
+            tables: []mut u32 = slice::empty(u32){},
+            used: usize = 0,
+            groups: []mut u32 = slice::empty(u32){},
+            image: []mut u32 = slice::empty(u32){},
+            tile_bits: u32 = 0,
+            tiles: u32 = 0,
+        }
+
+        // A transform read: its kind (0 predictor, 1 colour, 2 subtract green, 3 colour
+        // indexing), the width of the image it applies to, its tile bits (for colour indexing,
+        // log2 of the pixels bundled in one), and its data (the tiles' modes, or the palette).
+        struct Transform { kind: u32 = 0, xsize: u32 = 0, bits: u32 = 0, data: []mut u32 = slice::empty(u32){} }
+
+        fn start_lossless_bits { src: []u8 } -> LosslessBits {
+            let mut b = LosslessBits{ src, .. }
+            let n = @min(src.len, 8)
+            for i in 0..n { b.val = b.val | (@as(u64, src[i]) << (8 * i)) }
+            b.pos = n
+            return b
+        }
+
+        // Drops the whole bytes used and loads the next; at the end, marks reading past it.
+        fn refill_lossless_bits { mut b: LosslessBits } {
+            while b.bit_pos >= 8 and b.pos < b.src.len {
+                b.val = (b.val >> 8) | (@as(u64, b.src[b.pos]) << 56)
+                b.pos = b.pos + 1
+                b.bit_pos = b.bit_pos - 8
+            }
+            if b.pos == b.src.len and b.bit_pos > 64 {
+                b.eos = true
+                b.bit_pos = 0
+            }
+        }
+
+        // The next 32 bits, not used yet (zeros past what is loaded).
+        fn peek_lossless_bits { b: LosslessBits } -> u32 {
+            if b.bit_pos >= 64 { return 0 }
+            return @trunc(u32, b.val >> b.bit_pos)
+        }
+
+        // The next n bits (0 to 24) as a number; 0 once the stream has ended.
+        fn read_lossless_bits { mut b: LosslessBits, n: u32 } -> u32 {
+            if b.eos { return 0 }
+            let v = peek_lossless_bits{ b } & ((@as(u32, 1) << n) - 1)
+            b.bit_pos = b.bit_pos + n
+            refill_lossless_bits{ &b }
+            return v
+        }
+
+        // One symbol through a code's table at `at`: an entry is its symbol | (its length << 16);
+        // a root entry longer than 8 points (relative to `at`) to a second-level table.
+        fn read_symbol { mut b: LosslessBits, tables: []u32, at: usize } -> u32 {
+            let v = peek_lossless_bits{ b }
+            let e = tables[at + @as(usize, v & 0xFF)]
+            let len = e >> 16
+            if len > ROOT_BITS {
+                let sub_bits = len - ROOT_BITS
+                let sub = at + @as(usize, e & 0xFFFF) + @as(usize, (v >> 8) & ((@as(u32, 1) << sub_bits) - 1))
+                let e2 = tables[sub]
+                b.bit_pos = b.bit_pos + ROOT_BITS + (e2 >> 16)
+                refill_lossless_bits{ &b }
+                return e2 & 0xFFFF
+            }
+            b.bit_pos = b.bit_pos + len
+            refill_lossless_bits{ &b }
+            return e & 0xFFFF
+        }
+
+        // ---- prefix code tables, after libwebp's huffman_utils.c
+
+        // The next key in bit-reversed order: the code `key` of `len` bits, plus one.
+        fn find_next_key { key: u32, len: u32 } -> u32 {
+            let mut step = @as(u32, 1) << (len - 1)
+            while (key & step) != 0 { step = step >> 1 }
+            if step == 0 { return key }
+            return (key & (step - 1)) + step
+        }
+
+        // Writes `code` at every `step`-th entry of the `size` entries from `at`.
+        fn replicate_entry { table: []mut u32, at: usize, step: u32, size: u32, code: u32 } {
+            let mut end = size
+            while end > 0 {
+                end = end - step
+                table[at + @as(usize, end)] = code
+            }
+        }
+
+        // The bits of the second-level table that codes of `len` bits and longer start.
+        fn find_table_bits { count: [16]i32, len: u32, root_bits: u32 } -> u32 {
+            let mut l = len
+            let mut left: i32 = @as(i32, 1) << (len - root_bits)
+            while l < 15 {
+                left = left - count[l]
+                if left <= 0 { break }
+                l = l + 1
+                left = left * 2
+            }
+            return l - root_bits
+        }
+
+        // Builds the lookup table of the code with these lengths into `table` (2^root_bits root
+        // entries, then second-level tables). Returns the entries used, or 0 for no code: all
+        // lengths 0, over-subscribed or incomplete (one symbol alone is a code of 0 bits), or
+        // more entries than `table` holds.
+        fn build_table { lengths: []u8, root_bits: u32, table: []mut u32, sorted: []mut u16 } -> usize {
+            let root_size = @as(u32, 1) << root_bits
+            if table.len < @as(usize, root_size) { return 0 }
+            let mut count: [16]i32
+            for len in lengths {
+                if len > 15 { return 0 }
+                count[len] = count[len] + 1
+            }
+            if @as(usize, count[0]) == lengths.len { return 0 }
+            let mut offset: [16]u32
+            for len in 1..15 {
+                if count[len] > (@as(i32, 1) << len) { return 0 }
+                offset[len + 1] = offset[len] + @as(u32, count[len])
+            }
+            for len at symbol in lengths {
+                if len > 0 {
+                    sorted[offset[len]] = @as(u16, symbol)
+                    offset[len] = offset[len] + 1
+                }
+            }
+            if offset[15] == 1 {
+                replicate_entry{ table, at = 0, step = 1, size = root_size, code = @as(u32, sorted[0]) }
+                return @as(usize, root_size)
+            }
+            let mask = root_size - 1
+            let mut low: u32 = 0xFFFFFFFF
+            let mut key: u32 = 0
+            let mut num_nodes: i32 = 1
+            let mut num_open: i32 = 1
+            let mut table_size = root_size
+            let mut table_at: usize = 0
+            let mut total = @as(usize, root_size)
+            let mut symbol: usize = 0
+            for len in 1..root_bits + 1 {
+                num_open = num_open * 2
+                num_nodes = num_nodes + num_open
+                num_open = num_open - count[len]
+                if num_open < 0 { return 0 }
+                while count[len] > 0 {
+                    let code = (len << 16) | @as(u32, sorted[symbol])
+                    symbol = symbol + 1
+                    replicate_entry{ table, at = @as(usize, key), step = @as(u32, 1) << len, size = table_size, code }
+                    key = find_next_key{ key, len }
+                    count[len] = count[len] - 1
+                }
+            }
+            for len in root_bits + 1..16 {
+                num_open = num_open * 2
+                num_nodes = num_nodes + num_open
+                num_open = num_open - count[len]
+                if num_open < 0 { return 0 }
+                while count[len] > 0 {
+                    if (key & mask) != low {
+                        table_at = table_at + @as(usize, table_size)
+                        let table_bits = find_table_bits{ count, len, root_bits }
+                        table_size = @as(u32, 1) << table_bits
+                        total = total + @as(usize, table_size)
+                        if total > table.len { return 0 }
+                        low = key & mask
+                        table[low] = ((table_bits + root_bits) << 16) | @as(u32, table_at)
+                    }
+                    let code = ((len - root_bits) << 16) | @as(u32, sorted[symbol])
+                    symbol = symbol + 1
+                    replicate_entry{ table, at = table_at + @as(usize, key >> root_bits), step = @as(u32, 1) << (len - root_bits), size = table_size, code }
+                    key = find_next_key{ key, len }
+                    count[len] = count[len] - 1
+                }
+            }
+            if num_nodes != 2 * @as(i32, offset[15]) - 1 { return 0 }
+            return total
+        }
+
+        fn free_codes(S) { realloc: alloc::Fn(S), mut heap: S, mut codes: PrefixCodes } {
+            _ = alloc::resize(u32, S){ realloc, &heap, mem = codes.tables, count = 0 }
+            _ = alloc::resize(u32, S){ realloc, &heap, mem = codes.groups, count = 0 }
+            _ = alloc::resize(u32, S){ realloc, &heap, mem = codes.image, count = 0 }
+            codes = PrefixCodes{ .. }
+        }
+
+        // The code lengths of a normal code: first the code of the lengths (19 symbols, at most 7
+        // bits, read in CODE_LENGTH_ORDER), then the lengths through it, 16 repeating the last
+        // non-zero length (8 at first) 3 to 6 times, 17 and 18 zeros 3 to 10 and 11 to 138 times.
+        fn read_code_lengths { mut d: Lossless, length_lengths: [19]u8, alphabet: usize } -> ! {
+            let mut table: [128]u32
+            if build_table{ lengths = length_lengths[..], root_bits = 7, table = table[..], sorted = d.sorted[..] } == 0 {
+                return malformed{ why = "a WebP lossless code-length code is not a prefix code" }
+            }
+            let mut max_symbol = alphabet
+            if read_lossless_bits{ &d.b, n = 1 } == 1 {
+                let nbits = 2 + 2 * read_lossless_bits{ &d.b, n = 3 }
+                max_symbol = 2 + @as(usize, read_lossless_bits{ &d.b, n = nbits })
+                if max_symbol > alphabet { return malformed{ why = "a WebP lossless code has more lengths than symbols" } }
+            }
+            let mut symbol: usize = 0
+            let mut prev: u8 = 8
+            while symbol < alphabet {
+                if max_symbol == 0 { break }
+                max_symbol = max_symbol - 1
+                let e = table[peek_lossless_bits{ d.b } & 127]
+                d.b.bit_pos = d.b.bit_pos + (e >> 16)
+                refill_lossless_bits{ &d.b }
+                let len = @trunc(u8, e)
+                if len < 16 {
+                    d.lengths[symbol] = len
+                    symbol = symbol + 1
+                    if len != 0 { prev = len }
+                } else {
+                    let extra: u32 = if len == 16 { 2 } else if len == 17 { 3 } else { 7 }
+                    let base: usize = if len == 18 { 11 } else { 3 }
+                    let repeat = base + @as(usize, read_lossless_bits{ &d.b, n = extra })
+                    if symbol + repeat > alphabet { return malformed{ why = "a WebP lossless code's lengths run past its symbols" } }
+                    let value = if len == 16 { prev } else { 0 }
+                    for _ in 0..repeat {
+                        d.lengths[symbol] = value
+                        symbol = symbol + 1
+                    }
+                }
+            }
+        }
+
+        // Reads one prefix code of `alphabet` symbols and builds its table at the start of
+        // `table`; returns the entries it took.
+        fn read_code { mut d: Lossless, alphabet: usize, table: []mut u32 } -> !usize {
+            for i in 0..@max(alphabet, 256) { d.lengths[i] = 0 }
+            if read_lossless_bits{ &d.b, n = 1 } == 1 {
+                // Simple: one or two symbols, the first of 1 or 8 bits, the second of 8.
+                let num = read_lossless_bits{ &d.b, n = 1 } + 1
+                let first_bits: u32 = if read_lossless_bits{ &d.b, n = 1 } == 0 { 1 } else { 8 }
+                let first = read_lossless_bits{ &d.b, n = first_bits }
+                d.lengths[first] = 1
+                if num == 2 {
+                    let second = read_lossless_bits{ &d.b, n = 8 }
+                    d.lengths[second] = 1
+                }
+            } else {
+                let mut length_lengths: [19]u8
+                let n = read_lossless_bits{ &d.b, n = 4 } + 4
+                for i in 0..n { length_lengths[CODE_LENGTH_ORDER[i]] = @trunc(u8, read_lossless_bits{ &d.b, n = 3 }) }
+                try read_code_lengths{ &d, length_lengths, alphabet }
+            }
+            if d.b.eos { return malformed{ why = "a WebP lossless stream ends in its prefix codes" } }
+            let size = build_table{ lengths = d.lengths[..alphabet], root_bits = ROOT_BITS, table, sorted = d.sorted[..] }
+            if size == 0 { return malformed{ why = "a WebP lossless prefix code is incomplete or over-subscribed" } }
+            return size
+        }
+
+        fn divide_round_up { n: u32, bits: u32 } -> u32 {
+            return (n + (@as(u32, 1) << bits) - 1) >> bits
+        }
+
+        // The prefix codes of an image of xsize by ysize: the entropy image if `allow_meta` and
+        // the stream has one, then each group's five codes (green with the length and cache
+        // codes, red, blue, alpha, distance).
+        fn read_codes(S) { realloc: alloc::Fn(S), mut heap: S, mut d: Lossless, mut codes: PrefixCodes, xsize: u32, ysize: u32, cache_bits: u32, allow_meta: bool } -> ! {
+            let mut num_groups: usize = 1
+            if allow_meta and read_lossless_bits{ &d.b, n = 1 } == 1 {
+                let bits = read_lossless_bits{ &d.b, n = 3 } + 2
+                let hx = divide_round_up{ n = xsize, bits }
+                let hy = divide_round_up{ n = ysize, bits }
+                codes.image = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, hx) * @as(usize, hy) }
+                codes.tile_bits = bits
+                codes.tiles = hx
+                try decode_entropy_image(S){ realloc, &heap, &d, xsize = hx, ysize = hy, allow_meta = false, out = codes.image }
+                let mut most: u32 = 0
+                for &p in codes.image {
+                    p = (p >> 8) & 0xFFFF
+                    most = @max(most, p)
+                }
+                num_groups = @as(usize, most) + 1
+            }
+            if d.b.eos { return malformed{ why = "a WebP lossless stream ends in its entropy image" } }
+            let left_bits = @as(u64, d.b.src.len - d.b.pos) * 8 + 64
+            if left_bits < @as(u64, num_groups) * 20 { return malformed{ why = "a WebP lossless stream is too short for its prefix codes" } }
+            // The groups the entropy image uses, numbered in the order it first uses them.
+            let mapping = try alloc::make(u32, S){ realloc, &heap, count = num_groups }
+            defer _ = alloc::resize(u32, S){ realloc, &heap, mem = mapping, count = 0 }
+            let mut kept: usize = 0
+            if codes.image.len == 0 {
+                kept = 1
+            } else {
+                for &m in mapping { m = NO_GROUP }
+                for &p in codes.image {
+                    if mapping[p] == NO_GROUP {
+                        mapping[p] = @as(u32, kept)
+                        kept = kept + 1
+                    }
+                    p = mapping[p]
+                }
+            }
+            codes.groups = try alloc::make(u32, S){ realloc, &heap, count = kept * 5 }
+            // The tables, taken once: as many entries as the kept groups' complete codes could
+            // take, or the budget if that is less (and a code that may not fit in what is left
+            // of it makes the picture too large). A group not kept is built in `scratch` alone.
+            let green_max = @as(usize, GREEN_TABLE_MAX[cache_bits])
+            let group_max = 3 * RGB_TABLE_MAX + DISTANCE_TABLE_MAX + green_max
+            codes.tables = try alloc::make(u32, S){ realloc, &heap, count = @min(kept * group_max, d.table_budget) }
+            let scratch = try alloc::make(u32, S){ realloc, &heap, count = if kept < num_groups { green_max } else { 0 } }
+            defer _ = alloc::resize(u32, S){ realloc, &heap, mem = scratch, count = 0 }
+            let cache_size: usize = if cache_bits > 0 { @as(usize, 1) << cache_bits } else { 0 }
+            for i in 0..num_groups {
+                let keep = codes.image.len == 0 or mapping[i] != NO_GROUP
+                for j in 0..5 {
+                    let alphabet: usize = if j == 0 { 280 + cache_size } else if j == 4 { 40 } else { 256 }
+                    if keep {
+                        let most = if j == 0 { green_max } else if j == 4 { DISTANCE_TABLE_MAX } else { RGB_TABLE_MAX }
+                        if codes.tables.len - codes.used < most { return too_large{ why = "a WebP lossless picture's prefix codes take more memory than its size allows" } }
+                        let g: usize = if codes.image.len == 0 { 0 } else { @as(usize, mapping[i]) }
+                        codes.groups[g * 5 + j] = @as(u32, codes.used)
+                        codes.used = codes.used + try read_code{ &d, alphabet, table = codes.tables[codes.used..] }
+                    } else {
+                        _ = try read_code{ &d, alphabet, table = scratch }
+                    }
+                }
+            }
+        }
+
+        // A length or a distance from its prefix symbol and its extra bits.
+        fn read_copy_value { mut b: LosslessBits, symbol: u32 } -> usize {
+            if symbol < 4 { return @as(usize, symbol) + 1 }
+            let extra = (symbol - 2) >> 1
+            let offset = (2 + (symbol & 1)) << extra
+            return @as(usize, offset + read_lossless_bits{ &b, n = extra }) + 1
+        }
+
+        // A distance code as pixels back: the first 120 are near (dx, dy) offsets, at least 1.
+        fn find_distance { width: u32, code: usize } -> usize {
+            if code > 120 { return code - 120 }
+            let plane = CODE_TO_PLANE[code - 1]
+            let dist = @as(i64, plane >> 4) * @as(i64, width) + 8 - @as(i64, plane & 0xF)
+            return if dist >= 1 { @as(usize, dist) } else { 1 }
+        }
+
+        fn insert_cached { cache: []mut u32, cache_bits: u32, p: u32 } {
+            if cache_bits == 0 { return }
+            cache[(p *% 0x1E35A7BD) >> (32 - cache_bits)] = p
+        }
+
+        // The pixels of an xsize by ysize image into `out`, through its prefix codes.
+        fn decode_pixels { mut b: LosslessBits, codes: PrefixCodes, cache: []mut u32, cache_bits: u32, out: []mut u32, xsize: u32, ysize: u32 } -> ! {
+            let total = @as(usize, xsize) * @as(usize, ysize)
+            let tables: []u32 = codes.tables
+            let mask: u32 = if codes.image.len == 0 { 0xFFFFFFFF } else { (@as(u32, 1) << codes.tile_bits) - 1 }
+            let cache_end: u32 = 280 + (if cache_bits > 0 { @as(u32, 1) << cache_bits } else { 0 })
+            let mut i: usize = 0
+            let mut x: u32 = 0
+            let mut y: u32 = 0
+            let mut g: usize = 0
+            let mut find_group = true
+            while i < total {
+                if find_group or (x & mask) == 0 {
+                    g = if codes.image.len == 0 { 0 } else {
+                        @as(usize, codes.image[@as(usize, y >> codes.tile_bits) * @as(usize, codes.tiles) + @as(usize, x >> codes.tile_bits)]) * 5
+                    }
+                    find_group = false
+                }
+                let code = read_symbol{ &b, tables, at = @as(usize, codes.groups[g]) }
+                if code < 256 {
+                    let red = read_symbol{ &b, tables, at = @as(usize, codes.groups[g + 1]) }
+                    let blue = read_symbol{ &b, tables, at = @as(usize, codes.groups[g + 2]) }
+                    let alpha = read_symbol{ &b, tables, at = @as(usize, codes.groups[g + 3]) }
+                    if b.eos { return malformed{ why = "a WebP lossless stream ends in its pixels" } }
+                    let p = (alpha << 24) | (red << 16) | (code << 8) | blue
+                    out[i] = p
+                    insert_cached{ cache, cache_bits, p }
+                    i = i + 1
+                    x = x + 1
+                    if x == xsize {
+                        x = 0
+                        y = y + 1
+                    }
+                } else if code < 280 {
+                    let length = read_copy_value{ &b, symbol = code - 256 }
+                    let dist_symbol = read_symbol{ &b, tables, at = @as(usize, codes.groups[g + 4]) }
+                    let dist = find_distance{ width = xsize, code = read_copy_value{ &b, symbol = dist_symbol } }
+                    if b.eos { return malformed{ why = "a WebP lossless stream ends in its pixels" } }
+                    if dist > i or length > total - i { return malformed{ why = "a WebP lossless backward reference outside the picture" } }
+                    for k in i..i + length {
+                        let p = out[k - dist]
+                        out[k] = p
+                        insert_cached{ cache, cache_bits, p }
+                    }
+                    i = i + length
+                    let col = @as(usize, x) + length
+                    y = y + @as(u32, col / @as(usize, xsize))
+                    x = @as(u32, col % @as(usize, xsize))
+                    find_group = true
+                } else if code < cache_end {
+                    if b.eos { return malformed{ why = "a WebP lossless stream ends in its pixels" } }
+                    let p = cache[code - 280]
+                    out[i] = p
+                    insert_cached{ cache, cache_bits, p }
+                    i = i + 1
+                    x = x + 1
+                    if x == xsize {
+                        x = 0
+                        y = y + 1
+                    }
+                } else {
+                    return malformed{ why = "a WebP lossless symbol past its alphabet" }
+                }
+            }
+            if b.eos { return malformed{ why = "a WebP lossless stream ends in its pixels" } }
+        }
+
+        // An entropy-coded image of xsize by ysize into `out`: its colour cache's size, its
+        // prefix codes, its pixels.
+        fn decode_entropy_image(S) { realloc: alloc::Fn(S), mut heap: S, mut d: Lossless, xsize: u32, ysize: u32, allow_meta: bool, out: []mut u32 } -> ! {
+            let mut cache_bits: u32 = 0
+            if read_lossless_bits{ &d.b, n = 1 } == 1 {
+                cache_bits = read_lossless_bits{ &d.b, n = 4 }
+                if cache_bits < 1 or cache_bits > 11 { return malformed{ why = "a WebP lossless colour cache's size is out of range" } }
+            }
+            let mut codes = PrefixCodes{ .. }
+            defer free_codes(S){ realloc, &heap, &codes }
+            try read_codes(S){ realloc, &heap, &d, &codes, xsize, ysize, cache_bits, allow_meta }
+            let cache_size: usize = if cache_bits > 0 { @as(usize, 1) << cache_bits } else { 0 }
+            let cache = try alloc::make(u32, S){ realloc, &heap, count = cache_size }
+            defer _ = alloc::resize(u32, S){ realloc, &heap, mem = cache, count = 0 }
+            try decode_pixels{ &d.b, codes, cache, cache_bits, out, xsize, ysize }
+        }
+
+        fn free_transforms(S) { realloc: alloc::Fn(S), mut heap: S, transforms: []mut Transform } {
+            for &t in transforms {
+                _ = alloc::resize(u32, S){ realloc, &heap, mem = t.data, count = 0 }
+                t.data = slice::empty(u32){}
+            }
+        }
+
+        // The ARGB pixels (0xAARRGGBB) of a width by height lossless stream from after its
+        // header, into `pixels`: its transforms, its image, the transforms undone.
+        fn decode_argb(S) { realloc: alloc::Fn(S), mut heap: S, mut d: Lossless, width: u32, height: u32, pixels: []mut u32 } -> ! {
+            let mut transforms: [4]Transform
+            let mut count: usize = 0
+            defer free_transforms(S){ realloc, &heap, transforms = transforms[..] }
+            let mut seen: u32 = 0
+            let mut xsize = width
+            while read_lossless_bits{ &d.b, n = 1 } == 1 {
+                let kind = read_lossless_bits{ &d.b, n = 2 }
+                if (seen & (@as(u32, 1) << kind)) != 0 { return malformed{ why = "a WebP lossless transform used twice" } }
+                seen = seen | (@as(u32, 1) << kind)
+                transforms[count] = Transform{ kind, xsize, .. }
+                count = count + 1
+                let t = &transforms[count - 1]
+                if kind == 0 or kind == 1 {
+                    t.bits = read_lossless_bits{ &d.b, n = 3 } + 2
+                    let tx = divide_round_up{ n = xsize, bits = t.bits }
+                    let ty = divide_round_up{ n = height, bits = t.bits }
+                    t.data = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, tx) * @as(usize, ty) }
+                    try decode_entropy_image(S){ realloc, &heap, &d, xsize = tx, ysize = ty, allow_meta = false, out = t.data }
+                } else if kind == 3 {
+                    let colours = read_lossless_bits{ &d.b, n = 8 } + 1
+                    t.bits = if colours > 16 { 0 } else if colours > 4 { 1 } else if colours > 2 { 2 } else { 3 }
+                    let palette = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, colours) }
+                    defer _ = alloc::resize(u32, S){ realloc, &heap, mem = palette, count = 0 }
+                    try decode_entropy_image(S){ realloc, &heap, &d, xsize = colours, ysize = 1, allow_meta = false, out = palette }
+                    // The palette is coded as differences, channel by channel; the entries past it
+                    // (to what an index of the bundled size reaches) are transparent black.
+                    t.data = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, 1) << (8 >> t.bits) }
+                    t.data[0] = palette[0]
+                    for k in 1..palette.len { t.data[k] = add_pixels{ a = palette[k], b = t.data[k - 1] } }
+                    xsize = divide_round_up{ n = xsize, bits = t.bits }
+                }
+            }
+            try decode_entropy_image(S){ realloc, &heap, &d, xsize, ysize = height, allow_meta = true, out = pixels[..@as(usize, xsize) * @as(usize, height)] }
+            let mut k = count
+            while k > 0 {
+                k = k - 1
+                let t = transforms[k]
+                match t.kind {
+                    0 => undo_predictor{ t, pixels, height },
+                    1 => undo_colour{ t, pixels, height },
+                    2 => undo_subtract_green{ pixels = pixels[..@as(usize, t.xsize) * @as(usize, height)] },
+                    else => undo_colour_indexing{ t, pixels, height },
+                }
+            }
+        }
+
+        // ---- the inverse transforms, as libwebp's lossless.c
+
+        // Each channel's sum, mod 256.
+        fn add_pixels { a: u32, b: u32 } -> u32 {
+            let ag = (a & 0xFF00FF00) +% (b & 0xFF00FF00)
+            let rb = (a & 0x00FF00FF) +% (b & 0x00FF00FF)
+            return (ag & 0xFF00FF00) | (rb & 0x00FF00FF)
+        }
+
+        // Each channel's mean, rounded down.
+        fn average_pixels { a: u32, b: u32 } -> u32 {
+            return (((a ^ b) & 0xFEFEFEFE) >> 1) + (a & b)
+        }
+
+        fn get_channel { p: u32, shift: u32 } -> i32 {
+            return @as(i32, (p >> shift) & 0xFF)
+        }
+
+        fn measure_absolute { x: i32 } -> i32 { return if x < 0 { -x } else { x } }
+
+        // The Select predictor: whichever of top and left is nearer the gradient through
+        // top-left, by the sum of the channels' distances (ties to top).
+        fn select_pixel { top: u32, left: u32, top_left: u32 } -> u32 {
+            let mut sum: i32 = 0
+            for k in 0..4 {
+                let shift = @as(u32, k) * 8
+                let a = get_channel{ p = top, shift }
+                let b = get_channel{ p = left, shift }
+                let c = get_channel{ p = top_left, shift }
+                sum = sum + measure_absolute{ x = b - c } - measure_absolute{ x = a - c }
+            }
+            return if sum <= 0 { top } else { left }
+        }
+
+        // Each channel clamped to 0..255 of a + b - c.
+        fn add_subtract_full { a: u32, b: u32, c: u32 } -> u32 {
+            let mut out: u32 = 0
+            for k in 0..4 {
+                let shift = @as(u32, k) * 8
+                let v = @clamp(get_channel{ p = a, shift } + get_channel{ p = b, shift } - get_channel{ p = c, shift }, 0, 255)
+                out = out | (@as(u32, v) << shift)
+            }
+            return out
+        }
+
+        // Each channel clamped to 0..255 of a + (a - b) / 2, the half rounded toward zero.
+        fn add_subtract_half { a: u32, b: u32 } -> u32 {
+            let mut out: u32 = 0
+            for k in 0..4 {
+                let shift = @as(u32, k) * 8
+                let x = get_channel{ p = a, shift }
+                let d = x - get_channel{ p = b, shift }
+                let half = if d < 0 { -((-d) >> 1) } else { d >> 1 }
+                out = out | (@as(u32, @clamp(x + half, 0, 255)) << shift)
+            }
+            return out
+        }
+
+        // A predictor mode's prediction for the pixel at `i` (not in the first row or column) of
+        // a `w`-wide image; modes 14 and 15 predict black, as 0.
+        fn predict_pixel { mode: u32, p: []u32, i: usize, w: usize } -> u32 {
+            let left = p[i - 1]
+            let top = p[i - w]
+            return match mode {
+                1 => left,
+                2 => top,
+                3 => p[i - w + 1],
+                4 => p[i - w - 1],
+                5 => average_pixels{ a = average_pixels{ a = left, b = p[i - w + 1] }, b = top },
+                6 => average_pixels{ a = left, b = p[i - w - 1] },
+                7 => average_pixels{ a = left, b = top },
+                8 => average_pixels{ a = p[i - w - 1], b = top },
+                9 => average_pixels{ a = top, b = p[i - w + 1] },
+                10 => average_pixels{ a = average_pixels{ a = left, b = p[i - w - 1] }, b = average_pixels{ a = top, b = p[i - w + 1] } },
+                11 => select_pixel{ top, left, top_left = p[i - w - 1] },
+                12 => add_subtract_full{ a = left, b = top, c = p[i - w - 1] },
+                13 => add_subtract_half{ a = average_pixels{ a = left, b = top }, b = p[i - w - 1] },
+                else => 0xFF000000,
+            }
+        }
+
+        // The predictor transform undone: the first pixel predicts black, the rest of the first
+        // row left, the first column top, the others their tile's mode.
+        fn undo_predictor { t: Transform, pixels: []mut u32, height: u32 } {
+            let w = @as(usize, t.xsize)
+            let tiles = @as(usize, divide_round_up{ n = t.xsize, bits = t.bits })
+            pixels[0] = add_pixels{ a = pixels[0], b = 0xFF000000 }
+            for x in 1..w { pixels[x] = add_pixels{ a = pixels[x], b = pixels[x - 1] } }
+            for y in 1..@as(usize, height) {
+                let row = y * w
+                pixels[row] = add_pixels{ a = pixels[row], b = pixels[row - w] }
+                let modes = (y >> t.bits) * tiles
+                let mut x: usize = 1
+                while x < w {
+                    let mode = (t.data[modes + (x >> t.bits)] >> 8) & 0xF
+                    let end = @min(((x >> t.bits) + 1) << t.bits, w)
+                    for i in row + x..row + end {
+                        pixels[i] = add_pixels{ a = pixels[i], b = predict_pixel{ mode, p = pixels, i, w } }
+                    }
+                    x = end
+                }
+            }
+        }
+
+        // A signed 3.5 fixed-point product, as the colour transform's.
+        fn find_colour_delta { m: u32, c: u32 } -> i32 {
+            return (@as(i32, @trunc(i8, @trunc(u8, m))) * @as(i32, @trunc(i8, @trunc(u8, c)))) >> 5
+        }
+
+        // The colour transform undone: red from green, blue from green and red, by the tile's
+        // multipliers (green to red, green to blue, red to blue in its low three bytes).
+        fn undo_colour { t: Transform, pixels: []mut u32, height: u32 } {
+            let w = @as(usize, t.xsize)
+            let tiles = @as(usize, divide_round_up{ n = t.xsize, bits = t.bits })
+            for y in 0..@as(usize, height) {
+                let modes = (y >> t.bits) * tiles
+                for x in 0..w {
+                    let m = t.data[modes + (x >> t.bits)]
+                    let i = y * w + x
+                    let argb = pixels[i]
+                    let green = (argb >> 8) & 0xFF
+                    let red = (@as(i32, (argb >> 16) & 0xFF) + find_colour_delta{ m, c = green }) & 0xFF
+                    let blue = (@as(i32, argb & 0xFF) + find_colour_delta{ m = m >> 8, c = green } + find_colour_delta{ m = m >> 16, c = @as(u32, red) }) & 0xFF
+                    pixels[i] = (argb & 0xFF00FF00) | (@as(u32, red) << 16) | @as(u32, blue)
+                }
+            }
+        }
+
+        fn undo_subtract_green { pixels: []mut u32 } {
+            for &p in pixels {
+                let green = (p >> 8) & 0xFF
+                let rb = ((p & 0x00FF00FF) + ((green << 16) | green)) & 0x00FF00FF
+                p = (p & 0xFF00FF00) | rb
+            }
+        }
+
+        // Colour indexing undone: each pixel's index (green, or a few bits of it when 2, 4 or 8
+        // pixels are bundled in one, the first in the lowest bits) through the palette. It widens
+        // the image in place, so it goes from the last pixel back.
+        fn undo_colour_indexing { t: Transform, pixels: []mut u32, height: u32 } {
+            let w = @as(usize, t.xsize)
+            let packed = @as(usize, divide_round_up{ n = t.xsize, bits = t.bits })
+            let bits_per_pixel = @as(u32, 8) >> t.bits
+            let index_mask = (@as(u32, 1) << bits_per_pixel) - 1
+            let per_byte_mask = (@as(usize, 1) << t.bits) - 1
+            let mut y = @as(usize, height)
+            while y > 0 {
+                y = y - 1
+                let mut x = w
+                while x > 0 {
+                    x = x - 1
+                    let green = (pixels[y * packed + (x >> t.bits)] >> 8) & 0xFF
+                    let index = (green >> (@as(u32, x & per_byte_mask) * bits_per_pixel)) & index_mask
+                    pixels[y * w + x] = t.data[index]
+                }
+            }
+        }
+
+        // ---- the VP8L chunk
+
+        struct LosslessHeader { width: u32, height: u32, alpha: bool }
+
+        // A VP8L chunk's header: the signature, the size, the alpha hint and the version.
+        fn read_lossless_header { bytes: []u8 } -> !LosslessHeader {
+            if bytes.len < 5 or bytes[0] != 0x2F or (bytes[4] >> 5) != 0 { return malformed{ why = "not a WebP lossless header" } }
+            let mut b = start_lossless_bits{ src = bytes }
+            _ = read_lossless_bits{ &b, n = 8 }
+            let width = read_lossless_bits{ &b, n = 14 } + 1
+            let height = read_lossless_bits{ &b, n = 14 } + 1
+            let alpha = read_lossless_bits{ &b, n = 1 } == 1
+            _ = read_lossless_bits{ &b, n = 3 }
+            return LosslessHeader{ width, height, alpha }
+        }
+
+        // The lookup entries the prefix codes of a width by height picture may take.
+        fn find_table_budget { width: u32, height: u32 } -> usize {
+            return TABLE_BUDGET_FIXED + @as(usize, width) * @as(usize, height) / 4
+        }
+
+        // A VP8L chunk's picture, the size checked against `limits` before anything is allocated.
+        // The pixels are decoded as ARGB words into the picture's own memory, then each word
+        // turned into its RGBA bytes where it is.
+        fn decode_lossless(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, limits: Limits } -> !Pixels {
+            let header = try read_lossless_header{ bytes }
+            try check_size{ width = header.width, height = header.height, limits }
+            let mut d: Lossless
+            d.b = start_lossless_bits{ src = bytes }
+            d.table_budget = find_table_budget{ width = header.width, height = header.height }
+            _ = read_lossless_bits{ &d.b, n = 8 }
+            _ = read_lossless_bits{ &d.b, n = 14 }
+            _ = read_lossless_bits{ &d.b, n = 14 }
+            _ = read_lossless_bits{ &d.b, n = 4 }
+            let words = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, header.width) * @as(usize, header.height) }
+            decode_argb(S){ realloc, &heap, &d, width = header.width, height = header.height, pixels = words } iferr err{ error } {
+                _ = alloc::resize(u32, S){ realloc, &heap, mem = words, count = 0 }
+                return error
+            }
+            let rgba = slice::cast(u32, u8){ s = words }
+            for i in 0..words.len {
+                let p = words[i]
+                rgba[i * 4] = @trunc(u8, p >> 16)
+                rgba[i * 4 + 1] = @trunc(u8, p >> 8)
+                rgba[i * 4 + 2] = @trunc(u8, p)
+                rgba[i * 4 + 3] = @trunc(u8, p >> 24)
+            }
+            return Pixels{ width = header.width, height = header.height, rgba }
+        }
+
+        // An ALPH chunk's lossless alpha: a header-less stream of width by height whose green
+        // channel is the alpha, decoded as ARGB words into `pixels`.
+        fn decode_lossless_alpha(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, width: u32, height: u32, pixels: []mut u32 } -> ! {
+            let mut d: Lossless
+            d.b = start_lossless_bits{ src = bytes }
+            d.table_budget = find_table_budget{ width, height }
+            try decode_argb(S){ realloc, &heap, &d, width, height, pixels }
+        }
+    }
+}

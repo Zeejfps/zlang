@@ -1,0 +1,385 @@
+// image: JPEG, written. A baseline JFIF file (SOF0, Huffman-coded, 8-bit), YCbCr with the chroma
+// at half the width and half the height (4:2:0), as cameras and libjpeg write by default, so any
+// reader takes it. The steps are libjpeg's (cjpeg's defaults):
+//   - alpha is composited over the background, rounded: (c * a + bg * (255 - a)) / 255;
+//   - RGB to YCbCr is jccolor.c's fixed-point arithmetic;
+//   - the chroma is the mean of each 2 by 2 square; past the picture's right and bottom edges the
+//     last column and row are repeated to fill the 16 by 16 MCUs;
+//   - the forward DCT is jfdctint.c's accurate integer one, quantized with rounding to nearest;
+//   - the quantization tables are the standard ones (ITU T.81 Annex K.1), scaled by quality as
+//     libjpeg's jpeg_quality_scaling does (quality 50 is the tables as they are, 100 all ones),
+//     each value held to 1..255;
+//   - the Huffman tables are the standard ones (Annex K.3), written into the file.
+//
+// A picture JPEG can't hold, a side of 0 or over 65535 pixels, or one whose rgba is shorter than
+// its size says, fails with `alloc::out_of_memory`, the one error the writer has: no memory makes
+// such a file.
+
+use std::{alloc}
+
+namespace image {
+    const LUMA_QUANT: [64]u16 = [
+        16, 11, 10, 16, 24, 40, 51, 61,
+        12, 12, 14, 19, 26, 58, 60, 55,
+        14, 13, 16, 24, 40, 57, 69, 56,
+        14, 17, 22, 29, 51, 87, 80, 62,
+        18, 22, 37, 56, 68, 109, 103, 77,
+        24, 35, 55, 64, 81, 104, 113, 92,
+        49, 64, 78, 87, 103, 121, 120, 101,
+        72, 92, 95, 98, 112, 100, 103, 99,
+    ]
+    const CHROMA_QUANT: [64]u16 = [
+        17, 18, 24, 47, 99, 99, 99, 99,
+        18, 21, 26, 66, 99, 99, 99, 99,
+        24, 26, 56, 99, 99, 99, 99, 99,
+        47, 66, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+    ]
+
+    // The standard Huffman tables: how many codes of each length 1 to 16, then the symbols.
+    const DC_LUMA_COUNTS: [16]u8 = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+    const DC_CHROMA_COUNTS: [16]u8 = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+    const DC_SYMBOLS: [12]u8 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    const AC_LUMA_COUNTS: [16]u8 = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7D]
+    const AC_LUMA_SYMBOLS: [162]u8 = [
+        0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+        0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0,
+        0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28,
+        0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+        0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+        0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+        0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+        0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5,
+        0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2,
+        0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+        0xF9, 0xFA,
+    ]
+    const AC_CHROMA_COUNTS: [16]u8 = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77]
+    const AC_CHROMA_SYMBOLS: [162]u8 = [
+        0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+        0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xA1, 0xB1, 0xC1, 0x09, 0x23, 0x33, 0x52, 0xF0,
+        0x15, 0x62, 0x72, 0xD1, 0x0A, 0x16, 0x24, 0x34, 0xE1, 0x25, 0xF1, 0x17, 0x18, 0x19, 0x1A, 0x26,
+        0x27, 0x28, 0x29, 0x2A, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+        0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+        0x69, 0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+        0x88, 0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5,
+        0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3,
+        0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA,
+        0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+        0xF9, 0xFA,
+    ]
+
+    // Room kept free in the output before each MCU: an MCU's six blocks take at most 6 * (16 + 11
+    // bits) * 64, doubled for stuffed bytes, well under this.
+    const MCU_ROOM: usize = 4096
+
+    // A Huffman table as the writer uses it: each symbol's code and its length (0: no code).
+    struct Codes { code: [256]u16, size: [256]u8 }
+
+    // The output and its bits not yet whole bytes (`count` of them, at the low end of `acc`).
+    struct Out { buf: []mut u8, len: usize, acc: u32, count: u32 }
+
+    // Baseline JPEG, 4:2:0, at `quality` (1 to 100); alpha is composited over `background`'s RGB.
+    fn encode_jpeg(S) { realloc: alloc::Fn(S), mut heap: S, pixels: Pixels, quality: u32, background: [3]u8 } -> error(alloc::out_of_memory)![]mut u8 {
+        let width = @as(usize, pixels.width)
+        let height = @as(usize, pixels.height)
+        if width == 0 or height == 0 or width > 65535 or height > 65535 { return alloc::out_of_memory }
+        if pixels.rgba.len < width * height * 4 { return alloc::out_of_memory }
+        let luma = make_quant{ base = LUMA_QUANT, quality }
+        let chroma = make_quant{ base = CHROMA_QUANT, quality }
+        let dc_luma = make_codes{ counts = DC_LUMA_COUNTS[..], symbols = DC_SYMBOLS[..] }
+        let dc_chroma = make_codes{ counts = DC_CHROMA_COUNTS[..], symbols = DC_SYMBOLS[..] }
+        let ac_luma = make_codes{ counts = AC_LUMA_COUNTS[..], symbols = AC_LUMA_SYMBOLS[..] }
+        let ac_chroma = make_codes{ counts = AC_CHROMA_COUNTS[..], symbols = AC_CHROMA_SYMBOLS[..] }
+
+        // A first guess of the size, a byte a pixel and a half for the headers; it grows as needed.
+        let mut out = Out{ buf = try alloc::make(u8, S){ realloc, &heap, count = width * height + MCU_ROOM * 2 }, len = 0, acc = 0, count = 0 }
+        write_headers{ &out, width, height, luma, chroma }
+
+        let mcux = (width + 15) / 16
+        let mcuy = (height + 15) / 16
+        let mut pred: [3]i32
+        for my in 0..mcuy {
+            for mx in 0..mcux {
+                if out.buf.len - out.len < MCU_ROOM {
+                    out.buf = alloc::resize(u8, S){ realloc, &heap, mem = out.buf, count = out.buf.len * 2 } iferr {
+                        _ = alloc::resize(u8, S){ realloc, &heap, mem = out.buf, count = 0 }
+                        return alloc::out_of_memory
+                    }
+                }
+                // The MCU's 16 by 16 pixels as Y, Cb and Cr, the edges repeated past the picture.
+                let mut ys: [256]i32
+                let mut cbs: [256]i32
+                let mut crs: [256]i32
+                for yy in 0..16 {
+                    let sy = @min(my * 16 + yy, height - 1)
+                    for xx in 0..16 {
+                        let sx = @min(mx * 16 + xx, width - 1)
+                        let i = (sy * width + sx) * 4
+                        let ycc = convert_rgb{ r = pixels.rgba[i], g = pixels.rgba[i + 1], b = pixels.rgba[i + 2], a = pixels.rgba[i + 3], background }
+                        ys[yy * 16 + xx] = ycc[0]
+                        cbs[yy * 16 + xx] = ycc[1]
+                        crs[yy * 16 + xx] = ycc[2]
+                    }
+                }
+                let mut block: [64]i32
+                for b in 0..4 {
+                    let x0 = (b % 2) * 8
+                    let y0 = (b / 2) * 8
+                    for y in 0..8 {
+                        for x in 0..8 { block[y * 8 + x] = ys[(y0 + y) * 16 + x0 + x] - 128 }
+                    }
+                    encode_block{ &out, samples = block, quant = luma, pred = &pred[0], dc = dc_luma, ac = ac_luma }
+                }
+                for y in 0..8 {
+                    for x in 0..8 {
+                        let i = y * 32 + x * 2
+                        block[y * 8 + x] = ((cbs[i] + cbs[i + 1] + cbs[i + 16] + cbs[i + 17] + 2) >> 2) - 128
+                    }
+                }
+                encode_block{ &out, samples = block, quant = chroma, pred = &pred[1], dc = dc_chroma, ac = ac_chroma }
+                for y in 0..8 {
+                    for x in 0..8 {
+                        let i = y * 32 + x * 2
+                        block[y * 8 + x] = ((crs[i] + crs[i + 1] + crs[i + 16] + crs[i + 17] + 2) >> 2) - 128
+                    }
+                }
+                encode_block{ &out, samples = block, quant = chroma, pred = &pred[2], dc = dc_chroma, ac = ac_chroma }
+            }
+        }
+        // The last bits padded with ones to a byte, then the end marker.
+        put_bits{ &out, bits = 0x7F, size = 7 }
+        out.count = 0
+        put_byte{ &out, b = 0xFF }
+        put_byte{ &out, b = 0xD9 }
+        return alloc::resize(u8, S){ realloc, &heap, mem = out.buf, count = out.len } iferr {
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = out.buf, count = 0 }
+            return alloc::out_of_memory
+        }
+    }
+
+    // A standard table scaled by quality, as libjpeg scales it, in natural order.
+    fn make_quant { base: [64]u16, quality: u32 } -> [64]u16 {
+        let q = @clamp(quality, 1, 100)
+        let scale = if q < 50 { 5000 / q } else { 200 - q * 2 }
+        let mut t: [64]u16
+        for b at i in base { t[i] = @as(u16, @clamp((@as(u32, b) * scale + 50) / 100, 1, 255)) }
+        return t
+    }
+
+    // Each symbol's code, from a table's counts and symbols, as T.81's Annex C makes them.
+    fn make_codes { counts: []u8, symbols: []u8 } -> Codes {
+        let mut c: Codes
+        let mut code: u32 = 0
+        let mut k: usize = 0
+        for len in 1..17 {
+            for _ in 0..counts[len - 1] {
+                c.code[symbols[k]] = @as(u16, code)
+                c.size[symbols[k]] = @as(u8, len)
+                code = code + 1
+                k = k + 1
+            }
+            code = code << 1
+        }
+        return c
+    }
+
+    // One pixel, alpha composited over the background, as Y, Cb and Cr (jccolor.c's arithmetic).
+    fn convert_rgb { r: u8, g: u8, b: u8, a: u8, background: [3]u8 } -> [3]i32 {
+        let mut rr = @as(i32, r)
+        let mut gg = @as(i32, g)
+        let mut bb = @as(i32, b)
+        if a != 255 {
+            let al = @as(i32, a)
+            rr = (rr * al + @as(i32, background[0]) * (255 - al) + 127) / 255
+            gg = (gg * al + @as(i32, background[1]) * (255 - al) + 127) / 255
+            bb = (bb * al + @as(i32, background[2]) * (255 - al) + 127) / 255
+        }
+        let y = (19595 * rr + 38470 * gg + 7471 * bb + 32768) >> 16
+        let cb = (-11059 * rr - 21709 * gg + 32768 * bb + (128 << 16) + 32767) >> 16
+        let cr = (32768 * rr - 27439 * gg - 5329 * bb + (128 << 16) + 32767) >> 16
+        return [y, cb, cr]
+    }
+
+    fn put_byte { mut out: Out, b: u8 } {
+        out.buf[out.len] = b
+        out.len = out.len + 1
+    }
+
+    fn put_u16 { mut out: Out, n: usize } {
+        put_byte{ &out, b = @trunc(u8, n >> 8) }
+        put_byte{ &out, b = @trunc(u8, n) }
+    }
+
+    // SOI, JFIF, the two quantization tables, the frame, the four Huffman tables and the scan's
+    // header.
+    fn write_headers { mut out: Out, width: usize, height: usize, luma: [64]u16, chroma: [64]u16 } {
+        put_u16{ &out, n = 0xFFD8 }
+        // APP0: JFIF 1.01, no units, a 1:1 pixel shape, no thumbnail.
+        put_u16{ &out, n = 0xFFE0 }
+        put_u16{ &out, n = 16 }
+        for c in "JFIF\x00" { put_byte{ &out, b = c } }
+        put_u16{ &out, n = 0x0101 }
+        put_byte{ &out, b = 0 }
+        put_u16{ &out, n = 1 }
+        put_u16{ &out, n = 1 }
+        put_u16{ &out, n = 0 }
+        // DQT: tables 0 and 1, 8-bit, in zigzag order.
+        put_u16{ &out, n = 0xFFDB }
+        put_u16{ &out, n = 2 + 2 * 65 }
+        put_byte{ &out, b = 0 }
+        for k in 0..64 { put_byte{ &out, b = @as(u8, luma[ZIGZAG[k]]) } }
+        put_byte{ &out, b = 1 }
+        for k in 0..64 { put_byte{ &out, b = @as(u8, chroma[ZIGZAG[k]]) } }
+        // SOF0: 8-bit, the size, Y at 2 by 2 with table 0, Cb and Cr at 1 by 1 with table 1.
+        put_u16{ &out, n = 0xFFC0 }
+        put_u16{ &out, n = 17 }
+        put_byte{ &out, b = 8 }
+        put_u16{ &out, n = height }
+        put_u16{ &out, n = width }
+        put_byte{ &out, b = 3 }
+        for c in [1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1] { put_byte{ &out, b = c } }
+        // DHT: DC 0 and 1, AC 0 and 1.
+        put_u16{ &out, n = 0xFFC4 }
+        put_u16{ &out, n = 2 + (17 + 12) * 2 + (17 + 162) * 2 }
+        put_table{ &out, id = 0x00, counts = DC_LUMA_COUNTS[..], symbols = DC_SYMBOLS[..] }
+        put_table{ &out, id = 0x01, counts = DC_CHROMA_COUNTS[..], symbols = DC_SYMBOLS[..] }
+        put_table{ &out, id = 0x10, counts = AC_LUMA_COUNTS[..], symbols = AC_LUMA_SYMBOLS[..] }
+        put_table{ &out, id = 0x11, counts = AC_CHROMA_COUNTS[..], symbols = AC_CHROMA_SYMBOLS[..] }
+        // SOS: the three components, Y with tables 0, Cb and Cr with tables 1, the whole band.
+        put_u16{ &out, n = 0xFFDA }
+        put_u16{ &out, n = 12 }
+        for c in [3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0] { put_byte{ &out, b = c } }
+    }
+
+    fn put_table { mut out: Out, id: u8, counts: []u8, symbols: []u8 } {
+        put_byte{ &out, b = id }
+        for c in counts { put_byte{ &out, b = c } }
+        for s in symbols { put_byte{ &out, b = s } }
+    }
+
+    // `size` (0 to 16) bits of `bits`, the high one first; a whole 0xFF byte is followed by a
+    // stuffed 0.
+    fn put_bits { mut out: Out, bits: u32, size: u32 } {
+        if size == 0 { return }
+        out.acc = (out.acc <<% size) | (bits & ((@as(u32, 1) << size) - 1))
+        out.count = out.count + size
+        while out.count >= 8 {
+            let b = @trunc(u8, out.acc >> (out.count - 8))
+            put_byte{ &out, b }
+            if b == 0xFF { put_byte{ &out, b = 0 } }
+            out.count = out.count - 8
+        }
+    }
+
+    // One block: the forward DCT, quantized, then its DC difference and its AC coefficients
+    // by run and size, in zigzag order.
+    fn encode_block { mut out: Out, samples: [64]i32, quant: [64]u16, mut pred: i32, dc: Codes, ac: Codes } {
+        let coefs = transform_forward{ samples }
+        let mut q: [64]i32
+        for k in 0..64 {
+            let z = ZIGZAG[k]
+            // The DCT's output is 8 times the coefficient: divide by 8 * q, rounding to nearest.
+            let d = @as(i32, quant[z]) * 8
+            let c = coefs[z]
+            q[k] = if c < 0 { -((-c + d / 2) / d) } else { (c + d / 2) / d }
+        }
+        let diff = q[0] - pred
+        pred = q[0]
+        put_value{ &out, v = diff, codes = dc, run = 0 }
+        let mut run: u32 = 0
+        for k in 1..64 {
+            let v = q[k]
+            if v == 0 {
+                run = run + 1
+            } else {
+                while run > 15 {
+                    put_bits{ &out, bits = @as(u32, ac.code[0xF0]), size = @as(u32, ac.size[0xF0]) }
+                    run = run - 16
+                }
+                put_value{ &out, v, codes = ac, run }
+                run = 0
+            }
+        }
+        if run > 0 { put_bits{ &out, bits = @as(u32, ac.code[0]), size = @as(u32, ac.size[0]) } }
+    }
+
+    // A value as JPEG codes it: the symbol (run << 4 | its size in bits) and the value's bits,
+    // a negative one as v - 1's low bits.
+    fn put_value { mut out: Out, v: i32, codes: Codes, run: u32 } {
+        let magnitude = if v < 0 { -v } else { v }
+        let mut size: u32 = 0
+        while (magnitude >> size) != 0 { size = size + 1 }
+        let symbol = (run << 4) | size
+        put_bits{ &out, bits = @as(u32, codes.code[symbol]), size = @as(u32, codes.size[symbol]) }
+        let bits = if v < 0 { v - 1 } else { v }
+        put_bits{ &out, bits = @trunc(u32, bits), size }
+    }
+
+    // jfdctint.c's accurate integer forward DCT (jpeg_fdct_islow): rows, then columns, with 2
+    // extra bits between the passes. The output is 8 times the true coefficients.
+    fn transform_forward { samples: [64]i32 } -> [64]i32 {
+        let mut d: [64]i64
+        for row in 0..8 {
+            let w = row * 8
+            let o = transform_forward_1d{ s = samples, at = w, step = 1 }
+            d[w] = o[0] * 4
+            d[w + 4] = o[4] * 4
+            for k in [1, 2, 3, 5, 6, 7] { d[w + k] = (o[k] + 1024) >> 11 }
+        }
+        let mut out: [64]i32
+        for col in 0..8 {
+            let mut column: [64]i32
+            for row in 0..8 { column[row * 8] = @as(i32, d[row * 8 + col]) }
+            let o = transform_forward_1d{ s = column, at = 0, step = 8 }
+            out[col] = @as(i32, (o[0] + 2) >> 2)
+            out[col + 32] = @as(i32, (o[4] + 2) >> 2)
+            for k in [1, 2, 3, 5, 6, 7] { out[k * 8 + col] = @as(i32, (o[k] + 16384) >> 15) }
+        }
+        return out
+    }
+
+    // One 8-point forward DCT of jfdctint.c on s[at + i * step]. Outputs 0 and 4 are as they
+    // are (unscaled), the others 2^13 times too large.
+    fn transform_forward_1d { s: [64]i32, at: usize, step: usize } -> [8]i64 {
+        let p0 = @as(i64, s[at])
+        let p1 = @as(i64, s[at + step])
+        let p2 = @as(i64, s[at + 2 * step])
+        let p3 = @as(i64, s[at + 3 * step])
+        let p4 = @as(i64, s[at + 4 * step])
+        let p5 = @as(i64, s[at + 5 * step])
+        let p6 = @as(i64, s[at + 6 * step])
+        let p7 = @as(i64, s[at + 7 * step])
+        let t0 = p0 + p7
+        let t7 = p0 - p7
+        let t1 = p1 + p6
+        let t6 = p1 - p6
+        let t2 = p2 + p5
+        let t5 = p2 - p5
+        let t3 = p3 + p4
+        let t4 = p3 - p4
+        let t10 = t0 + t3
+        let t13 = t0 - t3
+        let t11 = t1 + t2
+        let t12 = t1 - t2
+        let z1 = (t12 + t13) * 4433
+        let z5 = (t4 + t6 + t5 + t7) * 9633
+        let y1 = (t4 + t7) * -7373
+        let y2 = (t5 + t6) * -20995
+        let y3 = (t4 + t6) * -16069 + z5
+        let y4 = (t5 + t7) * -3196 + z5
+        return [
+            t10 + t11,
+            t7 * 12299 + y1 + y4,
+            z1 + t13 * 6270,
+            t6 * 25172 + y2 + y3,
+            t10 - t11,
+            t5 * 16819 + y2 + y4,
+            z1 - t12 * 15137,
+            t4 * 2446 + y1 + y3,
+        ]
+    }
+}

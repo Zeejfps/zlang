@@ -213,6 +213,8 @@ namespace ui_desk {
             frame = ui_sdl::make_frame{ sizes, dt = if desk.scripted { dt } else { elapsed } }
             follow_monitor{ &desk, &sdl, slot, sizes }
         }
+        // The window's tickets for its pictures' textures carry its own key (ui/core/transfer.ctx).
+        ui::set_window_key{ &ui, key = @as(u32, slot) + 1 }
         ui::begin_frame{ &ui, frame }
         let recorded = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::frame{ window } }
         ui::end_frame{ &ui }
@@ -232,6 +234,9 @@ namespace ui_desk {
         take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::drawn{ window } } }
         if not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = true, show = true } { return false }
         desk.windows[slot].drawn_at = ui_sdl::get_seconds{ &sdl }
+        // The textures the frame asked for, made for the next frame, which draws them; the ones it
+        // gave back, freed now that it has been drawn (it may have drawn them a last time).
+        if make_images{ &desk, &ui } { desk.windows[slot].owed = @max(desk.windows[slot].owed, 1) }
         return true
     }
 

@@ -1,0 +1,269 @@
+// The composer's pictures (attach.ctx, ui/PLAN.md §12.16): the size Claude looks at, what is kept
+// to send (a file as it is, the rest made a PNG or a JPEG within the limits), the most a message,
+// what is refused; pasted into the composer, removed by its button and by Delete, dropped files
+// read, and every texture given back.
+
+use std::{Fs, Mem, Test, Threads, fs, heap, list, sync, test, utf8}
+
+// A `width` by `height` picture of a smooth blend, opaque unless `alpha`.
+fn make_blend { heap: *mut heap::Heap, width: u32, height: u32, alpha: bool } -> !image::Pixels {
+    let mut p = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap, width, height }
+    for y in 0..height {
+        for x in 0..width {
+            let at = (@as(usize, y) * @as(usize, width) + @as(usize, x)) * 4
+            p.rgba[at] = @trunc(u8, x * 255 / @max(width, 1))
+            p.rgba[at + 1] = @trunc(u8, y * 255 / @max(height, 1))
+            p.rgba[at + 2] = 90
+            p.rgba[at + 3] = if alpha { @trunc(u8, 128 + x % 100) } else { 255 }
+        }
+    }
+    return p
+}
+
+fn encode_png { heap: *mut heap::Heap, p: image::Pixels } -> ![]mut u8 {
+    return try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap, image = png::Image{ width = p.width, height = p.height, rgba = p.rgba }, alpha = true }
+}
+
+// A Windows DIB (a BITMAPINFOHEADER, 32-bit BI_RGB, bottom-up) of the picture: what the clipboard gives.
+fn make_dib { heap: *mut heap::Heap, p: image::Pixels } -> ![]u8 {
+    let mut out = list::new(u8){ realloc = heap::alloc, heap }
+    let words: [5]u32 = [40, p.width, p.height, 0x00200001, 0]
+    for w in words { for k in 0..4 { try list::push{ list = &out, item = @trunc(u8, w >> @as(u32, k * 8)) } } }
+    for _ in 0..20 { try list::push{ list = &out, item = 0 } }
+    write_rows{ out = &out, p }
+    return list::items{ list = out }
+}
+
+fn write_rows { mut out: list::List(u8, heap::Heap), p: image::Pixels } {
+    let mut y = p.height
+    while y > 0 {
+        y = y - 1
+        for x in 0..p.width {
+            let at = (@as(usize, y) * @as(usize, p.width) + @as(usize, x)) * 4
+            // BGRA, alpha 0 (Windows' 32-bit DIBs say nothing of it: read opaque)
+            for c in [p.rgba[at + 2], p.rgba[at + 1], p.rgba[at], 0] { list::push{ list = &out, item = c } iferr {} }
+        }
+    }
+}
+
+fn make_draft { heap: *mut heap::Heap } -> desk::Draft {
+    return desk::Draft{
+        thread = 1, edit = ui::make_text_edit{ heap }, attachments = list::new(desk::Attachment){ realloc = heap::alloc, heap },
+        viewing = desk::NO_VIEW, notes = list::new(u8){ realloc = heap::alloc, heap },
+    }
+}
+
+#test
+fn fits_a_picture_to_what_claude_looks_at { mut t: Test } {
+    // Within both limits: as it is.
+    @expect(&t, desk::fit_for_claude{ width = 1920, height = 1080 } == image::Size{ width = 1920, height = 1080 })
+    // A square 2576 a side is 92 by 92 tiles: down to the largest within 4784 tiles, 1932 (69 by 69).
+    @expect(&t, desk::fit_for_claude{ width = 2576, height = 2576 } == image::Size{ width = 1932, height = 1932 })
+    // A long one: the edge limits first.
+    let long = desk::fit_for_claude{ width = 10000, height = 500 }
+    @expect(&t, long.width == 2576)
+    // A photograph: within the tiles, and a pixel more on its long side is not.
+    let photo = desk::fit_for_claude{ width = 4000, height = 3000 }
+    @expect(&t, desk::count_tiles{ width = photo.width, height = photo.height } <= desk::MOST_TILES)
+    let more = image::fit_size{ width = 4000, height = 3000, most_width = photo.width + 1, most_height = photo.width + 1 }
+    @expect(&t, desk::count_tiles{ width = more.width, height = more.height } > desk::MOST_TILES)
+}
+
+#test
+fn keeps_a_file_claude_takes_as_it_is { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut draft = make_draft{ heap = &h }
+    let p = try make_blend{ heap = &h, width = 300, height = 200, alpha = true }
+    let bytes = try encode_png{ heap = &h, p }
+    @expect(&t, desk::add_attachment{ &draft, heap = &h, bytes, kind = image::Kind::unknown, name = "a.png" } == desk::AttachNote::none)
+    let a = list::items{ list = draft.attachments }[0]
+    // The file's own bytes, a PNG, its size.
+    @expect(&t, a.media == image::Kind::png and a.width == 300 and a.height == 200)
+    @expect(&t, list::items{ list = a.sent } == bytes)
+    let name: []u8 = list::items{ list = a.name }
+    @expect(&t, name == "a.png")
+}
+
+#test
+fn makes_a_dib_a_png_and_a_large_picture_smaller { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut draft = make_draft{ heap = &h }
+    let small = try make_blend{ heap = &h, width = 64, height = 48, alpha = false }
+    let dib = try make_dib{ heap = &h, p = small }
+    @expect(&t, desk::add_attachment{ &draft, heap = &h, bytes = dib, kind = image::Kind::dib, name = "pasted" } == desk::AttachNote::none)
+    let a = list::items{ list = draft.attachments }[0]
+    // A DIB is no file Claude takes: a PNG of it, read back the same.
+    @expect(&t, a.media == image::Kind::png)
+    let back = try image::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = list::items{ list = a.sent }, kind = image::Kind::unknown, limits = image::Limits{ .. } }
+    @expect(&t, back.width == 64 and back.height == 48 and back.rgba[..] == small.rgba[..])
+    // Larger than Claude looks at: scaled to its size, within the bytes' limit.
+    let big = try make_blend{ heap = &h, width = 3000, height = 2000, alpha = false }
+    let big_png = try encode_png{ heap = &h, p = big }
+    @expect(&t, desk::add_attachment{ &draft, heap = &h, bytes = big_png, kind = image::Kind::unknown, name = "big.png" } == desk::AttachNote::none)
+    let b = list::items{ list = draft.attachments }[1]
+    let fit = desk::fit_for_claude{ width = 3000, height = 2000 }
+    @expect(&t, b.width == fit.width and b.height == fit.height)
+    @expect(&t, b.sent.len <= desk::MOST_SENT_BYTES)
+    @expect(&t, b.media == image::Kind::png or b.media == image::Kind::jpeg)
+    // The picture shown is the whole one.
+    @expect(&t, b.pic.pixels.width == 3000)
+}
+
+#test
+fn refuses_what_is_no_picture_and_past_the_most { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut draft = make_draft{ heap = &h }
+    @expect(&t, desk::add_attachment{ &draft, heap = &h, bytes = "plain text", kind = image::Kind::unknown, name = "notes.txt" } == desk::AttachNote::not_picture)
+    let p = try make_blend{ heap = &h, width = 8, height = 8, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    for _ in 0..desk::MOST_PICTURES { @require(&t, desk::add_attachment{ &draft, heap = &h, bytes, kind = image::Kind::png, name = "x.png" } == desk::AttachNote::none) }
+    @expect(&t, desk::add_attachment{ &draft, heap = &h, bytes, kind = image::Kind::png, name = "x.png" } == desk::AttachNote::too_many)
+    @expect(&t, draft.attachments.len == desk::MOST_PICTURES)
+}
+
+fn show { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    desk::show_composer{ &ui, &app, &mailbox, &mem, thread = 9 }
+}
+
+#test
+fn pastes_a_picture_into_the_composer_and_removes_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    ui::give_heap{ &ui, heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    let box = ui::find_node{ ui, path = "message" } ifnull { return }
+    _ = ui_test::move_pointer{ &ui, x = box.rect.x + 20, y = box.rect.y + box.rect.h / 2 }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    let p = try make_blend{ heap = &h, width = 120, height = 80, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    ui_test::set_clipboard{ &d, text = "https://example.com/picture.png" }
+    ui_test::set_clipboard_image{ &d, bytes, dib = false }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    // The picture, not the text: a thumbnail above the text, its texture made.
+    @expect(&t, draft.attachments.len == 1)
+    @expect(&t, ui::get_edit_text{ edit = draft.edit }.len == 0)
+    @expect(&t, ui::find_node{ ui, path = "#0/picture" } != null)
+    @expect(&t, d.images_made == 1)
+    // Its remove button removes it and gives the texture back.
+    @require(&t, ui_test::click{ &d, &ui, path = "#0/remove", show = show{ &app, &mailbox, &mem, _ } })
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    @expect(&t, draft.attachments.len == 0)
+    @expect(&t, d.images_freed == d.images_made)
+    // Pasted again (the editor given the focus back), then Delete on its focused thumbnail.
+    let again = ui::find_node{ ui, path = "message" } ifnull { return }
+    _ = ui_test::move_pointer{ &ui, x = again.rect.x + 20, y = again.rect.y + again.rect.h / 2 }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    @require(&t, draft.attachments.len == 1)
+    @require(&t, ui_test::click{ &d, &ui, path = "#0/picture", show = show{ &app, &mailbox, &mem, _ } })
+    // A click shows it whole; Escape closes the view, Delete removes it.
+    @expect(&t, draft.viewing == 0)
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    @expect(&t, draft.viewing == desk::NO_VIEW)
+    _ = ui_test::tap_key{ &ui, key = ui::Key::delete, mods = 0 }
+    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    @expect(&t, draft.attachments.len == 0)
+    @expect(&t, d.images_freed == d.images_made)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn reads_dropped_files_into_the_draft { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let p = try make_blend{ heap = &h, width = 40, height = 30, alpha = true }
+    let bytes = try encode_png{ heap = &h, p }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ &b, text = @fmt("{}/attach-test-drop.png", test::dir{ &t }) }
+    let path = utf8::view{ b }.bytes
+    _ = try fs::write_all{ &fs, path, bytes }
+    defer _ = fs::remove{ &fs, path } iferr {}
+    app.dropped_thread = 9
+    desk::push_bytes{ list = &app.dropped, bytes = path }
+    try list::push{ list = &app.dropped, item = 0 }
+    desk::push_bytes{ list = &app.dropped, bytes = "no/such/file.png" }
+    try list::push{ list = &app.dropped, item = 0 }
+    desk::read_dropped_pictures{ &app, &fs }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, draft.attachments.len == 1)
+    let name: []u8 = list::items{ list = list::items{ list = draft.attachments }[0].name }
+    @expect(&t, name == "attach-test-drop.png")
+    // The one that could not be read says so; the paths are taken.
+    let note = desk::read_draft_note{ draft = draft.*, at = 0 } ifnull desk::NoteAt{ note = desk::AttachNote::none, name = "", next = 0 }
+    @expect(&t, note.note == desk::AttachNote::unreadable)
+    @expect(&t, app.dropped.len == 0)
+}
+
+// The review's 20: a drop's notes are all kept, a picture added after a refused file too.
+#test
+fn keeps_every_note_of_one_drop { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let p = try make_blend{ heap = &h, width = 8, height = 8, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ &b, text = @fmt("{}/attach-test-notes.png", test::dir{ &t }) }
+    let png_path = utf8::view{ b }.bytes
+    let mut c = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ b = &c, text = @fmt("{}/attach-test-notes.txt", test::dir{ &t }) }
+    let txt_path = utf8::view{ b = c }.bytes
+    _ = try fs::write_all{ &fs, path = png_path, bytes }
+    _ = try fs::write_all{ &fs, path = txt_path, bytes = "words" }
+    defer _ = fs::remove{ &fs, path = png_path } iferr {}
+    defer _ = fs::remove{ &fs, path = txt_path } iferr {}
+    app.dropped_thread = 9
+    desk::push_bytes{ list = &app.dropped, bytes = txt_path }
+    try list::push{ list = &app.dropped, item = 0 }
+    desk::push_bytes{ list = &app.dropped, bytes = png_path }
+    try list::push{ list = &app.dropped, item = 0 }
+    desk::read_dropped_pictures{ &app, &fs }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, draft.attachments.len == 1)
+    let first = desk::read_draft_note{ draft = draft.*, at = 0 } ifnull desk::NoteAt{ note = desk::AttachNote::none, name = "", next = 0 }
+    @expect(&t, first.note == desk::AttachNote::not_picture and first.name == "attach-test-notes.txt")
+    @expect(&t, desk::read_draft_note{ draft = draft.*, at = first.next } == null)
+}
+
+// The review's 19: twenty pictures in a narrow composer wrap, so the last one's buttons are in it.
+#test
+fn wraps_the_pictures_to_the_composer_s_width { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    ui::give_heap{ &ui, heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 600, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    let p = try make_blend{ heap = &h, width = 8, height = 8, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    let box = ui::find_node{ ui, path = "message" } ifnull { return }
+    _ = ui_test::move_pointer{ &ui, x = box.rect.x + 20, y = box.rect.y + box.rect.h / 2 }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
+    ui_test::set_clipboard_image{ &d, bytes, dib = false }
+    for _ in 0..desk::MOST_PICTURES {
+        _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+        for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @require(&t, draft.attachments.len == desk::MOST_PICTURES)
+    let last = ui::find_node{ ui, path = "#19/remove" } ifnull { return }
+    @expect(&t, last.rect.x + last.rect.w <= 400)
+    @expect(&t, ui_test::find_center{ ui, path = "#19/remove" } != null)
+}

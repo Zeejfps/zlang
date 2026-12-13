@@ -382,6 +382,7 @@ namespace ui_desk {
     // paste, and the paste it would hand over is taken here instead.
     fn keep_clipboard { mut desk: Desk, mut sdl: ui_sdl::Sdl, into: []mut u8 } -> usize {
         ui_sdl::read_clipboard{ &sdl, host = &desk.host }
+        ui_sdl::note_paste{ host = &desk.host, window = ui_sdl::MAIN_WINDOW, image = false }
         let routed = ui_sdl::poll{ &sdl, host = &desk.host } ifnull { return 0 }
         match routed.event {
             paste{ text } => {
@@ -391,5 +392,25 @@ namespace ui_desk {
             }
             else => { return 0 }
         }
+    }
+
+    // ---- pictures (plan section 12.16)
+
+    // Makes the textures a window's frame asked for (ui::ask_image) in the device every window
+    // draws with, and frees the ones it gave back; true when one was made, so the window draws
+    // again to show it.
+    fn make_images { mut desk: Desk, mut ui: ui::Ui } -> bool {
+        let mut made = false
+        while true {
+            let u = ui::take_upload{ &ui } ifnull { break }
+            let image = ui_gl::create_image{ dev = &desk.dev, width = u.width, height = u.height, rgba = u.rgba, smooth = u.smooth } iferr { null }
+            ui::finish_upload{ &ui, ticket = u.ticket, image }
+            made = true
+        }
+        while true {
+            let image = ui::take_release{ &ui } ifnull { break }
+            ui_gl::free_image{ dev = &desk.dev, image }
+        }
+        return made
     }
 }

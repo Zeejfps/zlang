@@ -1,0 +1,610 @@
+// png: the compressed writer, `encode_compressed`, for screenshots sent under a size limit.
+//
+// Each row takes the filter (none, sub, up, average, Paeth) whose bytes, read as signed, have the
+// least sum of absolute values: the standard's own heuristic. The rows go through zlib's deflate:
+//
+//   LZ77     a hash of the next 3 bytes leads to a chain of earlier places with the same hash in
+//            the 32 KiB window; up to MAX_CHAIN of them are tried (a quarter after a match of
+//            GOOD_LENGTH), a match of NICE_LENGTH ends the search, and a match is put off by one
+//            byte when the next byte starts a longer one (lazy matching, for matches under
+//            MAX_LAZY): zlib's level 6.
+//   blocks   every BLOCK_TOKENS literals and matches end a block, which is written as whichever
+//            of dynamic Huffman, fixed Huffman and stored is smallest. Dynamic codes are built
+//            from the block's counts (Moffat's in-place minimum redundancy), then limited to 15
+//            bits (7 for the code-length code) by moving codes down the lengths, as miniz does.
+//
+// A file is the signature, IHDR, the zlib stream in IDAT chunks of at most IDAT_SIZE bytes, IEND.
+
+use std::{alloc, slice}
+
+namespace png {
+    const WINDOW: usize = 32768
+    const HASH_SIZE: usize = 32768
+    const MAX_MATCH: usize = 258
+    const MAX_CHAIN: u32 = 128
+    const GOOD_LENGTH: usize = 8
+    const NICE_LENGTH: usize = 128
+    const MAX_LAZY: usize = 16
+    const BLOCK_TOKENS: usize = 32768
+    const IDAT_SIZE: usize = 1048576
+
+    // A literal is its byte; a match is MATCH | (length - 3) << 16 | (distance - 1).
+    const MATCH: u32 = 0x80000000
+
+    // The length code (0..28, of symbols 257..285) of each length - 3.
+    const LENGTH_CODE: [256]u8 = make_length_codes{}
+    // The distance code of distance - 1: [d] below 256, else [256 + (d >> 7)].
+    const DIST_CODE: [512]u8 = make_dist_codes{}
+
+    fn make_length_codes {} -> [256]u8 {
+        let mut t: [256]u8
+        for code in 0..29 {
+            let base = @as(usize, LENGTH_BASE[code]) - 3
+            let span = @as(usize, 1) << LENGTH_EXTRA[code]
+            for i in base..@min(base + span, 256) { t[i] = @as(u8, code) }
+        }
+        return t
+    }
+
+    fn make_dist_codes {} -> [512]u8 {
+        let mut t: [512]u8
+        for code in 0..30 {
+            let base = @as(usize, DIST_BASE[code]) - 1
+            let span = @as(usize, 1) << DIST_EXTRA[code]
+            for d in base..base + span {
+                if d < 256 { t[d] = @as(u8, code) } else { t[256 + (d >> 7)] = @as(u8, code) }
+            }
+        }
+        return t
+    }
+
+    fn find_dist_code { d: usize } -> usize {
+        return if d < 256 { @as(usize, DIST_CODE[d]) } else { @as(usize, DIST_CODE[256 + (d >> 7)]) }
+    }
+
+    // Bits out, least significant first, into a buffer the caller sized for the worst case.
+    struct BitWriter { out: []mut u8, at: usize, buf: u64, count: u32 }
+
+    // The low `n` (0..32) bits of `value`.
+    fn write_bits { mut w: BitWriter, value: u32, n: u32 } {
+        w.buf = w.buf | (@as(u64, value) << w.count)
+        w.count = w.count + n
+        while w.count >= 8 {
+            w.out[w.at] = @trunc(u8, w.buf)
+            w.at = w.at + 1
+            w.buf = w.buf >> 8
+            w.count = w.count - 8
+        }
+    }
+
+    // Pads to a byte boundary with zero bits.
+    fn align_bits { mut w: BitWriter } {
+        if w.count > 0 { write_bits{ &w, value = 0, n = 8 - w.count } }
+    }
+
+    // A code: its bits reversed (deflate sends a code's first bit first) and its length.
+    struct Code { bits: u16, len: u8 }
+
+    // Canonical codes for these lengths.
+    fn make_codes { lengths: []u8, codes: []mut Code } {
+        let mut counts: [16]u16
+        for len in lengths { counts[len] = counts[len] + 1 }
+        counts[0] = 0
+        let mut next: [16]u32
+        let mut code: u32 = 0
+        for len in 1..16 {
+            code = (code + @as(u32, counts[len - 1])) << 1
+            next[len] = code
+        }
+        for len at sym in lengths {
+            if len == 0 {
+                codes[sym] = Code{ bits = 0, len = 0 }
+            } else {
+                codes[sym] = Code{ bits = @as(u16, reverse_bits{ code = next[len], len = @as(u32, len) }), len }
+                next[len] = next[len] + 1
+            }
+        }
+    }
+
+    fn write_code { mut w: BitWriter, code: Code } {
+        write_bits{ &w, value = @as(u32, code.bits), n = @as(u32, code.len) }
+    }
+
+    // Lengths (at most `limit` bits) of a Huffman code for these counts. At least two symbols get
+    // a code, so that a decoder always has a whole code to read.
+    fn build_lengths { freqs: []u32, limit: u32, lengths: []mut u8 } {
+        slice::fill(u8){ s = lengths, v = 0 }
+        // The symbols used, by count, least first (insertion sort: at most 286 of them).
+        let mut keys: [320]u32
+        let mut syms: [320]u16
+        let mut n: usize = 0
+        let mut extra_needed: usize = 0
+        for f in freqs { if f > 0 { extra_needed = extra_needed + 1 } }
+        for f at s in freqs {
+            let mut k = f
+            if k == 0 and extra_needed < 2 {
+                k = 1
+                extra_needed = extra_needed + 1
+            }
+            if k == 0 { continue }
+            let mut i = n
+            while i > 0 and keys[i - 1] > k {
+                keys[i] = keys[i - 1]
+                syms[i] = syms[i - 1]
+                i = i - 1
+            }
+            keys[i] = k
+            syms[i] = @as(u16, s)
+            n = n + 1
+        }
+        if n == 0 { return }
+        if n == 1 {
+            lengths[syms[0]] = 1
+            return
+        }
+        find_code_lengths{ a = keys[..n] }
+        // How many codes of each length, those over the limit at the limit, then the lengths moved
+        // down until the code is whole again (Kraft's sum exactly 1).
+        let mut counts: [33]u32
+        for k in keys[..n] { counts[@min(k, 32)] = counts[@min(k, 32)] + 1 }
+        for len in limit + 1..33 {
+            counts[limit] = counts[limit] + counts[len]
+            counts[len] = 0
+        }
+        let mut total: u64 = 0
+        for len in 1..limit + 1 { total = total + (@as(u64, counts[len]) << (limit - len)) }
+        while total != (@as(u64, 1) << limit) {
+            counts[limit] = counts[limit] - 1
+            let mut len = limit - 1
+            while len > 0 {
+                if counts[len] > 0 {
+                    counts[len] = counts[len] - 1
+                    counts[len + 1] = counts[len + 1] + 2
+                    break
+                }
+                len = len - 1
+            }
+            total = total - 1
+        }
+        // The longest codes to the least used.
+        let mut j: usize = 0
+        let mut len = limit
+        while len > 0 {
+            for _ in 0..counts[len] {
+                lengths[syms[j]] = @as(u8, len)
+                j = j + 1
+            }
+            len = len - 1
+        }
+    }
+
+    // Moffat and Katajainen's in-place minimum-redundancy code: `a` holds counts in increasing
+    // order and is left holding each one's code length (unlimited).
+    fn find_code_lengths { a: []mut u32 } {
+        let n = a.len
+        a[0] = a[0] + a[1]
+        let mut root: usize = 0
+        let mut leaf: usize = 2
+        for next in 1..n - 1 {
+            if leaf >= n or a[root] < a[leaf] {
+                a[next] = a[root]
+                a[root] = @as(u32, next)
+                root = root + 1
+            } else {
+                a[next] = a[leaf]
+                leaf = leaf + 1
+            }
+            if leaf >= n or (root < next and a[root] < a[leaf]) {
+                a[next] = a[next] + a[root]
+                a[root] = @as(u32, next)
+                root = root + 1
+            } else {
+                a[next] = a[next] + a[leaf]
+                leaf = leaf + 1
+            }
+        }
+        a[n - 2] = 0
+        let mut k = n - 2
+        while k > 0 {
+            k = k - 1
+            a[k] = a[a[k]] + 1
+        }
+        let mut avail: i64 = 1
+        let mut used: i64 = 0
+        let mut depth: u32 = 0
+        let mut r: i64 = @as(i64, n) - 2
+        let mut next: i64 = @as(i64, n) - 1
+        while avail > 0 {
+            while r >= 0 and a[r] == depth {
+                used = used + 1
+                r = r - 1
+            }
+            while avail > used {
+                a[next] = depth
+                next = next - 1
+                avail = avail - 1
+            }
+            avail = 2 * used
+            depth = depth + 1
+            used = 0
+        }
+    }
+
+    // A dynamic block's code-length symbols for `lengths` (literal/length then distance code
+    // lengths, as one run): each is its symbol (0..18) | its extra bits' value << 5.
+    fn make_length_runs { lengths: []u8, runs: []mut u16 } -> usize {
+        let mut count: usize = 0
+        let mut i: usize = 0
+        while i < lengths.len {
+            let v = lengths[i]
+            let mut run: usize = 1
+            while i + run < lengths.len and lengths[i + run] == v { run = run + 1 }
+            i = i + run
+            if v == 0 {
+                while run >= 11 {
+                    let r = @min(run, 138)
+                    runs[count] = 18 | (@as(u16, r - 11) << 5)
+                    count = count + 1
+                    run = run - r
+                }
+                if run >= 3 {
+                    runs[count] = 17 | (@as(u16, run - 3) << 5)
+                    count = count + 1
+                    run = 0
+                }
+            } else {
+                runs[count] = @as(u16, v)
+                count = count + 1
+                run = run - 1
+                while run >= 3 {
+                    let r = @min(run, 6)
+                    runs[count] = 16 | (@as(u16, r - 3) << 5)
+                    count = count + 1
+                    run = run - r
+                }
+            }
+            for _ in 0..run {
+                runs[count] = @as(u16, v)
+                count = count + 1
+            }
+        }
+        return count
+    }
+
+    const RUN_EXTRA: [19]u32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7]
+
+    // The bits of a block's literals and matches under these code lengths, end of block included.
+    fn count_data_bits { lit_freqs: []u32, dist_freqs: []u32, lit_lengths: []u8, dist_lengths: []u8 } -> u64 {
+        let mut bits: u64 = 0
+        for f at s in lit_freqs {
+            bits = bits + @as(u64, f) * @as(u64, lit_lengths[s])
+            if s > 256 { bits = bits + @as(u64, f) * @as(u64, LENGTH_EXTRA[s - 257]) }
+        }
+        for f at d in dist_freqs { bits = bits + @as(u64, f) * (@as(u64, dist_lengths[d]) + @as(u64, DIST_EXTRA[d])) }
+        return bits
+    }
+
+    // Writes one block of `tokens`, which stand for src[start..end].
+    fn write_block { mut w: BitWriter, tokens: []u32, src: []u8, start: usize, end: usize, last: bool } {
+        let mut lit_freqs: [286]u32
+        let mut dist_freqs: [30]u32
+        for t in tokens {
+            if t < MATCH {
+                lit_freqs[t] = lit_freqs[t] + 1
+            } else {
+                let code = @as(usize, LENGTH_CODE[(t >> 16) & 0xFF])
+                lit_freqs[257 + code] = lit_freqs[257 + code] + 1
+                let d = find_dist_code{ d = @as(usize, t & 0xFFFF) }
+                dist_freqs[d] = dist_freqs[d] + 1
+            }
+        }
+        lit_freqs[256] = 1
+
+        // Dynamic: the codes, their lengths in runs, and the runs' own code.
+        let mut lit_lengths: [286]u8
+        let mut dist_lengths: [30]u8
+        build_lengths{ freqs = lit_freqs[..], limit = 15, lengths = lit_lengths[..] }
+        build_lengths{ freqs = dist_freqs[..], limit = 15, lengths = dist_lengths[..] }
+        let mut hlit: usize = 286
+        while hlit > 257 and lit_lengths[hlit - 1] == 0 { hlit = hlit - 1 }
+        let mut hdist: usize = 30
+        while hdist > 1 and dist_lengths[hdist - 1] == 0 { hdist = hdist - 1 }
+        let mut all: [316]u8
+        slice::copy(u8){ dst = all[..hlit], src = lit_lengths[..hlit] }
+        slice::copy(u8){ dst = all[hlit..hlit + hdist], src = dist_lengths[..hdist] }
+        let mut runs: [316]u16
+        let nruns = make_length_runs{ lengths = all[..hlit + hdist], runs = runs[..] }
+        let mut run_freqs: [19]u32
+        for r in runs[..nruns] { run_freqs[r & 31] = run_freqs[r & 31] + 1 }
+        let mut run_lengths: [19]u8
+        build_lengths{ freqs = run_freqs[..], limit = 7, lengths = run_lengths[..] }
+        let mut hclen: usize = 19
+        while hclen > 4 and run_lengths[CODE_LENGTH_ORDER[hclen - 1]] == 0 { hclen = hclen - 1 }
+        let mut dynamic_bits: u64 = 3 + 14 + 3 * @as(u64, hclen)
+        for f at s in run_freqs { dynamic_bits = dynamic_bits + @as(u64, f) * (@as(u64, run_lengths[s]) + @as(u64, RUN_EXTRA[s])) }
+        dynamic_bits = dynamic_bits + count_data_bits{ lit_freqs = lit_freqs[..], dist_freqs = dist_freqs[..], lit_lengths = lit_lengths[..], dist_lengths = dist_lengths[..] }
+
+        let fixed_bits = 3 + count_data_bits{ lit_freqs = lit_freqs[..], dist_freqs = dist_freqs[..], lit_lengths = FIXED_LENGTHS[..286], dist_lengths = FIXED_LENGTHS[288..] }
+        let size = end - start
+        let pieces = @max((size + 65534) / 65535, 1)
+        let stored_bits = @as(u64, size + 5 * pieces) * 8 + 7
+
+        if stored_bits <= dynamic_bits and stored_bits <= fixed_bits {
+            let mut at = start
+            for k in 0..pieces {
+                let n = @min(end - at, 65535)
+                write_bits{ &w, value = if last and k + 1 == pieces { 1 } else { 0 }, n = 3 }
+                align_bits{ &w }
+                write_bits{ &w, value = @as(u32, n), n = 16 }
+                write_bits{ &w, value = @as(u32, n) ^ 0xFFFF, n = 16 }
+                slice::copy(u8){ dst = w.out[w.at..w.at + n], src = src[at..at + n] }
+                w.at = w.at + n
+                at = at + n
+            }
+            return
+        }
+        // The fixed code has 288 literal/length codes; 286 and 287 are never sent, but they come
+        // before the 9-bit codes in code order.
+        let mut lit_codes: [288]Code
+        let mut dist_codes: [30]Code
+        if fixed_bits <= dynamic_bits {
+            write_bits{ &w, value = if last { 3 } else { 2 }, n = 3 }
+            make_codes{ lengths = FIXED_LENGTHS[..288], codes = lit_codes[..] }
+            make_codes{ lengths = FIXED_LENGTHS[288..], codes = dist_codes[..] }
+        } else {
+            write_bits{ &w, value = if last { 5 } else { 4 }, n = 3 }
+            write_bits{ &w, value = @as(u32, hlit - 257), n = 5 }
+            write_bits{ &w, value = @as(u32, hdist - 1), n = 5 }
+            write_bits{ &w, value = @as(u32, hclen - 4), n = 4 }
+            for i in 0..hclen { write_bits{ &w, value = @as(u32, run_lengths[CODE_LENGTH_ORDER[i]]), n = 3 } }
+            let mut run_codes: [19]Code
+            make_codes{ lengths = run_lengths[..], codes = run_codes[..] }
+            for r in runs[..nruns] {
+                let s = r & 31
+                write_code{ &w, code = run_codes[s] }
+                if s >= 16 { write_bits{ &w, value = @as(u32, r >> 5), n = RUN_EXTRA[s] } }
+            }
+            make_codes{ lengths = lit_lengths[..], codes = lit_codes[..286] }
+            make_codes{ lengths = dist_lengths[..], codes = dist_codes[..] }
+        }
+        for t in tokens {
+            if t < MATCH {
+                write_code{ &w, code = lit_codes[t] }
+            } else {
+                let len = (t >> 16) & 0xFF
+                let code = @as(usize, LENGTH_CODE[len])
+                write_code{ &w, code = lit_codes[257 + code] }
+                write_bits{ &w, value = len + 3 - @as(u32, LENGTH_BASE[code]), n = @as(u32, LENGTH_EXTRA[code]) }
+                let d = @as(usize, t & 0xFFFF)
+                let dcode = find_dist_code{ d }
+                write_code{ &w, code = dist_codes[dcode] }
+                write_bits{ &w, value = @as(u32, d + 1 - @as(usize, DIST_BASE[dcode])), n = @as(u32, DIST_EXTRA[dcode]) }
+            }
+        }
+        write_code{ &w, code = lit_codes[256] }
+    }
+
+    // The LZ77 state: for each hash, the latest place + 1 (0: none); for each place in the
+    // window, the place before it with the same hash + 1.
+    struct Matcher { head: []mut usize, prev: []mut usize }
+
+    fn hash_place { src: []u8, p: usize } -> usize {
+        let v = @as(u32, src[p]) | (@as(u32, src[p + 1]) << 8) | (@as(u32, src[p + 2]) << 16)
+        return @as(usize, (v *% 2654435761) >> 17)
+    }
+
+    // Adds place p (which has 3 bytes after it) to its hash's chain; the chain's previous head.
+    fn insert_place { mut m: Matcher, src: []u8, p: usize } -> usize {
+        let h = hash_place{ src, p }
+        let old = m.head[h]
+        m.prev[p % WINDOW] = old
+        m.head[h] = p + 1
+        return old
+    }
+
+    struct Match { len: usize, dist: usize }
+
+    // The longest match for place p longer than `shorter`, from the chain starting at `first`
+    // (a place + 1); len 0 for none.
+    fn find_match { m: Matcher, src: []u8, p: usize, first: usize, shorter: usize } -> Match {
+        let mut found = Match{ len = 0, dist = 0 }
+        let most = @min(MAX_MATCH, src.len - p)
+        let mut best = @max(shorter, 2)
+        if most <= best { return found }
+        let mut chain = if shorter >= GOOD_LENGTH { MAX_CHAIN / 4 } else { MAX_CHAIN }
+        let limit = if p > WINDOW { p - WINDOW } else { 0 }
+        let mut next = first
+        while next > 0 and chain > 0 {
+            let c = next - 1
+            if c < limit or c >= p { break }
+            if src[c + best] == src[p + best] and src[c] == src[p] {
+                let mut len: usize = 1
+                while len < most and src[c + len] == src[p + len] { len = len + 1 }
+                if len > best {
+                    best = len
+                    found = Match{ len, dist = p - c }
+                    if len >= NICE_LENGTH or len >= most { break }
+                }
+            }
+            let after = m.prev[c % WINDOW]
+            // A slot the window has reused points forward; the chain ends there.
+            if after >= next { break }
+            next = after
+            chain = chain - 1
+        }
+        return found
+    }
+
+    // `src` as a zlib stream into `out`, which holds find_zlib_bound{ src.len } bytes; the bytes written.
+    fn deflate_zlib(S) { realloc: alloc::Fn(S), mut heap: S, src: []u8, out: []mut u8 } -> error(alloc::out_of_memory)!usize {
+        let head = try alloc::make(usize, S){ realloc, &heap, count = HASH_SIZE }
+        defer _ = alloc::resize(usize, S){ realloc, &heap, mem = head, count = 0 }
+        let prev = try alloc::make(usize, S){ realloc, &heap, count = WINDOW }
+        defer _ = alloc::resize(usize, S){ realloc, &heap, mem = prev, count = 0 }
+        let tokens = try alloc::make(u32, S){ realloc, &heap, count = BLOCK_TOKENS }
+        defer _ = alloc::resize(u32, S){ realloc, &heap, mem = tokens, count = 0 }
+        let mut m = Matcher{ head, prev }
+        let mut w = BitWriter{ out, at = 0, buf = 0, count = 0 }
+        write_bits{ &w, value = 0x78, n = 8 }                 // deflate, 32K window
+        write_bits{ &w, value = 0x9C, n = 8 }                 // default level; 0x789C % 31 == 0
+        let mut ntokens: usize = 0
+        let mut block_start: usize = 0
+        let mut block_end: usize = 0                          // what the tokens so far stand for
+        // Lazy matching: the match found at p - 1 waits for p's.
+        let mut waiting = false
+        let mut prev_match = Match{ len = 0, dist = 0 }
+        let mut p: usize = 0
+        while p < src.len {
+            let mut cur = Match{ len = 0, dist = 0 }
+            if src.len - p >= 3 {
+                let first = insert_place{ &m, src, p }
+                if prev_match.len < MAX_LAZY { cur = find_match{ m, src, p, first, shorter = prev_match.len } }
+                // A 3-byte match far back costs more than its literals.
+                if cur.len == 3 and cur.dist > 4096 { cur = Match{ len = 0, dist = 0 } }
+            }
+            let mut token: u32 = 0
+            let mut have_token = false
+            if prev_match.len >= 3 and cur.len <= prev_match.len {
+                token = MATCH | (@as(u32, prev_match.len - 3) << 16) | @as(u32, prev_match.dist - 1)
+                have_token = true
+                // The match started at p - 1; p - 1 and p are in the chains, the rest go in now.
+                let end = p - 1 + prev_match.len
+                for q in p + 1..end {
+                    if src.len - q >= 3 { _ = insert_place{ &m, src, p = q } }
+                }
+                block_end = end
+                p = end
+                waiting = false
+                prev_match = Match{ len = 0, dist = 0 }
+            } else {
+                if waiting {
+                    token = @as(u32, src[p - 1])
+                    have_token = true
+                    block_end = p
+                }
+                waiting = true
+                prev_match = cur
+                p = p + 1
+            }
+            if have_token {
+                tokens[ntokens] = token
+                ntokens = ntokens + 1
+                if ntokens == BLOCK_TOKENS {
+                    write_block{ &w, tokens = tokens[..ntokens], src, start = block_start, end = block_end, last = false }
+                    ntokens = 0
+                    block_start = block_end
+                }
+            }
+        }
+        if waiting {
+            tokens[ntokens] = @as(u32, src[src.len - 1])
+            ntokens = ntokens + 1
+            block_end = src.len
+        }
+        write_block{ &w, tokens = tokens[..ntokens], src, start = block_start, end = block_end, last = true }
+        align_bits{ &w }
+        let adler = adler32{ adler = 1, bytes = src }
+        write_bits{ &w, value = adler >> 24, n = 8 }
+        write_bits{ &w, value = (adler >> 16) & 0xFF, n = 8 }
+        write_bits{ &w, value = (adler >> 8) & 0xFF, n = 8 }
+        write_bits{ &w, value = adler & 0xFF, n = 8 }
+        return w.at
+    }
+
+    // The most bytes deflate_zlib writes for `size` bytes: a block is never larger than stored.
+    fn find_zlib_bound { size: usize } -> usize {
+        return size + size / 1024 + 1024
+    }
+
+    // The row's bytes under `filter`, as signed, summed in absolute value. `up` is the row above
+    // (zeros for the first).
+    fn sum_filtered { filter: u8, cur: []u8, up: []u8, bpp: usize } -> u64 {
+        let mut sum: u64 = 0
+        for x in 0..cur.len {
+            let a: u8 = if x >= bpp { cur[x - bpp] } else { 0 }
+            let c: u8 = if x >= bpp { up[x - bpp] } else { 0 }
+            let v = cur[x] -% predict{ filter, a, b = up[x], c }
+            sum = sum + @as(u64, if v < 128 { v } else { 0 -% v })
+        }
+        return sum
+    }
+
+    fn predict { filter: u8, a: u8, b: u8, c: u8 } -> u8 {
+        return match filter {
+            1 => a,
+            2 => b,
+            3 => @trunc(u8, (@as(u32, a) + @as(u32, b)) >> 1),
+            4 => paeth{ a, b, c },
+            else => 0,
+        }
+    }
+
+    // The row under `filter` into `out`: the filter byte, then the bytes.
+    fn put_filtered { filter: u8, cur: []u8, up: []u8, bpp: usize, out: []mut u8 } {
+        out[0] = filter
+        for x in 0..cur.len {
+            let a: u8 = if x >= bpp { cur[x - bpp] } else { 0 }
+            let c: u8 = if x >= bpp { up[x - bpp] } else { 0 }
+            out[1 + x] = cur[x] -% predict{ filter, a, b = up[x], c }
+        }
+    }
+
+    fn encode_compressed(S) { realloc: alloc::Fn(S), mut heap: S, image: Image, alpha: bool } -> error(alloc::out_of_memory)![]mut u8 {
+        let width = @as(usize, image.width)
+        let height = @as(usize, image.height)
+        if image.rgba.len < width * height * 4 { @panic("png::encode_compressed: the image is short") }
+        let bpp: usize = if alpha { 4 } else { 3 }
+        let row = width * bpp
+        let raw = try alloc::make(u8, S){ realloc, &heap, count = height * (row + 1) }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+        // The row above and this one, as written (RGB drops the alpha).
+        let rows = try alloc::make(u8, S){ realloc, &heap, count = row * 2 }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = rows, count = 0 }
+        for y in 0..height {
+            let up = if y % 2 == 0 { rows[row..] } else { rows[..row] }
+            let cur = if y % 2 == 0 { rows[..row] } else { rows[row..] }
+            if y == 0 { slice::fill(u8){ s = up, v = 0 } }
+            let pixels = image.rgba[y * width * 4..(y + 1) * width * 4]
+            if alpha {
+                slice::copy(u8){ dst = cur, src = pixels }
+            } else {
+                for x in 0..width {
+                    cur[x * 3] = pixels[x * 4]
+                    cur[x * 3 + 1] = pixels[x * 4 + 1]
+                    cur[x * 3 + 2] = pixels[x * 4 + 2]
+                }
+            }
+            let mut best: u8 = 0
+            let mut least = sum_filtered{ filter = 0, cur, up, bpp }
+            for f in 1..5 {
+                let sum = sum_filtered{ filter = @as(u8, f), cur, up, bpp }
+                if sum < least {
+                    least = sum
+                    best = @as(u8, f)
+                }
+            }
+            put_filtered{ filter = best, cur, up, bpp, out = raw[y * (row + 1)..(y + 1) * (row + 1)] }
+        }
+
+        let zlib = try alloc::make(u8, S){ realloc, &heap, count = find_zlib_bound{ size = raw.len } }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = zlib, count = 0 }
+        let zlen = try deflate_zlib(S){ realloc, &heap, src = raw, out = zlib }
+        let chunks = @max((zlen + IDAT_SIZE - 1) / IDAT_SIZE, 1)
+        let size = 8 + (12 + 13) + chunks * 12 + zlen + 12
+        let out = try alloc::make(u8, S){ realloc, &heap, count = size }
+        let mut w = Writer{ out, at = 0 }
+        put_header{ &w, width = image.width, height = image.height, depth = 8, color = if alpha { 6 } else { 2 } }
+        let mut done: usize = 0
+        for _ in 0..chunks {
+            let n = @min(zlen - done, IDAT_SIZE)
+            let start = begin_chunk{ &w, kind = "IDAT", len = @as(u32, n) }
+            put{ &w, bytes = zlib[done..done + n] }
+            end_chunk{ &w, start }
+            done = done + n
+        }
+        let iend_start = begin_chunk{ &w, kind = "IEND", len = 0 }
+        end_chunk{ &w, start = iend_start }
+        if w.at != size { @panic("png::encode_compressed: the size was miscounted") }
+        return out
+    }
+}

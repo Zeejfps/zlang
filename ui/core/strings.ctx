@@ -12,7 +12,7 @@ namespace ui {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [130]l10n::Piece = [
+        const PIECES: [132]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Tab", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀ ŏñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Enter", .. },
@@ -143,6 +143,8 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþý çöðé ŏñé ţŵŏŝ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Copied", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþîéð ŏñé ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Close the picture (Esc)", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çļöŝé ţĥé þîçţûŕé (Éŝç) ŏñé ţŵŏ ţĥŕéé⟧", .. },
         ]
 
         const VARIANTS: [1]l10n::Variant = [
@@ -472,5 +474,11 @@ namespace ui {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_57[..] }
         }
         const SPANS_57: [2]l10n::Span = [l10n::Span{ first = 128, count = 1, present = true }, l10n::Span{ first = 129, count = 1, present = true }]
+
+        // A picture's view over the window (ui/picture, plan section 12.16): its close button's tooltip.
+        fn picture_close { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_58[..] }
+        }
+        const SPANS_58: [2]l10n::Span = [l10n::Span{ first = 130, count = 1, present = true }, l10n::Span{ first = 131, count = 1, present = true }]
     }
 }

@@ -13,7 +13,8 @@
 //
 // After a frame the driver keeps its requests in `requests`: a `copy` goes on the fake clipboard,
 // and a `paste` is answered with `Event::paste` of the clipboard before the next frame, as a real
-// host does. A frame that dropped something or recorded a problem is counted in `unclean`.
+// host does (with `Event::paste_image` when the paste takes pictures and one is on the fake
+// clipboard: set_clipboard_image). `drop_files` drops files as a host does. A frame that dropped something or recorded a problem is counted in `unclean`.
 
 use std::{alloc, slice}
 
@@ -21,10 +22,13 @@ namespace ui_test {
     struct Driver {
         info: ui::FrameInfo,            // what every frame is stepped with
         clipboard: []mut u8, clip_len: usize,
+        clip_image: []u8, clip_dib: bool,   // a picture on the fake clipboard (set_clipboard_image): a paste_image answers a paste that takes pictures
         requests: ui::Requests,         // the last frame's; `copy` is valid until the next frame
         frames: u32,                    // frames stepped
         unclean: u32,                   // of them, those with a drop or a problem
         first_unclean: u32,             // the number of the first of them (counting from 1); 0 none
+        images_made: u32,               // textures made for the frames' pictures (ui::ask_image): stand-ins numbered from 1
+        images_freed: u32,              // textures given back (ui::release_image)
     }
 
     // A driver for frames on a surface of `width` by `height` device pixels at `scale` device pixels
@@ -34,8 +38,8 @@ namespace ui_test {
         let clip = try alloc::make(u8, S){ realloc, &heap, count = clipboard }
         return Driver{
             info = ui::FrameInfo{ width, height, scale, dt },
-            clipboard = clip, clip_len = 0, requests = ui::Requests{ .. },
-            frames = 0, unclean = 0, first_unclean = 0,
+            clipboard = clip, clip_len = 0, clip_image = "", clip_dib = false, requests = ui::Requests{ .. },
+            frames = 0, unclean = 0, first_unclean = 0, images_made = 0, images_freed = 0,
         }
     }
 
@@ -51,6 +55,21 @@ namespace ui_test {
         d.clip_len = n
     }
 
+    // Puts a picture on the fake clipboard beside its text (`bytes`: a file's, or a DIB's with
+    // `dib`), as a program that copies a picture would; "" takes it off. The driver keeps the
+    // slice, not a copy.
+    fn set_clipboard_image { mut d: Driver, bytes: []u8, dib: bool } {
+        d.clip_image = bytes
+        d.clip_dib = dib
+    }
+
+    // Files dropped at (x, y), device pixels, as a host sends them: the start, a path each, the end.
+    fn drop_files { mut ui: ui::Ui, paths: [][]u8, x: i32, y: i32 } {
+        _ = ui::push_event{ &ui, event = ui::Event::drop_begin }
+        for p in paths { _ = ui::push_event{ &ui, event = ui::Event::drop_file{ path = p } } }
+        _ = ui::push_event{ &ui, event = ui::Event::drop_end{ x, y } }
+    }
+
     // One frame, then the host's side of its requests.
     fn step_frame { mut d: Driver, mut ui: ui::Ui, show: &fn{ mut ui: ui::Ui } } {
         ui::begin_frame{ &ui, frame = d.info }
@@ -61,10 +80,25 @@ namespace ui_test {
             d.unclean = d.unclean + 1
             if d.first_unclean == 0 { d.first_unclean = d.frames }
         }
+        // Pictures asked for as textures get stand-ins, `images_made` numbered (the size the
+        // picture's); textures given back are counted.
+        while true {
+            let u = ui::take_upload{ &ui } ifnull { break }
+            d.images_made = d.images_made + 1
+            ui::finish_upload{ &ui, ticket = u.ticket, image = ui::Image{ id = d.images_made, width = @as(i32, u.width), height = @as(i32, u.height) } }
+        }
+        while ui::take_release{ &ui } != null { d.images_freed = d.images_freed + 1 }
         d.requests = ui::take_requests{ &ui }
         let copy = d.requests.copy
         if copy.len > 0 { set_clipboard{ &d, text = copy } }
-        if d.requests.paste { _ = ui::push_event{ &ui, event = ui::Event::paste{ text = d.clipboard[..d.clip_len] } } }
+        if d.requests.paste {
+            // A paste that takes pictures gets the picture when there is one, else the text.
+            if d.requests.paste_image and d.clip_image.len > 0 {
+                _ = ui::push_event{ &ui, event = ui::Event::paste_image{ bytes = d.clip_image, dib = d.clip_dib } }
+            } else {
+                _ = ui::push_event{ &ui, event = ui::Event::paste{ text = d.clipboard[..d.clip_len] } }
+            }
+        }
     }
 
     fn step_frames { mut d: Driver, mut ui: ui::Ui, show: &fn{ mut ui: ui::Ui }, count: u32 } {

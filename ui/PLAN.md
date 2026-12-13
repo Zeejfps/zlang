@@ -88,6 +88,8 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Painter hooks in the theme (ZGF's `ButtonPainter`) | The way to replace a look is to write a widget over the public primitives. The KOTOR widget set is exactly that. |
 | Growing buffers | Fixed capacities are what make every widget call infallible (section 2.10). Overflow is counted and reported. |
 | Accessibility bridges (UI Automation, NSAccessibility) | The node list (section 2.5) holds what a bridge would need, but nothing consumes one. |
+| Dragging out of a window (files or pictures to another program), and a dropped file's place while it is dragged | Section 12.16 takes files and pictures in. SDL2 tells a window of files only when they are let go (no place while dragged), so drop targets cannot follow the pointer during the drag on any platform the SDL host runs on; going past SDL to each OS's drag protocol (OLE's IDropTarget, NSDraggingDestination, XDND) is a host of its own three times over. Nothing here drags out. |
+| Animated pictures | A GIF's or a WebP's first frame is shown (section 12.16): nothing here plays them (zultree sends a GIF's file as it is, its frames and all). |
 | Spring and tween animation | `ui::animate` (a rate towards a target) covers tooltips, slides and fades. |
 
 ### 1.3 Name and location
@@ -349,8 +351,14 @@ ui/code      namespace ui_code    code coloured: syntax/'s kinds as the theme's 
                                   roles, ui_md's colouring hook (section 12.15)         needs: core, widgets, syntax/core
 syntax/core  namespace syntax     (outside ui/) lexers: code into spans of token kinds,
                                   a text's spans kept line by line, no UI               needs: std
+ui/picture   namespace ui_pic     a program's pictures shown: thumbnails and the view,
+                                  each a texture of the pixels averaged to its size
+                                  (section 12.16)                                       needs: core, widgets, image/core
+image/core   namespace image      (outside ui/) decoders (PNG through png/, JPEG, GIF,
+                                  BMP and DIB, WebP), the scaler, a JPEG writer, no UI  needs: std, png
 ui/samples/gallery   namespace gallery   one UI that shows every widget (no main)       needs: core, widgets,
-                                                                                        markdown, md/core, code, syntax/core
+                                                                                        markdown, md/core, code, syntax/core,
+                                                                                        picture, image/core, png
 ui/samples/demo_gl                       program: the gallery on OpenGL (demo_vulkan: section 4.4)
 ui/samples/tasks                         program: a desktop application
 ui/tests/<name>                          `#test` packages run by `ctxc test`, one per area (section 6)
@@ -1130,6 +1138,8 @@ namespace ui {
         text{ bytes: [32]u8, len: u8 },                    // committed text, in the focused font's encoding
         paste{ text: []u8 },                               // the host's answer to Requests.paste; copied at the push
         focus{ gained: bool },
+        paste_image{ bytes: []u8, dib: bool },             // the answer to a paste that takes pictures (section 12.16)
+        drop_begin, drop_file{ path: []u8 }, drop_end{ x: i32, y: i32 },   // files dropped on the window (section 12.16)
     }
     enum Cursor: u8 { arrow, text, hand, resize_h, resize_v, resize_nwse, resize_nesw, move,
                       crosshair, not_allowed, wait, progress, grab, grabbing, hidden }   // section 12.9
@@ -1138,6 +1148,7 @@ namespace ui {
         wants_pointer: bool = false, wants_keys: bool = false,
         text_input: bool = false, text_rect: Rect = Rect{ .. },   // turn OS text input on; where the caret is, in device pixels
         copy: []u8 = "", paste: bool = false,                     // set the clipboard; send me a paste event
+        paste_image: bool = false,                                // with paste: the clipboard's picture before its text (section 12.16)
         animating: bool = false,                                  // something moves with time: draw another frame
         wake: ?f32 = null,                                        // draw a frame this many seconds on (a caret's blink, a tip's delay)
     }
@@ -1157,7 +1168,13 @@ namespace ui {
   window system reports points converts them (`ui_sdl::to_event` multiplies by the drawable's pixels a
   window coordinate).
 - **Clipboard** is two requests and one event, so no call leaves the core mid-frame: Ctrl+C sets
-  `copy`, Ctrl+V sets `paste` and the host answers with `Event::paste` before the next frame.
+  `copy`, Ctrl+V sets `paste` and the host answers with `Event::paste` before the next frame. A
+  paste that takes pictures adds `paste_image`, and the host answers with `Event::paste_image`
+  when the clipboard holds a picture (section 12.16).
+- **Dropped files and pictures as textures** (section 12.16): files dropped on a window are three
+  events (`drop_begin`, a `drop_file` a path, `drop_end` at a point); a picture becomes a texture
+  by a ticket the host answers after the frame (`ui::take_upload`, `finish_upload`), never by a call
+  out of the core.
 - **Text input.** `text_input` follows whether a text field has focus (the host calls
   `sdl::set_text_input`), and `text_rect` places the OS candidate window.
 - **Time** is `frame.dt` only. The core reads no clock, so a scripted run with fixed `dt` repeats
@@ -1864,6 +1881,7 @@ binding.
 | 12.13 | core, widgets, sdl, gallery | the multi-line editor: `TextEdit` (the program's: `make_text_edit`, `free_text_edit`, `get_edit_text`, `set_edit_text`, `insert_edit_text`, `select_edit_text`, `clear_edit_history`; `most`, `history_most`), `EditorRules` (`EnterKey`, `TabKey`), `add_text_editor` (`Editing`: `submitted`, `changed`, `up_at_top`, `down_at_end`), its context menu; core: `text::Change`, `note_change`, `text::find_line`, `splice_text_lines`, `break_long_text`, `add_edited_text` (`EditMarks`), `find_text_line`, `locate_text_caret` (`TextCaret`), `pick_text_line`, `get_hover`, `get_hot`, `count_typed`, `count_paste`, `get_typed`, `get_paste`, `carry_input`, `Capacity.paste`, `give_heap` (copy and paste buffers grown on demand), `copy_text` into the copy buffer, `copy_whole_text`; sdl: a paste of any length; the gallery's editor page |
 | 12.14 | core, widgets, fonts, desk, sdl, markdown, gallery | markdown: `ui_md::Doc` (`make_doc`, `free_doc`; `colors`, `line_breaks`), `add_markdown`, `add_selectable_markdown` (`Shown`: `link`, `copied`), `Colors` (the colouring hook); core: `FontStyles`, `FontStyle`, `get_style_font`, `Theme.styles`, `text::Run`, `RunLine`, `Spot`, `Breaker`, `feed_unit`, `wrap_runs`, `LongPlace`, `LongView`, `find_long_place`, `begin_long_view`, `end_long_view`, `DrawnText`, `DrawnPoint`, `DrawnPick`, `begin_drawn_text`, `get_drawn_point`, `pick_drawn_text`, `take_drawn_range`, `add_drawn_part`, `end_drawn_text`; ui_fonts: `StyleFaces`, `add_style_faces`, `make_text_ui`'s `styles`; ui_desk: `add_styles`; ui_sdl: `open_url`; the gallery's markdown page |
 | 12.15 | core, widgets, markdown, code, gallery | coloured code: `ui::CodeRole`, `CodeColors` (`Theme.code`), `CodeSpan`, `CodeState`, `get_code_color`, `get_seen_color`, `find_code_role`, `CODE_ROLES`, the code pairs of `list_contrast_pairs` (field and selection); ui_md: `Colors`, `set_colors`, `Coloring` (kept with the layout: `Line.color`, `Doc.colorings`, `Doc.code_spans`, `Doc.colored`); ui_code: `color_code_line`, `to_code_role`, `get_span_color`, `to_code_state`, `from_code_state`; md: `Doc.grown`; syntax (outside ui/): `Kind`, `Span`, `Lang`, `State`, `Resume`, `Lexed`, `lex_line`, `lex_line_from`, `collect_spans`, `find_lang`, `find_lang_for_path`, `get_kind_name`, `Text(S)` (`make_text`, `set_text`, `grow_text`, `edit_text`, `get_spans`, `get_line_range`, `get_line_state`, `count_lines`, `find_line_of`, `free_text`; `lexed`, `lexed_bytes`, `moved`); the gallery's markdown page's code |
+| 12.16 | core, widgets, sdl, desk, test, picture, gallery | pictures in: `Event::paste_image`, `drop_begin`, `drop_file`, `drop_end`, `Requests.paste_image`; `PastedImage`, `ask_paste_image`, `has_paste_image`, `take_paste_image`, `EditorRules.images`, `Editing.image`; `FileDrop`, `FileTarget`, `accept_file_drop`, `take_file_drop`, `is_dragging_files`, `get_drop_path`, `MAX_DROP_TARGETS`; textures by ticket: `ask_image`, `take_image` (`ImageAnswer`), `cancel_image`, `release_image`, the host's `take_upload` (`Upload`), `finish_upload`, `take_release`, `MAX_UPLOADS`, `MAX_RELEASES`; ui_sdl: the clipboard's pictures (Windows, macOS, X11), the drop events; ui_desk: `make_images`; ui_test: `set_clipboard_image`, `drop_files`, the driver's stand-in textures, the script's `drop`; ui_pic: `Picture`, `Rendition`, `Fit`, `read_picture`, `free_picture`, `fit_picture`, `add_thumbnail`, `add_picture_view`; image (outside ui/): `Pixels`, `Kind`, `Limits`, `decode`, `find_kind`, `fit_size`, `scale_pixels`, `encode_jpeg`; png: `read_size`, `decode_rgba`, `encode_compressed`; the gallery's images page |
 | 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
@@ -1969,12 +1987,15 @@ kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12
 kotor/tools/ctxc test md/tests                         # 12.14: md, the CommonMark spec's examples, GitHub's extensions, streaming
 kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown: goldens, selection, links, code blocks, streaming, a megabyte; 12.15: code coloured
 kotor/tools/ctxc test syntax/tests                     # 12.15: syntax (outside ui/): golden token dumps, edits read as whole, states over lines, names, a megabyte
+kotor/tools/ctxc test image/tests                      # 12.16: image (outside ui/): each format's samples against references, malformed files, the writers, the scaler
+kotor/tools/ctxc test ui/tests/picture                 # 12.16: pasted pictures, dropped files' routing, textures by ticket, thumbnails and the view at scales 1 and 1.5
 kotor/tools/ctxc test ui/tests/widgets field_          # only the tests whose names contain a filter
 kotor/tools/ctxc test ui/tests/widgets -- --update-goldens   # rewrite goldens after an intended change
 kotor/tools/ctxc check ui/tests/widgets                # every error of a package from the front end alone, nothing built
 kotor/tools/ctxc run ui/samples/demo_gl                # the gallery, interactive
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # 12.14, 12.15: ui/out/gallery-Markdown-*.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Images --script ui/samples/gallery/images.txt   # 12.16: ui/out/gallery-Images-*.png
 kotor/tools/ctxc run ui/samples/tasks                  # stage 13: the desktop application
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --out kotor/out/uispike.png   # stage 15: the gallery through kotor's renderer, console font
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --shot ui/out/gallery-basic.png
@@ -2837,7 +2858,8 @@ What a desktop program of several panels needs of the library: zultree's desktop
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
 12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
-selectable text, 12.13, the multi-line editor, 12.14, markdown, and 12.15, coloured code, came after them. Each follows the
+selectable text, 12.13, the multi-line editor, 12.14, markdown, 12.15, coloured code, and 12.16,
+pictures from the clipboard and dropped files, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -4587,6 +4609,173 @@ down") colours a file's lines the same way, a frame at a time, from spans it kee
   code pairs. The gallery's markdown page (`ui/out/gallery-Markdown-languages*.png`, `-megacode*`,
   `-streamed-code` from `markdown.txt`; `--scale 1.5 --theme light`); zultree's demo thread
   (`ui/out/zultree-code-thread.png`, `-light`).
+
+
+### 12.16 Pictures from the clipboard and dropped files
+
+zultree's composer takes pictures (`zultree/PLAN.md` §6.3 "Paste or drop images", M6 step 14):
+pasted from the clipboard or dropped on a thread's tab as files, shown as thumbnails above the
+text, kept with the thread's draft in the form they are sent in (M7 step 2 sends them, as binary
+WebSocket messages, §5.3). What ui gains is neutral: a picture pasted and files dropped as host
+events, drop targets, and textures a widget asks for by ticket; decoding is a package of its own
+outside ui/, and showing a program's picture is `ui/picture`.
+
+- **Three packages, and the core decodes nothing.** `image/core` (namespace `image`, beside `png/`,
+  `md/` and `syntax/`; std and png only, no UI) reads a file's or a clipboard's bytes into
+  `image::Pixels` (8-bit RGBA, straight alpha, the top row first) and scales them down;
+  `ui/picture` (namespace `ui_pic`) shows them; `ui/core` has the events, the drop targets and the
+  tickets. Considered and refused: decoders in the core (a game's UI has its own assets and would
+  carry five decoders for nothing); the OS's decoders (WIC, ImageIO, none on Linux: three ways to
+  test, and a picture would decode differently on each); a vendored C library (the build system
+  compiles no C, and stb_image has no WebP).
+- **Decoders, written in ctxlang.** PNG: every colour type and depth (1 to 16 bits, palette with
+  tRNS, gray and RGB with tRNS), Adam7, through png/'s reader (`png::decode_rgba`), whose inflate
+  became table-driven. JPEG: baseline, extended and progressive Huffman-coded 8-bit, restart
+  intervals, any sampling, gray, YCbCr, RGB, Adobe CMYK and YCCK, the EXIF orientation applied; it
+  does what libjpeg-turbo 3.1 does at each step (the integer IDCT, the "fancy" upsampling, block
+  smoothing of an incomplete progressive file), so every sample equals PIL's decode exactly. GIF: the first frame on the logical screen, local and global
+  tables, transparency, interlacing, LZW with deferred clears and KwKwK codes (a frame past the
+  screen grows the canvas). BMP and DIB: headers of 12 to 124
+  bytes, 1 to 32 bits, bit fields, RLE4 and RLE8, both row orders; a 32-bit picture's fourth byte is
+  alpha only when some pixel's is not 0 (Windows' rule, the clipboard's DIBs). WebP: lossy (VP8,
+  its loop filters, segments, partitions; libwebp's fancy upsampling and fixed-point colour, so the
+  output is dwebp's), lossless (VP8L: every transform, the colour cache, meta prefix codes), the
+  alpha chunk raw and compressed with its filters, an animation's first frame. Refused, each with
+  `unsupported` and why: arithmetic-coded, 12-bit, lossless and hierarchical JPEG, more than 100
+  scans in one (a small file that would read a large picture again and again). Every decoder checks
+  the size against `image::Limits` (16384 a side, 32 Mpx) before it allocates, holds its peak to 8
+  bytes a pixel and a fixed amount (so 256 MB at the limit; measured: PNG 4 to 8.01 B/px by kind,
+  JPEG 5.01 gray to 8.03 CMYK, 8.17 progressive CMYK, its coefficients allocated at a component's
+  first scan and a refinement's walks bounded to 8 a block; WebP 4.04, its prefix-code tables within
+  4 MB and a byte a pixel), and returns
+  `malformed` for bad data, never a panic: the tests cut every sample at many lengths and change its
+  bytes at random. A JPEG writer (`image::encode_jpeg`, baseline 4:2:0) and a compressing PNG writer
+  (`png::encode_compressed`: a filter a row, LZ77 and dynamic Huffman blocks) are what zultree sends
+  a picture as when its file will not do.
+- **A pasted picture.** A widget that takes pictures asks with `ui::ask_paste_image` instead of
+  `ask_paste` (`Requests.paste_image` with `paste`); the host answers `Event::paste_image{ bytes,
+  dib }` when the clipboard holds a picture, its text otherwise. **The rule:** where a picture is
+  taken, the clipboard's picture comes before its text, since a picture copied from a browser
+  carries its address as text too; Ctrl+Shift+V pastes the text whatever else is there (a cell
+  copied from a spreadsheet carries a picture of itself). The editor takes pictures with
+  `EditorRules.images` (Ctrl+V and its menu's Paste): `Editing.image` says one came, and the program
+  takes it (`take_paste_image`); the text is left alone. The bytes are copied at the push onto the
+  heap the program gave (`give_heap`), one picture a frame; without a heap it is dropped and counted.
+- **The clipboard's pictures, per OS** (`ui/sdl/clipboard_*.ctx`, their libraries opened by
+  `SDL_LoadObject`, as 12.1's are: no program links anything new). Windows: the registered "PNG"
+  format (browsers, Office and the Snipping Tool put it beside a bitmap: compressed, alpha kept),
+  cut at its IEND (its memory is rounded up), else CF_DIBV5, else CF_DIB, handed over as the DIB it is (the program decodes it,
+  `image::Kind::dib`), through user32 and kernel32. macOS: the general pasteboard's `public.png`,
+  else its `public.tiff` made a PNG by `NSBitmapImageRep` (no TIFF reader is needed), through the
+  Objective-C runtime of 12.1, in an autorelease pool of its own. X11: SDL2 reads only text and its
+  connection answers only its own requests, so the host opens a connection of its own with a window
+  nobody sees and asks the CLIPBOARD's owner for `TARGETS`, then `image/png`, `image/jpeg` or
+  `image/bmp`, waiting a second at most and pumping SDL's events meanwhile (SDL answers for the text
+  this program copied, on this thread), each answer matched by its selection and target after what
+  earlier requests left is dropped, a large one read in INCR pieces into a buffer that doubles. Each
+  window that asked for a paste in a round gets its own answer. Wayland: SDL2 runs
+  through XWayland unless told otherwise, and XWayland carries the clipboard across; a session with
+  no X server pastes text. Only Windows' has run.
+- **Dropped files.** SDL's `SDL_DROPBEGIN`, `SDL_DROPFILE` and `SDL_DROPCOMPLETE` go to the window
+  they name (12.5's routing; a window since closed takes none; the window under the pointer only
+  when SDL names none) as
+  `ui::Event::drop_begin`, a `drop_file{ path }` each (copied at the push, UTF-8) and
+  `drop_end{ x, y }`. **Platform fact:** SDL2 sends all three when the files are let go and gives
+  no place: the point is the pointer's place then (`SDL_GetGlobalMouseState` in the window's device
+  pixels, read in the same pump of the OS's events as the drop; on Wayland, where a program has no
+  desktop position, the pointer in the window that has it), and there is no place while files are
+  dragged. Drops that end before a frame wait their turn, one a frame. A widget is a target with
+  `ui::accept_file_drop{ &ui, id }`: from the next frame on, a drop whose point is in its region
+  (last frame's, the topmost target there, what takes no files over it let through, nothing behind
+  a modal) is its; `take_file_drop` takes a drop no target took. `FileTarget.hovering` is true
+  between a begin and an end: a target shows it takes files. With SDL2 the three come in one frame,
+  so it shows no hover; a host that sends the begin while files are dragged (OLE's IDropTarget on
+  Windows, a host of its own: section 1.2) shows it with no change to a widget. Dropped text is not
+  taken.
+- **Textures by ticket.** The core calls nothing (section 2.8), so a widget asks for a texture of
+  pixels with `ui::ask_image` (copied onto the program's heap; a ticket back) and the host makes it
+  after the frame (`take_upload`, `finish_upload`) and draws another; the widget takes it in a later
+  frame (`take_image`: `waiting`, `made{ image }`, `failed`, or `unknown` for a ticket another
+  window's Ui gave: a ticket carries its window's key, `set_window_key`) and gives it back with
+  `release_image`, which the host frees once that frame has been drawn (`take_release`: the frame
+  may draw it a last time). A texture made and not taken in EXPIRE_FRAMES (120) of its Ui's frames
+  is given back by the Ui (its picture was freed, or moved to another window and asked again
+  there); an upload the host holds keeps its pixels through a cancel; past MAX_RELEASES a frame,
+  textures given back wait on the program's heap, never lost. A thumbnail the Ui had no room for
+  asks again each frame. ui/desk makes them in the one OpenGL device every window draws with
+  (`ui_desk::make_images`); the scripted driver makes numbered stand-ins and counts them made and
+  freed, which is how the tests see every texture given back. A host that makes none (kotor's
+  renderer, the engine's) leaves the tickets waiting, and the widget draws its place. At most
+  MAX_UPLOADS (64) wait; more is refused (ticket 0) and counted as dropped.
+  Considered and refused: a store of the backend's the Ui calls (a pointer from the Ui into the
+  desk, which the escape check rightly refuses where the desk is a local and the Uis outlive it, and
+  a call out of the core); textures made at staging (the staged level would hold the program's
+  pictures).
+- **Shown at their pixels** (`ui/picture`). A `ui_pic::Picture` is the program's: the pixels and two
+  renditions, a thumbnail (`add_thumbnail`: a square of `side` units, pressed as a button) and the
+  view (`add_picture_view`: a modal over the window, the picture fitted in it less 32 units a side,
+  closed by a click, Escape or its close button). A rendition is a texture of the pixels averaged
+  down (`image::scale_pixels`: each pixel the mean of the area it covers, alpha weighted) to exactly
+  the device pixels it is drawn at, made again only when that size changes (another scale, another
+  window size) and its old texture released. A picture's pixel is a logical unit (section 2.0): a
+  picture is drawn at most that large, so a small one at scale 1.5 is drawn half as large again from
+  its own pixels, filtered, the one case where the GPU scales. `free_picture` gives everything back.
+- **zultree.** The composer is a drop target over the whole thread tab, and its editor takes
+  pictures. A picture is decoded for its thumbnail and kept in the form it is sent in
+  (`zultree/desktop/attach.ctx`): Claude's limits (the Messages API's; `zultree/PLAN.md` §10 has
+  none, M0 sent no picture) are PNG, JPEG, GIF or WebP, 5 MB a picture and 20 a message, and it
+  scales a picture down to 2576 pixels on its long side and 4784 tiles of 28 pixels, so a larger one
+  is bytes and time for nothing. A file within all of that goes as its own bytes; any other (a BMP,
+  a DIB, one too large) is scaled to Claude's size (`fit_for_claude`, its rule) and written as a
+  PNG, or a JPEG at quality 90 over white when the PNG is over 5 MB; past that it is refused.
+  Refused with a note under the thumbnails: a 21st picture, a file that is no picture (a file is
+  not attached as a path: the path is the client's, the agent runs on the server's machine), one
+  too large; a file's size is asked before it is read (over 64 MB: never read), and every note of
+  one drop is shown. The thumbnails wrap at the composer's width. A thumbnail's tooltip says what is sent (name, kind, size, bytes); its corner button,
+  or Delete or Backspace on it, removes it; a click shows it whole. Backspace at the start of the
+  text removes nothing (a picture taken away unseen). Sending the text leaves the pictures in the
+  draft for M7; a draft whose thread goes keeps its textures for the next frame to give back.
+- **Taken from ZGF:** nothing; ZGF has no clipboard pictures or drops. **Different from Dear
+  ImGui's textures (1.92):** the same ask-and-answer between core and backend, but a ticket for
+  one picture rather than a texture's whole life of updates.
+- **Files.** `image/core/{image.ctx, scale.ctx, jpeg.ctx, jpeg_output.ctx, jpeg_encode.ctx, gif.ctx, bmp.ctx,
+  webp.ctx, vp8.ctx, vp8l.ctx}` and `image/tests/` (new, with `samples/` and their
+  `LICENSE.txt`); `png/{api.ctx, png.ctx, read.ctx, inflate.ctx, deflate.ctx}` (the reader, inflate and
+  the compressing writer, three files new); `ui/core/{transfer.ctx (new), host.ctx,
+  input.ctx, ui.ctx}`; `ui/widgets/{field.ctx, editor.ctx}`; `ui/picture/picture.ctx` (new);
+  `ui/strings/en.ftl` (`picture-close`) and `ui/core/strings.ctx`; `ui/sdl/{sdl.ctx, host.ctx,
+  clipboard_windows.ctx, clipboard_macos.ctx, clipboard_x11.ctx}`; `ui/desk/{desk.ctx, loop.ctx}`;
+  `ui/test/{driver.ctx, script.ctx}`; the gallery's images page (`page_images.ctx`, `images.txt`,
+  its words, `gallery.ctx`), demo_gl's build and main; outside ui: `kotor/tools/uispike/build.ctx`
+  and `engine/trials/ui_demo/build.ctx` (the gallery needs ui/picture and image); tests
+  `ui/tests/picture/` (new), `ui/tests/sdl/main.ctx`; zultree's `desktop/{attach.ctx (new),
+  attach_test.ctx (new), app.ctx, panels.ctx, main.ctx, build.ctx, strings/en.ftl, pictures.txt}`.
+- **Acceptance, as run.** `image/tests` (each format's samples, made for this repository with PIL,
+  cwebp and hand-made bytes, CC0, their commands in `samples/LICENSE.txt`, against a reference PNG
+  each and a golden checksum of the output: PNG, GIF, BMP and lossless WebP exactly; JPEG exactly
+  PIL's; lossy WebP exactly dwebp's; every sample cut at many lengths and changed at random hundreds
+  of times with no panic; sizes past a small `Limits` refused inside a few kilobytes of memory; the
+  writers read back: PNG exactly, within 1.3 times zlib's size, a 2576 by 1449 picture written in
+  0.26 s; JPEG within 3 of the source at quality 90; the scaler's averages). `ui/tests/picture` (36
+  tests, review.ctx a finding of the review each): drops on the topmost target, through a button, none behind a modal, the program's when no
+  target took it, hovering between a begin and an end, paths over frames; the picture pasted before
+  the text, Ctrl+Shift+V and an editor that takes none the text; tickets made, failed, cancelled,
+  past the most; thumbnails at scales 1 and 1.5 at their exact pixels, made again at another scale
+  with the old texture freed, a small picture a unit a pixel, the view fitted and closed, every
+  texture made given back. `ui/tests/sdl`: the drop events from raw bytes, the pointer's place put
+  on them, to the core; a clipboard PNG cut at its IEND. `ui/tests/desk/pictures.ctx`: a texture
+  given back in the frame that last draws it is freed after that frame (fails with the release
+  before the drawing); two windows' pastes each to its window. zultree's `attach_test.ctx` (6): Claude's size, a file kept as it is, a DIB
+  made a PNG and a large picture made smaller within the bytes' limit, the 21st and a text file
+  refused, a picture pasted into the composer, removed by its button and by Delete with every
+  texture given back, dropped files read. Screenshots: `ui/out/gallery-Images*.png` (`images.txt`;
+  `-1.5x-light`), `ui/out/zultree-pictures.png`, `-view` (`desktop/pictures.txt`). On Windows, in a
+  window: a picture put on the clipboard by .NET's `Clipboard.SetImage` (a bitmap: Windows gives it
+  as CF_DIBV5) pasted with Ctrl+V into zultree's composer
+  (`ui/out/zultree-real-paste-drop-crop.png`). Not run: a drop from the OS into a window (a drag
+  made by a script, .NET's `DoDragDrop` with synthesized mouse input, did not reach SDL's window,
+  which accepts files; the route is tested from SDL's event bytes and in headless scripts), the
+  macOS and X11 clipboards (as 12.1's, checked by the front end only).
 
 ---
 

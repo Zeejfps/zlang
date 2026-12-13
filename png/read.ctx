@@ -1,0 +1,443 @@
+// png: the reader. One pipeline under both entry points: the chunks are walked and checked
+// (signature, CRCs, IHDR first, PLTE and tRNS, IEND), the IDAT chunks' zlib stream is inflated
+// into the filtered rows of each pass (one pass, or Adam7's seven), each pass's rows are
+// unfiltered in place, and each pixel is put at its place in the picture:
+//
+//   decode        the samples as they are, for 8-bit gray, RGB and RGBA and 16-bit gray
+//                 (`Format`), interlaced or not; other formats are `unsupported`
+//   decode_rgba   every PNG as 8-bit RGBA: gray at 1, 2, 4, 8 and 16 bits, RGB at 8 and 16,
+//                 a palette at 1, 2, 4 and 8 with PLTE and tRNS, gray and alpha at 8 and 16,
+//                 RGBA at 8 and 16, tRNS for gray and RGB (the one transparent colour)
+//
+// A 16-bit sample becomes 8 bits by its high byte (as libpng's strip_16 does); tRNS's colour is
+// compared at the full depth. Gray below 8 bits is scaled to 0..255 by repeating its bits. Ancillary
+// chunks (gAMA, cHRM, sRGB, iCCP, tEXt ...) are skipped: no gamma or colour profile is applied.
+// A PNG wider or taller than MAX_SIDE is `unsupported`. Bad data is an error, never a panic.
+//
+//   let image = try png::decode(S){ realloc, &heap, bytes }
+//   defer png::free_decoded(S){ realloc, &heap, image }
+//   let h = png::read_gray16{ image, x, y }                    // y = 0 is the top row
+
+use std::{alloc, crc32, slice}
+
+namespace png {
+    fn bytes_per_pixel { format: Format } -> usize {
+        return match format { gray8 => 1, gray16 => 2, rgb8 => 3, rgba8 => 4 }
+    }
+
+    fn read_gray16 { image: Decoded, x: u32, y: u32 } -> u16 {
+        let at = (@as(usize, y) * @as(usize, image.width) + @as(usize, x)) * 2
+        return (@as(u16, image.data[at]) << 8) | @as(u16, image.data[at + 1])
+    }
+
+    fn free_decoded(S) { realloc: alloc::Fn(S), mut heap: S, image: Decoded } {
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = image.data, count = 0 }
+    }
+
+    fn read_be32 { b: []u8, at: usize } -> u32 {
+        return (@as(u32, b[at]) << 24) | (@as(u32, b[at + 1]) << 16) | (@as(u32, b[at + 2]) << 8) | @as(u32, b[at + 3])
+    }
+
+    fn read_be16 { b: []u8, at: usize } -> u32 {
+        return (@as(u32, b[at]) << 8) | @as(u32, b[at + 1])
+    }
+
+    const SIGNATURE: [8]u8 = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
+
+    // IHDR: the size, the bits per sample (`depth`), the colour type (0 gray, 2 RGB, 3 palette,
+    // 4 gray and alpha, 6 RGBA), and Adam7 or not.
+    struct Header { width: u32, height: u32, depth: u8, color: u8, interlaced: bool }
+
+    // IHDR's 13 bytes, checked: a size that isn't 0 or over 2^31 - 1, a colour type and depth the
+    // standard has, methods 0, interlace 0 or 1.
+    fn read_header { body: []u8 } -> error(malformed)!Header {
+        if body.len != 13 { return malformed{ why = "IHDR is not 13 bytes" } }
+        let width = read_be32{ b = body, at = 0 }
+        let height = read_be32{ b = body, at = 4 }
+        let depth = body[8]
+        let color = body[9]
+        if width == 0 or height == 0 { return malformed{ why = "an empty image" } }
+        if width > 0x7FFFFFFF or height > 0x7FFFFFFF { return malformed{ why = "a side over 2^31 - 1" } }
+        let fits = match color {
+            0 => depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16,
+            3 => depth == 1 or depth == 2 or depth == 4 or depth == 8,
+            2 | 4 | 6 => depth == 8 or depth == 16,
+            else => false,
+        }
+        if not fits { return malformed{ why = "a colour type and bit depth PNG doesn't have" } }
+        if body[10] != 0 { return malformed{ why = "unknown compression method" } }
+        if body[11] != 0 { return malformed{ why = "unknown filter method" } }
+        if body[12] > 1 { return malformed{ why = "unknown interlace method" } }
+        return Header{ width, height, depth, color, interlaced = body[12] == 1 }
+    }
+
+    fn read_size { bytes: []u8 } -> error(malformed)!Size {
+        if bytes.len < 33 or bytes[..8] != SIGNATURE[..] { return malformed{ why = "not a PNG signature" } }
+        if read_be32{ b = bytes, at = 8 } != 13 or bytes[12..16] != "IHDR" { return malformed{ why = "the first chunk is not IHDR" } }
+        if crc32::update{ crc = 0, bytes = bytes[12..29] } != read_be32{ b = bytes, at = 29 } { return malformed{ why = "a chunk's CRC is wrong" } }
+        let h = try read_header{ body = bytes[16..29] }
+        return Size{ width = h.width, height = h.height }
+    }
+
+    // What the chunks hold: the header, PLTE's and tRNS's bodies (empty without them), the IDAT
+    // chunks' total size, and where the first one starts.
+    struct Chunks { header: Header, palette: []u8, transparency: []u8, idat_size: usize, first_idat: usize }
+
+    // Walks the chunks to IEND, checking each CRC and the order the standard asks.
+    fn read_chunks { bytes: []u8 } -> error(malformed, unsupported)!Chunks {
+        if bytes.len < 8 or bytes[..8] != SIGNATURE[..] { return malformed{ why = "not a PNG signature" } }
+        let mut at: usize = 8
+        let mut seen_header = false
+        let mut seen_end = false
+        let mut seen_idat = false
+        let mut c = Chunks{ header = Header{ width = 0, height = 0, depth = 0, color = 0, interlaced = false }, palette = slice::empty(u8){}, transparency = slice::empty(u8){}, idat_size = 0, first_idat = 0 }
+        while at < bytes.len and not seen_end {
+            if bytes.len - at < 12 { return malformed{ why = "a chunk is cut short" } }
+            let len = @as(usize, read_be32{ b = bytes, at })
+            if len > bytes.len - at - 12 { return malformed{ why = "a chunk is cut short" } }
+            let kind = bytes[at + 4..at + 8]
+            let body = bytes[at + 8..at + 8 + len]
+            let crc = read_be32{ b = bytes, at = at + 8 + len }
+            if crc32::update{ crc = 0, bytes = bytes[at + 4..at + 8 + len] } != crc { return malformed{ why = "a chunk's CRC is wrong" } }
+            if not seen_header and kind != "IHDR" { return malformed{ why = "the first chunk is not IHDR" } }
+            if kind == "IHDR" {
+                if seen_header { return malformed{ why = "two IHDR chunks" } }
+                seen_header = true
+                c.header = try read_header{ body }
+            } else if kind == "PLTE" {
+                if c.palette.len > 0 { return malformed{ why = "two PLTE chunks" } }
+                if seen_idat { return malformed{ why = "PLTE after IDAT" } }
+                if len == 0 or len % 3 != 0 or len > 768 { return malformed{ why = "a PLTE that isn't 1 to 256 colours" } }
+                if c.header.color == 0 or c.header.color == 4 { return malformed{ why = "PLTE in a gray image" } }
+                if c.header.color == 3 and len / 3 > (@as(usize, 1) << c.header.depth) { return malformed{ why = "PLTE has more colours than the depth reaches" } }
+                c.palette = body
+            } else if kind == "tRNS" {
+                if seen_idat { return malformed{ why = "tRNS after IDAT" } }
+                let want: usize = match c.header.color { 0 => 2, 2 => 6, else => 0 }
+                if c.header.color == 3 {
+                    if c.palette.len == 0 { return malformed{ why = "tRNS before PLTE" } }
+                    if len > c.palette.len / 3 { return malformed{ why = "tRNS has more entries than PLTE" } }
+                    c.transparency = body
+                } else if want != 0 {
+                    if len != want { return malformed{ why = "tRNS is the wrong size" } }
+                    c.transparency = body
+                }
+                // An image with an alpha channel has no tRNS; one there is skipped.
+            } else if kind == "IDAT" {
+                if not seen_idat { c.first_idat = at }
+                seen_idat = true
+                c.idat_size = c.idat_size + len
+            } else if kind == "IEND" {
+                seen_end = true
+            } else if (kind[0] & 0x20) == 0 {
+                return unsupported{ why = "an unknown critical chunk" }
+            }
+            at = at + 12 + len
+        }
+        if not seen_header { return malformed{ why = "no IHDR" } }
+        if not seen_end { return malformed{ why = "no IEND" } }
+        if c.idat_size == 0 { return malformed{ why = "no IDAT" } }
+        if c.header.color == 3 and c.palette.len == 0 { return malformed{ why = "a palette image without PLTE" } }
+        if c.header.width > MAX_SIDE or c.header.height > MAX_SIDE { return unsupported{ why = "a side over 16384 pixels" } }
+        return c
+    }
+
+    // One pass of the image: its first pixel, the steps between its pixels, its size.
+    struct Pass { x: u32, y: u32, dx: u32, dy: u32, width: u32, height: u32 }
+
+    const ADAM7_X: [7]u32 = [0, 4, 0, 2, 0, 1, 0]
+    const ADAM7_Y: [7]u32 = [0, 0, 4, 0, 2, 0, 1]
+    const ADAM7_DX: [7]u32 = [8, 8, 4, 4, 2, 2, 1]
+    const ADAM7_DY: [7]u32 = [8, 8, 8, 4, 4, 2, 2]
+
+    // Pass k (0..7) of an Adam7 image, or the one pass of a plain one; an empty pass has a 0 side.
+    fn make_pass { h: Header, k: usize } -> Pass {
+        if not h.interlaced { return Pass{ x = 0, y = 0, dx = 1, dy = 1, width = h.width, height = h.height } }
+        let x = ADAM7_X[k]
+        let y = ADAM7_Y[k]
+        let dx = ADAM7_DX[k]
+        let dy = ADAM7_DY[k]
+        let width = if h.width > x { (h.width - x + dx - 1) / dx } else { 0 }
+        let height = if h.height > y { (h.height - y + dy - 1) / dy } else { 0 }
+        return Pass{ x, y, dx, dy, width, height }
+    }
+
+    fn count_passes { h: Header } -> usize { return if h.interlaced { 7 } else { 1 } }
+
+    // The bits of one pixel.
+    fn count_bits_per_pixel { h: Header } -> usize {
+        let channels: usize = match h.color { 0 => 1, 2 => 3, 3 => 1, 4 => 2, else => 4 }
+        return channels * @as(usize, h.depth)
+    }
+
+    // The bytes of one row of `width` pixels, without its filter byte.
+    fn count_row_bytes { h: Header, width: u32 } -> usize {
+        return (@as(usize, width) * count_bits_per_pixel{ h } + 7) / 8
+    }
+
+    // The filtered rows' size: each pass's rows, each a filter byte and its pixels' bytes.
+    fn count_filtered_size { h: Header } -> usize {
+        let mut size: usize = 0
+        for k in 0..count_passes{ h } {
+            let p = make_pass{ h, k }
+            if p.width > 0 and p.height > 0 { size = size + @as(usize, p.height) * (1 + count_row_bytes{ h, width = p.width }) }
+        }
+        return size
+    }
+
+    fn paeth { a: u8, b: u8, c: u8 } -> u8 {
+        let p = @as(i32, a) + @as(i32, b) - @as(i32, c)
+        let pa = abs_i32{ x = p - @as(i32, a) }
+        let pb = abs_i32{ x = p - @as(i32, b) }
+        let pc = abs_i32{ x = p - @as(i32, c) }
+        if pa <= pb and pa <= pc { return a }
+        if pb <= pc { return b }
+        return c
+    }
+
+    fn abs_i32 { x: i32 } -> i32 { return if x < 0 { -x } else { x } }
+
+    // Undoes a row's filter in place: `cur` is the row's bytes, `up` the row above's, unfiltered
+    // (empty for a pass's first row).
+    fn unfilter_row { filter: u8, cur: []mut u8, up: []u8, bpp: usize } -> error(malformed)! {
+        let row = cur.len
+        if filter == 0 { return }
+        if filter > 4 { return malformed{ why = "an unknown row filter" } }
+        if up.len == 0 {
+            // No row above: up is nothing, average halves the left, Paeth is the left.
+            if filter == 1 or filter == 4 {
+                for x in bpp..row { cur[x] = cur[x] +% cur[x - bpp] }
+            } else if filter == 3 {
+                for x in bpp..row { cur[x] = cur[x] +% (cur[x - bpp] >> 1) }
+            }
+            return
+        }
+        if filter == 1 {
+            for x in bpp..row { cur[x] = cur[x] +% cur[x - bpp] }
+        } else if filter == 2 {
+            for x in 0..row { cur[x] = cur[x] +% up[x] }
+        } else if filter == 3 {
+            for x in 0..@min(bpp, row) { cur[x] = cur[x] +% (up[x] >> 1) }
+            for x in bpp..row { cur[x] = cur[x] +% @trunc(u8, (@as(u32, cur[x - bpp]) + @as(u32, up[x])) >> 1) }
+        } else {
+            for x in 0..@min(bpp, row) { cur[x] = cur[x] +% up[x] }
+            for x in bpp..row { cur[x] = cur[x] +% paeth{ a = cur[x - bpp], b = up[x], c = up[x - bpp] } }
+        }
+    }
+
+    // The native format of a header `decode` takes.
+    fn find_format { h: Header } -> ?Format {
+        if h.color == 0 and h.depth == 8 { return Format::gray8 }
+        if h.color == 0 and h.depth == 16 { return Format::gray16 }
+        if h.color == 2 and h.depth == 8 { return Format::rgb8 }
+        if h.color == 6 and h.depth == 8 { return Format::rgba8 }
+        return null
+    }
+
+    fn decode(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded {
+        let c = try read_chunks{ bytes }
+        let format = find_format{ h = c.header } ifnull { return unsupported{ why = "only 8-bit gray, RGB, RGBA and 16-bit gray" } }
+        return decode_as(S){ realloc, &heap, bytes, c, format }
+    }
+
+    fn decode_rgba(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded {
+        let c = try read_chunks{ bytes }
+        return decode_as(S){ realloc, &heap, bytes, c, format = Format::rgba8 }
+    }
+
+    // The picture in `format`: the native one (each pixel's bytes as they are) or rgba8.
+    //
+    // Memory: the IDAT chunks are inflated where they are in `bytes`, into one buffer of the
+    // filtered rows (their bytes, plus a filter byte a row). Where a pixel in `format` is no
+    // larger than in the file (rgba8 from 32 bits or more a pixel, and every native format), the
+    // pixels are packed into the start of that same buffer as each row is done, which is then cut
+    // down to the picture: the peak is the filtered rows, at most 8 bytes a pixel (RGBA at 16
+    // bits) and a byte a row. An Adam7 picture's pixels are packed in pass order, then put in
+    // their places in a buffer of their own: the peak is twice the picture (8 bytes a pixel for
+    // rgba8). Otherwise (a pixel of fewer than 32 bits to rgba8) the picture is a second buffer:
+    // the peak is the filtered rows and the picture, at most 3 + 4 bytes a pixel (RGB at 8 bits)
+    // and a byte a row. Where the IDAT chunks are too few bytes to inflate to the rows, nothing
+    // is allocated.
+    fn decode_as(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, c: Chunks, format: Format } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded from heap {
+        let h = c.header
+        let size = count_filtered_size{ h }
+        // Deflate makes at most 258 bytes of 2 bits: 1032 a byte.
+        if size / 1032 > c.idat_size { return malformed{ why = "too little image data for the image" } }
+        let mut raw = try alloc::make(u8, S){ realloc, &heap, count = size }
+        let mut s = Bits{ src = bytes[0..0], at = 0, buf = 0, count = 0, file = bytes, next = c.first_idat }
+        let out_bpp = bytes_per_pixel{ format }
+        let n = @as(usize, h.width) * @as(usize, h.height) * out_bpp
+        let packed = out_bpp * 8 <= count_bits_per_pixel{ h }
+        let colours = Colours{ palette = c.palette, transparency = c.transparency }
+        if packed {
+            _ = fill_rows{ &s, h, colours, raw, out = raw, format, packed } iferr err{ error } {
+                _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+                return error
+            }
+            raw = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = n } iferr err{ error } {
+                _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+                return error
+            }
+            if not h.interlaced { return Decoded{ width = h.width, height = h.height, format, data = raw } }
+            let placed = alloc::make(u8, S){ realloc, &heap, count = n } iferr err{ error } {
+                _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+                return error
+            }
+            place_passes{ h, packed = raw, out = placed, bpp = out_bpp }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+            return Decoded{ width = h.width, height = h.height, format, data = placed }
+        }
+        let data = alloc::make(u8, S){ realloc, &heap, count = n } iferr err{ error } {
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+            return error
+        }
+        _ = fill_rows{ &s, h, colours, raw, out = data, format, packed } iferr err{ error } {
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = data, count = 0 }
+            return error
+        }
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+        return Decoded{ width = h.width, height = h.height, format, data }
+    }
+
+    // Inflates the stream into `raw`, the filtered rows of each pass, then unfilters each row in
+    // place and puts its pixels into `out` in `format` once the next row no longer needs it:
+    // `packed`, one after another from out's start (`out` may be `raw` itself, whose pixels are
+    // never fewer bytes than out's, so a pixel never lands on a byte still to be read), else at
+    // their places in the picture.
+    fn fill_rows { mut s: Bits, h: Header, colours: Colours, raw: []mut u8, out: []mut u8, format: Format, packed: bool } -> error(malformed, unsupported)! {
+        try inflate_stream{ &s, out = raw }
+        let bpp = @max((count_bits_per_pixel{ h } + 7) / 8, 1)
+        let out_bpp = bytes_per_pixel{ format }
+        let native = format != Format::rgba8 or (h.color == 6 and h.depth == 8)
+        let mut start: usize = 0
+        let mut cursor: usize = 0
+        for k in 0..count_passes{ h } {
+            let p = make_pass{ h, k }
+            if p.width == 0 or p.height == 0 { continue }
+            let row = count_row_bytes{ h, width = p.width }
+            let stride = 1 + row
+            let count = @as(usize, p.width)
+            for r in 0..@as(usize, p.height) + 1 {
+                let base = start + r * stride
+                if r < @as(usize, p.height) {
+                    let up = if r == 0 { raw[0..0] } else { raw[base + 1 - stride..base] }
+                    try unfilter_row{ filter = raw[base], cur = raw[base + 1..base + stride], up, bpp }
+                }
+                if r == 0 { continue }
+                // Row r - 1: the last row that needs it as its row above is done.
+                let src = raw[base + 1 - stride..base]
+                let y = @as(usize, p.y) + (r - 1) * @as(usize, p.dy)
+                let first = if packed { cursor } else { (y * @as(usize, h.width) + @as(usize, p.x)) * out_bpp }
+                let step = if packed { out_bpp } else { @as(usize, p.dx) * out_bpp }
+                if native {
+                    put_native_row{ src, out, first, step, count, bpp = out_bpp }
+                } else {
+                    try put_rgba_row{ h, colours, src, out, first, step, count }
+                }
+                cursor = cursor + count * out_bpp
+            }
+            start = start + @as(usize, p.height) * stride
+        }
+    }
+
+    // An Adam7 picture's pixels, packed in pass order, put at their places in `out`.
+    fn place_passes { h: Header, packed: []u8, out: []mut u8, bpp: usize } {
+        let mut at: usize = 0
+        for k in 0..count_passes{ h } {
+            let p = make_pass{ h, k }
+            for r in 0..p.height {
+                let y = @as(usize, p.y) + @as(usize, r) * @as(usize, p.dy)
+                let first = (y * @as(usize, h.width) + @as(usize, p.x)) * bpp
+                let step = @as(usize, p.dx) * bpp
+                put_native_row{ src = packed[at..at + @as(usize, p.width) * bpp], out, first, step, count = @as(usize, p.width), bpp }
+                at = at + @as(usize, p.width) * bpp
+            }
+        }
+    }
+
+    // A row's pixels, `bpp` bytes each as they are, to out[first], out[first + step] ...
+    fn put_native_row { src: []u8, out: []mut u8, first: usize, step: usize, count: usize, bpp: usize } {
+        if step == bpp {
+            slice::copy(u8){ dst = out[first..first + count * bpp], src = src[..count * bpp] }
+            return
+        }
+        for i in 0..count {
+            slice::copy(u8){ dst = out[first + i * step..first + i * step + bpp], src = src[i * bpp..(i + 1) * bpp] }
+        }
+    }
+
+    // PLTE's and tRNS's bodies.
+    struct Colours { palette: []u8, transparency: []u8 }
+
+    // Sample i of a row of `depth`-bit samples, at its full depth.
+    fn read_sample { src: []u8, i: usize, depth: u8 } -> u32 {
+        return match depth {
+            8 => @as(u32, src[i]),
+            16 => read_be16{ b = src, at = i * 2 },
+            else => {
+                let bit = i * @as(usize, depth)
+                let shift = 8 - @as(u32, depth) - @as(u32, bit % 8)
+                (@as(u32, src[bit / 8]) >> shift) & ((@as(u32, 1) << depth) - 1)
+            },
+        }
+    }
+
+    // A sample at `depth` as 8 bits: the high byte of 16, or below 8 its bits repeated
+    // (1 -> 255, 2 -> 85 a step, 4 -> 17).
+    fn scale_sample { v: u32, depth: u8 } -> u8 {
+        return match depth {
+            16 => @trunc(u8, v >> 8),
+            8 => @trunc(u8, v),
+            4 => @trunc(u8, v * 17),
+            2 => @trunc(u8, v * 85),
+            else => @trunc(u8, v * 255),
+        }
+    }
+
+    // A row's pixels as RGBA to out[first], out[first + step] ... Each pixel is read whole before
+    // it is written, as `out` may be the row's own buffer.
+    fn put_rgba_row { h: Header, colours: Colours, src: []u8, out: []mut u8, first: usize, step: usize, count: usize } -> error(malformed)! {
+        let d = h.depth
+        let has_key = colours.transparency.len > 0
+        for i in 0..count {
+            let px: [4]u8 = match h.color {
+                0 => {
+                    let v = read_sample{ src, i, depth = d }
+                    let g = scale_sample{ v, depth = d }
+                    let a: u8 = if has_key and v == read_be16{ b = colours.transparency, at = 0 } { 0 } else { 255 }
+                    [g, g, g, a]
+                },
+                2 => {
+                    let r = read_sample{ src, i = i * 3, depth = d }
+                    let g = read_sample{ src, i = i * 3 + 1, depth = d }
+                    let b = read_sample{ src, i = i * 3 + 2, depth = d }
+                    let key = has_key and r == read_be16{ b = colours.transparency, at = 0 }
+                        and g == read_be16{ b = colours.transparency, at = 2 } and b == read_be16{ b = colours.transparency, at = 4 }
+                    [scale_sample{ v = r, depth = d }, scale_sample{ v = g, depth = d }, scale_sample{ v = b, depth = d }, if key { 0 } else { 255 }]
+                },
+                3 => {
+                    let index = @as(usize, read_sample{ src, i, depth = d })
+                    if index * 3 >= colours.palette.len { return malformed{ why = "a palette index past PLTE" } }
+                    let a: u8 = if index < colours.transparency.len { colours.transparency[index] } else { 255 }
+                    [colours.palette[index * 3], colours.palette[index * 3 + 1], colours.palette[index * 3 + 2], a]
+                },
+                4 => {
+                    let g = scale_sample{ v = read_sample{ src, i = i * 2, depth = d }, depth = d }
+                    [g, g, g, scale_sample{ v = read_sample{ src, i = i * 2 + 1, depth = d }, depth = d }]
+                },
+                else => [
+                    scale_sample{ v = read_sample{ src, i = i * 4, depth = d }, depth = d },
+                    scale_sample{ v = read_sample{ src, i = i * 4 + 1, depth = d }, depth = d },
+                    scale_sample{ v = read_sample{ src, i = i * 4 + 2, depth = d }, depth = d },
+                    scale_sample{ v = read_sample{ src, i = i * 4 + 3, depth = d }, depth = d },
+                ],
+            }
+            let o = first + i * step
+            out[o] = px[0]
+            out[o + 1] = px[1]
+            out[o + 2] = px[2]
+            out[o + 3] = px[3]
+        }
+    }
+}

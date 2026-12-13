@@ -400,7 +400,17 @@ Every agent has a mode, and the mode can change between turns:
 - Multi-line. Enter sends, Shift+Enter starts a new line.
 - A picker for which agent gets the message, and a button to add an agent.
 - Sending while that agent's turn is running queues the message for its next turn.
-- Paste or drop images.
+- Paste or drop images. M6 step 14 (`ui/PLAN.md` §12.16) takes them: Ctrl+V pastes the
+  clipboard's picture before its text (Ctrl+Shift+V the text), and files dropped anywhere on the
+  thread's tab are read; each shows as a thumbnail above the text (its tooltip what is sent, a
+  click shows it whole, its corner button or Delete removes it) and is kept with the draft while
+  the app runs, in the form it is sent in (`desktop/attach.ctx`): Claude's limits, the Messages
+  API's (§10 has none: M0 sent no picture), are PNG, JPEG, GIF or WebP, 5 MB a picture and 20 a
+  message, and Claude scales a picture down to 2576 pixels a side and 4784 tiles of 28 pixels; a
+  file within all of that goes as it is, any other is scaled to that size and written as a PNG (a
+  JPEG when the PNG is over 5 MB). A file that is no picture is refused with a note (not attached
+  as a path: the path is the client's). Sending them is M7 step 2; sending the text leaves them in
+  the draft.
 - `@` completes file paths from the thread's slot.
 - Controls for the picked agent's model, effort and mode. Changes apply from its next turn.
 - Up recalls earlier prompts in this thread.
@@ -589,7 +599,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 11. The multi-line editor (`ui/PLAN.md` §12.13).
 - [x] 12. `md/` and markdown display (`ui/PLAN.md` §12.14).
 - [x] 13. `syntax/` and coloured code (`ui/PLAN.md` §12.15).
-- [ ] 14. Images from the clipboard and dropped files.
+- [x] 14. Images from the clipboard and dropped files (`ui/PLAN.md` §12.16).
 - [ ] 15. Desktop notifications.
 
 **Done when:** each stage's tests pass and the gallery shows it.

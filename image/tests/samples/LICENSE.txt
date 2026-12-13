@@ -1,0 +1,907 @@
+== JPEG (jpeg_*.jpg, jpeg_*.ref.png) ==
+
+Made for this repository, from a synthetic picture (gradients, a filled rectangle and ellipse,
+lines and a little text), and dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/).
+
+Made once with Python 3.13, Pillow 12.1.1 and libjpeg-turbo 3.1.0's cjpeg (MSYS2 mingw64), by
+the script below, run from the repository's root as
+    python make_samples.py image/tests/samples SCRATCH_DIR
+Each NAME.ref.png is Pillow's decoding of NAME.jpg, converted to RGB; for jpeg_exif2 to
+jpeg_exif8, after ImageOps.exif_transpose. The jpeg_refused_* files (arithmetic coding, 12-bit
+samples, lossless) have no reference: the reader refuses them.
+
+    import os, struct, subprocess, sys
+    from PIL import Image, ImageDraw, ImageOps
+    
+    out = sys.argv[1]
+    tmp = sys.argv[2]
+    
+    def picture(w, h):
+        im = Image.new("RGB", (w, h))
+        px = im.load()
+        for y in range(h):
+            for x in range(w):
+                px[x, y] = (x * 255 // max(w - 1, 1), y * 255 // max(h - 1, 1), ((x + 2 * y) * 4) & 255)
+        d = ImageDraw.Draw(im)
+        d.rectangle([w // 8, h // 6, w // 3, h // 2], fill=(220, 20, 30))
+        d.ellipse([w // 2, h // 4, w - 4, h - 4], fill=(20, 40, 200), outline=(255, 255, 0))
+        for i in range(0, w, 7):
+            d.line([i, h - 1, i + h // 3, h - h // 3], fill=(250, 250, 250))
+        d.text((3, 2), "Jq", fill=(0, 0, 0))
+        return im
+    
+    def ref(name, im):
+        im.convert("RGB").save(os.path.join(out, name + ".ref.png"))
+    
+    def pil(name, im, **kw):
+        path = os.path.join(out, name + ".jpg")
+        im.save(path, "JPEG", **kw)
+        ref(name, Image.open(path))
+    
+    def cjpeg(name, im, *args):
+        src = os.path.join(tmp, name + ".ppm")
+        im.save(src)
+        path = os.path.join(out, name + ".jpg")
+        subprocess.run(["cjpeg", *args, "-outfile", path, src], check=True)
+        if name.startswith("jpeg_refused"):
+            return
+        ref(name, Image.open(path))
+    
+    def exif(orientation, big):
+        # An EXIF APP1 body: TIFF header, IFD0 with an ImageWidth entry then Orientation.
+        e = ">" if big else "<"
+        tiff = (b"MM" if big else b"II") + struct.pack(e + "HI", 42, 8)
+        tiff += struct.pack(e + "H", 2)
+        tiff += struct.pack(e + "HHII", 0x0100, 4, 1, 40)
+        tiff += struct.pack(e + "HHIHH", 0x0112, 3, 1, orientation, 0)
+        tiff += struct.pack(e + "I", 0)
+        return b"Exif\x00\x00" + tiff
+    
+    p = picture(96, 64)
+    pil("jpeg_420", p, quality=85, subsampling=2)
+    pil("jpeg_444", p, quality=85, subsampling=0)
+    pil("jpeg_422", p, quality=85, subsampling=1)
+    pil("jpeg_gray", p.convert("L"), quality=85)
+    pil("jpeg_progressive", p, quality=85, subsampling=2, progressive=True)
+    pil("jpeg_restart", p, quality=85, subsampling=2, restart_marker_blocks=3)
+    pil("jpeg_cmyk", p.convert("CMYK"), quality=90)
+    pil("jpeg_odd", picture(61, 37), quality=80, subsampling=2)
+    pil("jpeg_progressive_odd", picture(61, 37), quality=80, subsampling=0, progressive=True)
+    cjpeg("jpeg_411", p, "-quality", "85", "-sample", "4x1,1x1,1x1")
+    cjpeg("jpeg_440", p, "-quality", "85", "-sample", "1x2,1x1,1x1")
+    cjpeg("jpeg_mixed", picture(61, 37), "-quality", "85", "-sample", "2x1,1x2,1x1")
+    cjpeg("jpeg_3x2", picture(61, 37), "-quality", "85", "-sample", "3x2,1x1,1x1")
+    cjpeg("jpeg_rgb", p, "-quality", "85", "-rgb")
+    cjpeg("jpeg_progressive_restart", picture(61, 37), "-quality", "85", "-progressive", "-restart", "1")
+    cjpeg("jpeg_progressive_gray", p, "-quality", "85", "-progressive", "-grayscale")
+    cjpeg("jpeg_refused_arithmetic", p, "-arithmetic")
+    cjpeg("jpeg_refused_12bit", p, "-precision", "12")
+    cjpeg("jpeg_refused_lossless", p, "-lossless", "1")
+    small = picture(40, 24)
+    for o in range(2, 9):
+        name = "jpeg_exif%d" % o
+        path = os.path.join(out, name + ".jpg")
+        small.save(path, "JPEG", quality=85, exif=exif(o, o % 2 == 1))
+        ref(name, ImageOps.exif_transpose(Image.open(path)))
+
+== PNG, GIF, BMP (png_*.png, gif_*.gif, bmp_*.bmp, and their *.ref.png) ==
+
+Made for this repository, from a synthetic 61 x 47 picture (gradients, a hard-edged block, a
+diagonal line, alpha rising across it and a transparent hole) and seeded noise, and dedicated to
+the public domain under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/).
+
+Made once with Python 3.13 and Pillow 12.1.1 by the script below, run from the repository's root
+as
+    python make_samples.py image/tests/samples
+It writes the PNGs itself (every colour type and depth, Adam7, PLTE and tRNS, each row with the
+next of the five filters, the IDAT in three chunks, gAMA and tEXt to skip), the GIFs with its own
+LZW encoder (one reaching 12-bit codes and going on without a clear), and every BMP by hand
+(Pillow writes no RLE). gif_pil.gif is Pillow's own GIF writer. Each NAME.ref.png is 8-bit RGBA
+written by Pillow: the pixels the sample stands for (16-bit samples by their high byte; a GIF's
+image on its screen, transparent around it; what an RLE delta skips transparent), checked against
+Pillow's own reading where Pillow reads the format the same way. The golden sums in
+image/tests/{png,gif,bmp}.ctx are what the script prints.
+
+    # Makes image/tests/samples/{png,gif,bmp}_* and their .ref.png references, and prints the golden
+    # sums (FNV-1a as image_tests::sum_pixels computes it). Python 3 with PIL 12.
+    #   python make_samples.py image/tests/samples
+    import struct, sys, zlib, os, random
+    from PIL import Image
+
+    OUT = sys.argv[1]
+    W, H = 61, 47
+    golden = {}
+
+    def fnv(w, h, rgba):
+        x = 0xcbf29ce484222325
+        M = (1 << 64) - 1
+        x = ((x ^ w) * 0x100000001b3) & M
+        x = ((x ^ h) * 0x100000001b3) & M
+        for b in rgba:
+            x = ((x ^ b) * 0x100000001b3) & M
+        return x
+
+    def picture(w, h):
+        # RGBA at 16 bits a channel: gradients, a hard-edged block, a diagonal, alpha varying.
+        px = []
+        for y in range(h):
+            for x in range(w):
+                r = x * 65535 // (w - 1)
+                g = y * 65535 // (h - 1)
+                b = ((x * 7 + y * 13) % 64) * 1040
+                if 10 <= x < 25 and 8 <= y < 20:
+                    r, g, b = 65535, 4096, 0x8000
+                if x == y:
+                    r, g, b = 0, 0, 0
+                a = 65535 if x < 8 else (x + y) * 65535 // (w + h - 2)
+                if 30 <= x < 40 and 25 <= y < 35:
+                    a = 0
+                px.append((r, g, b, a))
+        return px
+
+    def save(name, data, w, h, rgba):
+        with open(os.path.join(OUT, name), 'wb') as f:
+            f.write(data)
+        ref = Image.frombytes('RGBA', (w, h), bytes(rgba))
+        ref.convert('RGBA').save(os.path.join(OUT, name.rsplit('.', 1)[0] + '.ref.png'))
+        golden[name] = fnv(w, h, rgba)
+
+    # ---- PNG, written by hand: every row filter in turn, IDAT in three chunks, gAMA and tEXt skipped.
+
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+
+    def pack_row(samples, depth):
+        if depth == 8:
+            return bytes(samples)
+        if depth == 16:
+            return b''.join(struct.pack('>H', s) for s in samples)
+        out, acc, n = bytearray(), 0, 0
+        for s in samples:
+            acc = (acc << depth) | s
+            n += depth
+            if n == 8:
+                out.append(acc); acc = 0; n = 0
+        if n:
+            out.append(acc << (8 - n))
+        return bytes(out)
+
+    def paeth(a, b, c):
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        return a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+
+    def filter_rows(rows, bpp, start):
+        out, prev = bytearray(), None
+        for i, row in enumerate(rows):
+            f = (start + i) % 5
+            up = prev if prev is not None else bytes(len(row))
+            out.append(f)
+            for x in range(len(row)):
+                a = row[x - bpp] if x >= bpp else 0
+                b = up[x]
+                c = up[x - bpp] if x >= bpp else 0
+                pred = [0, a, b, (a + b) // 2, paeth(a, b, c)][f]
+                out.append((row[x] - pred) & 255)
+            prev = row
+        return bytes(out)
+
+    ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+
+    def write_png(w, h, color, depth, pixels, interlace=False, plte=None, trns=None):
+        # pixels: per pixel a tuple of samples at `depth`.
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
+        bpp = max(1, channels * depth // 8)
+        raw = bytearray()
+        passes = ADAM7 if interlace else [(0, 0, 1, 1)]
+        k = 0
+        for (x0, y0, dx, dy) in passes:
+            rows = []
+            for y in range(y0, h, dy):
+                samples = []
+                for x in range(x0, w, dx):
+                    samples.extend(pixels[y * w + x])
+                if samples:
+                    rows.append(pack_row(samples, depth))
+            raw += filter_rows(rows, bpp, k)
+            k += len(rows)
+        z = zlib.compress(bytes(raw), 9)
+        out = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, depth, color, 0, 0, 1 if interlace else 0))
+        out += chunk(b'gAMA', struct.pack('>I', 45455)) + chunk(b'tEXt', b'Comment\x00made for this repository')
+        if plte:
+            out += chunk(b'PLTE', bytes(plte))
+        if trns is not None:
+            out += chunk(b'tRNS', bytes(trns))
+        third = len(z) // 3
+        out += chunk(b'IDAT', z[:third]) + chunk(b'IDAT', z[third:2 * third]) + chunk(b'IDAT', z[2 * third:])
+        out += chunk(b'IEND', b'')
+        return out
+
+    pic = picture(W, H)
+
+    def gray16(p):
+        return (p[0] * 3 + p[1] * 5 + p[2] * 2) // 10
+
+    def make_gray(depth, interlace=False, key=None):
+        mx = (1 << depth) - 1
+        pixels, rgba = [], []
+        for p in pic:
+            v = gray16(p) * mx // 65535
+            pixels.append((v,))
+            g8 = v >> 8 if depth == 16 else v * (255 // mx)
+            a = 0 if key is not None and v == key else 255
+            rgba += [g8, g8, g8, a]
+        trns = struct.pack('>H', key) if key is not None else None
+        return write_png(W, H, 0, depth, pixels, interlace, trns=trns), rgba
+
+    def make_rgb(depth, interlace=False, key=None):
+        pixels, rgba = [], []
+        for p in pic:
+            v = tuple(c >> 8 for c in p[:3]) if depth == 8 else tuple(p[:3])
+            pixels.append(v)
+            a = 0 if key is not None and v == key else 255
+            hi = [c >> 8 for c in v] if depth == 16 else list(v)
+            rgba += hi + [a]
+        trns = struct.pack('>HHH', *key) if key is not None else None
+        return write_png(W, H, 2, depth, pixels, interlace, trns=trns), rgba
+
+    def make_ga(depth, interlace=False):
+        pixels, rgba = [], []
+        for p in pic:
+            g, a = gray16(p), p[3]
+            if depth == 8:
+                pixels.append((g >> 8, a >> 8))
+            else:
+                pixels.append((g, a))
+            rgba += [g >> 8, g >> 8, g >> 8, a >> 8]
+        return write_png(W, H, 4, depth, pixels, interlace), rgba
+
+    def make_rgba(depth, interlace=False):
+        pixels, rgba = [], []
+        for p in pic:
+            pixels.append(tuple(c >> 8 for c in p) if depth == 8 else p)
+            rgba += [c >> 8 for c in p]
+        return write_png(W, H, 6, depth, pixels, interlace), rgba
+
+    def make_palette(depth, interlace=False):
+        n = 1 << depth
+        # A palette of n colours from a quantized copy of the picture; tRNS for some entries.
+        img = Image.frombytes('RGBA', (W, H), bytes(c >> 8 for p in pic for c in p)).convert('RGB')
+        q = img.quantize(colors=n)
+        pal = q.getpalette()[:3 * n]
+        pal += [0] * (3 * n - len(pal))
+        idx = list(q.get_flattened_data())
+        trns = [255 - 40 * i if i < 5 else 255 for i in range(min(n, 6))]
+        pixels = [(i,) for i in idx]
+        rgba = []
+        for i in idx:
+            rgba += pal[3 * i:3 * i + 3] + [trns[i] if i < len(trns) else 255]
+        return write_png(W, H, 3, depth, pixels, interlace, plte=pal, trns=trns), rgba
+
+    samples = [
+        ('png_gray1.png', make_gray(1)), ('png_gray2.png', make_gray(2)), ('png_gray4.png', make_gray(4)),
+        ('png_gray8.png', make_gray(8)), ('png_gray16.png', make_gray(16)),
+        ('png_gray8_trns.png', make_gray(8, key=100)), ('png_gray16_trns.png', make_gray(16, key=gray16(pic[0]))),
+        ('png_rgb8.png', make_rgb(8)), ('png_rgb16.png', make_rgb(16)),
+        ('png_rgb8_trns.png', make_rgb(8, key=tuple(c >> 8 for c in pic[15 + 10 * W][:3]))),
+        ('png_pal1.png', make_palette(1)), ('png_pal2.png', make_palette(2)), ('png_pal4.png', make_palette(4)), ('png_pal8.png', make_palette(8)),
+        ('png_ga8.png', make_ga(8)), ('png_ga16.png', make_ga(16)),
+        ('png_rgba8.png', make_rgba(8)), ('png_rgba16.png', make_rgba(16)),
+        ('png_rgba8_adam7.png', make_rgba(8, True)), ('png_gray1_adam7.png', make_gray(1, True)),
+        ('png_pal4_adam7.png', make_palette(4, True)), ('png_rgb16_adam7.png', make_rgb(16, True)),
+    ]
+    for name, (data, rgba) in samples:
+        save(name, data, W, H, rgba)
+        # PIL agrees with the reference where it reads the depth the same way (not 16-bit).
+        if '16' not in name:
+            got = list(Image.open(os.path.join(OUT, name)).convert('RGBA').tobytes())
+            assert got == rgba, name
+
+    # ---- GIF
+
+    def lzw(indices, min_size, clear_when_full=True):
+        clear, eoi = 1 << min_size, (1 << min_size) + 1
+        out, acc, nbits = bytearray(), 0, 0
+        def emit(code, size):
+            nonlocal acc, nbits
+            acc |= code << nbits
+            nbits += size
+            while nbits >= 8:
+                out.append(acc & 255); acc >>= 8; nbits -= 8
+        def reset():
+            return {(None, i): i for i in range(clear)}, eoi + 1, min_size + 1, eoi + 1, True
+        table, nxt, size, dec_next, first = reset()
+        emit(clear, size)
+        prefix = None
+        reached_full = False
+        def sent(code):
+            nonlocal size, dec_next, first
+            emit(code, size)
+            if first:
+                first = False
+                return
+            if dec_next < 4096:
+                dec_next += 1
+                if dec_next == (1 << size) and size < 12:
+                    size += 1
+        for k in indices:
+            if prefix is None:
+                prefix = k
+                continue
+            if (prefix, k) in table:
+                prefix = table[(prefix, k)]
+                continue
+            sent(prefix)
+            if nxt < 4096:
+                table[(prefix, k)] = nxt
+                nxt += 1
+            else:
+                reached_full = True
+                if clear_when_full:
+                    emit(clear, size)
+                    table, nxt, size, dec_next, first = reset()
+            prefix = k
+        sent(prefix)
+        emit(eoi, size)
+        if nbits:
+            out.append(acc & 255)
+        return bytes(out), reached_full
+
+    def sub_blocks(data):
+        out = bytearray()
+        for i in range(0, len(data), 255):
+            part = data[i:i + 255]
+            out.append(len(part)); out += part
+        out.append(0)
+        return bytes(out)
+
+    def write_gif(sw, sh, gct, frames, extra=b''):
+        # frames: (left, top, w, h, indices, lct or None, transparent or None, interlace)
+        out = bytearray(b'GIF89a')
+        flags = 0
+        if gct:
+            size = (len(gct) // 3).bit_length() - 1
+            flags = 0x80 | 0x70 | (size - 1)
+        out += struct.pack('<HHBBB', sw, sh, flags, 0, 0)
+        if gct:
+            out += bytes(gct)
+        out += extra
+        for (left, top, w, h, idx, lct, tr, inter, min_size, full) in frames:
+            if tr is not None:
+                out += b'\x21\xf9\x04' + bytes([1]) + struct.pack('<H', 10) + bytes([tr, 0])
+            f = 0x40 if inter else 0
+            if lct:
+                f |= 0x80 | ((len(lct) // 3).bit_length() - 2)
+            out += b'\x2c' + struct.pack('<HHHHB', left, top, w, h, f)
+            if lct:
+                out += bytes(lct)
+            rows = list(range(h))
+            if inter:
+                rows = list(range(0, h, 8)) + list(range(4, h, 8)) + list(range(2, h, 4)) + list(range(1, h, 2))
+            ordered = [idx[r * w + x] for r in rows for x in range(w)]
+            data, reached = lzw(ordered, min_size, full)
+            out.append(min_size)
+            out += sub_blocks(data)
+        out += b'\x3b'
+        return bytes(out), reached
+
+    def gif_expect(sw, sh, gct, frame):
+        left, top, w, h, idx, lct, tr, inter, _, _ = frame
+        table = lct or gct
+        rgba = [0] * (sw * sh * 4)
+        for y in range(h):
+            for x in range(w):
+                i = idx[y * w + x]
+                if i == tr:
+                    continue
+                o = ((top + y) * sw + left + x) * 4
+                rgba[o:o + 4] = table[3 * i:3 * i + 3] + [255]
+        return rgba
+
+    base8 = Image.frombytes('RGBA', (W, H), bytes(c >> 8 for p in pic for c in p)).convert('RGB')
+    q = base8.quantize(colors=64)
+    pal64 = q.getpalette()[:192]
+    pal64 += [0] * (192 - len(pal64))
+    idx64 = list(q.get_flattened_data())
+
+    # A palette picture with a transparent index, the global table.
+    fr = (0, 0, W, H, idx64, None, 5, False, 6, True)
+    data, _ = write_gif(W, H, pal64, [fr], extra=b'\x21\xfe' + sub_blocks(b'made for this repository'))
+    save('gif_palette.gif', data, W, H, gif_expect(W, H, pal64, fr))
+
+    # Interlaced, a local table, a smaller frame offset on a larger screen (the rest transparent).
+    fr = (7, 5, 40, 30, [idx64[(y + 3) * W + x + 2] for y in range(30) for x in range(40)], pal64, None, True, 6, True)
+    data, _ = write_gif(W, H, None, [fr], extra=b'\x21\xff\x0bNETSCAPE2.0' + sub_blocks(b'\x01\x00\x00'))
+    save('gif_interlaced.gif', data, W, H, gif_expect(W, H, None, fr))
+
+    # Two frames: the first is what is read.
+    fr1 = (0, 0, W, H, idx64, None, None, False, 6, True)
+    fr2 = (3, 3, 20, 20, [1] * 400, None, None, False, 6, True)
+    data, _ = write_gif(W, H, pal64, [fr1, fr2])
+    save('gif_anim.gif', data, W, H, gif_expect(W, H, pal64, fr1))
+    im = Image.open(os.path.join(OUT, 'gif_anim.gif'))
+    assert im.n_frames == 2
+    assert list(im.convert('RGBA').tobytes()) == gif_expect(W, H, pal64, fr1)
+
+    # 256 noisy colours: the table fills, then goes on at 12 bits without a clear.
+    rnd = random.Random(7)
+    pal256 = [rnd.randrange(256) for _ in range(768)]
+    NW, NH = 80, 70
+    idxn = [rnd.randrange(256) if rnd.random() < 0.8 else (x * y) & 255 for y in range(NH) for x in range(NW)]
+    fr = (0, 0, NW, NH, idxn, None, None, False, 8, False)
+    data, reached = write_gif(NW, NH, pal256, [fr])
+    assert reached
+    save('gif_noisy.gif', data, NW, NH, gif_expect(NW, NH, pal256, fr))
+    assert list(Image.open(os.path.join(OUT, 'gif_noisy.gif')).convert('RGBA').tobytes()) == gif_expect(NW, NH, pal256, fr)
+
+    # PIL's own writer, for an encoder that isn't this script's.
+    q.save(os.path.join(OUT, 'gif_pil.gif'), transparency=3)
+    # PIL keeps a transparent pixel's palette colour; the canvas is transparent black there.
+    pil = list(Image.open(os.path.join(OUT, 'gif_pil.gif')).convert('RGBA').tobytes())
+    for i in range(0, len(pil), 4):
+        if pil[i + 3] == 0:
+            pil[i:i + 4] = [0, 0, 0, 0]
+    golden['gif_pil.gif'] = fnv(W, H, pil)
+    Image.frombytes('RGBA', (W, H), bytes(pil)).save(os.path.join(OUT, 'gif_pil.ref.png'))
+
+    # ---- BMP
+
+    def info40(w, h, bits, comp, image_size, clr_used=0):
+        return struct.pack('<IiiHHIIiiII', 40, w, h, 1, bits, comp, image_size, 2835, 2835, clr_used, 0)
+
+    def file_header(rest_len, offset):
+        return b'BM' + struct.pack('<IHHI', 14 + rest_len, 0, 0, offset)
+
+    def pad_row(row):
+        return row + bytes((-len(row)) % 4)
+
+    def bmp_rows(w, h, row_of, top_down=False):
+        order = range(h) if top_down else range(h - 1, -1, -1)
+        return b''.join(pad_row(row_of(y)) for y in order)
+
+    def bmp_file(header, extra, pixels):
+        offset = 14 + len(header) + len(extra)
+        body = header + extra + pixels
+        return file_header(len(body), offset) + body
+
+    p8 = [tuple(c >> 8 for c in p) for p in pic]
+
+    def rgba_opaque():
+        return [v for p in p8 for v in (p[0], p[1], p[2], 255)]
+
+    # 24-bit, bottom-up, and top-down.
+    rows = bmp_rows(W, H, lambda y: bytes(v for x in range(W) for v in (p8[y * W + x][2], p8[y * W + x][1], p8[y * W + x][0])))
+    save('bmp_24.bmp', bmp_file(info40(W, H, 24, 0, len(rows)), b'', rows), W, H, rgba_opaque())
+    rows = bmp_rows(W, H, lambda y: bytes(v for x in range(W) for v in (p8[y * W + x][2], p8[y * W + x][1], p8[y * W + x][0])), top_down=True)
+    save('bmp_24_topdown.bmp', bmp_file(info40(W, -H, 24, 0, len(rows)), b'', rows), W, H, rgba_opaque())
+
+    # 32-bit BITMAPV5HEADER, BI_BITFIELDS with an alpha mask (straight alpha).
+    def v5(w, h, bits, comp, size, masks, clr_used=0):
+        head = struct.pack('<IiiHHIIiiII', 124, w, h, 1, bits, comp, size, 2835, 2835, clr_used, 0)
+        head += struct.pack('<IIII', *masks) + b'sRGB' + bytes(36) + struct.pack('<III', 0, 0, 0)
+        head += struct.pack('<IIII', 4, 0, 0, 0)
+        assert len(head) == 124
+        return head
+    rows = bmp_rows(W, H, lambda y: bytes(v for x in range(W) for v in (p8[y * W + x][2], p8[y * W + x][1], p8[y * W + x][0], p8[y * W + x][3])))
+    save('bmp_32_v5.bmp', bmp_file(v5(W, H, 32, 3, len(rows), (0xff0000, 0xff00, 0xff, 0xff000000)), b'', rows), W, H, [v for p in p8 for v in p])
+
+    # 32-bit BI_RGB with every fourth byte 0: opaque.
+    rows = bmp_rows(W, H, lambda y: bytes(v for x in range(W) for v in (p8[y * W + x][2], p8[y * W + x][1], p8[y * W + x][0], 0)))
+    save('bmp_32_x.bmp', bmp_file(info40(W, H, 32, 0, len(rows)), b'', rows), W, H, rgba_opaque())
+
+    # Palettes: 8, 4, 2 and 1 bits, from quantized copies; the 8-bit one with fewer colours than 256.
+    def pal_bmp(bits, colours, core=False):
+        qq = base8.quantize(colors=colours)
+        pal = qq.getpalette()[:3 * colours]
+        pal += [0] * (3 * colours - len(pal))
+        idx = list(qq.get_flattened_data())
+        def row(y):
+            acc, n, out = 0, 0, bytearray()
+            for x in range(W):
+                acc = (acc << bits) | idx[y * W + x]; n += bits
+                if n == 8:
+                    out.append(acc); acc = 0; n = 0
+            if n:
+                out.append(acc << (8 - n))
+            return bytes(out)
+        rows = bmp_rows(W, H, row)
+        if core:
+            pal += [0] * (3 * (1 << bits) - len(pal))
+            table = b''.join(bytes((pal[3 * i + 2], pal[3 * i + 1], pal[3 * i])) for i in range(1 << bits))
+            header = struct.pack('<IHHHH', 12, W, H, 1, bits)
+        else:
+            table = b''.join(bytes((pal[3 * i + 2], pal[3 * i + 1], pal[3 * i], 0)) for i in range(colours))
+            header = info40(W, H, bits, 0, len(rows), colours if colours < (1 << bits) else 0)
+        rgba = [v for i in idx for v in (pal[3 * i], pal[3 * i + 1], pal[3 * i + 2], 255)]
+        return bmp_file(header, table, rows), rgba, idx, pal
+    for bits, colours, name in ((8, 200, 'bmp_8.bmp'), (4, 16, 'bmp_4.bmp'), (2, 4, 'bmp_2.bmp'), (1, 2, 'bmp_1.bmp')):
+        data, rgba, _, _ = pal_bmp(bits, colours)
+        save(name, data, W, H, rgba)
+    data, rgba, _, _ = pal_bmp(8, 256, core=True)
+    save('bmp_core8.bmp', data, W, H, rgba)
+
+    # 16-bit 5-6-5, BI_BITFIELDS after a 40-byte header; and 5-5-5 BI_RGB.
+    def scale(v, bits):
+        m = (1 << bits) - 1
+        return (v * 255 + m // 2) // m
+    def px565(p):
+        r, g, b = p[0] >> 3, p[1] >> 2, p[2] >> 3
+        return (r << 11) | (g << 5) | b, (scale(r, 5), scale(g, 6), scale(b, 5))
+    rows = bmp_rows(W, H, lambda y: b''.join(struct.pack('<H', px565(p8[y * W + x])[0]) for x in range(W)))
+    rgba = [v for p in p8 for v in px565(p)[1] + (255,)]
+    save('bmp_565.bmp', bmp_file(info40(W, H, 16, 3, len(rows)), struct.pack('<III', 0xf800, 0x07e0, 0x001f), rows), W, H, rgba)
+    def px555(p):
+        r, g, b = p[0] >> 3, p[1] >> 3, p[2] >> 3
+        return (r << 10) | (g << 5) | b, (scale(r, 5), scale(g, 5), scale(b, 5))
+    rows = bmp_rows(W, H, lambda y: b''.join(struct.pack('<H', px555(p8[y * W + x])[0]) for x in range(W)))
+    rgba = [v for p in p8 for v in px555(p)[1] + (255,)]
+    save('bmp_555.bmp', bmp_file(info40(W, H, 16, 0, len(rows)), b'', rows), W, H, rgba)
+
+    # RLE8 and RLE4: encoded runs, absolute runs, end of line, a delta within a row and one over two
+    # rows (what a delta skips is transparent), end of bitmap.
+    def rle(idx, bits):
+        out = bytearray()
+        rgba_mask = [True] * (W * H)
+        rows_order = list(range(H - 1, -1, -1))  # bottom-up: the first row written is the bottom one
+        r = 0
+        while r < len(rows_order):
+            y = rows_order[r]
+            row = idx[y * W:(y + 1) * W]
+            x = 0
+            if r == 30:
+                out += b'\x00\x02\x00\x02'  # skip two rows, x stays 0
+                for yy in (rows_order[r], rows_order[r + 1]):
+                    for xx in range(W):
+                        rgba_mask[yy * W + xx] = False
+                r += 2
+                continue
+            while x < W:
+                if r == 20 and x == 10:
+                    out += b'\x00\x02\x05\x00'
+                    for xx in range(10, 15):
+                        rgba_mask[y * W + xx] = False
+                    x = 15
+                    continue
+                run = 1
+                while x + run < W and run < 255 and row[x + run] == row[x]:
+                    run += 1
+                if run >= 3 or W - x < 3:
+                    n = run if run >= 3 else 1
+                    v = row[x]
+                    out += bytes((n, v if bits == 8 else (v << 4) | v))
+                    x += n
+                    continue
+                n = 0
+                while x + n < W and n < 40 and not (x + n + 2 < W and row[x + n] == row[x + n + 1] == row[x + n + 2]):
+                    n += 1
+                if n < 3:
+                    out += bytes((1, row[x] if bits == 8 else (row[x] << 4) | row[x]))
+                    x += 1
+                    continue
+                lit = row[x:x + n]
+                out += bytes((0, n))
+                if bits == 8:
+                    body = bytes(lit)
+                else:
+                    body = bytes(((lit[i] << 4) | (lit[i + 1] if i + 1 < n else 0)) for i in range(0, n, 2))
+                out += body + bytes(len(body) % 2)
+                x += n
+            if r != len(rows_order) - 1:
+                out += b'\x00\x00'
+            r += 1
+        out += b'\x00\x01'
+        return bytes(out), rgba_mask
+    for bits, colours, name in ((8, 24, 'bmp_rle8.bmp'), (4, 16, 'bmp_rle4.bmp')):
+        qq = base8.quantize(colors=colours, method=Image.Quantize.MEDIANCUT)
+        pal = qq.getpalette()[:3 * colours]
+        pal += [0] * (3 * colours - len(pal))
+        idx = list(qq.get_flattened_data())
+        data, mask = rle(idx, bits)
+        table = b''.join(bytes((pal[3 * i + 2], pal[3 * i + 1], pal[3 * i], 0)) for i in range(colours))
+        header = info40(W, H, bits, 1 if bits == 8 else 2, len(data), colours)
+        rgba = []
+        for k, i in enumerate(idx):
+            rgba += (pal[3 * i], pal[3 * i + 1], pal[3 * i + 2], 255) if mask[k] else (0, 0, 0, 0)
+        save(name, bmp_file(header, table, data), W, H, rgba)
+
+    for k in sorted(golden):
+        print(k, '0x%016x' % golden[k], os.path.getsize(os.path.join(OUT, k)))
+
+== WebP (webp_*.webp, webp_*.ref.png) ==
+
+Made for this repository, from synthetic pictures (gradients, a hard-edged block and disc, a
+checkerboard, alpha rising across them with a transparent hole; stripes at twelve angles; small
+palettes; a smooth 1600 x 1200 gradient), and dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/).
+
+Made once with Python 3.13, Pillow 12.1.1 and libwebp 1.5.0's cwebp, dwebp and webpmux (MSYS2
+mingw64), by the three scripts below, run from the repository's root as
+    python make_src.py SCRATCH_DIR
+    python make_webp_samples.py image/tests/samples SCRATCH_DIR /g/Dev/msys64/mingw64/bin/libwebp-7.dll
+with cwebp, dwebp and webpmux on the PATH. Each NAME.ref.png is `dwebp NAME.webp -o NAME.ref.png`
+(no dithering: dwebp's default); an animation's is Pillow's first frame, as RGBA. The two
+webp_large_* files (the speed check) have no reference: their golden sums are the decoder's,
+recorded once it matched dwebp on every other sample. The golden sums in webp.ctx are FNV-1a
+(sum_pixels) of the decoded pixels.
+
+make_src.py:
+
+    # Synthetic source pictures for the WebP samples: gradients, hard edges, colour, varying alpha.
+    import sys, math
+    from PIL import Image
+    def picture(w, h, alpha, seed=0):
+        im = Image.new('RGBA', (w, h))
+        px = im.load()
+        for y in range(h):
+            for x in range(w):
+                r = x * 255 // max(1, w - 1)
+                g = y * 255 // max(1, h - 1)
+                b = int(128 + 127 * math.sin((x + 2 * y + seed) / 7.0))
+                if (w // 4) <= x < (w // 2) and (h // 4) <= y < (h // 2):
+                    r, g, b = 250, 30, 40
+                dx, dy = x - 3 * w // 4, y - h // 2
+                if dx * dx + dy * dy < (h // 5) ** 2:
+                    r, g, b = 20, 60, 230
+                if y > 3 * h // 4 and ((x // 4) + (y // 4)) % 2 == 0:
+                    r, g, b = 255 - r, 255 - g, 255 - b
+                a = 255
+                if alpha:
+                    a = (x * 255 // max(1, w - 1) + y * 2) % 256
+                    if dx * dx + dy * dy < (h // 8) ** 2:
+                        a = 0
+                    if x < w // 8:
+                        a = 255
+                px[x, y] = (r, g, b, a)
+        return im
+    out = sys.argv[1]
+    picture(128, 96, False).convert('RGB').save(out + '/rgb128.png')
+    picture(128, 96, True).save(out + '/rgba128.png')
+    picture(61, 37, False).convert('RGB').save(out + '/rgb61.png')
+    picture(61, 37, True).save(out + '/rgba61.png')
+    picture(64, 48, False, seed=5).convert('RGB').save(out + '/rgb64.png')
+    # Few colours: 2, 3, 11 and 40, for colour indexing with 8, 4, 2 and 1 pixels a byte.
+    for n, name in ((2, 'pal2'), (3, 'pal3'), (11, 'pal11'), (40, 'pal40')):
+        im = Image.new('RGBA', (75, 41))
+        px = im.load()
+        cols = [((i * 97) % 256, (i * 53 + 20) % 256, (i * 151 + 7) % 256, 255 if i % 3 else 128) for i in range(n)]
+        for y in range(41):
+            for x in range(75):
+                px[x, y] = cols[((x // 5) + (y // 3) * 2 + (x * y) // 37) % n]
+        im.save(out + '/' + name + '.png')
+    # Frames for the animations.
+    picture(96, 64, True, seed=1).save(out + '/frame1.png')
+    picture(96, 64, True, seed=9).save(out + '/frame2.png')
+    picture(40, 30, True, seed=3).save(out + '/small1.png')
+    picture(70, 50, False, seed=4).convert('RGBA').save(out + '/big2.png')
+    # A large smooth picture for the speed check.
+    w, h = 1600, 1200
+    im = Image.new('RGB', (w, h))
+    px = im.load()
+    for y in range(h):
+        for x in range(w):
+            px[x, y] = (x * 255 // (w - 1), y * 255 // (h - 1), (x + y) * 255 // (w + h - 2))
+    im.save(out + '/large.png')
+    # Alpha made for the horizontal filter: each row a ramp of its own slope.
+    im = picture(61, 37, False).convert('RGBA')
+    px = im.load()
+    for y in range(37):
+        k = (y * 7) % 5
+        for x in range(61):
+            r, g, b, _ = px[x, y]
+            px[x, y] = (r, g, b, min(255, x * k))
+    im.save(out + '/rgba_h.png')
+    # Stripes at twelve angles over smooth curves, for the lossless predictors' modes.
+    w, h = 128, 96
+    im = Image.new('RGB', (w, h))
+    px = im.load()
+    for y in range(h):
+        for x in range(w):
+            a = [0.0, 0.5, 1.0, 2.0, -0.5, -1.0, -2.0, 0.25, 3.0, -3.0, 0.75, -0.75][(x // 32) + 4 * (y // 32)]
+            v = math.sin((x + a * y) / 3.0) * 100 + math.cos((x * x + y * y) / 500.0) * 50
+            px[x, y] = (int(128 + v) & 255, int(128 + v * 0.7 + x) & 255, int(128 - v * 0.5 + y) & 255)
+    im.save(out + '/modes.png')
+
+make_webp_samples.py:
+
+    import os, subprocess, sys
+    from PIL import Image
+
+    out = sys.argv[1]
+    src = sys.argv[2]
+
+    def run(*args):
+        subprocess.run(list(args), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def cwebp(name, source, *args):
+        path = os.path.join(out, name + ".webp")
+        run("cwebp", "-quiet", *args, os.path.join(src, source), "-o", path)
+        run("dwebp", path, "-o", os.path.join(out, name + ".ref.png"))
+
+    cwebp("webp_lossy", "rgb128.png")
+    cwebp("webp_lossy_odd", "rgb61.png", "-q", "90")
+    # Eight token partitions and four segments: cwebp has no option for partitions, so
+    # encode_parts.py (below) sets libwebp's WebPConfig through ctypes.
+    run(sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "encode_parts.py"), sys.argv[3],
+        os.path.join(src, "rgb128.png"), os.path.join(out, "webp_lossy_parts.webp"), "60")
+    run("dwebp", os.path.join(out, "webp_lossy_parts.webp"), "-o", os.path.join(out, "webp_lossy_parts.ref.png"))
+    cwebp("webp_lossy_simple", "rgb61.png", "-nostrong", "-f", "60", "-sharpness", "3")
+    cwebp("webp_lossy_strong", "rgb64.png", "-strong", "-f", "80", "-sharpness", "6", "-q", "30")
+    cwebp("webp_lossy_nofilter", "rgb64.png", "-f", "0", "-sns", "0", "-q", "95")
+    cwebp("webp_lossy_alpha", "frame1.png")
+    cwebp("webp_lossy_alpha_raw", "rgba61.png", "-alpha_method", "0")
+    cwebp("webp_lossy_alpha_none", "rgba61.png", "-alpha_filter", "none")
+    cwebp("webp_lossy_alpha_best", "rgba128.png", "-alpha_filter", "best")
+    cwebp("webp_lossy_alpha_horizontal", "rgba_h.png", "-alpha_q", "50", "-alpha_filter", "best")
+    cwebp("webp_lossless_z0", "rgba61.png", "-lossless", "-z", "0")
+    cwebp("webp_lossless_z5", "rgba128.png", "-lossless", "-z", "5")
+    cwebp("webp_lossless_z9", "rgb128.png", "-lossless", "-z", "9")
+    cwebp("webp_lossless_pal3", "pal3.png", "-lossless")
+    cwebp("webp_lossless_modes", "modes.png", "-lossless", "-z", "9")
+    cwebp("webp_lossless_pal2", "pal2.png", "-lossless", "-z", "6")
+    cwebp("webp_lossless_pal11", "pal11.png", "-lossless", "-z", "6")
+    cwebp("webp_lossless_pal40", "pal40.png", "-lossless", "-z", "9")
+
+    # Animations: Pillow's (two frames), and one put together by webpmux with its first frame at an
+    # offset of a larger canvas. Their references are Pillow's first frame, as RGBA.
+    f1 = Image.open(os.path.join(src, "frame1.png"))
+    f2 = Image.open(os.path.join(src, "frame2.png"))
+    f1.save(os.path.join(out, "webp_anim.webp"), save_all=True, append_images=[f2], duration=100, loop=0)
+    f1.save(os.path.join(out, "webp_anim_lossless.webp"), save_all=True, append_images=[f2], duration=100, loop=0, lossless=True)
+    run("cwebp", "-quiet", "-lossless", os.path.join(src, "small1.png"), "-o", os.path.join(src, "small1.webp"))
+    run("cwebp", "-quiet", os.path.join(src, "big2.png"), "-o", os.path.join(src, "big2.webp"))
+    run("webpmux", "-frame", os.path.join(src, "small1.webp"), "+100+10+20", "-frame", os.path.join(src, "big2.webp"), "+100+0+0",
+        "-loop", "0", "-o", os.path.join(out, "webp_anim_offset.webp"))
+    for name in ("webp_anim", "webp_anim_lossless", "webp_anim_offset"):
+        im = Image.open(os.path.join(out, name + ".webp"))
+        im.seek(0)
+        im.convert("RGBA").save(os.path.join(out, name + ".ref.png"))
+
+    # The speed samples: a 1600 by 1200 smooth gradient, lossy and lossless; no reference.
+    run("cwebp", "-quiet", os.path.join(src, "large.png"), "-o", os.path.join(out, "webp_large_lossy.webp"))
+    run("cwebp", "-quiet", "-lossless", os.path.join(src, "large.png"), "-o", os.path.join(out, "webp_large_lossless.webp"))
+
+encode_parts.py:
+
+    # Encodes a PNG as lossy WebP with 8 token partitions and 4 segments through libwebp's own
+    # WebPConfig (cwebp 1.5 has no option for partitions), by ctypes.
+    import ctypes as C, sys
+    from PIL import Image
+
+    lib = C.CDLL(sys.argv[1])
+    im = Image.open(sys.argv[2]).convert("RGB")
+    quality = float(sys.argv[4])
+
+    class Config(C.Structure):
+        _fields_ = [(n, t) for n, t in [
+            ("lossless", C.c_int), ("quality", C.c_float), ("method", C.c_int), ("image_hint", C.c_int),
+            ("target_size", C.c_int), ("target_PSNR", C.c_float), ("segments", C.c_int), ("sns_strength", C.c_int),
+            ("filter_strength", C.c_int), ("filter_sharpness", C.c_int), ("filter_type", C.c_int), ("autofilter", C.c_int),
+            ("alpha_compression", C.c_int), ("alpha_filtering", C.c_int), ("alpha_quality", C.c_int), ("pass_", C.c_int),
+            ("show_compressed", C.c_int), ("preprocessing", C.c_int), ("partitions", C.c_int), ("partition_limit", C.c_int),
+            ("emulate_jpeg_size", C.c_int), ("thread_level", C.c_int), ("low_memory", C.c_int), ("near_lossless", C.c_int),
+            ("exact", C.c_int), ("use_delta_palette", C.c_int), ("use_sharp_yuv", C.c_int), ("qmin", C.c_int), ("qmax", C.c_int)]]
+
+    class Picture(C.Structure):
+        _fields_ = [("use_argb", C.c_int), ("colorspace", C.c_int), ("width", C.c_int), ("height", C.c_int),
+            ("y", C.c_void_p), ("u", C.c_void_p), ("v", C.c_void_p), ("y_stride", C.c_int), ("uv_stride", C.c_int),
+            ("a", C.c_void_p), ("a_stride", C.c_int), ("pad1", C.c_uint32 * 2), ("argb", C.c_void_p), ("argb_stride", C.c_int),
+            ("pad2", C.c_uint32 * 3), ("writer", C.c_void_p), ("custom_ptr", C.c_void_p), ("extra_info_type", C.c_int),
+            ("extra_info", C.c_void_p), ("stats", C.c_void_p), ("error_code", C.c_int), ("progress_hook", C.c_void_p),
+            ("user_data", C.c_void_p), ("pad3", C.c_uint32 * 3), ("pad4", C.c_void_p), ("pad5", C.c_void_p),
+            ("pad6", C.c_uint32 * 8), ("memory_", C.c_void_p), ("memory_argb_", C.c_void_p), ("pad7", C.c_void_p * 2)]
+
+    class Writer(C.Structure):
+        _fields_ = [("mem", C.c_void_p), ("size", C.c_size_t), ("max_size", C.c_size_t), ("pad", C.c_uint32 * 1)]
+
+    ABI = 0x0210
+    cfg = Config()
+    assert lib.WebPConfigInitInternal(C.byref(cfg), 0, C.c_float(quality), ABI)
+    cfg.segments = 4
+    cfg.partitions = 3
+    cfg.low_memory = 1  # the token buffer (not low_memory) keeps one partition
+    assert lib.WebPValidateConfig(C.byref(cfg))
+    pic = Picture()
+    assert lib.WebPPictureInitInternal(C.byref(pic), ABI)
+    pic.width, pic.height = im.size
+    rgb = im.tobytes()
+    assert lib.WebPPictureImportRGB(C.byref(pic), rgb, im.size[0] * 3)
+    w = Writer()
+    lib.WebPMemoryWriterInit(C.byref(w))
+    pic.writer = C.cast(lib.WebPMemoryWrite, C.c_void_p).value
+    pic.custom_ptr = C.cast(C.byref(w), C.c_void_p).value
+    assert lib.WebPEncode(C.byref(cfg), C.byref(pic)), pic.error_code
+    open(sys.argv[3], "wb").write(C.string_at(w.mem, w.size))
+
+webp_hostile_groups.webp (no reference: too large to decode under the prefix-code budget) is a
+256 x 256 VP8L stream whose entropy image gives 4096 groups a tile each, made by a review's
+generator, gen.py below, as `python gen.py 256 256 4096 image/tests/samples/webp_hostile_groups.webp`.
+
+gen.py:
+
+    import struct, sys
+    class W:
+        def __init__(s): s.bits=[]
+        def put(s,v,n):
+            for i in range(n): s.bits.append((v>>i)&1)
+        def bytes(s):
+            out=bytearray((len(s.bits)+7)//8)
+            for i,b in enumerate(s.bits):
+                if b: out[i>>3]|=1<<(i&7)
+            return bytes(out)
+    def rev8(x): return int('{:08b}'.format(x)[::-1],2)
+    def simple1(w,sym=0):  # simple code, 1 symbol, 1-bit symbol
+        w.put(1,1); w.put(0,1); w.put(0,1); w.put(sym,1)
+    def all8(w, use_max):
+        # normal code: code-length code with only symbol 8 (index 11 in order) of length 1
+        w.put(0,1); w.put(12-4,4)
+        for i in range(12): w.put(1 if i==11 else 0,3)
+        if use_max:
+            w.put(1,1); w.put(3,3); w.put(254,8)   # nbits=8, max_symbol=256
+        else:
+            w.put(0,1)
+    W_, H_ = int(sys.argv[1]), int(sys.argv[2])
+    groups = int(sys.argv[3])
+    w=W()
+    w.put(0x2F,8); w.put(W_-1,14); w.put(H_-1,14); w.put(0,1); w.put(0,3)
+    w.put(0,1)            # no transforms
+    w.put(0,1)            # no colour cache
+    w.put(1,1); w.put(0,3) # meta codes, tile bits 2
+    hx=(W_+3)>>2; hy=(H_+3)>>2
+    assert hx*hy>=groups
+    # entropy image: no cache, 5 codes
+    w.put(0,1)
+    all8(w,True); all8(w,False); simple1(w); simple1(w); simple1(w)
+    for i in range(hx*hy):
+        g = i % groups
+        w.put(rev8(g & 255),8); w.put(rev8(g>>8),8)
+    for g in range(groups):
+        for j in range(5): simple1(w)
+    body=w.bytes()
+    chunk=b'VP8L'+struct.pack('<I',len(body))+body+(b'\0' if len(body)&1 else b'')
+    riff=b'RIFF'+struct.pack('<I',4+len(chunk))+b'WEBP'+chunk
+    open(sys.argv[4],'wb').write(riff)
+    print(len(riff))
+
+JPEG, more (made for this repository, CC0 1.0 as above):
+  - jpeg_partial_*.jpg: the first scans of jpeg_progressive.jpg, jpeg_progressive_odd.jpg and
+    jpeg_progressive_gray.jpg, then an end marker (jpeg_partial_cut: the 5th scan cut 60 bytes
+    in), by the script below; each .ref.png is Pillow's decoding (libjpeg-turbo 3.1.3, which
+    smooths the blocks of an incomplete progressive file).
+  - jpeg_big_*.jpg: a 512 by 512 gradient, pixel (x, y) = (x / 2, y / 2, (x + y) / 4), saved by
+    Pillow at quality 20: gray, 4:2:0, 4:2:2, 4:4:4 and CMYK, each sequential and progressive.
+  - jpeg_refine_bomb.jpg: a progressive 4096 by 4096 gray file of 100 AC refinement scans of EOB
+    runs (Python, by hand: an AC table of one code, '0' for EOB14, and scan data of that code).
+  - jpeg_bad_code.jpg, jpeg_bad_code.ref.png: a 13 by 2 gray file whose scan data, bytes 0x00
+    and 0x24, is mostly no Huffman code (Python, by hand); the reference is Pillow's decoding.
+
+    # the partial files
+    import os, sys
+    from PIL import Image
+    out = sys.argv[1]
+    def scans(data):
+        i, found = 2, []
+        while i < len(data) - 1:
+            if data[i] != 0xFF: i += 1; continue
+            m = data[i + 1]
+            if m == 0xD9: break
+            n = (data[i + 2] << 8) | data[i + 3]
+            if m != 0xDA: i += 2 + n; continue
+            j = i + 2 + n
+            while not (data[j] == 0xFF and data[j + 1] not in (0, 0xFF) and not 0xD0 <= data[j + 1] <= 0xD7): j += 1
+            found.append((i, j)); i = j
+        return found
+    def partial(src, name, keep, cut=None):
+        data = open(os.path.join(out, src), "rb").read()
+        s = scans(data)
+        end = s[keep - 1][1] if cut is None else s[keep - 1][0] + cut
+        path = os.path.join(out, name + ".jpg")
+        open(path, "wb").write(data[:end] + b"\xFF\xD9")
+        Image.open(path).convert("RGB").save(os.path.join(out, name + ".ref.png"))
+    partial("jpeg_progressive.jpg", "jpeg_partial_dc", 1)
+    partial("jpeg_progressive.jpg", "jpeg_partial_2", 2)
+    partial("jpeg_progressive.jpg", "jpeg_partial_5", 5)
+    partial("jpeg_progressive.jpg", "jpeg_partial_8", 8)
+    partial("jpeg_progressive_odd.jpg", "jpeg_partial_444", 4)
+    partial("jpeg_progressive_gray.jpg", "jpeg_partial_gray", 3)
+    partial("jpeg_progressive.jpg", "jpeg_partial_cut", 5, cut=60)

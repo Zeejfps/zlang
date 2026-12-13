@@ -1,0 +1,12 @@
+use build::Build
+
+// image's tests (`kotor/tools/ctxc test image/tests`): each format's samples (samples/, made for
+// this repository, with a reference PNG each) decoded to their golden checksums and against their
+// references, malformed and cut-short files refused without a panic, the limits, the writers read
+// back, and the scaler.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "image_tests", root = "." }
+    build::add_sources{ &b, exe, dir = "../core" }
+    build::add_sources{ &b, exe, dir = "../../png" }
+    build::deny_unchecked{ &b, exe, except = [] }
+}

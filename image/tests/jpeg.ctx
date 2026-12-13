@@ -1,0 +1,540 @@
+// image's JPEG reader and writer. Each sample in samples/ (made for this repository with PIL and
+// libjpeg-turbo's cjpeg, see samples/LICENSE.txt) is decoded and compared with its reference PNG,
+// PIL's decoding of it (EXIF-transposed for the jpeg_exif ones), and its checksum is golden.
+//
+// The tolerance against PIL is 0 for every sample: the reader computes what libjpeg-turbo (PIL's
+// decoder) computes, step by step (its accurate integer IDCT, its "fancy" upsampling, its YCbCr
+// arithmetic, PIL's CMYK conversion), so the pictures are the same bits.
+use std::{Clock, Fs, Mem, Test, alloc, arena, clock, heap, list, mem, utf8}
+
+namespace image_tests {
+    // samples/NAME.jpg decoded and compared with samples/NAME.ref.png: no channel more than
+    // `tolerance` apart, and the decoded picture's checksum `sum`.
+    fn check_jpeg { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, tolerance: u32, sum: u64 } -> ! {
+        let mut jpg = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ b = &jpg, text = @fmt("{}.jpg", name) }
+        let mut png = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ b = &png, text = @fmt("{}.ref.png", name) }
+        let bytes = try read_sample{ &t, &fs, heap, name = utf8::view{ b = jpg }.bytes }
+        let ref_bytes = try read_sample{ &t, &fs, heap, name = utf8::view{ b = png }.bytes }
+        let got = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::unknown, limits = image::Limits{ .. } }
+        let want = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes = ref_bytes, kind = image::Kind::png, limits = image::Limits{ .. } }
+        @expect(&t, got.width == want.width)
+        @expect(&t, got.height == want.height)
+        @expect(&t, find_largest_difference{ a = got, b = want } <= tolerance)
+        @expect(&t, sum_pixels{ pixels = got } == sum)
+        let mut opaque = true
+        for i in 0..got.rgba.len / 4 { if got.rgba[i * 4 + 3] != 255 { opaque = false } }
+        @expect(&t, opaque)
+    }
+
+    #test
+    fn jpeg_reads_baseline_420 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_420", tolerance = 0, sum = 14145029945851148499 }
+    }
+
+    #test
+    fn jpeg_reads_baseline_444 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_444", tolerance = 0, sum = 630283125894167041 }
+    }
+
+    #test
+    fn jpeg_reads_baseline_422 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_422", tolerance = 0, sum = 14991057697458324019 }
+    }
+
+    #test
+    fn jpeg_reads_411 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_411", tolerance = 0, sum = 15708042520003582127 }
+    }
+
+    #test
+    fn jpeg_reads_440 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_440", tolerance = 0, sum = 10204953413021352751 }
+    }
+
+    #test
+    fn jpeg_reads_mixed_sampling { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_mixed", tolerance = 0, sum = 5452604124529712197 }
+    }
+
+    #test
+    fn jpeg_reads_3x2_sampling { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_3x2", tolerance = 0, sum = 4094116617913892851 }
+    }
+
+    #test
+    fn jpeg_reads_gray { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_gray", tolerance = 0, sum = 5014032467738990920 }
+    }
+
+    #test
+    fn jpeg_reads_rgb { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_rgb", tolerance = 0, sum = 16674203477157622689 }
+    }
+
+    #test
+    fn jpeg_reads_adobe_cmyk { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_cmyk", tolerance = 0, sum = 4989280559437225872 }
+    }
+
+    #test
+    fn jpeg_reads_an_odd_size { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_odd", tolerance = 0, sum = 2853608042456972730 }
+    }
+
+    #test
+    fn jpeg_reads_restart_intervals { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_restart", tolerance = 0, sum = 14145029945851148499 }
+    }
+
+    #test
+    fn jpeg_reads_progressive { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_progressive", tolerance = 0, sum = 14145029945851148499 }
+    }
+
+    #test
+    fn jpeg_reads_progressive_odd_444 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_progressive_odd", tolerance = 0, sum = 7130298818018898726 }
+    }
+
+    #test
+    fn jpeg_reads_progressive_with_restarts { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_progressive_restart", tolerance = 0, sum = 4554727587819765955 }
+    }
+
+    #test
+    fn jpeg_reads_progressive_gray { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_progressive_gray", tolerance = 0, sum = 5014032467738990920 }
+    }
+
+    #test
+    fn jpeg_smooths_an_incomplete_progressive_file_as_libjpeg { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // A progressive file's first scans and the end marker: libjpeg-turbo smooths the blocks
+        // whose low AC coefficients aren't known yet. After the DC scan alone it estimates the DC
+        // too; jpeg_partial_cut's last scan stops 60 bytes in, so the rows after it are smoothed
+        // by the progress before that scan.
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_dc", tolerance = 0, sum = 12157169805878979188 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_2", tolerance = 0, sum = 10614096163697877652 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_5", tolerance = 0, sum = 15472562100833669815 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_8", tolerance = 0, sum = 5276588915096000720 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_444", tolerance = 0, sum = 16457019564784708947 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_gray", tolerance = 0, sum = 9569766425806079664 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_partial_cut", tolerance = 0, sum = 3633876743705854453 }
+    }
+
+    #test
+    fn jpeg_reads_bits_that_are_no_huffman_code_as_libjpeg { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // Entropy-coded data of 0x00 and 0x24 bytes over tables of one code each: much of it is
+        // no code. libjpeg takes 17 bits and the symbol 0 for each, and goes on.
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_bad_code", tolerance = 0, sum = 1670130841998940030 }
+    }
+
+    #test
+    fn jpeg_turns_by_every_exif_orientation { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // 2 to 8, the odd ones with a big-endian (MM) TIFF header, the even ones little-endian.
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif2", tolerance = 0, sum = 3329342917711676426 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif3", tolerance = 0, sum = 3368845754002349594 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif4", tolerance = 0, sum = 1028851302988095462 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif5", tolerance = 0, sum = 13033008199528991558 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif6", tolerance = 0, sum = 1219747207516462850 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif7", tolerance = 0, sum = 873723500445545090 }
+        try check_jpeg{ &t, &fs, heap = &h, name = "jpeg_exif8", tolerance = 0, sum = 4309538966497511790 }
+    }
+
+    #test
+    fn jpeg_refuses_arithmetic_12_bit_and_lossless { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let arithmetic = try read_sample{ &t, &fs, heap = &h, name = "jpeg_refused_arithmetic.jpg" }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = arithmetic, limits = image::Limits{ .. } } is image::unsupported)
+        let twelve = try read_sample{ &t, &fs, heap = &h, name = "jpeg_refused_12bit.jpg" }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = twelve, limits = image::Limits{ .. } } is image::unsupported)
+        let lossless = try read_sample{ &t, &fs, heap = &h, name = "jpeg_refused_lossless.jpg" }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = lossless, limits = image::Limits{ .. } } is image::unsupported)
+    }
+
+    // ---- bad data: an error or a picture, never a panic, and soon.
+
+    // Decodes `bytes`, frees what it made, and says whether it was a picture.
+    fn decode_any { heap: *mut heap::Heap, bytes: []u8 } -> bool {
+        let r = image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap, bytes, limits = image::Limits{ .. } }
+        if r is ok{ value } {
+            let mut p = value
+            image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &p }
+            return true
+        }
+        return false
+    }
+
+    // Every sample cut at `stride` lengths apart (1: every length): no cut one is a picture.
+    fn cut_sample { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, stride: usize } -> ! {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        @require(&t, decode_any{ heap, bytes })
+        let mut pictures: u32 = 0
+        let mut len: usize = 0
+        while len < bytes.len - 1 {
+            if decode_any{ heap, bytes = bytes[..len] } { pictures = pictures + 1 }
+            len = len + stride
+        }
+        @expect(&t, pictures == 0)
+    }
+
+    #test
+    fn jpeg_refuses_every_cut_file { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_420.jpg", stride = 1 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_progressive.jpg", stride = 1 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_progressive_restart.jpg", stride = 1 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_restart.jpg", stride = 3 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_exif6.jpg", stride = 1 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_cmyk.jpg", stride = 5 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_gray.jpg", stride = 3 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_mixed.jpg", stride = 3 }
+        try cut_sample{ &t, &fs, heap = &h, name = "jpeg_progressive_odd.jpg", stride = 3 }
+    }
+
+    // `runs` copies of the sample, each with 1 to 4 bytes changed by an LCG: none panics.
+    fn change_sample { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, runs: u32, seed: u64 } -> ! {
+        let bytes = try read_sample{ &t, &fs, heap, name }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        let mut x = seed
+        let mut pictures: u32 = 0
+        for _ in 0..runs {
+            for b at i in bytes { copy[i] = b }
+            x = x *% 6364136223846793005 +% 1442695040888963407
+            let changes = 1 + (x >> 60) % 4
+            for _ in 0..changes {
+                x = x *% 6364136223846793005 +% 1442695040888963407
+                let at = 2 + @as(usize, (x >> 33) % @as(u64, bytes.len - 2))
+                copy[at] = @trunc(u8, x >> 13)
+            }
+            if decode_any{ heap, bytes = copy } { pictures = pictures + 1 }
+        }
+        // Most changes fall in the entropy-coded data, where they make a different picture.
+        @expect(&t, pictures > 0)
+    }
+
+    #test
+    fn jpeg_survives_changed_bytes { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_420.jpg", runs = 300, seed = 1 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_progressive.jpg", runs = 300, seed = 2 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_progressive_restart.jpg", runs = 300, seed = 3 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_restart.jpg", runs = 200, seed = 4 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_cmyk.jpg", runs = 200, seed = 5 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_mixed.jpg", runs = 200, seed = 6 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_exif7.jpg", runs = 200, seed = 7 }
+        try change_sample{ &t, &fs, heap = &h, name = "jpeg_progressive_gray.jpg", runs = 200, seed = 8 }
+    }
+
+    // A file of a start marker, then `segments`.
+    const SOI: []u8 = "\xFF\xD8"
+    // A frame header (SOF0) of 65535 by 65535, 3 components 4:2:0.
+    const SOF_HUGE: []u8 = "\xFF\xC0\x00\x11\x08\xFF\xFF\xFF\xFF\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    const SOF_ZERO_WIDTH: []u8 = "\xFF\xC0\x00\x0B\x08\x00\x10\x00\x00\x01\x01\x11\x00"
+    const SOF_ZERO_HEIGHT: []u8 = "\xFF\xC0\x00\x0B\x08\x00\x00\x00\x10\x01\x01\x11\x00"
+    const SOF_GRAY: []u8 = "\xFF\xC0\x00\x0B\x08\x00\x10\x00\x10\x01\x01\x11\x00"
+    const SOF_BAD_SAMPLING: []u8 = "\xFF\xC0\x00\x0B\x08\x00\x10\x00\x10\x01\x01\x51\x00"
+    const SOS_GRAY: []u8 = "\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00"
+    const EOI: []u8 = "\xFF\xD9"
+
+    fn join { heap: *mut heap::Heap, parts: [][]u8 } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        for p in parts {
+            for c in p { try list::push{ list = &out, item = c } }
+        }
+        return list::items{ list = out }
+    }
+
+    #test
+    fn jpeg_refuses_a_huge_frame_before_allocating { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let bytes = try join{ heap = &h, parts = [SOI, SOF_HUGE, EOI] }
+        // An arena of 4 KiB: had the reader allocated for the picture, it would fail for memory.
+        let pages = mem::pages{ &mem, size = 4096 } ifnull { return alloc::out_of_memory }
+        let mut small = arena::new{ buf = pages }
+        @expect(&t, image::decode_jpeg(arena::Arena){ realloc = arena::alloc, heap = &small, bytes, limits = image::Limits{ .. } } is image::too_large)
+        // The limits given are the ones held to: 16 by 16 is over a side of 15.
+        let gray = try join{ heap = &h, parts = [SOI, SOF_GRAY, EOI] }
+        @expect(&t, image::decode_jpeg(arena::Arena){ realloc = arena::alloc, heap = &small, bytes = gray, limits = image::Limits{ max_side = 15, .. } } is image::too_large)
+        @expect(&t, image::decode_jpeg(arena::Arena){ realloc = arena::alloc, heap = &small, bytes = gray, limits = image::Limits{ max_pixels = 255, .. } } is image::too_large)
+    }
+
+    #test
+    fn jpeg_refuses_bad_headers { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let zero_width = try join{ heap = &h, parts = [SOI, SOF_ZERO_WIDTH, EOI] }
+        @expect(&t, decode_any{ heap = &h, bytes = zero_width } == false)
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = zero_width, limits = image::Limits{ .. } } is image::malformed)
+        // A height of 0 says a DNL marker after the first scan gives it, which isn't read.
+        let zero_height = try join{ heap = &h, parts = [SOI, SOF_ZERO_HEIGHT, EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = zero_height, limits = image::Limits{ .. } } is image::unsupported)
+        let bad_sampling = try join{ heap = &h, parts = [SOI, SOF_BAD_SAMPLING, EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = bad_sampling, limits = image::Limits{ .. } } is image::malformed)
+        let scan_first = try join{ heap = &h, parts = [SOI, SOS_GRAY, "\x00\x00", EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = scan_first, limits = image::Limits{ .. } } is image::malformed)
+        // A frame and a scan, but no tables.
+        let no_tables = try join{ heap = &h, parts = [SOI, SOF_GRAY, SOS_GRAY, "\x00\x00", EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = no_tables, limits = image::Limits{ .. } } is image::malformed)
+        let no_end = try join{ heap = &h, parts = [SOI, SOF_GRAY] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = no_end, limits = image::Limits{ .. } } is image::malformed)
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = "\xFF\xD8", limits = image::Limits{ .. } } is image::malformed)
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = "", limits = image::Limits{ .. } } is image::malformed)
+    }
+
+    #test
+    fn jpeg_refuses_bad_huffman_tables { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // Three codes of 1 bit.
+        let over = try join{ heap = &h, parts = [SOI, "\xFF\xC4\x00\x16\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02", EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = over, limits = image::Limits{ .. } } is image::malformed)
+        // Two codes of 1 bit: the second is all ones, which libjpeg refuses too.
+        let ones = try join{ heap = &h, parts = [SOI, "\xFF\xC4\x00\x15\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01", EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = ones, limits = image::Limits{ .. } } is image::malformed)
+        // A DC table with the symbol 16.
+        let dc16 = try join{ heap = &h, parts = [SOI, "\xFF\xC4\x00\x14\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x10", EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = dc16, limits = image::Limits{ .. } } is image::malformed)
+        // Counts of 255 each: more symbols than 256, and than the segment.
+        let many = try join{ heap = &h, parts = [SOI, "\xFF\xC4\x00\x13\x10\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF", EOI] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = many, limits = image::Limits{ .. } } is image::malformed)
+        // A segment length past the file's end.
+        let long = try join{ heap = &h, parts = [SOI, "\xFF\xC4\xFF\xF0\x00"] }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = long, limits = image::Limits{ .. } } is image::malformed)
+    }
+
+    #test
+    fn jpeg_leaves_the_rest_gray_where_a_scan_stops_early { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let bytes = try read_sample{ &t, &fs, heap = &h, name = "jpeg_420.jpg" }
+        // The scan's first 40 bytes, then the end marker: as libjpeg does, the blocks the data
+        // didn't reach are left as they were, gray.
+        let mut start: usize = 0
+        for i in 0..bytes.len - 3 {
+            if start == 0 and bytes[i] == 0xFF and bytes[i + 1] == 0xDA { start = i + 2 + (@as(usize, bytes[i + 2]) << 8 | @as(usize, bytes[i + 3])) }
+        }
+        @require(&t, start > 0 and start + 40 < bytes.len)
+        let cut = try join{ heap = &h, parts = [bytes[..start + 40], EOI] }
+        let p = try image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = cut, limits = image::Limits{ .. } }
+        @require(&t, p.width == 96 and p.height == 64)
+        @expect(&t, is_near{ p, x = 95, y = 63, rgb = [128, 128, 128] })
+        @expect(&t, p.rgba[p.rgba.len - 4] == 128 and p.rgba[p.rgba.len - 3] == 128 and p.rgba[p.rgba.len - 2] == 128)
+    }
+
+    // A progressive 8 by 8 gray file of `scans` DC scans, each one byte of data.
+    fn make_scans { heap: *mut heap::Heap, scans: u32 } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        let head: []u8 = "\xFF\xD8\xFF\xC2\x00\x0B\x08\x00\x08\x00\x08\x01\x01\x11\x00\xFF\xC4\x00\x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xFF\xDB\x00\x43\x00"
+        for c in head { try list::push{ list = &out, item = c } }
+        for _ in 0..64 { try list::push{ list = &out, item = 1 } }
+        let scan: []u8 = "\xFF\xDA\x00\x08\x01\x01\x00\x00\x00\x00\x00"
+        for _ in 0..scans {
+            for c in scan { try list::push{ list = &out, item = c } }
+        }
+        for c in EOI { try list::push{ list = &out, item = c } }
+        return list::items{ list = out }
+    }
+
+    #test
+    fn jpeg_refuses_over_100_scans { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let hundred = try make_scans{ heap = &h, scans = 100 }
+        let p = try image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = hundred, limits = image::Limits{ .. } }
+        @expect(&t, p.width == 8 and p.rgba[0] == 128)
+        let more = try make_scans{ heap = &h, scans = 101 }
+        @expect(&t, image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = more, limits = image::Limits{ .. } } is image::unsupported)
+    }
+
+    // ---- memory and time, held to the pixels.
+
+    // The most bytes decode_jpeg holds at once for a sample (png.ctx's counting allocator), the
+    // picture it returns included; and nothing but the picture is left live.
+    fn measure_jpeg_peak { mut t: Test, mut fs: Fs, mut mem: Mem, name: []u8 } -> !usize {
+        let mut h = heap::new{ &mem }
+        let bytes = try read_sample{ &t, &fs, heap = &h, name }
+        let mut counted = Counted{ heap = heap::new{ &mem }, live = 0, peak = 0 }
+        let p = try image::decode_jpeg(Counted){ realloc = count_alloc, heap = &counted, bytes, limits = image::Limits{ .. } }
+        @expect(&t, counted.live == p.rgba.len)
+        return counted.peak
+    }
+
+    // The memory rule: a decode's peak is at most 8 bytes a pixel and a fixed amount, here three
+    // strips of the planes (an iMCU row each), under 128 bytes a pixel of width. Measured on the
+    // 512 by 512 samples, in bytes a pixel: sequential gray 5.01, 4:2:0 5.52, 4:2:2 6.02, 4:4:4
+    // 7.02, CMYK 8.03 (the planes and the RGBA); progressive the same, but CMYK 8.17 (its
+    // coefficients, 2 bytes a sample, before the RGBA is made, and 45 KB of plane strips).
+    #test
+    fn jpeg_decode_peak_is_at_most_8_bytes_a_pixel { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let names: [10][]u8 = [
+            "jpeg_big_gray.jpg", "jpeg_big_420.jpg", "jpeg_big_422.jpg", "jpeg_big_444.jpg", "jpeg_big_cmyk.jpg",
+            "jpeg_big_gray_progressive.jpg", "jpeg_big_420_progressive.jpg", "jpeg_big_422_progressive.jpg",
+            "jpeg_big_444_progressive.jpg", "jpeg_big_cmyk_progressive.jpg",
+        ]
+        for name in names {
+            let peak = try measure_jpeg_peak{ &t, &fs, &mem, name }
+            @expect(&t, peak <= 8 * 512 * 512 + 128 * 512)
+        }
+    }
+
+    #test
+    fn jpeg_bounds_refinement_inside_eob_runs { mut t: Test, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        // 3608 bytes: a progressive 4096 by 4096 gray file of a DC table, no DC scan and 100 AC
+        // refinement scans of the whole band, each a few EOB runs of 32767 blocks: libjpeg walks
+        // each block's band in each of them, 100 walks a block. The budget stops it at 8.
+        let bytes = try read_sample{ &t, &fs, heap = &h, name = "jpeg_refine_bomb.jpg" }
+        let mut counted = Counted{ heap = heap::new{ &mem }, live = 0, peak = 0 }
+        let start = clock::read_monotonic{ &clock }
+        let r = image::decode_jpeg(Counted){ realloc = count_alloc, heap = &counted, bytes, limits = image::Limits{ .. } }
+        let took = clock::read_monotonic{ &clock } - start
+        @expect(&t, r is image::unsupported)
+        // In well under a second (it took over one before the budget), in the coefficients'
+        // 2 bytes a pixel.
+        @expect(&t, took < 1000000000)
+        @expect(&t, counted.peak <= 4096 * 4096 * 8)
+        @expect(&t, counted.live == 0)
+    }
+
+    // A frame header of 4096 by 4096 CMYK, progressive, and what `segments` add.
+    const SOF_CMYK_PROGRESSIVE: []u8 = "\xFF\xC2\x00\x14\x08\x10\x00\x10\x00\x04\x01\x11\x00\x02\x11\x00\x03\x11\x00\x04\x11\x00"
+    const DQT_ONES: []u8 = "\xFF\xDB\x00\x43\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01"
+    const DHT_DC_ONE: []u8 = "\xFF\xC4\x00\x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    // A DC scan of all four components, then two bytes of data.
+    const SOS_CMYK_DC: []u8 = "\xFF\xDA\x00\x0E\x04\x01\x00\x02\x00\x03\x00\x04\x00\x00\x00\x00\x00\x00"
+
+    #test
+    fn jpeg_allocates_for_a_component_at_its_first_scan { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // The headers of a 4096 by 4096 progressive CMYK file and no scan, cut short: nothing is
+        // allocated for the picture.
+        let headers = try join{ heap = &h, parts = [SOI, DQT_ONES, DHT_DC_ONE, SOF_CMYK_PROGRESSIVE] }
+        let mut counted = Counted{ heap = heap::new{ &mem }, live = 0, peak = 0 }
+        @expect(&t, image::decode_jpeg(Counted){ realloc = count_alloc, heap = &counted, bytes = headers, limits = image::Limits{ .. } } is image::malformed{ why == "cut short before the end marker" })
+        @expect(&t, counted.peak == 0)
+        // With a scan of all four, cut short: the coefficients, 2 bytes a sample (8 a pixel), and
+        // the lists of their strips.
+        let scan = try join{ heap = &h, parts = [SOI, DQT_ONES, DHT_DC_ONE, SOF_CMYK_PROGRESSIVE, SOS_CMYK_DC] }
+        @expect(&t, image::decode_jpeg(Counted){ realloc = count_alloc, heap = &counted, bytes = scan, limits = image::Limits{ .. } } is image::malformed{ why == "a scan is cut short" })
+        @expect(&t, counted.peak <= 4096 * 4096 * 8 + 65536)
+        @expect(&t, counted.live == 0)
+    }
+
+    // ---- the writer, read back by the reader.
+
+    // A smooth picture: a gradient in each channel, at `alpha`.
+    fn make_gradient { heap: *mut heap::Heap, width: u32, height: u32, alpha: u8 } -> !image::Pixels {
+        let p = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap, width, height }
+        for y in 0..height {
+            for x in 0..width {
+                let i = (@as(usize, y) * @as(usize, width) + @as(usize, x)) * 4
+                p.rgba[i] = @trunc(u8, x * 255 / @max(width - 1, 1))
+                p.rgba[i + 1] = @trunc(u8, y * 255 / @max(height - 1, 1))
+                p.rgba[i + 2] = @trunc(u8, (x + y) * 255 / @max(width + height - 2, 1))
+                p.rgba[i + 3] = alpha
+            }
+        }
+        return p
+    }
+
+    // `pixels` written at `quality` and read back: a JPEG file, of the same size, no channel more
+    // than `tolerance` from the original. Returns the file's size.
+    fn round_trip { mut t: Test, heap: *mut heap::Heap, pixels: image::Pixels, quality: u32, tolerance: u32 } -> !usize {
+        let bytes = try image::encode_jpeg(heap::Heap){ realloc = heap::alloc, heap, pixels, quality, background = [0, 0, 0] }
+        @require(&t, bytes.len > 4)
+        @expect(&t, bytes[0] == 0xFF and bytes[1] == 0xD8 and bytes[bytes.len - 2] == 0xFF and bytes[bytes.len - 1] == 0xD9)
+        let back = try image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::unknown, limits = image::Limits{ .. } }
+        @expect(&t, back.width == pixels.width and back.height == pixels.height)
+        @expect(&t, find_largest_difference{ a = back, b = pixels } <= tolerance)
+        return bytes.len
+    }
+
+    #test
+    fn jpeg_writes_a_picture_that_reads_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let p = try make_gradient{ heap = &h, width = 300, height = 200, alpha = 255 }
+        // At quality 90 a smooth gradient comes back within 3 of each channel: the quantization's
+        // error is about a level, and the rest is the chroma at half resolution (its 2 by 2 means,
+        // and the upsampler's blend, which lags at the picture's edges) and rounding in the colour
+        // conversions both ways.
+        let size = try round_trip{ &t, heap = &h, pixels = p, quality = 90, tolerance = 3 }
+        // 60000 pixels: well under a byte a pixel.
+        @expect(&t, size < 20000)
+        // The extremes of quality make files that read: 1 (every table value 255) and 100 (all
+        // 1, where the chroma's half resolution and the rounding are all the error, within 4).
+        _ = try round_trip{ &t, heap = &h, pixels = p, quality = 1, tolerance = 255 }
+        let best = try round_trip{ &t, heap = &h, pixels = p, quality = 100, tolerance = 4 }
+        @expect(&t, best > size)
+    }
+
+    #test
+    fn jpeg_writes_one_pixel_and_an_odd_size { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let one = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, width = 1, height = 1 }
+        one.rgba[0] = 200
+        one.rgba[1] = 100
+        one.rgba[2] = 50
+        one.rgba[3] = 255
+        _ = try round_trip{ &t, heap = &h, pixels = one, quality = 90, tolerance = 3 }
+        // A steep gradient, 7 levels a pixel across and 11 down, in MCUs cut by the edges: the
+        // chroma's means and the upsampler's repeated edge samples miss by under a step there.
+        let odd = try make_gradient{ heap = &h, width = 37, height = 23, alpha = 255 }
+        _ = try round_trip{ &t, heap = &h, pixels = odd, quality = 90, tolerance = 10 }
+    }
+
+    #test
+    fn jpeg_writes_alpha_over_the_background { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // The left half red and transparent, the right half blue and half transparent.
+        let p = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = &h, width = 32, height = 16 }
+        for i in 0..32 * 16 {
+            let right = i % 32 >= 16
+            p.rgba[i * 4] = if right { 0 } else { 255 }
+            p.rgba[i * 4 + 2] = if right { 255 } else { 0 }
+            p.rgba[i * 4 + 3] = if right { 128 } else { 0 }
+        }
+        let bytes = try image::encode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, pixels = p, quality = 95, background = [10, 200, 30] }
+        let back = try image::decode_jpeg(heap::Heap){ realloc = heap::alloc, heap = &h, bytes, limits = image::Limits{ .. } }
+        // Away from the middle's edge: the background, and blue half over it,
+        // (0 * 128 + 10 * 127) / 255 = 5, 200 * 127 / 255 = 100, (255 * 128 + 30 * 127) / 255 = 143.
+        @expect(&t, is_near{ p = back, x = 4, y = 8, rgb = [10, 200, 30] })
+        @expect(&t, is_near{ p = back, x = 28, y = 8, rgb = [5, 100, 143] })
+    }
+
+    // Whether pixel (x, y) is within 4 of `rgb` in each channel.
+    fn is_near { p: image::Pixels, x: usize, y: usize, rgb: [3]u8 } -> bool {
+        let i = (y * @as(usize, p.width) + x) * 4
+        for c in 0..3 {
+            let a = @as(i32, p.rgba[i + c])
+            let b = @as(i32, rgb[c])
+            if a - b > 4 or b - a > 4 { return false }
+        }
+        return true
+    }
+
+    #test
+    fn jpeg_writes_and_reads_2000_by_1500_quickly { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // In a test build both take well under a second. The tolerance is the 300 by 200 one's,
+        // a level more at quality 85.
+        let p = try make_gradient{ heap = &h, width = 2000, height = 1500, alpha = 255 }
+        _ = try round_trip{ &t, heap = &h, pixels = p, quality = 85, tolerance = 4 }
+    }
+}

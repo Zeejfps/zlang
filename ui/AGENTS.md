@@ -127,6 +127,20 @@ What follows from it, and what a reviewer checks:
   `ui_md::set_colors`, never by writing `Doc.colors` (the layout's key counts it). Every code role
   has a text's contrast (4.5) on the field and on the selection in each palette, seen opaque
   (`list_contrast_pairs` lists them).
+- Pictures (PLAN.md section 12.16) are decoded by `image/core` (namespace `image`, outside `ui/`,
+  std and png only) and shown by `ui/picture` (namespace `ui_pic`), the one package that names
+  both; `ui/core` and `ui/widgets` name neither. The core calls no backend for a texture: a widget
+  asks for one by ticket (`ask_image`), the host makes it after the frame (`take_upload`,
+  `finish_upload`), the widget takes it later (`take_image`) and gives it back (`release_image`).
+  A picture is drawn from a texture of its pixels averaged down to exactly the device pixels it is
+  drawn at (a rendition, made again only when that size changes), never shrunk by the GPU; its
+  pixel is a logical unit. A program frees what it drops (`ui_pic::free_picture`), and a test
+  counts the driver's `images_made` against `images_freed`. A decoder checks a size against its
+  `Limits` before it allocates and fails on bad data, never panics.
+- Files dropped and pictures pasted come as host events (`drop_begin`, `drop_file`, `drop_end`,
+  `paste_image`), copied at the push onto the program's heap; a drop goes to the topmost target
+  (`accept_file_drop`) of the last frame under its point. SDL2 sends a drop's events only when the
+  files are let go, with no place: never write a widget that needs the place during the drag.
 - A Ui's per-frame buffers stay small and fixed; what may be large (a copy, a paste) starts at its
   `Capacity` and grows on the heap the program gives (`ui::give_heap`), never as a default the size
   of the largest use: a program makes ten Uis for its floating windows. Input is applied in the
@@ -201,6 +215,8 @@ kotor/tools/ctxc test md/tests                         # 12.14: md (outside ui/)
 kotor/tools/ctxc run md/tools/punct -- UnicodeData.txt 16.0.0   # 12.14: md/core/punct.ctx, Unicode's punctuation, from the UCD's file of that version
 kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown (ui/markdown): goldens markdown-1x, -1.5x, picks and copies across blocks, links, code blocks scrolled and copied, streaming laid out as whole, a megabyte's frames; 12.15: code coloured (goldens markdown-code-1x, -1.5x, no frame colours again, a growing block as whole)
 kotor/tools/ctxc test syntax/tests                     # 12.15: syntax (outside ui/): each language's golden token dump, random edits and growth read as whole, states over lines, names, a megabyte of each
+kotor/tools/ctxc test image/tests                      # 12.16: image (outside ui/): each format's samples (samples/, made for this repository) against reference PNGs and golden checksums, malformed and cut files, the limits, the writers, the scaler
+kotor/tools/ctxc test ui/tests/picture                 # 12.16: pasted pictures (the editor, Ctrl+Shift+V), dropped files' targets, textures by ticket and their lifetime, thumbnails and the view at scales 1 and 1.5
 kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
@@ -222,6 +238,7 @@ kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 -
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/samples/gallery/list.txt   # the row list (PLAN.md section 12.11): ui/out/gallery-List-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/samples/gallery/editor.txt   # the multi-line editor (PLAN.md section 12.13): ui/out/gallery-Editor-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # markdown and its code (PLAN.md sections 12.14, 12.15): ui/out/gallery-Markdown-*.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Images --script ui/samples/gallery/images.txt   # pictures dropped and shown (PLAN.md section 12.16): ui/out/gallery-Images-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
@@ -246,7 +263,7 @@ ui/tools/check                                         # everything: the shader 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor, Markdown),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor, Markdown, Images),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -254,7 +271,7 @@ script, then stop), `--frames N` (headless without a script: 2), `--headless` (a
 of a hidden window), `--shot PATH` (the last frame as a PNG when it stops). It exits 1 when a
 frame was not well formed, GL reported an error, the font library refused something or a script
 line failed. A script (`ui/test/script.ctx` has the commands: frames, wait, move, down, up, click,
-drag, key, type, wheel, shot, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
+drag, key, type, wheel, drop, shot, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
 open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are asked of the host, and
 every program on ui/desk has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
 
@@ -462,7 +479,7 @@ ui/
     transform.ctx Transform (logical), TransformPixels, tint_color, MAX_TRANSFORM_SCALE; ui::emit::Mapping and the
                 map_* calls emit draws through (the rules, PLAN.md section 11.2)
     host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor (CURSOR_COUNT; 12.9), Requests
-    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx select.ctx
+    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx select.ctx transfer.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, count_typed, count_paste,
@@ -508,6 +525,11 @@ ui/
                 take_drawn_range, add_drawn_part (an element of its own, pressed as the text), end_drawn_text;
                 the subsystem `ui.select` (the frame's and the last frame's texts as laid out and their parts,
                 the scope open now)
+    transfer.ctx what comes in from outside (12.16): PastedImage, ask_paste_image, has_paste_image, take_paste_image;
+                FileDrop, FileTarget, accept_file_drop (the topmost target of the last frame under the point),
+                take_file_drop, is_dragging_files, get_drop_path, MAX_DROP_TARGETS; textures by ticket: Upload,
+                ImageAnswer, ask_image, take_image, cancel_image, release_image, and the host's take_upload,
+                finish_upload, take_release (MAX_UPLOADS, MAX_RELEASES); the subsystem `ui.transfer`
   widgets/    namespace ui         the stock widgets, over the core's public calls only (no ui::tree/layout/emit)
     opts.ctx    Range, get_widget_name, merge_box, make_press_opts, take_activation, finish_widget,
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
@@ -535,7 +557,8 @@ ui/
                 redo_edit, drop_oldest)
     editor.ctx  the multi-line editor (12.13): TextEdit (the program's; make_text_edit, free_text_edit, get_edit_text,
                 set_edit_text, insert_edit_text, select_edit_text, clear_edit_history), EditorRules (EnterKey, TabKey),
-                Editing, add_text_editor (its keys over the field's, its pointer, its view, its context menu)
+                Editing, add_text_editor (its keys over the field's, its pointer, its view, its context menu;
+                EditorRules.images: Ctrl+V takes the clipboard's picture, Editing.image says one came, 12.16)
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
                 add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
@@ -577,6 +600,11 @@ ui/
                                    view drawn, picks, code blocks' and tables' regions, the copy button, links);
                                    code lines' colours kept with the layout (Doc.colorings, code_spans,
                                    12.15) by the program's hook (set_colors: Colors)
+  picture/    namespace ui_pic     a program's pictures shown (12.16), over image/core (outside ui/: decoders,
+                                   the scaler, no UI): picture.ctx (Picture, the program's: pixels and two
+                                   Renditions, each a texture by ticket of the pixels averaged to the size
+                                   drawn; read_picture, free_picture, fit_picture (a picture's pixel a
+                                   logical unit), add_thumbnail, add_picture_view: a modal, the picture fitted)
   code/       namespace ui_code    code coloured (12.15), over syntax/core (outside ui/: lexers, no UI): code.ctx
                                    (color_code_line, ui_md's hook by a fence's info string; to_code_role and
                                    get_span_color, a syntax::Text's spans in the theme's colours;
@@ -598,6 +626,10 @@ ui/
                                    block, a code block in every language (12.15), the two streaming
                                    in, a megabyte, a megabyte of code; selectable; its memory the
                                    host gives, give_markdown_memory; markdown.txt photographs it),
+                                   page_images.ctx (12.16: pictures dropped on the page or pasted,
+                                   thumbnails, the view, two made in code; its memory the host gives,
+                                   give_images_memory, and the files dropped it reads, read_wanted_pictures;
+                                   images.txt photographs it),
                                    page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
@@ -663,6 +695,10 @@ ui/
                                    Looks, show_cursor, the OS's cursors made once, the hands drawn from the icon font
                                    through the Ui's provider (find_cursor_font, draw_cursor_image, measure_cursor,
                                    get_cursor_scale), the one window that sets the look: decide_cursor_window, note_pointer);
+                                   clipboard_windows.ctx, clipboard_macos.ctx, clipboard_x11.ctx (12.16: the
+                                   clipboard's picture: "PNG", CF_DIBV5, CF_DIB; public.png or public.tiff made
+                                   a PNG; X11 TARGETS through a connection of the host's own; read_clipboard_image,
+                                   keep_image); the drop events routed with the pointer's place (place_drop);
                                    wake.ctx (12.10: Waking, Waker, make_waker, wake: another thread ends the wait,
                                    Event::woken; FOREVER, get_sooner, count_wait_ms are host.ctx's); open_url
                                    (host.ctx, 12.14: the OS opens a link, SDL_OpenURL)
@@ -670,7 +706,9 @@ ui/
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
   test/       namespace ui_test    make_test_font, make_test_icon_font, Driver (the scripted host, which speaks device pixels:
-                                   click, drag, tap_key, ...); the samples add it too, so nothing here takes a Test
+                                   click, drag, tap_key, drop_files, set_clipboard_image, ...; stand-in textures
+                                   counted, images_made and images_freed); the samples add it too, so nothing here
+                                   takes a Test
     script.ctx  run_script: the text scripts demo_gl's --script runs (the commands are its top comment)
     frame.ctx   make_frame_texels, get_frame_color, make_frame_nine: a 12 by 12 9-slice picture made in code
                 (the shots' and demo_gl's)
@@ -698,7 +736,8 @@ ui/
                                    through them, the windows' events, a waker's event and the waits), place.ctx (the placement rule: a property
                                    test over layouts, frames, scales and positions, saved places read back),
                                    cursor.ctx (12.9: which window sets the look, the OS's shapes, the drawn hands from
-                                   the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts)
+                                   the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts);
+                                   main.ctx has the drop events from raw bytes and the pasted picture too (12.16)
   tests/rows/                      the row list and the long text (12.11): main.ctx (the scene: a list of boxes of known
                                    heights; rows recorded, the cache, the anchor, the pin, keys, near_top, sync, the bar,
                                    extremes), long.ctx (a megabyte in a row and in a plain region, breaks made again only
@@ -728,8 +767,19 @@ ui/
                                    code.ctx (scrolled by the thumb, a long line's pieces, the copy button, a wide
                                    table), stream.ctx (a growing text laid out as whole; pinned in a row list),
                                    cost.ctx (a megabyte's frames); adds tests/scene, ui/markdown and md/core
+  tests/picture/                   12.16: main.ctx (the scene: two drop targets, an editor that takes pictures, a
+                                   thumbnail), drop.ctx (targets, through what takes none, a modal, hovering,
+                                   paths over frames), paste.ctx (the picture before the text, Ctrl+Shift+V, an
+                                   editor that takes none, no heap), texture.ctx (tickets answered, failed,
+                                   cancelled, the most; thumbnails at scales 1 and 1.5, made again at another,
+                                   a small picture a unit a pixel, the view, every texture given back), review.ctx
+                                   (a test a finding of the review: window keys, expiry, a held upload cancelled,
+                                   releases past the most, the retry, two drops a frame, the view's keys); adds
+                                   ui/picture, image/core and png
   tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
-                                   no end; many wakes, two windows, one turn; ask_tick); skipped without an OpenGL window
+                                   no end; many wakes, two windows, one turn; ask_tick), pictures.ctx (12.16: a texture
+                                   freed after the frame that last draws it, each window's paste to it); skipped
+                                   without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_ui_with (room by a Capacity), make_driver, make_dump, write_frame, write_nodes, count_text,
                                    find_rect, is_rect, hover_node, press_and_move, click_right, has_node_flag
@@ -790,7 +840,7 @@ caller skips its shape without counting again.
 a core stage does not edit it: each subsystem has one field of `Ui` and its own file, with
 `make_state` (called by `make`), `reset_state` (by `begin_frame`) and `finish_frame` (by `end_frame`).
 
-- `begin_frame` resets ids, tree, layout, emit, then input, interact, focus, state, nodes, layers,
+- `begin_frame` resets ids, tree, layout, emit, then input, transfer, interact, focus, state, nodes, layers,
   scroll, tween, select. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
   for one more solve, or for `layout::position`), `layers::place_layers` (which may ask for
   `layout::position`), `emit::emit_frame`, and then `finish_frame` of nodes, interact, focus, state,

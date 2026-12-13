@@ -1,0 +1,293 @@
+// gallery: the images page (plan section 12.16): pictures dropped on the page or pasted, decoded
+// (`image`: PNG, JPEG, GIF, BMP, WebP) and shown as thumbnails through ui/picture, each with its
+// kind, size and bytes; a click shows it whole over the window, its button removes it (and frees
+// its textures). The page is a drop target: it shows files dragged over the window where the host
+// can tell (section 12.16). Two pictures made in code are there from the start: a blend with alpha
+// over the page's own colours, and a tall stripe. The program reads the files dropped
+// (`read_wanted_pictures`, with its file system, after the frame: a page has none), and gives the
+// memory (give_images_memory, on its heap). images.txt photographs the page.
+
+use std::{Fs, alloc, fs, heap, list}
+
+namespace gallery {
+    const IMAGES_PAGE_TITLE: []u8 = "Images"
+    const IMAGES_PAGE_LISTED: bool = true
+
+    // The sides of a thumbnail, logical units.
+    const IMAGES_THUMB: f32 = 112.0
+    // The most pictures the page keeps; more dropped are refused with a note.
+    const IMAGES_MOST: usize = 24
+    // The largest file the page reads.
+    const IMAGES_MOST_BYTES: usize = 67108864
+
+    struct ImageEntry { pic: ui_pic::Picture, name: list::List(u8, heap::Heap) }
+
+    // The pictures, the paths dropped and not read yet (each followed by a zero byte), the one shown
+    // whole, the last note, and whether a paste was asked.
+    struct ImagesMemory {
+        heap: *mut heap::Heap,
+        entries: list::List(ImageEntry, heap::Heap),
+        wanted: list::List(u8, heap::Heap),
+        note: list::List(u8, heap::Heap),
+        viewing: ?usize, pasting: bool, filled: bool,
+    }
+
+    struct ImagesPage { memory: ?ImagesMemory }
+
+    fn make_images_page {} -> ImagesPage { return ImagesPage{ memory = null } }
+
+    // The memory the page keeps its pictures in, on `heap`, which must outlive the page.
+    fn give_images_memory { mut page: ImagesPage, heap: *mut heap::Heap } -> ! {
+        page.memory = ImagesMemory{
+            heap, entries = list::new(ImageEntry){ realloc = heap::alloc, heap }, wanted = list::new(u8){ realloc = heap::alloc, heap },
+            note = list::new(u8){ realloc = heap::alloc, heap }, viewing = null, pasting = false, filled = false,
+        }
+    }
+
+    // Whether files dropped on the page wait to be read (`read_wanted_pictures`).
+    fn has_wanted_pictures { page: ImagesPage } -> bool {
+        let m = page.memory ifnull { return false }
+        return m.wanted.len > 0
+    }
+
+    // The files dropped on the page read and decoded, each a picture or a note; the program calls it
+    // after a frame with its file system.
+    fn read_wanted_pictures { mut page: ImagesPage, mut fs: Fs } {
+        let mut m = page.memory ifnull { return }
+        let wanted = list::items{ list = m.wanted }
+        let mut at: usize = 0
+        while at < wanted.len {
+            let mut end = at
+            while end < wanted.len and wanted[end] != 0 { end = end + 1 }
+            read_one_picture{ &m, &fs, path = wanted[at..end] }
+            at = end + 1
+        }
+        m.wanted.len = 0
+        page.memory = m
+    }
+
+    fn read_one_picture { mut m: ImagesMemory, mut fs: Fs, path: []u8 } {
+        let name = get_file_name{ path }
+        // Its size first: a file over the page's most is never read.
+        let size = fs::size{ &fs, path } iferr {
+            set_note{ &m, text = name, why = "cannot be read" }
+            return
+        }
+        if size > @as(u64, IMAGES_MOST_BYTES) {
+            set_note{ &m, text = name, why = "is too large" }
+            return
+        }
+        let bytes = fs::read_all{ &fs, heap = m.heap, realloc = heap::alloc, path } iferr {
+            set_note{ &m, text = name, why = "cannot be read" }
+            return
+        }
+        defer _ = alloc_free{ heap = m.heap, bytes }
+        if bytes.len > IMAGES_MOST_BYTES {
+            set_note{ &m, text = name, why = "is too large" }
+            return
+        }
+        add_picture{ &m, bytes, kind = image::Kind::unknown, name }
+    }
+
+    fn alloc_free { heap: *mut heap::Heap, bytes: []mut u8 } -> bool {
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 } iferr { return false }
+        return true
+    }
+
+    // `bytes` after a list's, as many as memory takes.
+    fn push_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } {
+        for b in bytes { list::push{ list = &list, item = b } iferr { return } }
+    }
+
+    // A file's name: what follows its path's last slash or backslash.
+    fn get_file_name { path: []u8 } -> []u8 {
+        let mut start: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { start = i + 1 } }
+        return path[start..]
+    }
+
+    // `bytes` decoded and kept as a picture named `name`; a note when they are none, or the page is full.
+    fn add_picture { mut m: ImagesMemory, bytes: []u8, kind: image::Kind, name: []u8 } {
+        if m.entries.len >= IMAGES_MOST {
+            set_note{ &m, text = name, why = "is past the page's most pictures" }
+            return
+        }
+        let pic = ui_pic::read_picture{ heap = m.heap, bytes, kind, limits = image::Limits{ .. } } iferr err{ error } {
+            let why: []u8 = match error {
+                image::malformed{ why } => why,
+                image::unsupported{ why } => why,
+                image::too_large{ why } => why,
+                else => "no memory",
+            }
+            set_note{ &m, text = name, why }
+            return
+        }
+        let mut entry = ImageEntry{ pic, name = list::new(u8){ realloc = heap::alloc, heap = m.heap } }
+        push_bytes{ list = &entry.name, bytes = name }
+        list::push{ list = &m.entries, item = entry } iferr {}
+        m.note.len = 0
+    }
+
+    // The note: `text` and why, plain (a file's name and a decoder's reason are not messages).
+    fn set_note { mut m: ImagesMemory, text: []u8, why: []u8 } {
+        m.note.len = 0
+        push_bytes{ list = &m.note, bytes = text }
+        list::push{ list = &m.note, item = ':' } iferr {}
+        list::push{ list = &m.note, item = ' ' } iferr {}
+        push_bytes{ list = &m.note, bytes = why }
+    }
+
+    // The two pictures made in code: a 320 by 200 blend whose alpha falls to the right (the page
+    // shows through it) with a ring, and a 40 by 400 stripe (a thumbnail of a tall picture).
+    fn fill_images { mut m: ImagesMemory } -> ! {
+        let mut blend = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = m.heap, width = 320, height = 200 }
+        for y in 0..200 {
+            for x in 0..320 {
+                let at = (y * 320 + x) * 4
+                let dx = @as(i32, x) - 160
+                let dy = @as(i32, y) - 100
+                let d = dx * dx + dy * dy
+                let ring = d > 3600 and d < 4900
+                blend.rgba[at] = if ring { 250 } else { @trunc(u8, 40 + x * 200 / 320) }
+                blend.rgba[at + 1] = if ring { 250 } else { @trunc(u8, 90 + y * 120 / 200) }
+                blend.rgba[at + 2] = if ring { 250 } else { @trunc(u8, 230 - x * 150 / 320) }
+                blend.rgba[at + 3] = if ring { 255 } else { @trunc(u8, 255 - x * 200 / 320) }
+            }
+        }
+        try keep_made{ &m, pixels = blend, name = "blend" }
+        let mut stripe = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = m.heap, width = 40, height = 400 }
+        for y in 0..400 {
+            for x in 0..40 {
+                let at = (y * 40 + x) * 4
+                let band = (y / 25) % 2 == 0
+                stripe.rgba[at] = if band { 224 } else { 60 }
+                stripe.rgba[at + 1] = if band { 122 } else { 194 }
+                stripe.rgba[at + 2] = if band { 71 } else { 176 }
+                stripe.rgba[at + 3] = 255
+            }
+        }
+        try keep_made{ &m, pixels = stripe, name = "stripe" }
+        m.filled = true
+    }
+
+    fn keep_made { mut m: ImagesMemory, pixels: image::Pixels, name: []u8 } -> ! {
+        let mut entry = ImageEntry{ pic = ui_pic::Picture{ pixels, kind = image::Kind::unknown, bytes = 0, .. }, name = list::new(u8){ realloc = heap::alloc, heap = m.heap } }
+        push_bytes{ list = &entry.name, bytes = name }
+        try list::push{ list = &m.entries, item = entry }
+    }
+
+    fn show_images_page { mut ui: ui::Ui, mut page: ImagesPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let id = ui::make_id{ ui, name = "images" }
+        let mut m = page.memory ifnull {
+            ui::add_text{ &ui, text = tr::images_no_memory{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            return
+        }
+        if not m.filled { fill_images{ &m } iferr {} }
+        // A paste asked last frame: the picture, or a note that the clipboard holds none.
+        if m.pasting {
+            m.pasting = false
+            if let p = ui::take_paste_image{ &ui } {
+                add_picture{ &m, bytes = p.bytes, kind = if p.dib { image::Kind::dib } else { image::Kind::unknown }, name = tr::images_pasted{ lang } }
+            } else {
+                set_note{ &m, text = tr::images_paste{ lang }, why = tr::images_no_picture{ lang } }
+            }
+        }
+        // The page takes files dropped on it, and files dropped anywhere else in the window while it
+        // is shown (no other target is there).
+        let target = ui::accept_file_drop{ &ui, id }
+        let dropped = if target.drop != null { target.drop } else { ui::take_file_drop{ &ui } }
+        if let d = dropped {
+            for i in 0..d.count {
+                let path = ui::get_drop_path{ drop = d, index = i }
+                push_bytes{ list = &m.wanted, bytes = path }
+                list::push{ list = &m.wanted, item = 0 } iferr {}
+            }
+        }
+        let edge = if target.hovering { t.accent } else { t.border }
+        let col = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, gap = t.gap * 1.5, padding = ui::inset{ by = t.padding },
+            border = ui::color_sides{ color = edge }, border_width = ui::inset{ by = if target.hovering { 2.0 } else { t.border_width } },
+            radius = ui::round{ radius = t.radius }, ..
+        } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
+            ui::add_text{ &ui, text = tr::images_hint{ lang }, style = ui::TextStyle{ wrap = true, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if ui::add_button{ &ui, label = tr::images_paste{ lang }, opts = ui::Opts{ icon = ui::lucide::clipboard_paste, tip = tr::images_paste_tip{ lang }, .. } } {
+                ui::ask_paste_image{ &ui }
+                m.pasting = true
+            }
+            ui::end{ &ui, scope = row }
+        }
+        if m.note.len > 0 {
+            ui::add_text{ &ui, text = list::items{ list = m.note }, style = ui::TextStyle{ color = t.warning, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        // The pictures, in rows that wrap at the page's width.
+        let room = if let r = ui::get_rect{ ui, id } { r.w } else { ui.info.width }
+        let card = ui::to_pixels{ ui, length = IMAGES_THUMB + t.gap * 1.5 }
+        let per_row = @max(room / @max(card, 1), 1)
+        let mut removed: ?usize = null
+        let mut k: usize = 0
+        let entries = list::items{ list = m.entries }
+        while k < entries.len {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 1.5, align_y = ui::Align::start, .. }, .. } }
+            let mut n: i32 = 0
+            while n < per_row and k < entries.len {
+                if show_image_card{ &ui, &m, index = k } { removed = k }
+                n = n + 1
+                k = k + 1
+            }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = col }
+        if let v = m.viewing {
+            if v < m.entries.len {
+                let items = list::items{ list = m.entries }
+                if ui_pic::add_picture_view{ &ui, heap = m.heap, pic = &items[v].pic, label = "view" } { m.viewing = null }
+            } else {
+                m.viewing = null
+            }
+        }
+        if let r = removed {
+            let items = list::items{ list = m.entries }
+            ui_pic::free_picture{ &ui, heap = m.heap, pic = &items[r].pic }
+            list::free{ list = &items[r].name }
+            for i in r..items.len - 1 { items[i] = items[i + 1] }
+            m.entries.len = m.entries.len - 1
+            m.viewing = null
+        }
+        page.memory = m
+    }
+
+    // One picture's card: its thumbnail (a click shows it whole), its name, its kind, size and
+    // bytes, and its remove button. True when the button was pressed.
+    fn show_image_card { mut ui: ui::Ui, mut m: ImagesMemory, index: usize } -> bool {
+        let lang = ui.lang
+        let t = ui.theme
+        let items = list::items{ list = m.entries }
+        let mut e = items[index]
+        let scope = ui::push_key{ &ui, key = @as(u64, index) }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = IMAGES_THUMB }, gap = t.gap * 0.5, .. }, .. } }
+        if ui_pic::add_thumbnail{ &ui, heap = m.heap, pic = &e.pic, label = "thumb", side = IMAGES_THUMB, opts = ui::Opts{ tip = tr::images_view_tip{ lang }, .. } } { m.viewing = index }
+        ui::add_text{ &ui, text = list::items{ list = e.name }, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        // A picture made in code has no file: its size alone.
+        if e.pic.bytes == 0 {
+            ui::write_fmt{ &ui, text = tr::images_info_made{ lang, width = @as(i64, e.pic.pixels.width), height = @as(i64, e.pic.pixels.height), _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::images_info{ lang, kind = get_kind_name{ kind = e.pic.kind }, width = @as(i64, e.pic.pixels.width), height = @as(i64, e.pic.pixels.height), kilobytes = @as(i64, (e.pic.bytes + 1023) / 1024), _ } }
+        }
+        let info = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = info, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let remove = ui::add_button{ &ui, label = tr::images_remove{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, .. } }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope }
+        items[index] = e
+        return remove
+    }
+
+    // A picture's kind as a page names it (a format's name is no message).
+    fn get_kind_name { kind: image::Kind } -> []u8 {
+        return match kind { png => "PNG", jpeg => "JPEG", gif => "GIF", bmp => "BMP", webp => "WebP", dib => "DIB", unknown => "RGBA" }
+    }
+}

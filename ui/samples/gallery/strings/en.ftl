@@ -34,6 +34,7 @@ page-dock = Dock
 page-list = List
 page-editor = Editor
 page-markdown = Markdown
+page-images = Images
 
 ## The basic page.
 basic-buttons = Buttons
@@ -385,3 +386,23 @@ markdown-size = { NUMBER($bytes) } bytes, { NUMBER($lines) } lines, laid out { N
 # A link clicked: the gallery opens nothing, it says what a program would be asked.
 markdown-link = A link asked to open { $url }
 markdown-no-memory = This page keeps its documents in memory its program gives it, and this program gave none.
+
+## The images page: pictures dropped or pasted (ui/PLAN.md section 12.16).
+images-hint = Drop picture files on this page (PNG, JPEG, GIF, BMP, WebP), or paste one. Click a picture to see it whole.
+images-paste = Paste a picture
+images-paste-tip = The clipboard's picture; its text when it holds none is left
+images-pasted = Pasted
+images-no-picture = the clipboard holds no picture
+images-view-tip = See it whole
+images-remove = Remove
+# A picture's kind (a format's name), its size in pixels and its file's size.
+# @arg kind: []u8
+# @arg width: i64
+# @arg height: i64
+# @arg kilobytes: i64
+images-info = { $kind } · { $width } × { $height } · { $kilobytes } KB
+# A picture made in code: its size in pixels.
+# @arg width: i64
+# @arg height: i64
+images-info-made = Made in code · { $width } × { $height }
+images-no-memory = This page keeps its pictures in memory its program gives it, and this program gave none.

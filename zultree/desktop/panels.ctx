@@ -790,7 +790,19 @@ namespace desk {
         let t = ui.theme
         let lang = ui.lang
         if client::find_transcript{ client = app.client, thread } == null { client::follow{ client = &app.client, &mailbox, &mem, thread } iferr {} }
-        let pane = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        // The tab takes files dropped on it: pictures for the composer (attach.ctx), read by the
+        // host after the frame.
+        let pane_id = ui::make_id{ ui, name = "thread-pane" }
+        let target = ui::accept_file_drop{ &ui, id = pane_id }
+        if let d = target.drop {
+            app.dropped.len = 0
+            app.dropped_thread = thread
+            for i in 0..d.count {
+                push_bytes{ list = &app.dropped, bytes = ui::get_drop_path{ drop = d, index = i } }
+                list::push{ list = &app.dropped, item = 0 } iferr {}
+            }
+        }
+        let pane = ui::begin_column{ &ui, opts = ui::Opts{ id = "thread-pane", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         // The header: the title and the project.
         {
             let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 10.0 }, gap = 10.0,
@@ -817,15 +829,28 @@ namespace desk {
     // A thread's composer (ui/PLAN.md §12.13): a multi-line editor of the thread's own draft, two
     // to twelve lines high, then scrolling; Enter sends it, Shift+Enter starts a new line, Tab moves
     // on. The draft goes only once the message is on its way (Ctrl+Z brings it back); a thread the
-    // server no longer lists takes none.
+    // server no longer lists takes none. Its pictures (attach.ctx, ui/PLAN.md §12.16) are above the
+    // text: pasted with Ctrl+V, dropped on the tab.
     fn show_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
         let t = ui.theme
         let lang = ui.lang
-        let foot = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
-            align_y = ui::Align::end, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+        // Files over the window: the composer shows it takes them (where the host can tell).
+        let edge = if ui::is_dragging_files{ ui } { t.accent } else { t.border }
+        let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
+            border = ui::color_sides{ color = edge }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
         if let draft = find_draft{ &app, thread } {
-            let rules = ui::EditorRules{ hint = tr::composer_hint{ lang }, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }
+            show_attachments{ &ui, &app, draft }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::end, .. }, .. } }
+            let rules = ui::EditorRules{ hint = tr::composer_hint{ lang }, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, images = true, .. }
             let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
+            // A picture pasted (Ctrl+V with a picture on the clipboard; Ctrl+Shift+V pastes text).
+            if e.image {
+                if let p = ui::take_paste_image{ &ui } {
+                    let note = add_attachment{ draft, heap = app.heap, bytes = p.bytes, kind = if p.dib { image::Kind::dib } else { image::Kind::unknown }, name = tr::attach_pasted{ lang } }
+                    draft.notes.len = 0
+                    add_draft_note{ draft, note, name = tr::attach_pasted{ lang } }
+                }
+            }
             let empty = trim{ text = ui::get_edit_text{ edit = draft.edit } }.len == 0
             let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ icon = ui::lucide::send_horizontal, enabled = not empty, .. } }
             let listed = is_thread_listed{ app, thread }
@@ -833,6 +858,7 @@ namespace desk {
                 let sent = client::ask_send{ client = &app.client, &mailbox, &mem, thread, text = trim{ text = ui::get_edit_text{ edit = draft.edit } } }
                 if sent is ok { ui::set_edit_text{ edit = &draft.edit, text = "" } iferr {} }
             }
+            ui::end{ &ui, scope = row }
         }
         ui::end{ &ui, scope = foot }
     }

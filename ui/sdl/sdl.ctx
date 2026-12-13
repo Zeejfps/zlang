@@ -20,6 +20,7 @@ namespace ui_sdl {
     extern fn SDL_SetHint { mut sdl: Sdl, name: cstr, value: cstr } -> i32
     extern fn SDL_free { mut sdl: Sdl, mem: ?*mut u8 }
     extern fn SDL_malloc { mut sdl: Sdl, size: usize } -> ?*mut u8
+    extern fn SDL_realloc { mut sdl: Sdl, mem: ?*mut u8, size: usize } -> ?*mut u8
 
     // Shared libraries, opened by path or name and searched by symbol: how the host reaches the
     // OS's own libraries for the system's theme (theme_windows.ctx, theme_macos.ctx,
@@ -124,6 +125,9 @@ namespace ui_sdl {
     // Where the pointer is on the desktop, in the coordinates windows are placed in, and the
     // buttons held (bit 0 the left, 1 the middle, 2 the right).
     extern fn SDL_GetGlobalMouseState { mut sdl: Sdl, x: ?*mut i32, y: ?*mut i32 } -> u32
+    extern fn SDL_GetMouseState { mut sdl: Sdl, x: ?*mut i32, y: ?*mut i32 } -> u32       // in the window that has the mouse
+    extern fn SDL_GetCurrentVideoDriver { mut sdl: Sdl } -> ?*u8                       // a C string; null before video is on
+    extern fn SDL_PumpEvents { mut sdl: Sdl }
     // Keeps the pointer's events coming to the window that has it while it is outside: what a drag
     // that leaves the window needs. 0 on success, -1 where the platform cannot.
     extern fn SDL_CaptureMouse { mut sdl: Sdl, enabled: i32 } -> i32
@@ -213,6 +217,8 @@ namespace ui_sdl {
     const MOUSEWHEEL: u32 = 0x403
     const DROPFILE: u32 = 0x1000
     const DROPTEXT: u32 = 0x1001
+    const DROPBEGIN: u32 = 0x1002
+    const DROPCOMPLETE: u32 = 0x1003
     const SYSWMEVENT: u32 = 0x201
     const DISPLAYEVENT: u32 = 0x150
     const TEXTEDITING: u32 = 0x302

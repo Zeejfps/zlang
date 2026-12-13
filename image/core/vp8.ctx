@@ -1,0 +1,1512 @@
+// image: WebP lossy (VP8 key frames, RFC 6386), decoded as libwebp 1.5 decodes it, so a picture
+// comes out exactly as `dwebp`'s does, byte for byte:
+//
+//   - the boolean decoder is libwebp's: a partition read past its end reads zeros once and then
+//     marks it ended, and an ended first partition (after a row's modes) or token partition
+//     (after a macroblock) is malformed, where libwebp fails too; a partition's first byte 0xFF
+//     is malformed, as libwebp finds its value above the range;
+//   - the frame header (segments, filter, partitions 1 to 8 with each size clipped to what is
+//     left and the last one not empty, quantiser indices and deltas, coefficient probability
+//     updates, the skip probability) and the modes (16x16, 4x4 with their contexts, chroma) as
+//     libwebp parses them; the colour space and clamping bits and the scaling bits are read and
+//     ignored, as libwebp ignores them;
+//   - coefficients dequantised into 16 bits as libwebp stores them (a product past 16 bits wraps
+//     as its int16_t does), the inverse WHT and DCT in its fixed point (20091, 35468), the
+//     predictions over its borders (127 above the picture, 129 left of it, the top-right of the
+//     last macroblock in a row repeated), intra prediction from the samples before the loop
+//     filter, the normal and simple loop filters in its order (left edge, inner vertical edges,
+//     top edge, inner horizontal edges, a macroblock at a time);
+//   - YUV 4:2:0 to RGB as WebPDecode to RGBA does by default: the "fancy" upsampler (each chroma
+//     sample weighted 9:3:3:1 between its neighbours, the first and last rows and columns from
+//     the nearest) and VP8YUVToR/G/B's fixed point (14-bit products, 6 fractional bits). No
+//     dithering, as dwebp's default.
+//
+// Cropping keeps the top-left width by height of the macroblocks.
+
+use std::{alloc, slice}
+
+namespace image {
+    namespace webp {
+        // The work area libwebp reconstructs a macroblock in: 32 bytes a row, the luma block at
+        // Y_OFF with a row above and four columns left, the chroma blocks at U_OFF and V_OFF.
+        const BPS: usize = 32
+        const Y_OFF: usize = 40
+        const U_OFF: usize = 584
+        const V_OFF: usize = 600
+
+        // The 4x4 modes: B_DC_PRED .. B_HU_PRED; a 16x16 or chroma mode is one of the first four
+        // (DC, TM, V, H), and DC becomes 4, 5 or 6 with no top, no left or neither.
+        const MODE_DC: u8 = 0
+        const MODE_TM: u8 = 1
+        const MODE_VE: u8 = 2
+        const MODE_HE: u8 = 3
+        const MODE_DC_NO_TOP: u8 = 4
+        const MODE_DC_NO_LEFT: u8 = 5
+        const MODE_DC_NO_TOP_LEFT: u8 = 6
+
+        const ZIGZAG: [16]u8 = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+        const BANDS: [17]u8 = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+        const CAT3: [3]u8 = [173, 148, 140]
+        const CAT4: [4]u8 = [176, 155, 140, 135]
+        const CAT5: [5]u8 = [180, 157, 141, 134, 130]
+        const CAT6: [11]u8 = [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+
+        const DC_TABLE: [128]u8 = [
+            4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 21, 22, 22,
+            23, 23, 24, 25, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41,
+            42, 43, 44, 45, 46, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+            63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 76, 77, 78, 79, 80, 81, 82, 83,
+            84, 85, 86, 87, 88, 89, 91, 93, 95, 96, 98, 100, 101, 102, 104, 106, 108, 110, 112, 114,
+            116, 118, 122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 143, 145, 148, 151, 154, 157,
+        ]
+
+        const AC_TABLE: [128]u16 = [
+            4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+            28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+            50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84,
+            86, 88, 90, 92, 94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 119, 122, 125,
+            128, 131, 134, 137, 140, 143, 146, 149, 152, 155, 158, 161, 164, 167, 170, 173, 177, 181,
+            185, 189, 193, 197, 201, 205, 209, 213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259,
+            264, 269, 274, 279, 284,
+        ]
+
+        // Each luma 4x4 block's place in the work area, in decoding order.
+        const SCAN: [16]u16 = [0, 4, 8, 12, 128, 132, 136, 140, 256, 260, 264, 268, 384, 388, 392, 396]
+
+        // How far a range of 1..255 shifts left to be 128..255 again.
+        const NORM_SHIFT: [256]u8 = make_norm_shift{}
+
+        fn make_norm_shift {} -> [256]u8 {
+            let mut t: [256]u8
+            let n: usize = 256
+            for r in 0..n {
+                let mut shift: u8 = 0
+                let mut v = r
+                while v > 0 and v < 128 {
+                    v = v * 2
+                    shift = shift + 1
+                }
+                t[r] = shift
+            }
+            return t
+        }
+
+        // The default coefficient probabilities (RFC 6386 section 13.5), [type][band][context][11].
+        const DEFAULT_COEFF_PROBS: [1056]u8 = [
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 253, 136, 254, 255, 228,
+            219, 128, 128, 128, 128, 128, 189, 129, 242, 255, 227, 213, 255, 219, 128, 128, 128, 106, 126,
+            227, 252, 214, 209, 255, 255, 128, 128, 128, 1, 98, 248, 255, 236, 226, 255, 255, 128, 128, 128,
+            181, 133, 238, 254, 221, 234, 255, 154, 128, 128, 128, 78, 134, 202, 247, 198, 180, 255, 219,
+            128, 128, 128, 1, 185, 249, 255, 243, 255, 128, 128, 128, 128, 128, 184, 150, 247, 255, 236,
+            224, 128, 128, 128, 128, 128, 77, 110, 216, 255, 236, 230, 128, 128, 128, 128, 128, 1, 101, 251,
+            255, 241, 255, 128, 128, 128, 128, 128, 170, 139, 241, 252, 236, 209, 255, 255, 128, 128, 128,
+            37, 116, 196, 243, 228, 255, 255, 255, 128, 128, 128, 1, 204, 254, 255, 245, 255, 128, 128, 128,
+            128, 128, 207, 160, 250, 255, 238, 128, 128, 128, 128, 128, 128, 102, 103, 231, 255, 211, 171,
+            128, 128, 128, 128, 128, 1, 152, 252, 255, 240, 255, 128, 128, 128, 128, 128, 177, 135, 243,
+            255, 234, 225, 128, 128, 128, 128, 128, 80, 129, 211, 255, 194, 224, 128, 128, 128, 128, 128, 1,
+            1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 246, 1, 255, 128, 128, 128, 128, 128, 128, 128,
+            128, 255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 198, 35, 237, 223, 193, 187, 162,
+            160, 145, 155, 62, 131, 45, 198, 221, 172, 176, 220, 157, 252, 221, 1, 68, 47, 146, 208, 149,
+            167, 221, 162, 255, 223, 128, 1, 149, 241, 255, 221, 224, 255, 255, 128, 128, 128, 184, 141,
+            234, 253, 222, 220, 255, 199, 128, 128, 128, 81, 99, 181, 242, 176, 190, 249, 202, 255, 255,
+            128, 1, 129, 232, 253, 214, 197, 242, 196, 255, 255, 128, 99, 121, 210, 250, 201, 198, 255, 202,
+            128, 128, 128, 23, 91, 163, 242, 170, 187, 247, 210, 255, 255, 128, 1, 200, 246, 255, 234, 255,
+            128, 128, 128, 128, 128, 109, 178, 241, 255, 231, 245, 255, 255, 128, 128, 128, 44, 130, 201,
+            253, 205, 192, 255, 255, 128, 128, 128, 1, 132, 239, 251, 219, 209, 255, 165, 128, 128, 128, 94,
+            136, 225, 251, 218, 190, 255, 255, 128, 128, 128, 22, 100, 174, 245, 186, 161, 255, 199, 128,
+            128, 128, 1, 182, 249, 255, 232, 235, 128, 128, 128, 128, 128, 124, 143, 241, 255, 227, 234,
+            128, 128, 128, 128, 128, 35, 77, 181, 251, 193, 211, 255, 205, 128, 128, 128, 1, 157, 247, 255,
+            236, 231, 255, 255, 128, 128, 128, 121, 141, 235, 255, 225, 227, 255, 255, 128, 128, 128, 45,
+            99, 188, 251, 195, 217, 255, 224, 128, 128, 128, 1, 1, 251, 255, 213, 255, 128, 128, 128, 128,
+            128, 203, 1, 248, 255, 255, 128, 128, 128, 128, 128, 128, 137, 1, 177, 255, 224, 255, 128, 128,
+            128, 128, 128, 253, 9, 248, 251, 207, 208, 255, 192, 128, 128, 128, 175, 13, 224, 243, 193, 185,
+            249, 198, 255, 255, 128, 73, 17, 171, 221, 161, 179, 236, 167, 255, 234, 128, 1, 95, 247, 253,
+            212, 183, 255, 255, 128, 128, 128, 239, 90, 244, 250, 211, 209, 255, 255, 128, 128, 128, 155,
+            77, 195, 248, 188, 195, 255, 255, 128, 128, 128, 1, 24, 239, 251, 218, 219, 255, 205, 128, 128,
+            128, 201, 51, 219, 255, 196, 186, 128, 128, 128, 128, 128, 69, 46, 190, 239, 201, 218, 255, 228,
+            128, 128, 128, 1, 191, 251, 255, 255, 128, 128, 128, 128, 128, 128, 223, 165, 249, 255, 213,
+            255, 128, 128, 128, 128, 128, 141, 124, 248, 255, 255, 128, 128, 128, 128, 128, 128, 1, 16, 248,
+            255, 255, 128, 128, 128, 128, 128, 128, 190, 36, 230, 255, 236, 255, 128, 128, 128, 128, 128,
+            149, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 1, 226, 255, 128, 128, 128, 128, 128, 128,
+            128, 128, 247, 192, 255, 128, 128, 128, 128, 128, 128, 128, 128, 240, 128, 255, 128, 128, 128,
+            128, 128, 128, 128, 128, 1, 134, 252, 255, 255, 128, 128, 128, 128, 128, 128, 213, 62, 250, 255,
+            255, 128, 128, 128, 128, 128, 128, 55, 93, 255, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 202, 24, 213, 235, 186, 191,
+            220, 160, 240, 175, 255, 126, 38, 182, 232, 169, 184, 228, 174, 255, 187, 128, 61, 46, 138, 219,
+            151, 178, 240, 170, 255, 216, 128, 1, 112, 230, 250, 199, 191, 247, 159, 255, 255, 128, 166,
+            109, 228, 252, 211, 215, 255, 174, 128, 128, 128, 39, 77, 162, 232, 172, 180, 245, 178, 255,
+            255, 128, 1, 52, 220, 246, 198, 199, 249, 220, 255, 255, 128, 124, 74, 191, 243, 183, 193, 250,
+            221, 255, 255, 128, 24, 71, 130, 219, 154, 170, 243, 182, 255, 255, 128, 1, 182, 225, 249, 219,
+            240, 255, 224, 128, 128, 128, 149, 150, 226, 252, 216, 205, 255, 171, 128, 128, 128, 28, 108,
+            170, 242, 183, 194, 254, 223, 255, 255, 128, 1, 81, 230, 252, 204, 203, 255, 192, 128, 128, 128,
+            123, 102, 209, 247, 188, 196, 255, 233, 128, 128, 128, 20, 95, 153, 243, 164, 173, 255, 203,
+            128, 128, 128, 1, 222, 248, 255, 216, 213, 128, 128, 128, 128, 128, 168, 175, 246, 252, 235,
+            205, 255, 255, 128, 128, 128, 47, 116, 215, 255, 211, 212, 255, 255, 128, 128, 128, 1, 121, 236,
+            253, 212, 214, 255, 255, 128, 128, 128, 141, 84, 213, 252, 201, 202, 255, 219, 128, 128, 128,
+            42, 80, 160, 240, 162, 185, 255, 205, 128, 128, 128, 1, 1, 255, 128, 128, 128, 128, 128, 128,
+            128, 128, 244, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 238, 1, 255, 128, 128, 128, 128,
+            128, 128, 128, 128,
+        ]
+
+        // The probabilities that a coefficient probability is updated (section 13.4), laid out as above.
+        const COEFF_UPDATE_PROBS: [1056]u8 = [
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 176, 246, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 223, 241, 252, 255, 255, 255, 255, 255, 255, 255, 255, 249, 253,
+            253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 244, 252, 255, 255, 255, 255, 255, 255, 255,
+            255, 234, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 246, 254, 255, 255, 255, 255, 255, 255, 255, 255, 239, 253, 254, 255,
+            255, 255, 255, 255, 255, 255, 255, 254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            248, 254, 255, 255, 255, 255, 255, 255, 255, 255, 251, 255, 254, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 254, 255, 255, 255,
+            255, 255, 255, 255, 255, 251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 254,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 253, 255, 254, 255, 255, 255, 255, 255, 255,
+            250, 255, 254, 255, 254, 255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 217, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 225, 252, 241, 253, 255, 255, 254, 255, 255, 255,
+            255, 234, 250, 241, 250, 253, 255, 253, 254, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 223, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 238, 253, 254, 254,
+            255, 255, 255, 255, 255, 255, 255, 255, 248, 254, 255, 255, 255, 255, 255, 255, 255, 255, 249,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 247, 254, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 254,
+            255, 255, 255, 255, 255, 255, 255, 255, 252, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255, 255, 255,
+            255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255, 250, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 186, 251, 250, 255,
+            255, 255, 255, 255, 255, 255, 255, 234, 251, 244, 254, 255, 255, 255, 255, 255, 255, 255, 251,
+            251, 243, 253, 254, 255, 254, 255, 255, 255, 255, 255, 253, 254, 255, 255, 255, 255, 255, 255,
+            255, 255, 236, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 251, 253, 253, 254, 254, 255,
+            255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 254,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 248, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 250, 254, 252, 254, 255, 255, 255, 255, 255, 255, 255, 248, 254, 249,
+            253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255,
+            246, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255, 252, 254, 251, 254, 254, 255, 255, 255,
+            255, 255, 255, 255, 254, 252, 255, 255, 255, 255, 255, 255, 255, 255, 248, 254, 253, 255, 255,
+            255, 255, 255, 255, 255, 255, 253, 255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 251,
+            254, 255, 255, 255, 255, 255, 255, 255, 255, 245, 251, 254, 255, 255, 255, 255, 255, 255, 255,
+            255, 253, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 251, 253, 255, 255, 255, 255,
+            255, 255, 255, 255, 252, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 252, 255, 255, 255, 255, 255, 255, 255, 255, 255, 249,
+            255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 250, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        ]
+
+        // A 4x4 block's mode probabilities on a key frame by the modes above and left (section 11.5), [above][left][9].
+        const KEY_FRAME_SUBBLOCK_MODE_PROBS: [900]u8 = [
+            231, 120, 48, 89, 115, 113, 120, 152, 112, 152, 179, 64, 126, 170, 118, 46, 70, 95, 175, 69,
+            143, 80, 85, 82, 72, 155, 103, 56, 58, 10, 171, 218, 189, 17, 13, 152, 114, 26, 17, 163, 44,
+            195, 21, 10, 173, 121, 24, 80, 195, 26, 62, 44, 64, 85, 144, 71, 10, 38, 171, 213, 144, 34, 26,
+            170, 46, 55, 19, 136, 160, 33, 206, 71, 63, 20, 8, 114, 114, 208, 12, 9, 226, 81, 40, 11, 96,
+            182, 84, 29, 16, 36, 134, 183, 89, 137, 98, 101, 106, 165, 148, 72, 187, 100, 130, 157, 111, 32,
+            75, 80, 66, 102, 167, 99, 74, 62, 40, 234, 128, 41, 53, 9, 178, 241, 141, 26, 8, 107, 74, 43,
+            26, 146, 73, 166, 49, 23, 157, 65, 38, 105, 160, 51, 52, 31, 115, 128, 104, 79, 12, 27, 217,
+            255, 87, 17, 7, 87, 68, 71, 44, 114, 51, 15, 186, 23, 47, 41, 14, 110, 182, 183, 21, 17, 194,
+            66, 45, 25, 102, 197, 189, 23, 18, 22, 88, 88, 147, 150, 42, 46, 45, 196, 205, 43, 97, 183, 117,
+            85, 38, 35, 179, 61, 39, 53, 200, 87, 26, 21, 43, 232, 171, 56, 34, 51, 104, 114, 102, 29, 93,
+            77, 39, 28, 85, 171, 58, 165, 90, 98, 64, 34, 22, 116, 206, 23, 34, 43, 166, 73, 107, 54, 32,
+            26, 51, 1, 81, 43, 31, 68, 25, 106, 22, 64, 171, 36, 225, 114, 34, 19, 21, 102, 132, 188, 16,
+            76, 124, 62, 18, 78, 95, 85, 57, 50, 48, 51, 193, 101, 35, 159, 215, 111, 89, 46, 111, 60, 148,
+            31, 172, 219, 228, 21, 18, 111, 112, 113, 77, 85, 179, 255, 38, 120, 114, 40, 42, 1, 196, 245,
+            209, 10, 25, 109, 88, 43, 29, 140, 166, 213, 37, 43, 154, 61, 63, 30, 155, 67, 45, 68, 1, 209,
+            100, 80, 8, 43, 154, 1, 51, 26, 71, 142, 78, 78, 16, 255, 128, 34, 197, 171, 41, 40, 5, 102,
+            211, 183, 4, 1, 221, 51, 50, 17, 168, 209, 192, 23, 25, 82, 138, 31, 36, 171, 27, 166, 38, 44,
+            229, 67, 87, 58, 169, 82, 115, 26, 59, 179, 63, 59, 90, 180, 59, 166, 93, 73, 154, 40, 40, 21,
+            116, 143, 209, 34, 39, 175, 47, 15, 16, 183, 34, 223, 49, 45, 183, 46, 17, 33, 183, 6, 98, 15,
+            32, 183, 57, 46, 22, 24, 128, 1, 54, 17, 37, 65, 32, 73, 115, 28, 128, 23, 128, 205, 40, 3, 9,
+            115, 51, 192, 18, 6, 223, 87, 37, 9, 115, 59, 77, 64, 21, 47, 104, 55, 44, 218, 9, 54, 53, 130,
+            226, 64, 90, 70, 205, 40, 41, 23, 26, 57, 54, 57, 112, 184, 5, 41, 38, 166, 213, 30, 34, 26,
+            133, 152, 116, 10, 32, 134, 39, 19, 53, 221, 26, 114, 32, 73, 255, 31, 9, 65, 234, 2, 15, 1,
+            118, 73, 75, 32, 12, 51, 192, 255, 160, 43, 51, 88, 31, 35, 67, 102, 85, 55, 186, 85, 56, 21,
+            23, 111, 59, 205, 45, 37, 192, 55, 38, 70, 124, 73, 102, 1, 34, 98, 125, 98, 42, 88, 104, 85,
+            117, 175, 82, 95, 84, 53, 89, 128, 100, 113, 101, 45, 75, 79, 123, 47, 51, 128, 81, 171, 1, 57,
+            17, 5, 71, 102, 57, 53, 41, 49, 38, 33, 13, 121, 57, 73, 26, 1, 85, 41, 10, 67, 138, 77, 110,
+            90, 47, 114, 115, 21, 2, 10, 102, 255, 166, 23, 6, 101, 29, 16, 10, 85, 128, 101, 196, 26, 57,
+            18, 10, 102, 102, 213, 34, 20, 43, 117, 20, 15, 36, 163, 128, 68, 1, 26, 102, 61, 71, 37, 34,
+            53, 31, 243, 192, 69, 60, 71, 38, 73, 119, 28, 222, 37, 68, 45, 128, 34, 1, 47, 11, 245, 171,
+            62, 17, 19, 70, 146, 85, 55, 62, 70, 37, 43, 37, 154, 100, 163, 85, 160, 1, 63, 9, 92, 136, 28,
+            64, 32, 201, 85, 75, 15, 9, 9, 64, 255, 184, 119, 16, 86, 6, 28, 5, 64, 255, 25, 248, 1, 56, 8,
+            17, 132, 137, 255, 55, 116, 128, 58, 15, 20, 82, 135, 57, 26, 121, 40, 164, 50, 31, 137, 154,
+            133, 25, 35, 218, 51, 103, 44, 131, 131, 123, 31, 6, 158, 86, 40, 64, 135, 148, 224, 45, 183,
+            128, 22, 26, 17, 131, 240, 154, 14, 1, 209, 45, 16, 21, 91, 64, 222, 7, 1, 197, 56, 21, 39, 155,
+            60, 138, 23, 102, 213, 83, 12, 13, 54, 192, 255, 68, 47, 28, 85, 26, 85, 85, 128, 128, 32, 146,
+            171, 18, 11, 7, 63, 144, 171, 4, 4, 246, 35, 27, 10, 146, 174, 171, 12, 26, 128, 190, 80, 35,
+            99, 180, 80, 126, 54, 45, 85, 126, 47, 87, 176, 51, 41, 20, 32, 101, 75, 128, 139, 118, 146,
+            116, 128, 85, 56, 41, 15, 176, 236, 85, 37, 9, 62, 71, 30, 17, 119, 118, 255, 17, 18, 138, 101,
+            38, 60, 138, 55, 70, 43, 26, 142, 146, 36, 19, 30, 171, 255, 97, 27, 20, 138, 45, 61, 62, 219,
+            1, 81, 188, 64, 32, 41, 20, 117, 151, 142, 20, 21, 163, 112, 19, 12, 61, 195, 128, 48, 4, 24,
+        ]
+
+        // ---- the boolean decoder, libwebp's VP8BitReader read a byte at a time
+
+        // `range` is the range less one (127..254 between bits), `value` holds bits + 8 bits not
+        // used yet. Past the end it reads zeros once and sets `eof`.
+        struct BoolDecoder { src: []u8 = slice::empty(u8){}, at: usize = 0, value: u32 = 0, range: u32 = 254, bits: i32 = -8, eof: bool = false }
+
+        fn load_byte { mut br: BoolDecoder } {
+            if br.at < br.src.len {
+                br.bits = br.bits + 8
+                br.value = (br.value << 8) | @as(u32, br.src[br.at])
+                br.at = br.at + 1
+            } else if not br.eof {
+                br.value = br.value << 8
+                br.bits = br.bits + 8
+                br.eof = true
+            } else {
+                br.bits = 0
+            }
+        }
+
+        // A decoder over `src`; fails where its first byte is above the starting range.
+        fn start_bool_decoder { src: []u8 } -> !BoolDecoder {
+            let mut br = BoolDecoder{ src, .. }
+            load_byte{ &br }
+            if (br.value >> @as(u32, br.bits)) > br.range { return malformed{ why = "a WebP lossy partition starts out of range" } }
+            return br
+        }
+
+        // One bit whose chance of being 0 is prob / 256.
+        fn read_bool { mut br: BoolDecoder, prob: u32 } -> u32 {
+            if br.bits < 0 { load_byte{ &br } }
+            let pos = @as(u32, br.bits)
+            let split = (br.range * prob) >> 8
+            let mut range: u32 = 0
+            let mut bit: u32 = 0
+            if (br.value >> pos) > split {
+                range = br.range - split
+                br.value = br.value - ((split + 1) << pos)
+                bit = 1
+            } else {
+                range = split + 1
+            }
+            let shift = NORM_SHIFT[range]
+            br.bits = br.bits - @as(i32, shift)
+            br.range = (range << shift) - 1
+            return bit
+        }
+
+        // An n-bit number, its most significant bit first, each bit even.
+        fn read_literal { mut br: BoolDecoder, n: u32 } -> u32 {
+            let mut v: u32 = 0
+            for _ in 0..n { v = (v << 1) | read_bool{ &br, prob = 128 } }
+            return v
+        }
+
+        // An n-bit magnitude, then its sign.
+        fn read_signed_literal { mut br: BoolDecoder, n: u32 } -> i32 {
+            let v = @as(i32, read_literal{ &br, n })
+            return if read_bool{ &br, prob = 128 } == 1 { -v } else { v }
+        }
+
+        // A flag, then (if it is set) an n-bit signed value; 0 without the flag.
+        fn read_optional_signed { mut br: BoolDecoder, n: u32 } -> i32 {
+            if read_bool{ &br, prob = 128 } == 0 { return 0 }
+            return read_signed_literal{ &br, n }
+        }
+
+        // ---- the frame header
+
+        struct LossySize { width: u32, height: u32 }
+
+        // A VP8 chunk's frame tag and key frame header: a key frame, shown, profile 0 to 3, the
+        // first partition inside the chunk, the start code, a size.
+        fn read_lossy_size { bytes: []u8 } -> !LossySize {
+            if bytes.len < 10 { return malformed{ why = "a WebP lossy frame header is cut short" } }
+            let tag = @as(u32, bytes[0]) | (@as(u32, bytes[1]) << 8) | (@as(u32, bytes[2]) << 16)
+            if (tag & 1) != 0 { return malformed{ why = "a WebP lossy frame is not a key frame" } }
+            if ((tag >> 1) & 7) > 3 { return malformed{ why = "an unknown WebP lossy profile" } }
+            if ((tag >> 4) & 1) == 0 { return unsupported{ why = "a WebP lossy frame that is not shown" } }
+            if @as(usize, tag >> 5) >= bytes.len { return malformed{ why = "a WebP lossy first partition past its chunk" } }
+            if bytes[3] != 0x9D or bytes[4] != 0x01 or bytes[5] != 0x2A { return malformed{ why = "no WebP lossy start code" } }
+            let width = (@as(u32, bytes[6]) | (@as(u32, bytes[7]) << 8)) & 0x3FFF
+            let height = (@as(u32, bytes[8]) | (@as(u32, bytes[9]) << 8)) & 0x3FFF
+            if width == 0 or height == 0 { return malformed{ why = "an empty WebP lossy frame" } }
+            return LossySize{ width, height }
+        }
+
+        // A dequantisation: the DC and AC factors of the luma, the second-order luma and chroma.
+        struct Quant { y1: [2]i32, y2: [2]i32, uv: [2]i32 }
+
+        // A macroblock's loop filter: its limit (0: none), inner limit, inner edges, and high edge
+        // variance threshold.
+        struct FilterStrength { limit: i32, inner_limit: i32, inner: bool, hev: i32 }
+
+        // What a frame header says, and the probabilities the frame is read with.
+        struct LossyFrame {
+            mb_w: usize,
+            mb_h: usize,
+            use_segments: bool,
+            update_map: bool,
+            absolute_delta: bool,
+            seg_quant: [4]i32,
+            seg_filter: [4]i32,
+            seg_probs: [3]u32,
+            simple: bool,
+            level: i32,
+            sharpness: i32,
+            use_lf_delta: bool,
+            ref_lf_delta: [4]i32,
+            mode_lf_delta: [4]i32,
+            filter_type: u32,
+            num_parts: usize,
+            quant: [4]Quant,
+            probs: [1056]u8,
+            use_skip: bool,
+            skip_prob: u32,
+            // By segment * 2 + (1 for a 4x4-predicted macroblock).
+            strengths: [8]FilterStrength,
+        }
+
+        fn read_segment_header { mut br: BoolDecoder, mut f: LossyFrame } {
+            f.use_segments = read_bool{ &br, prob = 128 } == 1
+            if not f.use_segments { return }
+            f.update_map = read_bool{ &br, prob = 128 } == 1
+            if read_bool{ &br, prob = 128 } == 1 {
+                f.absolute_delta = read_bool{ &br, prob = 128 } == 1
+                for s in 0..4 { f.seg_quant[s] = read_optional_signed{ &br, n = 7 } }
+                for s in 0..4 { f.seg_filter[s] = read_optional_signed{ &br, n = 6 } }
+            }
+            if f.update_map {
+                for s in 0..3 { f.seg_probs[s] = if read_bool{ &br, prob = 128 } == 1 { read_literal{ &br, n = 8 } } else { 255 } }
+            }
+        }
+
+        fn read_filter_header { mut br: BoolDecoder, mut f: LossyFrame } {
+            f.simple = read_bool{ &br, prob = 128 } == 1
+            f.level = @as(i32, read_literal{ &br, n = 6 })
+            f.sharpness = @as(i32, read_literal{ &br, n = 3 })
+            f.use_lf_delta = read_bool{ &br, prob = 128 } == 1
+            if f.use_lf_delta and read_bool{ &br, prob = 128 } == 1 {
+                for i in 0..4 { if read_bool{ &br, prob = 128 } == 1 { f.ref_lf_delta[i] = read_signed_literal{ &br, n = 6 } } }
+                for i in 0..4 { if read_bool{ &br, prob = 128 } == 1 { f.mode_lf_delta[i] = read_signed_literal{ &br, n = 6 } } }
+            }
+            f.filter_type = if f.level == 0 { 0 } else if f.simple { 1 } else { 2 }
+        }
+
+        fn read_quant { mut br: BoolDecoder, mut f: LossyFrame } {
+            let base = @as(i32, read_literal{ &br, n = 7 })
+            let dy1_dc = read_optional_signed{ &br, n = 4 }
+            let dy2_dc = read_optional_signed{ &br, n = 4 }
+            let dy2_ac = read_optional_signed{ &br, n = 4 }
+            let duv_dc = read_optional_signed{ &br, n = 4 }
+            let duv_ac = read_optional_signed{ &br, n = 4 }
+            for s in 0..4 {
+                let mut q = base
+                if f.use_segments {
+                    q = f.seg_quant[s]
+                    if not f.absolute_delta { q = q + base }
+                }
+                let y2_ac = (@as(i32, AC_TABLE[@clamp(q + dy2_ac, 0, 127)]) * 101581) >> 16
+                f.quant[s] = Quant{
+                    y1 = [@as(i32, DC_TABLE[@clamp(q + dy1_dc, 0, 127)]), @as(i32, AC_TABLE[@clamp(q, 0, 127)])],
+                    y2 = [@as(i32, DC_TABLE[@clamp(q + dy2_dc, 0, 127)]) * 2, @max(y2_ac, 8)],
+                    uv = [@as(i32, DC_TABLE[@clamp(q + duv_dc, 0, 117)]), @as(i32, AC_TABLE[@clamp(q + duv_ac, 0, 127)])],
+                }
+            }
+        }
+
+        fn read_probs { mut br: BoolDecoder, mut f: LossyFrame } {
+            for i in 0..1056 {
+                if read_bool{ &br, prob = @as(u32, COEFF_UPDATE_PROBS[i]) } == 1 { f.probs[i] = @trunc(u8, read_literal{ &br, n = 8 }) }
+            }
+            f.use_skip = read_bool{ &br, prob = 128 } == 1
+            if f.use_skip { f.skip_prob = read_literal{ &br, n = 8 } }
+        }
+
+        // Each segment's loop filter for 16x16 and 4x4 macroblocks, as libwebp precomputes them.
+        fn find_strengths { mut f: LossyFrame } {
+            if f.filter_type == 0 { return }
+            for s in 0..4 {
+                let mut base = f.level
+                if f.use_segments {
+                    base = f.seg_filter[s]
+                    if not f.absolute_delta { base = base + f.level }
+                }
+                for i4x4 in 0..2 {
+                    let mut level = base
+                    if f.use_lf_delta {
+                        level = level + f.ref_lf_delta[0]
+                        if i4x4 == 1 { level = level + f.mode_lf_delta[0] }
+                    }
+                    level = @clamp(level, 0, 63)
+                    let mut st = FilterStrength{ limit = 0, inner_limit = 0, inner = i4x4 == 1, hev = 0 }
+                    if level > 0 {
+                        let mut ilevel = level
+                        if f.sharpness > 0 {
+                            ilevel = if f.sharpness > 4 { ilevel >> 2 } else { ilevel >> 1 }
+                            ilevel = @min(ilevel, 9 - f.sharpness)
+                        }
+                        ilevel = @max(ilevel, 1)
+                        st.inner_limit = ilevel
+                        st.limit = 2 * level + ilevel
+                        st.hev = if level >= 40 { 2 } else if level >= 15 { 1 } else { 0 }
+                    }
+                    f.strengths[s * 2 + i4x4] = st
+                }
+            }
+        }
+
+        // ---- modes
+
+        // A macroblock's modes, read from the first partition a row at a time.
+        struct Macroblock { segment: u32, skip: bool, is_i4x4: bool, modes: [16]u8, uv_mode: u8 }
+
+        // The row's modes; `above` holds the 4x4 modes of the row above, four a macroblock.
+        fn read_modes { mut br: BoolDecoder, f: LossyFrame, row: []mut Macroblock, above: []mut u8 } {
+            let mut left: [4]u8
+            for &mb at mb_x in row {
+                mb.segment = 0
+                if f.update_map {
+                    mb.segment = if read_bool{ &br, prob = f.seg_probs[0] } == 0 {
+                        read_bool{ &br, prob = f.seg_probs[1] }
+                    } else {
+                        read_bool{ &br, prob = f.seg_probs[2] } + 2
+                    }
+                }
+                mb.skip = if f.use_skip { read_bool{ &br, prob = f.skip_prob } == 1 } else { false }
+                mb.is_i4x4 = read_bool{ &br, prob = 145 } == 0
+                let top = mb_x * 4
+                if not mb.is_i4x4 {
+                    let ymode: u8 = if read_bool{ &br, prob = 156 } == 1 {
+                        if read_bool{ &br, prob = 128 } == 1 { MODE_TM } else { MODE_HE }
+                    } else {
+                        if read_bool{ &br, prob = 163 } == 1 { MODE_VE } else { MODE_DC }
+                    }
+                    mb.modes[0] = ymode
+                    for i in 0..4 {
+                        above[top + i] = ymode
+                        left[i] = ymode
+                    }
+                } else {
+                    for y in 0..4 {
+                        let mut ymode = left[y]
+                        for x in 0..4 {
+                            let p = (@as(usize, above[top + x]) * 10 + @as(usize, ymode)) * 9
+                            ymode = read_subblock_mode{ &br, p }
+                            above[top + x] = ymode
+                        }
+                        for x in 0..4 { mb.modes[y * 4 + x] = above[top + x] }
+                        left[y] = ymode
+                    }
+                }
+                mb.uv_mode = if read_bool{ &br, prob = 142 } == 0 { MODE_DC }
+                    else if read_bool{ &br, prob = 114 } == 0 { MODE_VE }
+                    else if read_bool{ &br, prob = 183 } == 1 { MODE_TM }
+                    else { MODE_HE }
+            }
+        }
+
+        // A 4x4 block's mode by the tree of section 11.2, its probabilities from `p`.
+        fn read_subblock_mode { mut br: BoolDecoder, p: usize } -> u8 {
+            let probs = KEY_FRAME_SUBBLOCK_MODE_PROBS[p..p + 9]
+            if read_bool{ &br, prob = @as(u32, probs[0]) } == 0 { return 0 }
+            if read_bool{ &br, prob = @as(u32, probs[1]) } == 0 { return 1 }
+            if read_bool{ &br, prob = @as(u32, probs[2]) } == 0 { return 2 }
+            if read_bool{ &br, prob = @as(u32, probs[3]) } == 0 {
+                if read_bool{ &br, prob = @as(u32, probs[4]) } == 0 { return 3 }
+                return if read_bool{ &br, prob = @as(u32, probs[5]) } == 0 { 4 } else { 5 }
+            }
+            if read_bool{ &br, prob = @as(u32, probs[6]) } == 0 { return 6 }
+            if read_bool{ &br, prob = @as(u32, probs[7]) } == 0 { return 7 }
+            return if read_bool{ &br, prob = @as(u32, probs[8]) } == 0 { 8 } else { 9 }
+        }
+
+        // ---- coefficients
+
+        // A coefficient's magnitude past 1: the token tree past ONE, with its extra bits.
+        fn read_large_value { mut br: BoolDecoder, probs: []u8, p: usize } -> i32 {
+            if read_bool{ &br, prob = @as(u32, probs[p + 3]) } == 0 {
+                if read_bool{ &br, prob = @as(u32, probs[p + 4]) } == 0 { return 2 }
+                return 3 + @as(i32, read_bool{ &br, prob = @as(u32, probs[p + 5]) })
+            }
+            if read_bool{ &br, prob = @as(u32, probs[p + 6]) } == 0 {
+                if read_bool{ &br, prob = @as(u32, probs[p + 7]) } == 0 {
+                    return 5 + @as(i32, read_bool{ &br, prob = 159 })
+                }
+                let v = 7 + 2 * @as(i32, read_bool{ &br, prob = 165 })
+                return v + @as(i32, read_bool{ &br, prob = 145 })
+            }
+            let bit1 = read_bool{ &br, prob = @as(u32, probs[p + 8]) }
+            let bit0 = read_bool{ &br, prob = @as(u32, probs[p + 9 + @as(usize, bit1)]) }
+            let cat = 2 * bit1 + bit0
+            let extra: []u8 = match cat { 0 => CAT3[..], 1 => CAT4[..], 2 => CAT5[..], else => CAT6[..] }
+            let mut v: i32 = 0
+            for prob in extra { v = v + v + @as(i32, read_bool{ &br, prob = @as(u32, prob) }) }
+            return v + 3 + (@as(i32, 8) << cat)
+        }
+
+        // The probabilities' start for a coefficient of block type `kind` in band `band` with
+        // context `ctx`.
+        fn find_probs { kind: usize, band: u8, ctx: usize } -> usize {
+            return ((kind * 8 + @as(usize, band)) * 3 + ctx) * 11
+        }
+
+        // A block's tokens from position `first`, dequantised by dq into out[0..16] (raster
+        // order). Returns the position after the last non-zero coefficient.
+        fn read_coefficients { mut br: BoolDecoder, probs: []u8, kind: usize, ctx: usize, dq: [2]i32, first: usize, out: []mut i16 } -> usize {
+            let mut n = first
+            let mut p = find_probs{ kind, band = BANDS[n], ctx }
+            while n < 16 {
+                if read_bool{ &br, prob = @as(u32, probs[p]) } == 0 { return n }
+                while read_bool{ &br, prob = @as(u32, probs[p + 1]) } == 0 {
+                    n = n + 1
+                    if n == 16 { return 16 }
+                    p = find_probs{ kind, band = BANDS[n], ctx = 0 }
+                }
+                let mut v: i32 = 1
+                if read_bool{ &br, prob = @as(u32, probs[p + 2]) } == 0 {
+                    p = find_probs{ kind, band = BANDS[n + 1], ctx = 1 }
+                } else {
+                    v = read_large_value{ &br, probs, p }
+                    p = find_probs{ kind, band = BANDS[n + 1], ctx = 2 }
+                }
+                let signed = if read_bool{ &br, prob = 128 } == 1 { -v } else { v }
+                let factor = if n > 0 { dq[1] } else { dq[0] }
+                out[ZIGZAG[n]] = @trunc(i16, signed * factor)
+                n = n + 1
+            }
+            return 16
+        }
+
+        // The inverse Walsh-Hadamard transform of the second-order DCs into each luma block's DC.
+        fn undo_wht { dc: [16]i16, coeffs: []mut i16 } {
+            let mut tmp: [16]i32
+            for i in 0..4 {
+                let a0 = @as(i32, dc[i]) + @as(i32, dc[12 + i])
+                let a1 = @as(i32, dc[4 + i]) + @as(i32, dc[8 + i])
+                let a2 = @as(i32, dc[4 + i]) - @as(i32, dc[8 + i])
+                let a3 = @as(i32, dc[i]) - @as(i32, dc[12 + i])
+                tmp[i] = a0 + a1
+                tmp[8 + i] = a0 - a1
+                tmp[4 + i] = a3 + a2
+                tmp[12 + i] = a3 - a2
+            }
+            for i in 0..4 {
+                let d = tmp[i * 4] + 3
+                let a0 = d + tmp[3 + i * 4]
+                let a1 = tmp[1 + i * 4] + tmp[2 + i * 4]
+                let a2 = tmp[1 + i * 4] - tmp[2 + i * 4]
+                let a3 = d - tmp[3 + i * 4]
+                coeffs[i * 64] = @trunc(i16, (a0 + a1) >> 3)
+                coeffs[i * 64 + 16] = @trunc(i16, (a3 + a2) >> 3)
+                coeffs[i * 64 + 32] = @trunc(i16, (a0 - a1) >> 3)
+                coeffs[i * 64 + 48] = @trunc(i16, (a3 - a2) >> 3)
+            }
+        }
+
+        // A block's code for reconstruction: 0 no coefficient, 1 the DC alone, 2 three at most, 3 more.
+        fn find_nz_code { nz: usize, dc_nz: bool } -> u32 {
+            return if nz > 3 { 3 } else if nz > 1 { 2 } else { @as(u32, dc_nz) }
+        }
+
+        // A macroblock's non-zero contexts: four luma bits (bit 0 the leftmost or top block), two
+        // U and two V bits above them; and the second-order DC's.
+        struct NonZeroContext { nz: u32 = 0, nz_dc: u32 = 0 }
+
+        // Codes of the blocks (two bits each, the first block highest) of a macroblock's luma, and
+        // of its chroma (U in the low byte, V the next).
+        struct Residuals { y: u32 = 0, uv: u32 = 0 }
+
+        // A macroblock's coefficients into `coeffs` (24 blocks of 16: luma, then U, then V), its
+        // contexts updated, as libwebp's ParseResiduals.
+        fn read_residuals { mut br: BoolDecoder, f: LossyFrame, q: Quant, is_i4x4: bool, mut top: NonZeroContext, mut left: NonZeroContext, coeffs: []mut i16 } -> Residuals {
+            let probs: []u8 = f.probs[..]
+            let mut first: usize = 0
+            let mut ac_kind: usize = 3
+            if not is_i4x4 {
+                let mut dc: [16]i16
+                let ctx = @as(usize, top.nz_dc + left.nz_dc)
+                let nz = read_coefficients{ &br, probs, kind = 1, ctx, dq = q.y2, first = 0, out = dc[..] }
+                top.nz_dc = @as(u32, nz > 0)
+                left.nz_dc = top.nz_dc
+                if nz > 1 {
+                    undo_wht{ dc, coeffs }
+                } else {
+                    let dc0 = @trunc(i16, (@as(i32, dc[0]) + 3) >> 3)
+                    for i in 0..16 { coeffs[i * 16] = dc0 }
+                }
+                first = 1
+                ac_kind = 0
+            }
+            let mut res: Residuals
+            let mut tnz = top.nz & 0x0F
+            let mut lnz = left.nz & 0x0F
+            for y in 0..4 {
+                let mut l = lnz & 1
+                let mut codes: u32 = 0
+                for x in 0..4 {
+                    let n = y * 4 + x
+                    let ctx = @as(usize, l + (tnz & 1))
+                    let nz = read_coefficients{ &br, probs, kind = ac_kind, ctx, dq = q.y1, first, out = coeffs[n * 16..n * 16 + 16] }
+                    l = @as(u32, nz > first)
+                    tnz = (tnz >> 1) | (l << 7)
+                    codes = (codes << 2) | find_nz_code{ nz, dc_nz = coeffs[n * 16] != 0 }
+                }
+                tnz = tnz >> 4
+                lnz = (lnz >> 1) | (l << 7)
+                res.y = (res.y << 8) | codes
+            }
+            let mut out_top = tnz
+            let mut out_left = lnz >> 4
+            for ch in 0..2 {
+                let shift = @as(u32, ch) * 2
+                let mut codes: u32 = 0
+                tnz = (top.nz >> (4 + shift)) & 0xFF
+                lnz = (left.nz >> (4 + shift)) & 0xFF
+                for y in 0..2 {
+                    let mut l = lnz & 1
+                    for x in 0..2 {
+                        let n = 16 + ch * 4 + y * 2 + x
+                        let ctx = @as(usize, l + (tnz & 1))
+                        let nz = read_coefficients{ &br, probs, kind = 2, ctx, dq = q.uv, first = 0, out = coeffs[n * 16..n * 16 + 16] }
+                        l = @as(u32, nz > 0)
+                        tnz = (tnz >> 1) | (l << 3)
+                        codes = (codes << 2) | find_nz_code{ nz, dc_nz = coeffs[n * 16] != 0 }
+                    }
+                    tnz = tnz >> 2
+                    lnz = (lnz >> 1) | (l << 5)
+                }
+                res.uv = res.uv | (codes << (4 * shift))
+                out_top = out_top | ((tnz << 4) << shift)
+                out_left = out_left | ((lnz & 0xF0) << shift)
+            }
+            top.nz = out_top & 0xFF
+            left.nz = out_left & 0xFF
+            return res
+        }
+
+        // ---- reconstruction
+
+        fn clip_pixel { v: i32 } -> u8 { return @as(u8, @clamp(v, 0, 255)) }
+
+        fn multiply_1 { a: i32 } -> i32 { return ((a *% 20091) >> 16) +% a }
+        fn multiply_2 { a: i32 } -> i32 { return (a *% 35468) >> 16 }
+
+        // The inverse DCT of block `in` (16 coefficients from `at`) added to the 4x4 pixels at `dst`.
+        fn add_transform { coeffs: []i16, at: usize, ws: []mut u8, dst: usize } {
+            let mut tmp: [16]i32
+            for i in 0..4 {
+                let in0 = @as(i32, coeffs[at + i])
+                let in4 = @as(i32, coeffs[at + 4 + i])
+                let in8 = @as(i32, coeffs[at + 8 + i])
+                let in12 = @as(i32, coeffs[at + 12 + i])
+                let a = in0 +% in8
+                let b = in0 -% in8
+                let c = multiply_2{ a = in4 } -% multiply_1{ a = in12 }
+                let d = multiply_1{ a = in4 } +% multiply_2{ a = in12 }
+                tmp[i * 4] = a +% d
+                tmp[i * 4 + 1] = b +% c
+                tmp[i * 4 + 2] = b -% c
+                tmp[i * 4 + 3] = a -% d
+            }
+            for i in 0..4 {
+                let dc = tmp[i] +% 4
+                let a = dc +% tmp[8 + i]
+                let b = dc -% tmp[8 + i]
+                let c = multiply_2{ a = tmp[4 + i] } -% multiply_1{ a = tmp[12 + i] }
+                let d = multiply_1{ a = tmp[4 + i] } +% multiply_2{ a = tmp[12 + i] }
+                let row = dst + i * BPS
+                ws[row] = clip_pixel{ v = @as(i32, ws[row]) + ((a +% d) >> 3) }
+                ws[row + 1] = clip_pixel{ v = @as(i32, ws[row + 1]) + ((b +% c) >> 3) }
+                ws[row + 2] = clip_pixel{ v = @as(i32, ws[row + 2]) + ((b -% c) >> 3) }
+                ws[row + 3] = clip_pixel{ v = @as(i32, ws[row + 3]) + ((a -% d) >> 3) }
+            }
+        }
+
+        // The DC-only inverse DCT: one value added to the 4x4 pixels.
+        fn add_dc_transform { coeffs: []i16, at: usize, ws: []mut u8, dst: usize } {
+            let dc = (@as(i32, coeffs[at]) + 4) >> 3
+            for j in 0..4 {
+                for i in 0..4 {
+                    let p = dst + j * BPS + i
+                    ws[p] = clip_pixel{ v = @as(i32, ws[p]) + dc }
+                }
+            }
+        }
+
+        // A luma block's residual by its code.
+        fn add_block { code: u32, coeffs: []i16, at: usize, ws: []mut u8, dst: usize } {
+            if code >= 2 {
+                add_transform{ coeffs, at, ws, dst }
+            } else if code == 1 {
+                add_dc_transform{ coeffs, at, ws, dst }
+            }
+        }
+
+        // A chroma plane's four blocks' residuals, from their codes (`codes` in its low byte).
+        fn add_chroma { codes: u32, coeffs: []i16, at: usize, ws: []mut u8, dst: usize } {
+            if (codes & 0xFF) == 0 { return }
+            let offsets: [4]usize = [0, 4, 4 * BPS, 4 * BPS + 4]
+            for k in 0..4 {
+                if (codes & 0xAA) != 0 {
+                    add_transform{ coeffs, at = at + k * 16, ws, dst = dst + offsets[k] }
+                } else if coeffs[at + k * 16] != 0 {
+                    add_dc_transform{ coeffs, at = at + k * 16, ws, dst = dst + offsets[k] }
+                }
+            }
+        }
+
+        fn average_3 { a: u8, b: u8, c: u8 } -> u8 {
+            return @trunc(u8, (@as(u32, a) + 2 * @as(u32, b) + @as(u32, c) + 2) >> 2)
+        }
+
+        fn average_2 { a: u8, b: u8 } -> u8 {
+            return @trunc(u8, (@as(u32, a) + @as(u32, b) + 1) >> 1)
+        }
+
+        fn fill_block { ws: []mut u8, dst: usize, size: usize, v: u8 } {
+            for j in 0..size {
+                for i in 0..size { ws[dst + j * BPS + i] = v }
+            }
+        }
+
+        // The TrueMotion prediction: above + left - above-left, clamped.
+        fn predict_true_motion { ws: []mut u8, dst: usize, size: usize } {
+            let corner = @as(i32, ws[dst - BPS - 1])
+            for j in 0..size {
+                let left = @as(i32, ws[dst + j * BPS - 1]) - corner
+                for i in 0..size {
+                    ws[dst + j * BPS + i] = clip_pixel{ v = @as(i32, ws[dst - BPS + i]) + left }
+                }
+            }
+        }
+
+        fn predict_vertical { ws: []mut u8, dst: usize, size: usize } {
+            for j in 0..size {
+                for i in 0..size { ws[dst + j * BPS + i] = ws[dst - BPS + i] }
+            }
+        }
+
+        fn predict_horizontal { ws: []mut u8, dst: usize, size: usize } {
+            for j in 0..size {
+                let v = ws[dst + j * BPS - 1]
+                for i in 0..size { ws[dst + j * BPS + i] = v }
+            }
+        }
+
+        // The DC prediction of a 16x16 or 8x8 block from the samples above and left that there
+        // are (128 with neither).
+        fn predict_dc { ws: []mut u8, dst: usize, size: usize, use_top: bool, use_left: bool } {
+            let mut sum: u32 = 0
+            let mut n: u32 = 0
+            if use_top {
+                for i in 0..size { sum = sum + @as(u32, ws[dst - BPS + i]) }
+                n = n + @as(u32, size)
+            }
+            if use_left {
+                for j in 0..size { sum = sum + @as(u32, ws[dst + j * BPS - 1]) }
+                n = n + @as(u32, size)
+            }
+            let mut v: u32 = 0x80
+            if n > 0 {
+                let mut shift: u32 = 0
+                while (@as(u32, 1) << shift) < n { shift = shift + 1 }
+                v = (sum + (n >> 1)) >> shift
+            }
+            fill_block{ ws, dst, size, v = @trunc(u8, v) }
+        }
+
+        // A 16x16 or chroma block's prediction by mode (DC already turned into its edge form).
+        fn predict_block { ws: []mut u8, dst: usize, size: usize, mode: u8 } {
+            match mode {
+                0 => predict_dc{ ws, dst, size, use_top = true, use_left = true },
+                1 => predict_true_motion{ ws, dst, size },
+                2 => predict_vertical{ ws, dst, size },
+                3 => predict_horizontal{ ws, dst, size },
+                4 => predict_dc{ ws, dst, size, use_top = false, use_left = true },
+                5 => predict_dc{ ws, dst, size, use_top = true, use_left = false },
+                else => predict_dc{ ws, dst, size, use_top = false, use_left = false },
+            }
+        }
+
+        // DC's edge forms: no row above at the top, no column left at the left.
+        fn find_edge_mode { mb_x: usize, mb_y: usize, mode: u8 } -> u8 {
+            if mode != MODE_DC { return mode }
+            if mb_x == 0 { return if mb_y == 0 { MODE_DC_NO_TOP_LEFT } else { MODE_DC_NO_LEFT } }
+            return if mb_y == 0 { MODE_DC_NO_TOP } else { MODE_DC }
+        }
+
+        fn put_block_4 { ws: []mut u8, dst: usize, x: usize, y: usize, v: u8 } {
+            ws[dst + y * BPS + x] = v
+        }
+
+        // A 4x4 block's prediction by its mode, as libwebp's VE4 .. HU4 (section 12.3).
+        fn predict_subblock { ws: []mut u8, dst: usize, mode: u8 } {
+            let top = dst - BPS
+            let a = ws[top]
+            let b = ws[top + 1]
+            let c = ws[top + 2]
+            let d = ws[top + 3]
+            let e = ws[top + 4]
+            let f = ws[top + 5]
+            let g = ws[top + 6]
+            let h = ws[top + 7]
+            let x = ws[top - 1]
+            let i = ws[dst - 1]
+            let j = ws[dst + BPS - 1]
+            let k = ws[dst + 2 * BPS - 1]
+            let l = ws[dst + 3 * BPS - 1]
+            match mode {
+                0 => {
+                    let mut sum: u32 = 4
+                    for n in 0..4 { sum = sum + @as(u32, ws[top + n]) + @as(u32, ws[dst + n * BPS - 1]) }
+                    fill_block{ ws, dst, size = 4, v = @trunc(u8, sum >> 3) }
+                }
+                1 => predict_true_motion{ ws, dst, size = 4 },
+                2 => {
+                    let vals: [4]u8 = [average_3{ a = x, b = a, c = b }, average_3{ a, b, c }, average_3{ a = b, b = c, c = d }, average_3{ a = c, b = d, c = e }]
+                    for row in 0..4 {
+                        for n in 0..4 { ws[dst + row * BPS + n] = vals[n] }
+                    }
+                }
+                3 => {
+                    let rows: [4]u8 = [average_3{ a = x, b = i, c = j }, average_3{ a = i, b = j, c = k }, average_3{ a = j, b = k, c = l }, average_3{ a = k, b = l, c = l }]
+                    for row in 0..4 {
+                        for n in 0..4 { ws[dst + row * BPS + n] = rows[row] }
+                    }
+                }
+                4 => {
+                    // Down-right.
+                    put_block_4{ ws, dst, x = 0, y = 3, v = average_3{ a = j, b = k, c = l } }
+                    let t1 = average_3{ a = i, b = j, c = k }
+                    put_block_4{ ws, dst, x = 1, y = 3, v = t1 }
+                    put_block_4{ ws, dst, x = 0, y = 2, v = t1 }
+                    let t2 = average_3{ a = x, b = i, c = j }
+                    put_block_4{ ws, dst, x = 2, y = 3, v = t2 }
+                    put_block_4{ ws, dst, x = 1, y = 2, v = t2 }
+                    put_block_4{ ws, dst, x = 0, y = 1, v = t2 }
+                    let t3 = average_3{ a, b = x, c = i }
+                    put_block_4{ ws, dst, x = 3, y = 3, v = t3 }
+                    put_block_4{ ws, dst, x = 2, y = 2, v = t3 }
+                    put_block_4{ ws, dst, x = 1, y = 1, v = t3 }
+                    put_block_4{ ws, dst, x = 0, y = 0, v = t3 }
+                    let t4 = average_3{ a = b, b = a, c = x }
+                    put_block_4{ ws, dst, x = 3, y = 2, v = t4 }
+                    put_block_4{ ws, dst, x = 2, y = 1, v = t4 }
+                    put_block_4{ ws, dst, x = 1, y = 0, v = t4 }
+                    let t5 = average_3{ a = c, b, c = a }
+                    put_block_4{ ws, dst, x = 3, y = 1, v = t5 }
+                    put_block_4{ ws, dst, x = 2, y = 0, v = t5 }
+                    put_block_4{ ws, dst, x = 3, y = 0, v = average_3{ a = d, b = c, c = b } }
+                }
+                5 => {
+                    // Vertical-right.
+                    let t0 = average_2{ a = x, b = a }
+                    put_block_4{ ws, dst, x = 0, y = 0, v = t0 }
+                    put_block_4{ ws, dst, x = 1, y = 2, v = t0 }
+                    let t1 = average_2{ a, b }
+                    put_block_4{ ws, dst, x = 1, y = 0, v = t1 }
+                    put_block_4{ ws, dst, x = 2, y = 2, v = t1 }
+                    let t2 = average_2{ a = b, b = c }
+                    put_block_4{ ws, dst, x = 2, y = 0, v = t2 }
+                    put_block_4{ ws, dst, x = 3, y = 2, v = t2 }
+                    put_block_4{ ws, dst, x = 3, y = 0, v = average_2{ a = c, b = d } }
+                    put_block_4{ ws, dst, x = 0, y = 3, v = average_3{ a = k, b = j, c = i } }
+                    put_block_4{ ws, dst, x = 0, y = 2, v = average_3{ a = j, b = i, c = x } }
+                    let t3 = average_3{ a = i, b = x, c = a }
+                    put_block_4{ ws, dst, x = 0, y = 1, v = t3 }
+                    put_block_4{ ws, dst, x = 1, y = 3, v = t3 }
+                    let t4 = average_3{ a = x, b = a, c = b }
+                    put_block_4{ ws, dst, x = 1, y = 1, v = t4 }
+                    put_block_4{ ws, dst, x = 2, y = 3, v = t4 }
+                    let t5 = average_3{ a, b, c }
+                    put_block_4{ ws, dst, x = 2, y = 1, v = t5 }
+                    put_block_4{ ws, dst, x = 3, y = 3, v = t5 }
+                    put_block_4{ ws, dst, x = 3, y = 1, v = average_3{ a = b, b = c, c = d } }
+                }
+                6 => {
+                    // Down-left.
+                    put_block_4{ ws, dst, x = 0, y = 0, v = average_3{ a, b, c } }
+                    let t1 = average_3{ a = b, b = c, c = d }
+                    put_block_4{ ws, dst, x = 1, y = 0, v = t1 }
+                    put_block_4{ ws, dst, x = 0, y = 1, v = t1 }
+                    let t2 = average_3{ a = c, b = d, c = e }
+                    put_block_4{ ws, dst, x = 2, y = 0, v = t2 }
+                    put_block_4{ ws, dst, x = 1, y = 1, v = t2 }
+                    put_block_4{ ws, dst, x = 0, y = 2, v = t2 }
+                    let t3 = average_3{ a = d, b = e, c = f }
+                    put_block_4{ ws, dst, x = 3, y = 0, v = t3 }
+                    put_block_4{ ws, dst, x = 2, y = 1, v = t3 }
+                    put_block_4{ ws, dst, x = 1, y = 2, v = t3 }
+                    put_block_4{ ws, dst, x = 0, y = 3, v = t3 }
+                    let t4 = average_3{ a = e, b = f, c = g }
+                    put_block_4{ ws, dst, x = 3, y = 1, v = t4 }
+                    put_block_4{ ws, dst, x = 2, y = 2, v = t4 }
+                    put_block_4{ ws, dst, x = 1, y = 3, v = t4 }
+                    let t5 = average_3{ a = f, b = g, c = h }
+                    put_block_4{ ws, dst, x = 3, y = 2, v = t5 }
+                    put_block_4{ ws, dst, x = 2, y = 3, v = t5 }
+                    put_block_4{ ws, dst, x = 3, y = 3, v = average_3{ a = g, b = h, c = h } }
+                }
+                7 => {
+                    // Vertical-left.
+                    put_block_4{ ws, dst, x = 0, y = 0, v = average_2{ a, b } }
+                    let t1 = average_2{ a = b, b = c }
+                    put_block_4{ ws, dst, x = 1, y = 0, v = t1 }
+                    put_block_4{ ws, dst, x = 0, y = 2, v = t1 }
+                    let t2 = average_2{ a = c, b = d }
+                    put_block_4{ ws, dst, x = 2, y = 0, v = t2 }
+                    put_block_4{ ws, dst, x = 1, y = 2, v = t2 }
+                    let t3 = average_2{ a = d, b = e }
+                    put_block_4{ ws, dst, x = 3, y = 0, v = t3 }
+                    put_block_4{ ws, dst, x = 2, y = 2, v = t3 }
+                    put_block_4{ ws, dst, x = 0, y = 1, v = average_3{ a, b, c } }
+                    let t4 = average_3{ a = b, b = c, c = d }
+                    put_block_4{ ws, dst, x = 1, y = 1, v = t4 }
+                    put_block_4{ ws, dst, x = 0, y = 3, v = t4 }
+                    let t5 = average_3{ a = c, b = d, c = e }
+                    put_block_4{ ws, dst, x = 2, y = 1, v = t5 }
+                    put_block_4{ ws, dst, x = 1, y = 3, v = t5 }
+                    let t6 = average_3{ a = d, b = e, c = f }
+                    put_block_4{ ws, dst, x = 3, y = 1, v = t6 }
+                    put_block_4{ ws, dst, x = 2, y = 3, v = t6 }
+                    put_block_4{ ws, dst, x = 3, y = 2, v = average_3{ a = e, b = f, c = g } }
+                    put_block_4{ ws, dst, x = 3, y = 3, v = average_3{ a = f, b = g, c = h } }
+                }
+                8 => {
+                    // Horizontal-down.
+                    let t0 = average_2{ a = i, b = x }
+                    put_block_4{ ws, dst, x = 0, y = 0, v = t0 }
+                    put_block_4{ ws, dst, x = 2, y = 1, v = t0 }
+                    let t1 = average_2{ a = j, b = i }
+                    put_block_4{ ws, dst, x = 0, y = 1, v = t1 }
+                    put_block_4{ ws, dst, x = 2, y = 2, v = t1 }
+                    let t2 = average_2{ a = k, b = j }
+                    put_block_4{ ws, dst, x = 0, y = 2, v = t2 }
+                    put_block_4{ ws, dst, x = 2, y = 3, v = t2 }
+                    put_block_4{ ws, dst, x = 0, y = 3, v = average_2{ a = l, b = k } }
+                    put_block_4{ ws, dst, x = 3, y = 0, v = average_3{ a, b, c } }
+                    put_block_4{ ws, dst, x = 2, y = 0, v = average_3{ a = x, b = a, c = b } }
+                    let t3 = average_3{ a = i, b = x, c = a }
+                    put_block_4{ ws, dst, x = 1, y = 0, v = t3 }
+                    put_block_4{ ws, dst, x = 3, y = 1, v = t3 }
+                    let t4 = average_3{ a = j, b = i, c = x }
+                    put_block_4{ ws, dst, x = 1, y = 1, v = t4 }
+                    put_block_4{ ws, dst, x = 3, y = 2, v = t4 }
+                    let t5 = average_3{ a = k, b = j, c = i }
+                    put_block_4{ ws, dst, x = 1, y = 2, v = t5 }
+                    put_block_4{ ws, dst, x = 3, y = 3, v = t5 }
+                    put_block_4{ ws, dst, x = 1, y = 3, v = average_3{ a = l, b = k, c = j } }
+                }
+                else => {
+                    // Horizontal-up.
+                    put_block_4{ ws, dst, x = 0, y = 0, v = average_2{ a = i, b = j } }
+                    let t1 = average_2{ a = j, b = k }
+                    put_block_4{ ws, dst, x = 2, y = 0, v = t1 }
+                    put_block_4{ ws, dst, x = 0, y = 1, v = t1 }
+                    let t2 = average_2{ a = k, b = l }
+                    put_block_4{ ws, dst, x = 2, y = 1, v = t2 }
+                    put_block_4{ ws, dst, x = 0, y = 2, v = t2 }
+                    put_block_4{ ws, dst, x = 1, y = 0, v = average_3{ a = i, b = j, c = k } }
+                    let t3 = average_3{ a = j, b = k, c = l }
+                    put_block_4{ ws, dst, x = 3, y = 0, v = t3 }
+                    put_block_4{ ws, dst, x = 1, y = 1, v = t3 }
+                    let t4 = average_3{ a = k, b = l, c = l }
+                    put_block_4{ ws, dst, x = 3, y = 1, v = t4 }
+                    put_block_4{ ws, dst, x = 1, y = 2, v = t4 }
+                    put_block_4{ ws, dst, x = 3, y = 2, v = l }
+                    put_block_4{ ws, dst, x = 2, y = 2, v = l }
+                    put_block_4{ ws, dst, x = 0, y = 3, v = l }
+                    put_block_4{ ws, dst, x = 1, y = 3, v = l }
+                    put_block_4{ ws, dst, x = 2, y = 3, v = l }
+                    put_block_4{ ws, dst, x = 3, y = 3, v = l }
+                }
+            }
+        }
+
+        // Two macroblock rows of the decoded planes, the one before (rows 0..16 of luma, 0..8 of
+        // chroma) and the one being decoded (16..32, 8..16), each a whole number of macroblocks
+        // wide; and the samples each macroblock's bottom row leaves for the one below (before
+        // the loop filter). The rows the loop filter has finished with are converted to RGB as
+        // they come, so a picture never has its planes whole.
+        struct Planes {
+            y: []mut u8 = slice::empty(u8){},
+            u: []mut u8 = slice::empty(u8){},
+            v: []mut u8 = slice::empty(u8){},
+            y_stride: usize = 0,
+            uv_stride: usize = 0,
+            top_y: []mut u8 = slice::empty(u8){},
+            top_u: []mut u8 = slice::empty(u8){},
+            top_v: []mut u8 = slice::empty(u8){},
+        }
+
+        // Copies `n` bytes a row for `rows` rows between the work area and a plane.
+        fn copy_rows { dst: []mut u8, dst_at: usize, dst_stride: usize, src: []u8, src_at: usize, src_stride: usize, n: usize, rows: usize } {
+            for j in 0..rows {
+                slice::copy(u8){ dst = dst[dst_at + j * dst_stride..dst_at + j * dst_stride + n], src = src[src_at + j * src_stride..src_at + j * src_stride + n] }
+            }
+        }
+
+        // A macroblock predicted and its residuals added in the work area, as libwebp's
+        // ReconstructRow does it, then copied into the planes.
+        fn reconstruct_macroblock { ws: []mut u8, mut planes: Planes, mb: Macroblock, coeffs: []i16, res: Residuals, mb_x: usize, mb_y: usize, mb_w: usize, mb_h: usize } {
+            if mb_x == 0 {
+                for j in 0..16 { ws[Y_OFF + j * BPS - 1] = 129 }
+                for j in 0..8 {
+                    ws[U_OFF + j * BPS - 1] = 129
+                    ws[V_OFF + j * BPS - 1] = 129
+                }
+                if mb_y > 0 {
+                    ws[Y_OFF - BPS - 1] = 129
+                    ws[U_OFF - BPS - 1] = 129
+                    ws[V_OFF - BPS - 1] = 129
+                } else {
+                    for n in 0..21 { ws[Y_OFF - BPS - 1 + n] = 127 }
+                    for n in 0..9 {
+                        ws[U_OFF - BPS - 1 + n] = 127
+                        ws[V_OFF - BPS - 1 + n] = 127
+                    }
+                }
+            } else {
+                // The left samples (and the one above them) from the macroblock before.
+                for j in 0..17 {
+                    let row = Y_OFF + j * BPS - BPS
+                    for n in 0..4 { ws[row - 4 + n] = ws[row + 12 + n] }
+                }
+                for j in 0..9 {
+                    let row_u = U_OFF + j * BPS - BPS
+                    let row_v = V_OFF + j * BPS - BPS
+                    for n in 0..4 {
+                        ws[row_u - 4 + n] = ws[row_u + 4 + n]
+                        ws[row_v - 4 + n] = ws[row_v + 4 + n]
+                    }
+                }
+            }
+            if mb_y > 0 {
+                slice::copy(u8){ dst = ws[Y_OFF - BPS..Y_OFF - BPS + 16], src = planes.top_y[mb_x * 16..mb_x * 16 + 16] }
+                slice::copy(u8){ dst = ws[U_OFF - BPS..U_OFF - BPS + 8], src = planes.top_u[mb_x * 8..mb_x * 8 + 8] }
+                slice::copy(u8){ dst = ws[V_OFF - BPS..V_OFF - BPS + 8], src = planes.top_v[mb_x * 8..mb_x * 8 + 8] }
+            }
+            if mb.is_i4x4 {
+                let top_right = Y_OFF - BPS + 16
+                if mb_y > 0 {
+                    if mb_x >= mb_w - 1 {
+                        for n in 0..4 { ws[top_right + n] = planes.top_y[mb_x * 16 + 15] }
+                    } else {
+                        for n in 0..4 { ws[top_right + n] = planes.top_y[mb_x * 16 + 16 + n] }
+                    }
+                }
+                for r in 1..4 {
+                    for n in 0..4 { ws[top_right + r * 4 * BPS + n] = ws[top_right + n] }
+                }
+                let mut bits = res.y
+                for n in 0..16 {
+                    let dst = Y_OFF + @as(usize, SCAN[n])
+                    predict_subblock{ ws, dst, mode = mb.modes[n] }
+                    add_block{ code = bits >> 30, coeffs, at = n * 16, ws, dst }
+                    bits = bits <<% 2
+                }
+            } else {
+                predict_block{ ws, dst = Y_OFF, size = 16, mode = find_edge_mode{ mb_x, mb_y, mode = mb.modes[0] } }
+                let mut bits = res.y
+                if bits != 0 {
+                    for n in 0..16 {
+                        add_block{ code = bits >> 30, coeffs, at = n * 16, ws, dst = Y_OFF + @as(usize, SCAN[n]) }
+                        bits = bits <<% 2
+                    }
+                }
+            }
+            let uv_mode = find_edge_mode{ mb_x, mb_y, mode = mb.uv_mode }
+            predict_block{ ws, dst = U_OFF, size = 8, mode = uv_mode }
+            predict_block{ ws, dst = V_OFF, size = 8, mode = uv_mode }
+            add_chroma{ codes = res.uv, coeffs, at = 256, ws, dst = U_OFF }
+            add_chroma{ codes = res.uv >> 8, coeffs, at = 320, ws, dst = V_OFF }
+            if mb_y < mb_h - 1 {
+                slice::copy(u8){ dst = planes.top_y[mb_x * 16..mb_x * 16 + 16], src = ws[Y_OFF + 15 * BPS..Y_OFF + 15 * BPS + 16] }
+                slice::copy(u8){ dst = planes.top_u[mb_x * 8..mb_x * 8 + 8], src = ws[U_OFF + 7 * BPS..U_OFF + 7 * BPS + 8] }
+                slice::copy(u8){ dst = planes.top_v[mb_x * 8..mb_x * 8 + 8], src = ws[V_OFF + 7 * BPS..V_OFF + 7 * BPS + 8] }
+            }
+            copy_rows{ dst = planes.y, dst_at = 16 * planes.y_stride + mb_x * 16, dst_stride = planes.y_stride, src = ws, src_at = Y_OFF, src_stride = BPS, n = 16, rows = 16 }
+            copy_rows{ dst = planes.u, dst_at = 8 * planes.uv_stride + mb_x * 8, dst_stride = planes.uv_stride, src = ws, src_at = U_OFF, src_stride = BPS, n = 8, rows = 8 }
+            copy_rows{ dst = planes.v, dst_at = 8 * planes.uv_stride + mb_x * 8, dst_stride = planes.uv_stride, src = ws, src_at = V_OFF, src_stride = BPS, n = 8, rows = 8 }
+        }
+
+        // ---- the loop filters (section 15), as libwebp's dsp/dec.c
+
+        // Filters the two pixels either side of the edge before p[at] (`hs` across it).
+        fn filter_2 { p: []mut u8, at: usize, hs: usize } {
+            let p1 = @as(i32, p[at - 2 * hs])
+            let p0 = @as(i32, p[at - hs])
+            let q0 = @as(i32, p[at])
+            let q1 = @as(i32, p[at + hs])
+            let a = 3 * (q0 - p0) + @clamp(p1 - q1, -128, 127)
+            let a1 = @clamp((a + 4) >> 3, -16, 15)
+            let a2 = @clamp((a + 3) >> 3, -16, 15)
+            p[at - hs] = clip_pixel{ v = p0 + a2 }
+            p[at] = clip_pixel{ v = q0 - a1 }
+        }
+
+        fn filter_4 { p: []mut u8, at: usize, hs: usize } {
+            let p1 = @as(i32, p[at - 2 * hs])
+            let p0 = @as(i32, p[at - hs])
+            let q0 = @as(i32, p[at])
+            let q1 = @as(i32, p[at + hs])
+            let a = 3 * (q0 - p0)
+            let a1 = @clamp((a + 4) >> 3, -16, 15)
+            let a2 = @clamp((a + 3) >> 3, -16, 15)
+            let a3 = (a1 + 1) >> 1
+            p[at - 2 * hs] = clip_pixel{ v = p1 + a3 }
+            p[at - hs] = clip_pixel{ v = p0 + a2 }
+            p[at] = clip_pixel{ v = q0 - a1 }
+            p[at + hs] = clip_pixel{ v = q1 - a3 }
+        }
+
+        fn filter_6 { p: []mut u8, at: usize, hs: usize } {
+            let p2 = @as(i32, p[at - 3 * hs])
+            let p1 = @as(i32, p[at - 2 * hs])
+            let p0 = @as(i32, p[at - hs])
+            let q0 = @as(i32, p[at])
+            let q1 = @as(i32, p[at + hs])
+            let q2 = @as(i32, p[at + 2 * hs])
+            let a = @clamp(3 * (q0 - p0) + @clamp(p1 - q1, -128, 127), -128, 127)
+            let a1 = (27 * a + 63) >> 7
+            let a2 = (18 * a + 63) >> 7
+            let a3 = (9 * a + 63) >> 7
+            p[at - 3 * hs] = clip_pixel{ v = p2 + a3 }
+            p[at - 2 * hs] = clip_pixel{ v = p1 + a2 }
+            p[at - hs] = clip_pixel{ v = p0 + a1 }
+            p[at] = clip_pixel{ v = q0 - a1 }
+            p[at + hs] = clip_pixel{ v = q1 - a2 }
+            p[at + 2 * hs] = clip_pixel{ v = q2 - a3 }
+        }
+
+        fn measure_distance { a: u8, b: u8 } -> i32 {
+            return if a > b { @as(i32, a - b) } else { @as(i32, b - a) }
+        }
+
+        fn has_high_variance { p: []u8, at: usize, hs: usize, thresh: i32 } -> bool {
+            return measure_distance{ a = p[at - 2 * hs], b = p[at - hs] } > thresh or measure_distance{ a = p[at + hs], b = p[at] } > thresh
+        }
+
+        fn needs_filter { p: []u8, at: usize, hs: usize, t: i32 } -> bool {
+            return 4 * measure_distance{ a = p[at - hs], b = p[at] } + measure_distance{ a = p[at - 2 * hs], b = p[at + hs] } <= t
+        }
+
+        fn needs_filter_2 { p: []u8, at: usize, hs: usize, t: i32, it: i32 } -> bool {
+            if not needs_filter{ p, at, hs, t } { return false }
+            let p3 = p[at - 4 * hs]
+            let p2 = p[at - 3 * hs]
+            let p1 = p[at - 2 * hs]
+            let p0 = p[at - hs]
+            let q0 = p[at]
+            let q1 = p[at + hs]
+            let q2 = p[at + 2 * hs]
+            let q3 = p[at + 3 * hs]
+            return measure_distance{ a = p3, b = p2 } <= it and measure_distance{ a = p2, b = p1 } <= it
+                and measure_distance{ a = p1, b = p0 } <= it and measure_distance{ a = q3, b = q2 } <= it
+                and measure_distance{ a = q2, b = q1 } <= it and measure_distance{ a = q1, b = q0 } <= it
+        }
+
+        // The simple filter along `count` pixels of an edge (`vs` along it).
+        fn filter_simple { p: []mut u8, at: usize, hs: usize, vs: usize, thresh: i32 } {
+            let t = 2 * thresh + 1
+            for n in 0..16 {
+                let q = at + n * vs
+                if needs_filter{ p, at = q, hs, t } { filter_2{ p, at = q, hs } }
+            }
+        }
+
+        // The normal filter along `count` pixels of an edge: a macroblock edge (6 pixels changed
+        // where the variance is low) or an inner one (4).
+        fn filter_normal { p: []mut u8, at: usize, hs: usize, vs: usize, count: usize, thresh: i32, ithresh: i32, hev: i32, edge: bool } {
+            let t = 2 * thresh + 1
+            for n in 0..count {
+                let q = at + n * vs
+                if needs_filter_2{ p, at = q, hs, t, it = ithresh } {
+                    if has_high_variance{ p, at = q, hs, thresh = hev } {
+                        filter_2{ p, at = q, hs }
+                    } else if edge {
+                        filter_6{ p, at = q, hs }
+                    } else {
+                        filter_4{ p, at = q, hs }
+                    }
+                }
+            }
+        }
+
+        // A macroblock's loop filter in the planes' current row: its left edge, inner vertical
+        // edges, top edge (into the row before), inner horizontal edges.
+        fn filter_macroblock { mut planes: Planes, st: FilterStrength, simple: bool, mb_x: usize, mb_y: usize } {
+            let limit = st.limit
+            if limit == 0 { return }
+            let ys = planes.y_stride
+            let uvs = planes.uv_stride
+            let y_at = 16 * ys + mb_x * 16
+            let uv_at = 8 * uvs + mb_x * 8
+            let il = st.inner_limit
+            if simple {
+                if mb_x > 0 { filter_simple{ p = planes.y, at = y_at, hs = 1, vs = ys, thresh = limit + 4 } }
+                if st.inner {
+                    for k in 1..4 { filter_simple{ p = planes.y, at = y_at + 4 * k, hs = 1, vs = ys, thresh = limit } }
+                }
+                if mb_y > 0 { filter_simple{ p = planes.y, at = y_at, hs = ys, vs = 1, thresh = limit + 4 } }
+                if st.inner {
+                    for k in 1..4 { filter_simple{ p = planes.y, at = y_at + 4 * k * ys, hs = ys, vs = 1, thresh = limit } }
+                }
+                return
+            }
+            if mb_x > 0 {
+                filter_normal{ p = planes.y, at = y_at, hs = 1, vs = ys, count = 16, thresh = limit + 4, ithresh = il, hev = st.hev, edge = true }
+                filter_normal{ p = planes.u, at = uv_at, hs = 1, vs = uvs, count = 8, thresh = limit + 4, ithresh = il, hev = st.hev, edge = true }
+                filter_normal{ p = planes.v, at = uv_at, hs = 1, vs = uvs, count = 8, thresh = limit + 4, ithresh = il, hev = st.hev, edge = true }
+            }
+            if st.inner {
+                for k in 1..4 { filter_normal{ p = planes.y, at = y_at + 4 * k, hs = 1, vs = ys, count = 16, thresh = limit, ithresh = il, hev = st.hev, edge = false } }
+                filter_normal{ p = planes.u, at = uv_at + 4, hs = 1, vs = uvs, count = 8, thresh = limit, ithresh = il, hev = st.hev, edge = false }
+                filter_normal{ p = planes.v, at = uv_at + 4, hs = 1, vs = uvs, count = 8, thresh = limit, ithresh = il, hev = st.hev, edge = false }
+            }
+            if mb_y > 0 {
+                filter_normal{ p = planes.y, at = y_at, hs = ys, vs = 1, count = 16, thresh = limit + 4, ithresh = il, hev = st.hev, edge = true }
+                filter_normal{ p = planes.u, at = uv_at, hs = uvs, vs = 1, count = 8, thresh = limit + 4, ithresh = il, hev = st.hev, edge = true }
+                filter_normal{ p = planes.v, at = uv_at, hs = uvs, vs = 1, count = 8, thresh = limit + 4, ithresh = il, hev = st.hev, edge = true }
+            }
+            if st.inner {
+                for k in 1..4 { filter_normal{ p = planes.y, at = y_at + 4 * k * ys, hs = ys, vs = 1, count = 16, thresh = limit, ithresh = il, hev = st.hev, edge = false } }
+                filter_normal{ p = planes.u, at = uv_at + 4 * uvs, hs = uvs, vs = 1, count = 8, thresh = limit, ithresh = il, hev = st.hev, edge = false }
+                filter_normal{ p = planes.v, at = uv_at + 4 * uvs, hs = uvs, vs = 1, count = 8, thresh = limit, ithresh = il, hev = st.hev, edge = false }
+            }
+        }
+
+        // ---- YUV to RGB, as libwebp's yuv.h and its fancy upsampler
+
+        fn multiply_high { v: i32, c: i32 } -> i32 { return (v * c) >> 8 }
+
+        fn clip_8 { v: i32 } -> u8 {
+            if (v & ~16383) == 0 { return @trunc(u8, v >> 6) }
+            return if v < 0 { 0 } else { 255 }
+        }
+
+        fn put_rgb { rgba: []mut u8, at: usize, y: u8, u: u32, v: u32 } {
+            let yy = multiply_high{ v = @as(i32, y), c = 19077 }
+            let uu = @as(i32, u)
+            let vv = @as(i32, v)
+            rgba[at] = clip_8{ v = yy + multiply_high{ v = vv, c = 26149 } - 14234 }
+            rgba[at + 1] = clip_8{ v = yy - multiply_high{ v = uu, c = 6419 } - multiply_high{ v = vv, c = 13320 } + 8708 }
+            rgba[at + 2] = clip_8{ v = yy + multiply_high{ v = uu, c = 33050 } - 17685 }
+        }
+
+        // U and V packed in one number, 16 bits each, as the upsampler adds them.
+        fn load_uv { planes: Planes, at: usize } -> u32 {
+            return @as(u32, planes.u[at]) | (@as(u32, planes.v[at]) << 16)
+        }
+
+        // One pair of output rows (`has_bottom` false for the first and an even height's last),
+        // the luma at offsets `ty` and `by` of the planes, between the chroma rows at `tu` and
+        // `cu`, as libwebp's UpsampleRgbaLinePair.
+        fn upsample_rows { planes: Planes, rgba: []mut u8, width: usize, top: usize, has_bottom: bool, bottom: usize, ty: usize, by: usize, tu: usize, cu: usize } {
+            let top_out = top * width * 4
+            let bottom_out = bottom * width * 4
+            let last_pair = (width - 1) >> 1
+            let mut tl = load_uv{ planes, at = tu }
+            let mut l = load_uv{ planes, at = cu }
+            let uv0 = (3 * tl + l + 0x00020002) >> 2
+            put_rgb{ rgba, at = top_out, y = planes.y[ty], u = uv0 & 0xFF, v = uv0 >> 16 }
+            if has_bottom {
+                let uv1 = (3 * l + tl + 0x00020002) >> 2
+                put_rgb{ rgba, at = bottom_out, y = planes.y[by], u = uv1 & 0xFF, v = uv1 >> 16 }
+            }
+            for x in 1..last_pair + 1 {
+                let t = load_uv{ planes, at = tu + x }
+                let c = load_uv{ planes, at = cu + x }
+                let avg = tl + t + l + c + 0x00080008
+                let diag_12 = (avg + 2 * (t + l)) >> 3
+                let diag_03 = (avg + 2 * (tl + c)) >> 3
+                let a = (diag_12 + tl) >> 1
+                let b = (diag_03 + t) >> 1
+                put_rgb{ rgba, at = top_out + (2 * x - 1) * 4, y = planes.y[ty + 2 * x - 1], u = a & 0xFF, v = a >> 16 }
+                put_rgb{ rgba, at = top_out + 2 * x * 4, y = planes.y[ty + 2 * x], u = b & 0xFF, v = b >> 16 }
+                if has_bottom {
+                    let d = (diag_03 + l) >> 1
+                    let e = (diag_12 + c) >> 1
+                    put_rgb{ rgba, at = bottom_out + (2 * x - 1) * 4, y = planes.y[by + 2 * x - 1], u = d & 0xFF, v = d >> 16 }
+                    put_rgb{ rgba, at = bottom_out + 2 * x * 4, y = planes.y[by + 2 * x], u = e & 0xFF, v = e >> 16 }
+                }
+                tl = t
+                l = c
+            }
+            if (width & 1) == 0 {
+                let a = (3 * tl + l + 0x00020002) >> 2
+                put_rgb{ rgba, at = top_out + (width - 1) * 4, y = planes.y[ty + width - 1], u = a & 0xFF, v = a >> 16 }
+                if has_bottom {
+                    let b = (3 * l + tl + 0x00020002) >> 2
+                    put_rgb{ rgba, at = bottom_out + (width - 1) * 4, y = planes.y[by + width - 1], u = b & 0xFF, v = b >> 16 }
+                }
+            }
+        }
+
+        // Converts the output rows from `next` on that are final once macroblock row `mb_y` is
+        // filtered: the first row alone, then pairs whose lower row is at most 16 * mb_y (that
+        // row and chroma row 8 * mb_y no later filter changes), and on the `last` row all the
+        // rest, an even height's last row alone. Returns the next row to convert.
+        fn convert_rows { planes: Planes, rgba: []mut u8, width: usize, height: usize, mb_y: usize, last: bool, next: usize } -> usize {
+            // The planes' row 0 is luma row 16 * (mb_y - 1) and chroma row 8 * (mb_y - 1).
+            let y_base = 16 * mb_y
+            let uv_base = 8 * mb_y
+            let ys = planes.y_stride
+            let uvs = planes.uv_stride
+            let limit = if last { height } else { @min(16 * mb_y + 1, height) }
+            let mut row = next
+            if row == 0 {
+                upsample_rows{ planes, rgba, width, top = 0, has_bottom = false, bottom = 0, ty = (16 - y_base) * ys, by = 0, tu = (8 - uv_base) * uvs, cu = (8 - uv_base) * uvs }
+                row = 1
+            }
+            while row + 1 < limit {
+                let k = (row + 1) / 2
+                upsample_rows{ planes, rgba, width, top = row, has_bottom = true, bottom = row + 1, ty = (row + 16 - y_base) * ys, by = (row + 17 - y_base) * ys, tu = (k + 7 - uv_base) * uvs, cu = (k + 8 - uv_base) * uvs }
+                row = row + 2
+            }
+            if last and row + 1 == height {
+                let k = height / 2 - 1
+                let at = (k + 8 - uv_base) * uvs
+                upsample_rows{ planes, rgba, width, top = row, has_bottom = false, bottom = 0, ty = (row + 16 - y_base) * ys, by = 0, tu = at, cu = at }
+                row = row + 1
+            }
+            return row
+        }
+
+        // Moves the planes' current macroblock row to be the row before.
+        fn shift_planes { mut planes: Planes } {
+            let ys = 16 * planes.y_stride
+            let uvs = 8 * planes.uv_stride
+            slice::copy(u8){ dst = planes.y[..ys], src = planes.y[ys..2 * ys] }
+            slice::copy(u8){ dst = planes.u[..uvs], src = planes.u[uvs..2 * uvs] }
+            slice::copy(u8){ dst = planes.v[..uvs], src = planes.v[uvs..2 * uvs] }
+        }
+
+        // ---- the frame
+
+        fn free_planes(S) { realloc: alloc::Fn(S), mut heap: S, mut planes: Planes } {
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = planes.y, count = 0 }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = planes.u, count = 0 }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = planes.v, count = 0 }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = planes.top_y, count = 0 }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = planes.top_u, count = 0 }
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = planes.top_v, count = 0 }
+            planes = Planes{ .. }
+        }
+
+        // The frame header from the first partition on, and the token partitions.
+        fn read_frame_header { bytes: []u8, mut f: LossyFrame, mut br: BoolDecoder, parts: []mut BoolDecoder } -> ! {
+            let first_size = @as(usize, (@as(u32, bytes[0]) | (@as(u32, bytes[1]) << 8) | (@as(u32, bytes[2]) << 16)) >> 5)
+            let rest = bytes[10..]
+            if first_size > rest.len { return malformed{ why = "a WebP lossy first partition past its chunk" } }
+            br = try start_bool_decoder{ src = rest[..first_size] }
+            _ = read_bool{ &br, prob = 128 }
+            _ = read_bool{ &br, prob = 128 }
+            read_segment_header{ &br, &f }
+            if br.eof { return malformed{ why = "a WebP lossy segment header is cut short" } }
+            read_filter_header{ &br, &f }
+            if br.eof { return malformed{ why = "a WebP lossy filter header is cut short" } }
+            // The token partitions: their sizes, three bytes each but the last's, then their bytes.
+            let data = rest[first_size..]
+            f.num_parts = @as(usize, 1) << read_literal{ &br, n = 2 }
+            let last = f.num_parts - 1
+            if data.len < 3 * last { return malformed{ why = "WebP lossy partition sizes are cut short" } }
+            let mut at = 3 * last
+            for p in 0..last {
+                let s = 3 * p
+                let size = @min(@as(usize, data[s]) | (@as(usize, data[s + 1]) << 8) | (@as(usize, data[s + 2]) << 16), data.len - at)
+                parts[p] = try start_bool_decoder{ src = data[at..at + size] }
+                at = at + size
+            }
+            parts[last] = try start_bool_decoder{ src = data[at..] }
+            if at >= data.len { return malformed{ why = "a WebP lossy frame's last partition is empty" } }
+            read_quant{ &br, &f }
+            _ = read_bool{ &br, prob = 128 }
+            read_probs{ &br, &f }
+            find_strengths{ &f }
+        }
+
+        // A VP8 chunk's picture into `rgba` (its size, already checked against the limits),
+        // RGB only: its alpha is left as it is.
+        fn decode_lossy(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, rgba: []mut u8 } -> ! {
+            let size = try read_lossy_size{ bytes }
+            if rgba.len != @as(usize, size.width) * @as(usize, size.height) * 4 { return malformed{ why = "a WebP lossy frame is not its picture's size" } }
+            let mut f: LossyFrame
+            f.absolute_delta = true
+            f.seg_probs = [255, 255, 255]
+            f.probs = DEFAULT_COEFF_PROBS
+            f.num_parts = 1
+            f.mb_w = (@as(usize, size.width) + 15) >> 4
+            f.mb_h = (@as(usize, size.height) + 15) >> 4
+            let mut br: BoolDecoder
+            let mut parts: [8]BoolDecoder
+            try read_frame_header{ bytes, &f, &br, parts = parts[..] }
+
+            let mb_w = f.mb_w
+            let mb_h = f.mb_h
+            let mut planes = Planes{ y_stride = mb_w * 16, uv_stride = mb_w * 8, .. }
+            defer free_planes(S){ realloc, &heap, &planes }
+            planes.y = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 16 * 32 }
+            planes.u = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 8 * 16 }
+            planes.v = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 8 * 16 }
+            planes.top_y = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 16 }
+            planes.top_u = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 8 }
+            planes.top_v = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 8 }
+            let row = try alloc::make(Macroblock, S){ realloc, &heap, count = mb_w }
+            defer _ = alloc::resize(Macroblock, S){ realloc, &heap, mem = row, count = 0 }
+            let above = try alloc::make(u8, S){ realloc, &heap, count = mb_w * 4 }
+            defer _ = alloc::resize(u8, S){ realloc, &heap, mem = above, count = 0 }
+            let top_nz = try alloc::make(NonZeroContext, S){ realloc, &heap, count = mb_w }
+            defer _ = alloc::resize(NonZeroContext, S){ realloc, &heap, mem = top_nz, count = 0 }
+            let strengths = try alloc::make(FilterStrength, S){ realloc, &heap, count = mb_w }
+            defer _ = alloc::resize(FilterStrength, S){ realloc, &heap, mem = strengths, count = 0 }
+
+            let width = @as(usize, size.width)
+            let height = @as(usize, size.height)
+            let mut next: usize = 0
+            let mut ws: [832]u8
+            for mb_y in 0..mb_h {
+                read_modes{ &br, f, row, above }
+                if br.eof { return malformed{ why = "a WebP lossy first partition ends early" } }
+                let token = &parts[mb_y & (f.num_parts - 1)]
+                let mut left: NonZeroContext
+                for mb at mb_x in row {
+                    let mut coeffs: [384]i16
+                    let mut res: Residuals
+                    let skip = f.use_skip and mb.skip
+                    if not skip {
+                        res = read_residuals{ br = token, f, q = f.quant[mb.segment], is_i4x4 = mb.is_i4x4, top = &top_nz[mb_x], &left, coeffs = coeffs[..] }
+                    } else {
+                        top_nz[mb_x].nz = 0
+                        left.nz = 0
+                        if not mb.is_i4x4 {
+                            top_nz[mb_x].nz_dc = 0
+                            left.nz_dc = 0
+                        }
+                    }
+                    if token.eof { return malformed{ why = "a WebP lossy token partition ends early" } }
+                    if f.filter_type > 0 {
+                        let mut st = f.strengths[mb.segment * 2 + @as(u32, mb.is_i4x4)]
+                        st.inner = st.inner or res.y != 0 or res.uv != 0
+                        strengths[mb_x] = st
+                    }
+                    reconstruct_macroblock{ ws = ws[..], &planes, mb, coeffs = coeffs[..], res, mb_x, mb_y, mb_w, mb_h }
+                }
+                if f.filter_type > 0 {
+                    for mb_x in 0..mb_w { filter_macroblock{ &planes, st = strengths[mb_x], simple = f.filter_type == 1, mb_x, mb_y } }
+                }
+                next = convert_rows{ planes, rgba, width, height, mb_y, last = mb_y == mb_h - 1, next }
+                shift_planes{ &planes }
+            }
+        }
+    }
+}

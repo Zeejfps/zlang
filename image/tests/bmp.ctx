@@ -1,0 +1,241 @@
+// BMP and DIB: samples against references and golden sums (61 x 47, made by the script in
+// samples/LICENSE.txt), DIBs built here as the clipboard gives them (no file header), and bad
+// files refused.
+//
+//   bmp_24, bmp_24_topdown   24-bit, bottom-up and top-down (a negative height)
+//   bmp_32_v5                BITMAPV5HEADER, BI_BITFIELDS with an alpha mask
+//   bmp_32_x                 32-bit BI_RGB, every fourth byte 0: opaque
+//   bmp_8, _4, _2, _1        colour tables (bmp_8's has 200 colours, biClrUsed)
+//   bmp_core8                the OS/2 12-byte header, 3-byte colours
+//   bmp_565, bmp_555         16 bits: BI_BITFIELDS 5-6-5 after a 40-byte header, BI_RGB 5-5-5
+//   bmp_rle8, bmp_rle4       runs, absolute runs, ends of lines, a delta in a row and one over two
+//                            rows (what it skips is transparent)
+use std::{Fs, Mem, Test, fixed, heap, list}
+
+namespace image_tests {
+    #test
+    fn bmp_24 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_24.bmp", kind = image::Kind::bmp, sum = 0xfdbafd6c6270adaf }
+    }
+    #test
+    fn bmp_24_top_down { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_24_topdown.bmp", kind = image::Kind::bmp, sum = 0xfdbafd6c6270adaf }
+    }
+    #test
+    fn bmp_32_v5_with_alpha { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_32_v5.bmp", kind = image::Kind::bmp, sum = 0xce3f5e0c6ca108cb }
+    }
+    #test
+    fn bmp_32_with_zero_alpha_is_opaque { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_32_x.bmp", kind = image::Kind::bmp, sum = 0xfdbafd6c6270adaf }
+    }
+    #test
+    fn bmp_8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_8.bmp", kind = image::Kind::bmp, sum = 0x996314e1c687afbd }
+    }
+    #test
+    fn bmp_4 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_4.bmp", kind = image::Kind::bmp, sum = 0xe6692c84aef452ce }
+    }
+    #test
+    fn bmp_2 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_2.bmp", kind = image::Kind::bmp, sum = 0x81f6a7981f240361 }
+    }
+    #test
+    fn bmp_1 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_1.bmp", kind = image::Kind::bmp, sum = 0x2c4a55170197e889 }
+    }
+    #test
+    fn bmp_os2_core_header { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_core8.bmp", kind = image::Kind::bmp, sum = 0x9523b12ff6a3bb53 }
+    }
+    #test
+    fn bmp_565_bitfields { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_565.bmp", kind = image::Kind::bmp, sum = 0xaefaaf7477084688 }
+    }
+    #test
+    fn bmp_555 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_555.bmp", kind = image::Kind::bmp, sum = 0x42712d7c35c70650 }
+    }
+    #test
+    fn bmp_rle8 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_rle8.bmp", kind = image::Kind::bmp, sum = 0x90fab1d901d768e0 }
+    }
+    #test
+    fn bmp_rle4 { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try check_lossless_sample{ &t, &fs, heap = &h, name = "bmp_rle4.bmp", kind = image::Kind::bmp, sum = 0x6d3c1e0a25312bba }
+    }
+
+    // A DIB being built: little-endian numbers into a list.
+    fn push_le { mut bytes: list::List(u8, heap::Heap), v: u32, n: usize } -> ! {
+        for k in 0..n { try list::push{ list = &bytes, item = @trunc(u8, v >> @as(u32, k * 8)) } }
+    }
+
+    // An info header of `size` bytes (40, or 124 with `masks` in it); `height` negative for top-down.
+    fn push_info { mut bytes: list::List(u8, heap::Heap), size: u32, width: i32, height: i32, bits: u32, compression: u32, used: u32, masks: [4]u32 } -> ! {
+        try push_le{ &bytes, v = size, n = 4 }
+        try push_le{ &bytes, v = @trunc(u32, width), n = 4 }
+        try push_le{ &bytes, v = @trunc(u32, height), n = 4 }
+        try push_le{ &bytes, v = 1, n = 2 }
+        try push_le{ &bytes, v = bits, n = 2 }
+        try push_le{ &bytes, v = compression, n = 4 }
+        for _ in 0..3 { try push_le{ &bytes, v = 0, n = 4 } }
+        try push_le{ &bytes, v = used, n = 4 }
+        try push_le{ &bytes, v = 0, n = 4 }
+        if size > 40 {
+            for m in masks { try push_le{ &bytes, v = m, n = 4 } }
+            for _ in 56..size { try list::push{ list = &bytes, item = 0 } }
+        }
+    }
+
+    fn push_bytes { mut bytes: list::List(u8, heap::Heap), more: []u8 } -> ! {
+        for b in more { try list::push{ list = &bytes, item = b } }
+    }
+
+    fn decode_dib_bytes { heap: *mut heap::Heap, bytes: list::List(u8, heap::Heap) } -> !image::Pixels {
+        return image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes = list::items{ list = bytes }, kind = image::Kind::dib, limits = image::Limits{ .. } }
+    }
+
+    const NO_MASKS: [4]u32 = [0, 0, 0, 0]
+
+    #test
+    fn bmp_dibs_as_the_clipboard_gives_them { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+
+        // 40-byte header, 24 bits, 3 x 2, bottom-up: the bottom row first, each padded to 12 bytes.
+        let mut a = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &a, size = 40, width = 3, height = 2, bits = 24, compression = 0, used = 0, masks = NO_MASKS }
+        try push_bytes{ bytes = &a, more = "\x03\x02\x01\x06\x05\x04\x09\x08\x07\x00\x00\x00\x0c\x0b\x0a\x0f\x0e\x0d\x12\x11\x10\x00\x00\x00" }
+        let pa = try decode_dib_bytes{ heap = &h, bytes = a }
+        @require(&t, pa.width == 3 and pa.height == 2)
+        let want_a: []u8 = "\x0a\x0b\x0c\xff\x0d\x0e\x0f\xff\x10\x11\x12\xff\x01\x02\x03\xff\x04\x05\x06\xff\x07\x08\x09\xff"
+        @expect(&t, pa.rgba[..] == want_a)
+
+        // The same top-down (a negative height): the first row is the top one.
+        let mut a2 = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &a2, size = 40, width = 3, height = -2, bits = 24, compression = 0, used = 0, masks = NO_MASKS }
+        try push_bytes{ bytes = &a2, more = "\x0c\x0b\x0a\x0f\x0e\x0d\x12\x11\x10\x00\x00\x00\x03\x02\x01\x06\x05\x04\x09\x08\x07\x00\x00\x00" }
+        let pa2 = try decode_dib_bytes{ heap = &h, bytes = a2 }
+        @expect(&t, pa2.rgba[..] == want_a)
+
+        // 32-bit BI_RGB, every fourth byte 0: opaque.
+        let mut b = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &b, size = 40, width = 2, height = 1, bits = 32, compression = 0, used = 0, masks = NO_MASKS }
+        try push_bytes{ bytes = &b, more = "\x30\x20\x10\x00\x60\x50\x40\x00" }
+        let pb = try decode_dib_bytes{ heap = &h, bytes = b }
+        let want_b: []u8 = "\x10\x20\x30\xff\x40\x50\x60\xff"
+        @expect(&t, pb.rgba[..] == want_b)
+
+        // 32-bit BI_RGB with an alpha byte that isn't 0 somewhere: alpha as it is.
+        let mut c = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &c, size = 40, width = 2, height = 1, bits = 32, compression = 0, used = 0, masks = NO_MASKS }
+        try push_bytes{ bytes = &c, more = "\x30\x20\x10\x80\x60\x50\x40\x00" }
+        let pc = try decode_dib_bytes{ heap = &h, bytes = c }
+        let want_c: []u8 = "\x10\x20\x30\x80\x40\x50\x60\x00"
+        @expect(&t, pc.rgba[..] == want_c)
+
+        // CF_DIBV5 as browsers put it: a 124-byte header, BI_BITFIELDS, an alpha mask.
+        let argb: [4]u32 = [0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000]
+        let mut d = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &d, size = 124, width = 2, height = 1, bits = 32, compression = 3, used = 0, masks = argb }
+        try push_bytes{ bytes = &d, more = "\x30\x20\x10\x40\x60\x50\x40\xff" }
+        let pd = try decode_dib_bytes{ heap = &h, bytes = d }
+        let want_d: []u8 = "\x10\x20\x30\x40\x40\x50\x60\xff"
+        @expect(&t, pd.rgba[..] == want_d)
+        // Its alpha all 0: opaque.
+        let mut d0 = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &d0, size = 124, width = 2, height = 1, bits = 32, compression = 3, used = 0, masks = argb }
+        try push_bytes{ bytes = &d0, more = "\x30\x20\x10\x00\x60\x50\x40\x00" }
+        let pd0 = try decode_dib_bytes{ heap = &h, bytes = d0 }
+        @expect(&t, pd0.rgba[..] == want_b)
+
+        // A 40-byte header with BI_BITFIELDS: the three masks follow it, any place.
+        let mut e = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &e, size = 40, width = 1, height = 1, bits = 32, compression = 3, used = 0, masks = NO_MASKS }
+        try push_le{ bytes = &e, v = 0xFF000000, n = 4 }
+        try push_le{ bytes = &e, v = 0x00FF0000, n = 4 }
+        try push_le{ bytes = &e, v = 0x0000FF00, n = 4 }
+        try push_bytes{ bytes = &e, more = "\x44\x33\x22\x11" }
+        let pe = try decode_dib_bytes{ heap = &h, bytes = e }
+        let want_e: []u8 = "\x11\x22\x33\xff"
+        @expect(&t, pe.rgba[..] == want_e)
+
+        // 16 bits, 5-6-5 masks after the header: red at full, green at half, blue none.
+        let mut f = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &f, size = 40, width = 1, height = 1, bits = 16, compression = 3, used = 0, masks = NO_MASKS }
+        try push_le{ bytes = &f, v = 0xF800, n = 4 }
+        try push_le{ bytes = &f, v = 0x07E0, n = 4 }
+        try push_le{ bytes = &f, v = 0x001F, n = 4 }
+        try push_le{ bytes = &f, v = 0xF800 | (32 << 5), n = 4 }
+        let pf = try decode_dib_bytes{ heap = &h, bytes = f }
+        let want_f: []u8 = "\xff\x82\x00\xff"
+        @expect(&t, pf.rgba[..] == want_f)
+
+        // 8 bits, a colour table of 3 (biClrUsed), then the pixels right after it.
+        let mut g = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &g, size = 40, width = 3, height = 1, bits = 8, compression = 0, used = 3, masks = NO_MASKS }
+        try push_bytes{ bytes = &g, more = "\x00\x00\xff\x00\x00\xff\x00\x00\xff\x00\x00\x00\x02\x00\x01\x00" }
+        let pg = try decode_dib_bytes{ heap = &h, bytes = g }
+        let want_g: []u8 = "\x00\x00\xff\xff\xff\x00\x00\xff\x00\xff\x00\xff"
+        @expect(&t, pg.rgba[..] == want_g)
+        // An index past the table.
+        list::items{ list = g }[list::items{ list = g }.len - 2] = 3
+        @expect(&t, decode_dib_bytes{ heap = &h, bytes = g } is image::malformed)
+
+        // RLE8, 4 x 2, red and blue: the bottom row a run of 2 reds and of 2 blues, end of line; the
+        // top an absolute run of blue, red, blue, then a run of 1 red; the end.
+        let mut r = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+        try push_info{ bytes = &r, size = 40, width = 4, height = 2, bits = 8, compression = 1, used = 2, masks = NO_MASKS }
+        try push_bytes{ bytes = &r, more = "\x00\x00\xff\x00\xff\x00\x00\x00\x02\x00\x02\x01\x00\x00\x00\x03\x01\x00\x01\x00\x01\x00\x00\x01" }
+        let pr = try decode_dib_bytes{ heap = &h, bytes = r }
+        let want_r: []u8 = "\x00\x00\xff\xff\xff\x00\x00\xff\x00\x00\xff\xff\xff\x00\x00\xff\xff\x00\x00\xff\xff\x00\x00\xff\x00\x00\xff\xff\x00\x00\xff\xff"
+        @expect(&t, pr.rgba[..] == want_r)
+        // A run of 5 in a row of 4.
+        list::items{ list = r }[48] = 5
+        @expect(&t, decode_dib_bytes{ heap = &h, bytes = r } is image::malformed)
+    }
+
+    #test
+    fn bmp_samples_cut_and_changed_are_errors_or_pictures { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [8][]u8 = ["bmp_1.bmp", "bmp_4.bmp", "bmp_core8.bmp", "bmp_565.bmp", "bmp_32_v5.bmp", "bmp_24_topdown.bmp", "bmp_rle8.bmp", "bmp_rle4.bmp"]
+        for name in names { try check_mangled_sample{ &t, &fs, heap = &h, name, kind = image::Kind::bmp, runs = 300 } }
+        // The same as clipboard DIBs: the file header taken off.
+        for name in names {
+            let bytes = try read_sample{ &t, &fs, heap = &h, name }
+            @expect(&t, try_decode{ heap = &h, bytes = bytes[14..], kind = image::Kind::dib })
+            let step = @max(bytes.len / 200, 1)
+            let mut n: usize = 14
+            while n < bytes.len {
+                _ = try_decode{ heap = &h, bytes = bytes[14..n], kind = image::Kind::dib }
+                n = n + step
+            }
+        }
+    }
+
+    #test
+    fn bmp_over_the_limits_is_too_large { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut buf: [4096]u8
+        let mut small = fixed::new{ buf = buf[..] }
+        let limits = image::Limits{ max_side = 1000, max_pixels = 2000 }
+        let names: [3][]u8 = ["bmp_24.bmp", "bmp_rle8.bmp", "bmp_core8.bmp"]
+        for name in names {
+            let bytes = try read_sample{ &t, &fs, heap = &h, name }
+            @expect(&t, image::decode(fixed::Fixed){ realloc = fixed::alloc, heap = &small, bytes, kind = image::Kind::bmp, limits } is image::too_large)
+        }
+    }
+}

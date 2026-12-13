@@ -20,6 +20,9 @@
 //                            modifiers shift, ctrl, alt
 //   type TEXT                typed text
 //   wheel DY                 the wheel turned DY notches (positive is away from the user)
+//   drop X Y PATH ...        files dropped at the pixel (X, Y), as a host sends them (plan section
+//                            12.16): the paths as written (the program reads them from its own
+//                            working directory)
 //   shot PATH                the host writes the frame drawn last as a PNG at PATH
 //   expect PATH [FLAG ...]   the node at PATH is there, with each FLAG: checked, unchecked,
 //                            focused, disabled, enabled, selected, open, pressed
@@ -133,6 +136,12 @@ namespace ui_test {
         if is_word{ a = verb, b = "wheel" } and words.len == 2 {
             let dy = parse_decimal{ s = words[1] } ifnull { return false }
             _ = turn_wheel{ &ui, dx = 0.0, dy }
+            return true
+        }
+        if is_word{ a = verb, b = "drop" } and words.len >= 4 {
+            let x = parse_int{ s = words[1] } ifnull { return false }
+            let y = parse_int{ s = words[2] } ifnull { return false }
+            drop_files{ &ui, paths = words[3..], x, y }
             return true
         }
         if is_word{ a = verb, b = "shot" } and words.len == 2 {

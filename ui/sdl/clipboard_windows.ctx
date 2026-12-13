@@ -1,0 +1,97 @@
+// ui_sdl: a picture on the clipboard, on Windows (plan section 12.16). SDL2 reads only the
+// clipboard's text, so the host asks the clipboard itself for the formats a picture comes in, best
+// first: the registered "PNG" format (what browsers, Office and the Snipping Tool put beside a
+// bitmap: compressed, its alpha kept), then CF_DIBV5 (a bitmap with an alpha mask), then CF_DIB.
+// A DIB is handed over as it is (`Event::paste_image` with `dib`); the program decodes it.
+//
+// user32 and kernel32 are opened by SDL_LoadObject, as theme_windows.ctx opens its libraries, so a
+// program links nothing new, and this file's calls compile on every platform (host.ctx calls them
+// on Windows only).
+namespace ui_sdl {
+    type OpenClipboard = extern fn{ mut sdl: Sdl, owner: ?*mut u8 } -> i32
+    type CloseClipboard = extern fn{ mut sdl: Sdl } -> i32
+    type IsClipboardFormatAvailable = extern fn{ mut sdl: Sdl, format: u32 } -> i32
+    type GetClipboardData = extern fn{ mut sdl: Sdl, format: u32 } -> ?*mut u8
+    type RegisterClipboardFormatA = extern fn{ mut sdl: Sdl, name: cstr } -> u32
+    type GlobalLock = extern fn{ mut sdl: Sdl, memory: *mut u8 } -> ?*mut u8
+    type GlobalUnlock = extern fn{ mut sdl: Sdl, memory: *mut u8 } -> i32
+    type GlobalSize = extern fn{ mut sdl: Sdl, memory: *mut u8 } -> usize
+
+    const CF_DIB: u32 = 8
+    const CF_DIBV5: u32 = 17
+
+    // What the host keeps on Windows to read pictures: the libraries, the calls, and the number
+    // "PNG" was registered as (0 when it could not be).
+    struct WindowsClipboard {
+        user: ?*mut u8 = null, kernel: ?*mut u8 = null,
+        open: ?OpenClipboard = null, close: ?CloseClipboard = null, available: ?IsClipboardFormatAvailable = null,
+        get_data: ?GetClipboardData = null, lock: ?GlobalLock = null, unlock: ?GlobalUnlock = null, size: ?GlobalSize = null,
+        png: u32 = 0,
+    }
+
+    fn open_windows_clipboard { mut sdl: Sdl } -> WindowsClipboard {
+        let mut c = WindowsClipboard{ .. }
+        c.user = SDL_LoadObject{ &sdl, file = "user32.dll" }
+        if let lib = c.user {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "OpenClipboard" } { c.open = @cast(OpenClipboard, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CloseClipboard" } { c.close = @cast(CloseClipboard, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "IsClipboardFormatAvailable" } { c.available = @cast(IsClipboardFormatAvailable, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "GetClipboardData" } { c.get_data = @cast(GetClipboardData, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegisterClipboardFormatA" } {
+                let register = @cast(RegisterClipboardFormatA, f)
+                c.png = register{ &sdl, name = "PNG" }
+            }
+        }
+        c.kernel = SDL_LoadObject{ &sdl, file = "kernel32.dll" }
+        if let lib = c.kernel {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "GlobalLock" } { c.lock = @cast(GlobalLock, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "GlobalUnlock" } { c.unlock = @cast(GlobalUnlock, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "GlobalSize" } { c.size = @cast(GlobalSize, f) }
+        }
+        return c
+    }
+
+    fn close_windows_clipboard { mut sdl: Sdl, mut clip: WindowsClipboard } {
+        if let lib = clip.user { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = clip.kernel { SDL_UnloadObject{ &sdl, handle = lib } }
+        clip = WindowsClipboard{ .. }
+    }
+
+    // The clipboard's picture into the host (`keep_image`): true when there was one. Another
+    // program may hold the clipboard open for a moment, so opening it is tried a few times.
+    fn read_windows_image { mut sdl: Sdl, mut host: Host } -> bool {
+        let c = host.clip.windows
+        let open = c.open ifnull { return false }
+        let close = c.close ifnull { return false }
+        let available = c.available ifnull { return false }
+        let get_data = c.get_data ifnull { return false }
+        let lock = c.lock ifnull { return false }
+        let unlock = c.unlock ifnull { return false }
+        let size = c.size ifnull { return false }
+        let mut opened = false
+        for _ in 0..10 {
+            if open{ &sdl, owner = null } != 0 {
+                opened = true
+                break
+            }
+            SDL_Delay{ &sdl, ms = 5 }
+        }
+        if not opened { return false }
+        let mut got = false
+        let formats: [3]u32 = [c.png, CF_DIBV5, CF_DIB]
+        for format at i in formats {
+            if format == 0 or available{ &sdl, format } == 0 { continue }
+            let handle = get_data{ &sdl, format } ifnull { continue }
+            let p = lock{ &sdl, memory = handle } ifnull { continue }
+            let n = size{ &sdl, memory = handle }
+            // A PNG ends at its IEND: its memory may be longer (GlobalSize rounds up).
+            let whole = @slice(p, n)
+            let len = if i == 0 { find_png_length{ bytes = whole } ifnull 0 } else { n }
+            got = len > 0 and keep_image{ &sdl, &host, bytes = whole[..len], dib = i > 0 }
+            _ = unlock{ &sdl, memory = handle }
+            if got { break }
+        }
+        _ = close{ &sdl }
+        return got
+    }
+}

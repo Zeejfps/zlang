@@ -22,6 +22,8 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../../md/core" }
     build::add_sources{ &b, exe, dir = "../../../ui/code" }
     build::add_sources{ &b, exe, dir = "../../../syntax/core" }
+    build::add_sources{ &b, exe, dir = "../../../ui/picture" }
+    build::add_sources{ &b, exe, dir = "../../../image/core" }
     build::add_sources{ &b, exe, dir = "../../../ui/fonts" }
     build::add_sources{ &b, exe, dir = "../../../ui/test" }
     build::add_sources{ &b, exe, dir = "../../../ui/samples/gallery" }

@@ -1,0 +1,253 @@
+// ui_sdl: a picture on the clipboard, on Linux (plan section 12.16). SDL2 reads only the
+// clipboard's text, and its own X connection answers only its own requests, so the host opens a
+// connection of its own (libX11 by SDL_LoadObject: nothing new is linked) with a window nobody
+// sees, asks the CLIPBOARD selection's owner for its TARGETS, and, when one is `image/png`,
+// `image/jpeg` or `image/bmp` (in that order), for those bytes, waiting at most READ_MS for each
+// answer and pumping SDL's events meanwhile (SDL answers for the text this program copied). An
+// answer is matched to its request by its selection and target, and what an earlier request left
+// queued is dropped first. A large picture comes in pieces (the INCR protocol), read until the
+// empty piece, into a buffer that doubles.
+//
+// Wayland: SDL2 draws through XWayland unless told otherwise, and XWayland carries the clipboard
+// between Wayland programs and X ones, so this reads a Wayland program's picture too. A session
+// with no X server (no DISPLAY) has no picture to paste: the text is pasted.
+// It has not run on Linux here: it was checked by ctxc's front end and C emission only.
+namespace ui_sdl {
+    type XOpenDisplay = extern fn{ mut sdl: Sdl, name: ?*u8 } -> ?*mut u8
+    type XCloseDisplay = extern fn{ mut sdl: Sdl, display: *mut u8 } -> i32
+    type XDefaultRootWindow = extern fn{ mut sdl: Sdl, display: *mut u8 } -> u64
+    type XCreateSimpleWindow = extern fn{ mut sdl: Sdl, display: *mut u8, parent: u64, x: i32, y: i32, width: u32, height: u32, border: u32, border_pixel: u64, background: u64 } -> u64
+    type XDestroyWindow = extern fn{ mut sdl: Sdl, display: *mut u8, window: u64 } -> i32
+    type XInternAtom = extern fn{ mut sdl: Sdl, display: *mut u8, name: cstr, only_if_exists: i32 } -> u64
+    type XConvertSelection = extern fn{ mut sdl: Sdl, display: *mut u8, selection: u64, target: u64, property: u64, requestor: u64, time: u64 } -> i32
+    type XCheckTypedWindowEvent = extern fn{ mut sdl: Sdl, display: *mut u8, window: u64, kind: i32, event: *mut XEvent } -> i32
+    type XGetWindowProperty = extern fn{ mut sdl: Sdl, display: *mut u8, window: u64, property: u64, offset: i64, length: i64, delete: i32, wanted: u64,
+        actual_type: *mut u64, actual_format: *mut i32, items: *mut u64, after: *mut u64, data: *mut ?*mut u8 } -> i32
+    type XFree = extern fn{ mut sdl: Sdl, data: *mut u8 } -> i32
+    type XSelectInput = extern fn{ mut sdl: Sdl, display: *mut u8, window: u64, mask: i64 } -> i32
+    // XDeleteProperty and XFlush are owner_x11.ctx's.
+
+    // XEvent: a union of 24 longs; the fields read are words of it (64-bit layouts).
+    struct XEvent { words: [24]u64 }
+
+    const X_SELECTION_NOTIFY: i32 = 31
+    const X_PROPERTY_NOTIFY: i32 = 28
+    const X_PROPERTY_CHANGE_MASK: i64 = 0x400000
+    const X_ANY_PROPERTY_TYPE: u64 = 0
+    const X_CURRENT_TIME: u64 = 0
+    const READ_MS: u32 = 1000
+    // The most a picture read from the clipboard may be: 256 MB.
+    const MOST_CLIPBOARD_IMAGE: usize = 268435456
+
+    struct X11Clipboard {
+        lib: ?*mut u8 = null, display: ?*mut u8 = null, window: u64 = 0,
+        close_display: ?XCloseDisplay = null, destroy: ?XDestroyWindow = null,
+        intern: ?XInternAtom = null, convert: ?XConvertSelection = null, check: ?XCheckTypedWindowEvent = null,
+        get_property: ?XGetWindowProperty = null, free: ?XFree = null, delete: ?XDeleteProperty = null, flush: ?XFlush = null,
+        clipboard: u64 = 0, targets: u64 = 0, incr: u64 = 0, property: u64 = 0,
+    }
+
+    // Opens the connection and its window; a clipboard with nothing set when there is no X server.
+    fn open_x11_clipboard { mut sdl: Sdl } -> X11Clipboard {
+        let mut c = X11Clipboard{ .. }
+        let lib = SDL_LoadObject{ &sdl, file = "libX11.so.6" } ifnull { return c }
+        c.lib = lib
+        let open = SDL_LoadFunction{ &sdl, handle = lib, name = "XOpenDisplay" } ifnull { return c }
+        let root = SDL_LoadFunction{ &sdl, handle = lib, name = "XDefaultRootWindow" } ifnull { return c }
+        let create = SDL_LoadFunction{ &sdl, handle = lib, name = "XCreateSimpleWindow" } ifnull { return c }
+        let select = SDL_LoadFunction{ &sdl, handle = lib, name = "XSelectInput" } ifnull { return c }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XCloseDisplay" } { c.close_display = @cast(XCloseDisplay, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XDestroyWindow" } { c.destroy = @cast(XDestroyWindow, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XInternAtom" } { c.intern = @cast(XInternAtom, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XConvertSelection" } { c.convert = @cast(XConvertSelection, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XCheckTypedWindowEvent" } { c.check = @cast(XCheckTypedWindowEvent, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XGetWindowProperty" } { c.get_property = @cast(XGetWindowProperty, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XFree" } { c.free = @cast(XFree, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XDeleteProperty" } { c.delete = @cast(XDeleteProperty, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XFlush" } { c.flush = @cast(XFlush, f) }
+        let intern = c.intern ifnull { return c }
+        let display = @cast(XOpenDisplay, open){ &sdl, name = null } ifnull { return c }
+        c.display = display
+        let parent = @cast(XDefaultRootWindow, root){ &sdl, display }
+        c.window = @cast(XCreateSimpleWindow, create){ &sdl, display, parent, x = 0, y = 0, width = 1, height = 1, border = 0, border_pixel = 0, background = 0 }
+        _ = @cast(XSelectInput, select){ &sdl, display, window = c.window, mask = X_PROPERTY_CHANGE_MASK }
+        c.clipboard = intern{ &sdl, display, name = "CLIPBOARD", only_if_exists = 0 }
+        c.targets = intern{ &sdl, display, name = "TARGETS", only_if_exists = 0 }
+        c.incr = intern{ &sdl, display, name = "INCR", only_if_exists = 0 }
+        c.property = intern{ &sdl, display, name = "UI_SDL_CLIPBOARD", only_if_exists = 0 }
+        return c
+    }
+
+    fn close_x11_clipboard { mut sdl: Sdl, mut clip: X11Clipboard } {
+        if let display = clip.display {
+            if let destroy = clip.destroy { _ = destroy{ &sdl, display, window = clip.window } }
+            if let close = clip.close_display { _ = close{ &sdl, display } }
+        }
+        if let lib = clip.lib { SDL_UnloadObject{ &sdl, handle = lib } }
+        clip = X11Clipboard{ .. }
+    }
+
+    // The clipboard's picture into the host (`keep_image`): true when there was one.
+    fn read_x11_image { mut sdl: Sdl, mut host: Host } -> bool {
+        let c = host.clip.x11
+        let display = c.display ifnull { return false }
+        let intern = c.intern ifnull { return false }
+        let mut targets: [3]u64 = [0, 0, 0]
+        targets[0] = intern{ &sdl, display, name = "image/png", only_if_exists = 0 }
+        targets[1] = intern{ &sdl, display, name = "image/jpeg", only_if_exists = 0 }
+        targets[2] = intern{ &sdl, display, name = "image/bmp", only_if_exists = 0 }
+        let offered = read_x11_selection{ &sdl, clip = c, target = c.targets } ifnull { return false }
+        // TARGETS is a list of atoms, each a C long (8 bytes here).
+        let mut pick: u64 = 0
+        for want in targets {
+            let mut at: usize = 0
+            while at + 8 <= offered.len {
+                let mut atom: u64 = 0
+                for k in 0..8 { atom = atom | (@as(u64, offered[at + k]) << @as(u64, k * 8)) }
+                if atom == want { pick = want }
+                at = at + 8
+            }
+            if pick != 0 { break }
+        }
+        SDL_free{ &sdl, mem = offered.ptr }
+        if pick == 0 { return false }
+        let bytes = read_x11_selection{ &sdl, clip = c, target = pick } ifnull { return false }
+        let got = keep_image{ &sdl, &host, bytes, dib = false }
+        SDL_free{ &sdl, mem = bytes.ptr }
+        return got
+    }
+
+    // The CLIPBOARD selection as `target`, in a buffer of SDL's (the caller frees it); null when the
+    // owner did not answer within READ_MS, refused, or there is none.
+    fn read_x11_selection { mut sdl: Sdl, clip: X11Clipboard, target: u64 } -> ?[]mut u8 {
+        let display = clip.display ifnull { return null }
+        let convert = clip.convert ifnull { return null }
+        let get = clip.get_property ifnull { return null }
+        let delete = clip.delete ifnull { return null }
+        let flush = clip.flush ifnull { return null }
+        // What an earlier request left (a reply that came after its wait, a property's notices) is
+        // no answer to this one.
+        drain_x11_events{ &sdl, clip }
+        _ = delete{ &sdl, display, window = clip.window, property = clip.property }
+        _ = convert{ &sdl, display, selection = clip.clipboard, target, property = clip.property, requestor = clip.window, time = X_CURRENT_TIME }
+        _ = flush{ &sdl, display }
+        let mut event = XEvent{ words = [0; 24] }
+        // The answer to this request: a SelectionNotify of CLIPBOARD (word 5) for this target (word 6).
+        while true {
+            if not wait_x11_event{ &sdl, clip, kind = X_SELECTION_NOTIFY, event = &event } { return null }
+            if event.words[5] == clip.clipboard and event.words[6] == target { break }
+        }
+        // Its property (word 7) is None (0) when the owner refused.
+        if event.words[7] == 0 { return null }
+        // The notices of the property's writing so far are not a piece's.
+        drain_x11_events{ &sdl, clip }
+        let first = read_x11_property{ &sdl, clip, get } ifnull { return null }
+        if first.kind != clip.incr { return first.bytes }
+        // INCR: the property's deletion (the read above) asks for the first piece; each piece is
+        // read (and so deleted) after its PropertyNotify of a new value, an empty one ends it. The
+        // pieces go into a buffer that doubles as it fills, so a large picture is copied a few times,
+        // not once a piece.
+        SDL_free{ &sdl, mem = first.bytes.ptr }
+        let mut out: ?*mut u8 = null
+        let mut room: usize = 0
+        let mut len: usize = 0
+        while true {
+            if not wait_x11_event{ &sdl, clip, kind = X_PROPERTY_NOTIFY, event = &event } { break }
+            // PropertyNotify: the atom is word 5, the state (0: a new value) the low half of word 7.
+            if event.words[5] != clip.property or (event.words[7] & 0xFFFFFFFF) != 0 { continue }
+            let piece = read_x11_property{ &sdl, clip, get } ifnull { break }
+            // A property gone by the time it is read (its notice was an old one): wait on.
+            if piece.kind == 0 {
+                SDL_free{ &sdl, mem = piece.bytes.ptr }
+                continue
+            }
+            let n = piece.bytes.len
+            if n == 0 {
+                SDL_free{ &sdl, mem = piece.bytes.ptr }
+                let p = out ifnull { return null }
+                return @slice(p, len)
+            }
+            if n > MOST_CLIPBOARD_IMAGE - len {
+                SDL_free{ &sdl, mem = piece.bytes.ptr }
+                break
+            }
+            if len + n > room {
+                let want = @min(@max(room * 2, len + n), MOST_CLIPBOARD_IMAGE)
+                let grown = SDL_realloc{ &sdl, mem = out, size = want } ifnull {
+                    SDL_free{ &sdl, mem = piece.bytes.ptr }
+                    break
+                }
+                out = grown
+                room = want
+            }
+            let p = out ifnull { break }
+            for i in 0..n { (p + len + i).* = piece.bytes[i] }
+            SDL_free{ &sdl, mem = piece.bytes.ptr }
+            len = len + n
+        }
+        if let p = out { SDL_free{ &sdl, mem = p } }
+        return null
+    }
+
+    // The clipboard window's queued SelectionNotify and PropertyNotify events, taken and dropped.
+    fn drain_x11_events { mut sdl: Sdl, clip: X11Clipboard } {
+        let display = clip.display ifnull { return }
+        let check = clip.check ifnull { return }
+        let mut event = XEvent{ words = [0; 24] }
+        while check{ &sdl, display, window = clip.window, kind = X_SELECTION_NOTIFY, event = &event } != 0 {}
+        while check{ &sdl, display, window = clip.window, kind = X_PROPERTY_NOTIFY, event = &event } != 0 {}
+    }
+
+    // A property read whole and deleted: its type, and its bytes copied into SDL's memory.
+    struct XPiece { kind: u64, bytes: []mut u8 }
+
+    fn read_x11_property { mut sdl: Sdl, clip: X11Clipboard, get: XGetWindowProperty } -> ?XPiece {
+        let display = clip.display ifnull { return null }
+        let free = clip.free ifnull { return null }
+        let mut kind: u64 = 0
+        let mut format: i32 = 0
+        let mut items: u64 = 0
+        let mut after: u64 = 0
+        let mut data: ?*mut u8 = null
+        // A length in 32-bit units larger than any picture: the whole property at once.
+        if get{ &sdl, display, window = clip.window, property = clip.property, offset = 0, length = 0x10000000, delete = 1, wanted = X_ANY_PROPERTY_TYPE,
+            actual_type = &kind, actual_format = &format, items = &items, after = &after, data = &data } != 0 { return null }
+        // No such property (it was deleted): its type is None (0), and no bytes.
+        let p = data ifnull {
+            if kind != 0 { return null }
+            let none = SDL_malloc{ &sdl, size = 1 } ifnull { return null }
+            return XPiece{ kind = 0, bytes = @slice(none, 0) }
+        }
+        // Format 32 items are C longs; 8 and 16 are their own sizes.
+        let unit: u64 = if format == 32 { 8 } else if format == 16 { 2 } else { 1 }
+        let n = @as(usize, items * unit ifoverflow 0)
+        if n > MOST_CLIPBOARD_IMAGE {
+            _ = free{ &sdl, data = p }
+            return null
+        }
+        let copy = SDL_malloc{ &sdl, size = @max(n, 1) } ifnull {
+            _ = free{ &sdl, data = p }
+            return null
+        }
+        for i in 0..n { (copy + i).* = (p + i).* }
+        _ = free{ &sdl, data = p }
+        return XPiece{ kind, bytes = @slice(copy, n) }
+    }
+
+    // Waits up to READ_MS for an event of `kind` to the clipboard's window.
+    fn wait_x11_event { mut sdl: Sdl, clip: X11Clipboard, kind: i32, mut event: XEvent } -> bool {
+        let display = clip.display ifnull { return false }
+        let check = clip.check ifnull { return false }
+        let mut waited: u32 = 0
+        while waited < READ_MS {
+            if check{ &sdl, display, window = clip.window, kind, event = &event } != 0 { return true }
+            // SDL's own connection answers requests for the selection it owns (text this program
+            // copied): it is pumped while this waits, or a paste of the program's own copy would
+            // wait the whole READ_MS for an answer only this thread can give.
+            SDL_PumpEvents{ &sdl }
+            SDL_Delay{ &sdl, ms = 2 }
+            waited = waited + 2
+        }
+        return false
+    }
+}

@@ -1,0 +1,837 @@
+// image: JPEG, read. Huffman-coded 8-bit JPEG: baseline (SOF0), extended (SOF1) and progressive
+// (SOF2: spectral selection, successive approximation, EOB runs), restart intervals, any sampling
+// factors 1 to 4 per component, 1 component (gray), 3 (YCbCr, or RGB) and 4 (CMYK or YCCK).
+// Arithmetic coding (SOF9 to SOF11, DAC), 12-bit samples, lossless (SOF3) and hierarchical files
+// (SOF5 to SOF7, DHP, EXP) are refused with `unsupported`, as is a height left to a DNL marker.
+//
+// What it computes is libjpeg-turbo's defaults, which PIL uses, step by step (jpeg_output.ctx
+// has the steps from coefficients to pixels), so a picture is the same bits as PIL's. The colour
+// space is chosen as libjpeg does: a JFIF marker means YCbCr; else an Adobe marker's transform
+// (0: RGB or CMYK, 1: YCbCr, 2: YCCK); else, for 3 components, the IDs 'R', 'G', 'B' mean RGB
+// and anything else YCbCr; 4 components without an Adobe marker are CMYK. The EXIF orientation
+// (APP1 "Exif", IFD0's tag 0x0112) is applied, so the picture comes out upright; orientations 5
+// to 8 swap the width and the height.
+//
+// The steps: the markers are read in order; each scan's entropy-coded data is decoded block by
+// block. A sequential scan's blocks go through the IDCT into the component's plane at once; a
+// progressive file keeps every block's coefficients until the end marker. A component's plane and
+// coefficients are allocated at its first scan, in strips of an iMCU row (the rows of a row of
+// MCUs), so the coefficients can be given back a strip at a time as they become the planes.
+//
+// Memory: at its peak a decode holds the RGBA it makes (4 bytes a pixel) and the planes (a byte a
+// sample), or, for a progressive file before its planes are made, the coefficients (2 bytes a
+// sample), both padded to whole MCUs; besides these, three strips of the planes while the
+// coefficients become them, the lists of the strips, and a few rows: under 128 bytes a pixel of
+// the width. Measured on 512 by 512 pictures, the peak in bytes a pixel: sequential gray 5.01,
+// 4:2:0 5.52, 4:2:2 6.02, 4:4:4 7.02, CMYK 8.03; progressive the same, but for CMYK 8.17 (its
+// coefficients, 8 bytes a pixel, before the RGBA is made, and 45 KB of strips).
+//
+// Bad data is an error, never a panic: every count and length read is checked against the bytes,
+// and a file that ends before its end marker, in a scan or between segments (a cut file), is
+// `malformed`. Damaged entropy-coded data is read as libjpeg reads it, so a damaged photo shows as
+// it does elsewhere: bits that are no Huffman code are the symbol 0. A scan whose data stops early at a marker
+// leaves its blocks up to the next restart as they were, as libjpeg does (gray in a sequential
+// file). The work is bounded by the bytes and the pixels: each loop runs at most once a block or a
+// byte, except two that need no data, and those are bounded on their own: a file has at most 100
+// scans (each goes over its components' blocks), and the refinement of blocks inside EOB runs
+// (libjpeg's walk over the band of each such block, a correction bit for each coefficient that
+// is nonzero) has a budget of 8 walks over all 64 coefficients a block; libjpeg's own
+// progressions take 2.
+
+use std::{alloc, slice}
+
+namespace image {
+    // The natural (row-major) index of each zigzag position, with 16 more entries of 63 so that a
+    // run that overshoots the block in bad data lands on the last coefficient, as libjpeg does.
+    const ZIGZAG: [80]u8 = [
+        0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+        12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+        58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+        63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    ]
+
+    // libjpeg's range limit after the IDCT: an output x (before 128 is added) is taken modulo 1024
+    // as a signed 10-bit number, then clamped to 0..255 with 128 added. Indexed by x & 1023.
+    const RANGE_LIMIT: [1024]u8 = make_range_limit{}
+
+    fn make_range_limit {} -> [1024]u8 {
+        let mut t: [1024]u8
+        for i in 0..1024 {
+            let x: i32 = if i < 512 { @as(i32, i) } else { @as(i32, i) - 1024 }
+            t[i] = @as(u8, @clamp(x + 128, 0, 255))
+        }
+        return t
+    }
+
+    // A Huffman table as the decoder uses it. `fast`, indexed by the next 9 bits, is
+    // (length << 8) | symbol for a code of 9 bits or fewer, and 0 for a longer one, which is
+    // found from `maxcode`, `mincode` and `valptr` (the first and last code of each length, and
+    // where its symbols start in `values`).
+    struct Huffman {
+        fast: [512]u16,
+        maxcode: [17]i32,
+        mincode: [17]i32,
+        valptr: [17]i32,
+        values: [256]u8,
+        defined: bool,
+    }
+
+    // The tables a scan uses, as the markers before it left them.
+    struct Tables {
+        dc: [4]Huffman,
+        ac: [4]Huffman,
+        quant: [4][64]u16,              // natural order
+        quant_defined: [4]bool,
+        restart: usize,                 // MCUs between restart markers; 0: none
+    }
+
+    // One component of the frame. Its plane is its samples, `bw` blocks wide and `bh` high (the
+    // MCUs' blocks, so a whole number of MCUs); `width` and `height` are the samples that are in
+    // the picture (libjpeg's downsampled size). The plane is in strips of `v` block rows (an iMCU
+    // row), bw * 8 bytes a row; a progressive file keeps every block's quantized coefficients in
+    // `coefs`, strips of bw * v blocks, natural order, 64 a block. Both are empty until the
+    // component's first scan.
+    struct Component {
+        id: u8,
+        h: usize,
+        v: usize,
+        tq: usize,
+        width: usize,
+        height: usize,
+        bw: usize,
+        bh: usize,
+        plane: []mut []mut u8,
+        coefs: []mut []mut i16,
+        quant: [64]u16,                 // latched at the component's first scan, as libjpeg does
+        latched: bool,
+        pred: i32,                      // the DC prediction
+        // A progressive file's progress, libjpeg's coef_bits: for each coefficient (zigzag order)
+        // the al of the last scan that had it, -1 before any; and the same before that scan.
+        bits: [64]i32,
+        prev_bits: [64]i32,
+    }
+
+    struct Frame {
+        width: usize,
+        height: usize,
+        count: usize,                   // components; 0 before the frame header
+        progressive: bool,
+        hmax: usize,
+        vmax: usize,
+        mcux: usize,                    // MCUs across and down, for an interleaved scan
+        mcuy: usize,
+        comps: [4]Component,
+        scans: u32,
+        last_good: usize,               // the last iMCU row a scan reached with data (libjpeg's)
+        work: u64,                      // what is left of the budget of refinement inside EOB runs
+    }
+
+    // A scan's header: its components (indexes into the frame's), their tables, and the spectral
+    // band and successive approximation bits.
+    struct Scan {
+        count: usize,
+        comps: [4]usize,
+        dc: [4]usize,
+        ac: [4]usize,
+        ss: u32,
+        se: u32,
+        ah: u32,
+        al: u32,
+    }
+
+    // What the APPn markers said.
+    struct Markers { jfif: bool, adobe: bool, transform: u8, orientation: u32 }
+
+    enum Color: u8 { gray, ycc, rgb, cmyk, ycck }
+
+    // The entropy-coded data's bits. `acc` holds `count` bits, the next in its high end. A marker
+    // (0xFF then a byte other than 0) stops the reading: zero bytes are fed after it (`fed` of
+    // them), so a block cut by it still ends. Running out of bytes without a marker sets
+    // `past_end`.
+    struct Reader {
+        data: []u8,
+        at: usize,
+        acc: u64,
+        count: u32,
+        marker: bool,
+        past_end: bool,
+        fed: u32,
+        eobrun: u32,                    // a progressive AC scan's blocks left with no more coefficients
+        work: u64,                      // the frame's budget, while the scan runs
+    }
+
+    // Most scans a file may have. Each scan goes over every block of its components, and a
+    // progressive one can do so on a few bytes (EOB runs), so their number bounds the work. Encoders
+    // make 10 or so (libjpeg's progression for colour has 10; a sequential file has 1 a component).
+    const MAX_SCANS: u32 = 100
+
+    // The budget of refinement inside EOB runs: coefficients visited, this many a block.
+    const REFINE_BUDGET: u64 = 8 * 64
+
+    fn decode_jpeg(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, limits: Limits } -> error(malformed, unsupported, too_large, alloc::out_of_memory)!Pixels {
+        if bytes.len < 4 or bytes[0] != 0xFF or bytes[1] != 0xD8 { return malformed{ why = "not a JPEG: no start marker" } }
+        let mut tables: Tables
+        let mut frame: Frame
+        defer free_frame(S){ realloc, &heap, &frame }
+        let mut markers: Markers
+        let mut at: usize = 2
+        while true {
+            let found = find_marker{ bytes, at } ifnull { return malformed{ why = "cut short before the end marker" } }
+            let m = bytes[found + 1]
+            at = found + 2
+            if m == 0xD9 { break }
+            if m == 0x01 or (m >= 0xD0 and m <= 0xD7) { continue }
+            if m == 0xD8 { return malformed{ why = "a second start marker" } }
+            if bytes.len - at < 2 { return malformed{ why = "a marker segment is cut short" } }
+            let len = read_be16{ b = bytes, at }
+            if len < 2 or len > bytes.len - at { return malformed{ why = "a marker segment is cut short" } }
+            let seg = bytes[at + 2..at + len]
+            at = at + len
+            match m {
+                0xC0 | 0xC1 | 0xC2 => {
+                    try read_frame{ &frame, seg, progressive = m == 0xC2, limits }
+                }
+                0xC4 => { try read_huffman_tables{ &tables, seg } }
+                0xDB => { try read_quant_tables{ &tables, seg } }
+                0xDD => {
+                    if seg.len < 2 { return malformed{ why = "a restart interval segment is short" } }
+                    tables.restart = read_be16{ b = seg, at = 0 }
+                }
+                0xDA => {
+                    if frame.count == 0 { return malformed{ why = "a scan before the frame header" } }
+                    let scan = try read_scan{ frame, tables, seg }
+                    if frame.scans == MAX_SCANS { return unsupported{ why = "over 100 scans" } }
+                    frame.scans = frame.scans + 1
+                    try start_scan(S){ realloc, &heap, &frame, tables, scan }
+                    let mut r = Reader{ data = bytes, at, acc = 0, count = 0, marker = false, past_end = false, fed = 0, eobrun = 0, work = frame.work }
+                    try decode_scan{ &r, &frame, tables, scan }
+                    frame.work = r.work
+                    at = r.at
+                }
+                0xE0 => {
+                    if seg.len >= 14 and seg[..5] == "JFIF\x00" { markers.jfif = true }
+                }
+                0xE1 => {
+                    if markers.orientation == 0 { markers.orientation = read_orientation{ seg } }
+                }
+                0xEE => {
+                    if seg.len >= 12 and seg[..5] == "Adobe" {
+                        markers.adobe = true
+                        markers.transform = seg[11]
+                    }
+                }
+                0xE2..=0xED | 0xEF | 0xFE | 0xF0..=0xFD => {}
+                0xC3 => { return unsupported{ why = "lossless JPEG" } }
+                0xC5 | 0xC6 | 0xC7 | 0xDE | 0xDF => { return unsupported{ why = "hierarchical JPEG" } }
+                0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF | 0xCC => { return unsupported{ why = "arithmetic-coded JPEG" } }
+                0xDC => { return unsupported{ why = "a height given by a DNL marker" } }
+                else => { return malformed{ why = "an unknown marker" } }
+            }
+        }
+        if frame.count == 0 { return malformed{ why = "no frame header" } }
+        if frame.scans == 0 { return malformed{ why = "no scan" } }
+        if frame.progressive { try make_planes(S){ realloc, &heap, &frame } }
+
+        let color = choose_color{ frame, markers }
+        let orientation = if markers.orientation == 0 { 1 } else { markers.orientation }
+        let width = @as(u32, frame.width)
+        let height = @as(u32, frame.height)
+        let mut pixels = if orientation >= 5 {
+            try make_pixels(S){ realloc, &heap, width = height, height = width }
+        } else {
+            try make_pixels(S){ realloc, &heap, width, height }
+        }
+        // A row of each component upsampled, and a row of 128s for a component no scan had.
+        let row_len = frame.mcux * frame.hmax * 8
+        let rows = alloc::make(u8, S){ realloc, &heap, count = row_len * 5 } iferr {
+            free_pixels(S){ realloc, &heap, pixels = &pixels }
+            return alloc::out_of_memory
+        }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = rows, count = 0 }
+        slice::fill(u8){ s = rows[row_len * 4..], v = 128 }
+        write_pixels{ frame, color, orientation, rows, row_len, out = pixels.rgba }
+        return pixels
+    }
+
+    fn free_frame(S) { realloc: alloc::Fn(S), mut heap: S, mut frame: Frame } {
+        for &c in frame.comps {
+            free_strips(u8, S){ realloc, &heap, strips = &c.plane }
+            free_strips(i16, S){ realloc, &heap, strips = &c.coefs }
+        }
+    }
+
+    // `count` strips of `size` zeroed items each.
+    fn make_strips(T, S) { realloc: alloc::Fn(S), mut heap: S, count: usize, size: usize } -> ![]mut []mut T {
+        let mut strips = try alloc::make([]mut T, S){ realloc, &heap, count }
+        for i in 0..count {
+            strips[i] = alloc::make(T, S){ realloc, &heap, count = size } iferr {
+                free_strips(T, S){ realloc, &heap, &strips }
+                return alloc::out_of_memory
+            }
+        }
+        return strips
+    }
+
+    // Gives strips back, each and the list; leaves `strips` empty.
+    fn free_strips(T, S) { realloc: alloc::Fn(S), mut heap: S, mut strips: []mut []mut T } {
+        for s in strips { _ = alloc::resize(T, S){ realloc, &heap, mem = s, count = 0 } }
+        _ = alloc::resize([]mut T, S){ realloc, &heap, mem = strips, count = 0 }
+        strips = slice::empty([]mut T){}
+    }
+
+    // What a scan's components need before it: the quantization table latched at a component's
+    // first scan, its plane (sequential: 128 at first, gray) or its coefficients allocated, and,
+    // in a progressive file, the progress recorded as libjpeg's start_pass_phuff_decoder does.
+    fn start_scan(S) { realloc: alloc::Fn(S), mut heap: S, mut frame: Frame, tables: Tables, scan: Scan } -> ! {
+        for i in 0..scan.count {
+            let k = scan.comps[i]
+            if not frame.comps[k].latched {
+                let tq = frame.comps[k].tq
+                if not tables.quant_defined[tq] { return malformed{ why = "a component's quantization table is missing" } }
+                frame.comps[k].quant = tables.quant[tq]
+                frame.comps[k].latched = true
+            }
+            let bw = frame.comps[k].bw
+            let v = frame.comps[k].v
+            if frame.progressive {
+                if frame.comps[k].coefs.len == 0 {
+                    frame.comps[k].coefs = try make_strips(i16, S){ realloc, &heap, count = frame.mcuy, size = bw * v * 64 }
+                }
+                let ss = @as(usize, scan.ss)
+                let se = @as(usize, scan.se)
+                for z in @min(ss, 1)..@max(se, 9) + 1 {
+                    frame.comps[k].prev_bits[z] = if frame.scans > 1 { frame.comps[k].bits[z] } else { 0 }
+                }
+                for z in ss..se + 1 { frame.comps[k].bits[z] = @as(i32, scan.al) }
+            } else if frame.comps[k].plane.len == 0 {
+                frame.comps[k].plane = try make_strips(u8, S){ realloc, &heap, count = frame.mcuy, size = bw * 8 * v * 8 }
+                for strip in frame.comps[k].plane { slice::fill(u8){ s = strip, v = 128 } }
+            }
+        }
+    }
+
+    fn read_be16 { b: []u8, at: usize } -> usize {
+        return (@as(usize, b[at]) << 8) | @as(usize, b[at + 1])
+    }
+
+    // Where the next marker starts at or after `at`: a 0xFF followed by a byte that is neither 0
+    // (a stuffed 0xFF in entropy-coded data) nor 0xFF (a fill byte). Bytes before it are skipped,
+    // as libjpeg skips garbage between segments. Null when there is none.
+    fn find_marker { bytes: []u8, at: usize } -> ?usize {
+        let mut i = at
+        while i + 1 < bytes.len {
+            if bytes[i] == 0xFF and bytes[i + 1] != 0 and bytes[i + 1] != 0xFF { return i }
+            i = i + 1
+        }
+        return null
+    }
+
+    // The frame header (SOF0, SOF1, SOF2): the size, the components and their sampling factors.
+    // The size is checked against the limits before the planes are allocated.
+    fn read_frame { mut frame: Frame, seg: []u8, progressive: bool, limits: Limits } -> ! {
+        if frame.count != 0 { return malformed{ why = "two frame headers" } }
+        if seg.len < 6 { return malformed{ why = "a frame header is short" } }
+        if seg[0] != 8 { return unsupported{ why = "samples of other than 8 bits (12-bit JPEG)" } }
+        let height = read_be16{ b = seg, at = 1 }
+        let width = read_be16{ b = seg, at = 3 }
+        let count = @as(usize, seg[5])
+        if count == 0 { return malformed{ why = "a frame of no components" } }
+        if count != 1 and count != 3 and count != 4 { return unsupported{ why = "a number of components other than 1, 3 or 4" } }
+        if seg.len != 6 + 3 * count { return malformed{ why = "a frame header's length is wrong" } }
+        if height == 0 { return unsupported{ why = "a height given by a DNL marker" } }
+        try check_size{ width = @as(u32, width), height = @as(u32, height), limits }
+        let mut hmax: usize = 1
+        let mut vmax: usize = 1
+        for i in 0..count {
+            let at = 6 + 3 * i
+            let id = seg[at]
+            let h = @as(usize, seg[at + 1] >> 4)
+            let v = @as(usize, seg[at + 1] & 15)
+            let tq = @as(usize, seg[at + 2])
+            if h < 1 or h > 4 or v < 1 or v > 4 { return malformed{ why = "a sampling factor outside 1 to 4" } }
+            if tq > 3 { return malformed{ why = "a quantization table number over 3" } }
+            for j in 0..i {
+                if frame.comps[j].id == id { return malformed{ why = "two components with one ID" } }
+            }
+            frame.comps[i].id = id
+            frame.comps[i].h = h
+            frame.comps[i].v = v
+            frame.comps[i].tq = tq
+            hmax = @max(hmax, h)
+            vmax = @max(vmax, v)
+        }
+        frame.width = width
+        frame.height = height
+        frame.progressive = progressive
+        frame.hmax = hmax
+        frame.vmax = vmax
+        frame.mcux = (width + 8 * hmax - 1) / (8 * hmax)
+        frame.mcuy = (height + 8 * vmax - 1) / (8 * vmax)
+        for i in 0..count {
+            let h = frame.comps[i].h
+            let v = frame.comps[i].v
+            frame.comps[i].width = (width * h + hmax - 1) / hmax
+            frame.comps[i].height = (height * v + vmax - 1) / vmax
+            frame.comps[i].bw = frame.mcux * h
+            frame.comps[i].bh = frame.mcuy * v
+            for z in 0..64 { frame.comps[i].bits[z] = -1 }
+            frame.work = frame.work + @as(u64, frame.comps[i].bw * frame.comps[i].bh) * REFINE_BUDGET
+        }
+        frame.count = count
+    }
+
+    // A DHT segment: one or more Huffman tables.
+    fn read_huffman_tables { mut tables: Tables, seg: []u8 } -> ! {
+        let mut at: usize = 0
+        while at < seg.len {
+            if seg.len - at < 17 { return malformed{ why = "a Huffman table is cut short" } }
+            let tc = seg[at] >> 4
+            let th = seg[at] & 15
+            if tc > 1 or th > 3 { return malformed{ why = "a Huffman table's class or number is wrong" } }
+            let counts = seg[at + 1..at + 17]
+            let mut total: usize = 0
+            for c in counts { total = total + @as(usize, c) }
+            if total > 256 or seg.len - at - 17 < total { return malformed{ why = "a Huffman table is cut short" } }
+            let h = try make_huffman{ counts, symbols = seg[at + 17..at + 17 + total], dc = tc == 0 }
+            if tc == 0 { tables.dc[th] = h } else { tables.ac[th] = h }
+            at = at + 17 + total
+        }
+    }
+
+    // A Huffman table from its counts of codes of each length (1 to 16) and its symbols. As
+    // libjpeg does, a table whose codes don't fit their lengths, or with a code of all ones, is
+    // malformed, as is a DC table with a symbol over 15.
+    fn make_huffman { counts: []u8, symbols: []u8, dc: bool } -> !Huffman {
+        let mut h: Huffman
+        let mut code: i32 = 0
+        let mut k: i32 = 0
+        for len in 1..17 {
+            let n = @as(i32, counts[len - 1])
+            h.valptr[len] = k
+            h.mincode[len] = code
+            h.maxcode[len] = if n == 0 { -1 } else { code + n - 1 }
+            code = code + n
+            k = k + n
+            if n > 0 and code >= (@as(i32, 1) << len) { return malformed{ why = "a Huffman table's codes don't fit" } }
+            code = code << 1
+        }
+        for s at i in symbols {
+            if dc and s > 15 { return malformed{ why = "a DC Huffman table's symbol over 15" } }
+            h.values[i] = s
+        }
+        for len in 1..10 {
+            let n = h.maxcode[len] - h.mincode[len] + 1
+            for j in 0..n {
+                let c = h.mincode[len] + j
+                let symbol = @as(u16, h.values[h.valptr[len] + j])
+                let shift = 9 - len
+                let base = @as(usize, c) << shift
+                for f in 0..(@as(usize, 1) << shift) { h.fast[base + f] = (@as(u16, len) << 8) | symbol }
+            }
+        }
+        h.defined = true
+        return h
+    }
+
+    // A DQT segment: one or more quantization tables, 8- or 16-bit, stored in natural order.
+    fn read_quant_tables { mut tables: Tables, seg: []u8 } -> ! {
+        let mut at: usize = 0
+        while at < seg.len {
+            let pq = seg[at] >> 4
+            let tq = seg[at] & 15
+            if pq > 1 or tq > 3 { return malformed{ why = "a quantization table's precision or number is wrong" } }
+            let n: usize = if pq == 0 { 64 } else { 128 }
+            if seg.len - at - 1 < n { return malformed{ why = "a quantization table is cut short" } }
+            for k in 0..64 {
+                let v = if pq == 0 { @as(u16, seg[at + 1 + k]) } else { @as(u16, read_be16{ b = seg, at = at + 1 + 2 * k }) }
+                tables.quant[tq][ZIGZAG[k]] = v
+            }
+            tables.quant_defined[tq] = true
+            at = at + 1 + n
+        }
+    }
+
+    // A scan header, checked against the frame and the tables it needs, and, in a progressive
+    // file, against the rules of a progression (libjpeg's).
+    fn read_scan { frame: Frame, tables: Tables, seg: []u8 } -> !Scan {
+        if seg.len < 1 { return malformed{ why = "a scan header is short" } }
+        let count = @as(usize, seg[0])
+        if count < 1 or count > 4 { return malformed{ why = "a scan of no or over 4 components" } }
+        if seg.len != 4 + 2 * count { return malformed{ why = "a scan header's length is wrong" } }
+        let mut scan: Scan
+        scan.count = count
+        let mut blocks: usize = 0
+        for i in 0..count {
+            let id = seg[1 + 2 * i]
+            let mut found: ?usize = null
+            for k in 0..frame.count {
+                if frame.comps[k].id == id { found = k }
+            }
+            let k = found ifnull { return malformed{ why = "a scan's component isn't in the frame" } }
+            for j in 0..i {
+                if scan.comps[j] == k { return malformed{ why = "a scan names a component twice" } }
+            }
+            scan.comps[i] = k
+            scan.dc[i] = @as(usize, seg[2 + 2 * i] >> 4)
+            scan.ac[i] = @as(usize, seg[2 + 2 * i] & 15)
+            if scan.dc[i] > 3 or scan.ac[i] > 3 { return malformed{ why = "a Huffman table number over 3" } }
+            blocks = blocks + frame.comps[k].h * frame.comps[k].v
+        }
+        if count > 1 and blocks > 10 { return malformed{ why = "an MCU of over 10 blocks" } }
+        scan.ss = @as(u32, seg[1 + 2 * count])
+        scan.se = @as(u32, seg[2 + 2 * count])
+        scan.ah = @as(u32, seg[3 + 2 * count] >> 4)
+        scan.al = @as(u32, seg[3 + 2 * count] & 15)
+        let mut need_dc = true
+        let mut need_ac = true
+        if frame.progressive {
+            if scan.ss == 0 {
+                if scan.se != 0 { return malformed{ why = "a progressive DC scan with AC coefficients" } }
+            } else {
+                if scan.ss > scan.se or scan.se > 63 { return malformed{ why = "a progressive scan's band is wrong" } }
+                if count != 1 { return malformed{ why = "a progressive AC scan of more than one component" } }
+            }
+            if scan.ah != 0 and scan.al + 1 != scan.ah { return malformed{ why = "a progressive refinement's bits are wrong" } }
+            if scan.al > 13 { return malformed{ why = "a progressive scan's shift is over 13" } }
+            need_dc = scan.ss == 0 and scan.ah == 0
+            need_ac = scan.ss != 0
+        }
+        for i in 0..count {
+            if need_dc and not tables.dc[scan.dc[i]].defined { return malformed{ why = "a scan's DC Huffman table is missing" } }
+            if need_ac and not tables.ac[scan.ac[i]].defined { return malformed{ why = "a scan's AC Huffman table is missing" } }
+        }
+        return scan
+    }
+
+    // Decodes one scan's entropy-coded data, from r.at; leaves r.at at the marker after it.
+    fn decode_scan { mut r: Reader, mut frame: Frame, tables: Tables, scan: Scan } -> ! {
+        let mut wide = frame.mcux
+        let mut high = frame.mcuy
+        if scan.count == 1 {
+            // A scan of one component isn't interleaved: its MCU is one block, and it covers the
+            // component's own blocks, not the whole MCUs'.
+            let k = scan.comps[0]
+            wide = (frame.comps[k].width + 7) / 8
+            high = (frame.comps[k].height + 7) / 8
+        }
+        for &c in frame.comps { c.pred = 0 }
+        let total = wide * high
+        let restart = tables.restart
+        let mut n: usize = 0
+        while n < total {
+            if restart > 0 and n > 0 and n % restart == 0 {
+                // No restart marker where one is due: the scan's data has ended.
+                if not restart_scan{ &r, &frame } { break }
+            }
+            if r.past_end { return malformed{ why = "a scan is cut short" } }
+            if r.marker and r.count < r.fed * 8 {
+                // The last MCU took bits past a marker: the data ran out early. As libjpeg does,
+                // the MCUs up to the next restart are left as they are (a sequential file's
+                // planes start at 128, gray).
+                if restart == 0 { break }
+                n = (n / restart + 1) * restart
+                continue
+            }
+            let my = n / wide
+            let mx = n % wide
+            n = n + 1
+            // The iMCU row this MCU is in: a scan of one component has v of its block rows a row.
+            frame.last_good = if scan.count == 1 { my / frame.comps[scan.comps[0]].v } else { my }
+            if scan.count == 1 {
+                try decode_unit{ &r, &frame, tables, scan, i = 0, bx = mx, by = my }
+            } else {
+                for i in 0..scan.count {
+                    let k = scan.comps[i]
+                    let h = frame.comps[k].h
+                    let v = frame.comps[k].v
+                    for y in 0..v {
+                        for x in 0..h { try decode_unit{ &r, &frame, tables, scan, i, bx = mx * h + x, by = my * v + y } }
+                    }
+                }
+            }
+        }
+        if r.past_end { return malformed{ why = "a scan is cut short" } }
+        if not r.marker {
+            r.at = find_marker{ bytes = r.data, at = r.at } ifnull r.data.len
+        }
+    }
+
+    // At a restart marker: the bits left are padding, the predictions start again, and the marker
+    // is passed. Says whether there was one; a marker that isn't a restart is left where it is.
+    fn restart_scan { mut r: Reader, mut frame: Frame } -> bool {
+        r.acc = 0
+        r.count = 0
+        r.marker = false
+        r.fed = 0
+        r.eobrun = 0
+        for &c in frame.comps { c.pred = 0 }
+        let m = find_marker{ bytes = r.data, at = r.at } ifnull {
+            r.at = r.data.len
+            return false
+        }
+        let code = r.data[m + 1]
+        if code >= 0xD0 and code <= 0xD7 {
+            r.at = m + 2
+            return true
+        }
+        r.at = m
+        r.marker = true
+        return false
+    }
+
+    // One block of scan component i, at block (bx, by) of its plane.
+    fn decode_unit { mut r: Reader, mut frame: Frame, tables: Tables, scan: Scan, i: usize, bx: usize, by: usize } -> ! {
+        let k = scan.comps[i]
+        let bw = frame.comps[k].bw
+        let v = frame.comps[k].v
+        if not frame.progressive {
+            let mut block: [64]i16
+            try decode_block{ &r, dc = tables.dc[scan.dc[i]], ac = tables.ac[scan.ac[i]], pred = &frame.comps[k].pred, block = block[..] }
+            let stride = bw * 8
+            idct_block{ coefs = block[..], quant = frame.comps[k].quant, out = frame.comps[k].plane[by / v], at = (by % v) * 8 * stride + bx * 8, stride }
+            return
+        }
+        let at = ((by % v) * bw + bx) * 64
+        let coefs = frame.comps[k].coefs[by / v][at..at + 64]
+        if scan.ss == 0 {
+            if scan.ah == 0 {
+                try decode_dc_first{ &r, dc = tables.dc[scan.dc[i]], pred = &frame.comps[k].pred, coefs, al = scan.al }
+            } else {
+                try decode_dc_refine{ &r, coefs, al = scan.al }
+            }
+        } else if scan.ah == 0 {
+            try decode_ac_first{ &r, ac = tables.ac[scan.ac[i]], coefs, ss = scan.ss, se = scan.se, al = scan.al }
+        } else {
+            try decode_ac_refine{ &r, ac = tables.ac[scan.ac[i]], coefs, ss = scan.ss, se = scan.se, al = scan.al }
+        }
+    }
+
+    // Tops the reader up to at least 57 bits.
+    fn fill_bits { mut r: Reader } {
+        while r.count <= 56 {
+            let mut b: u64 = 0
+            let before = r.at
+            if not r.marker {
+                if r.at >= r.data.len {
+                    r.past_end = true
+                } else {
+                    let c = r.data[r.at]
+                    if c != 0xFF {
+                        b = @as(u64, c)
+                        r.at = r.at + 1
+                    } else if r.at + 1 >= r.data.len {
+                        r.past_end = true
+                    } else if r.data[r.at + 1] == 0 {
+                        b = 0xFF
+                        r.at = r.at + 2
+                    } else {
+                        r.marker = true
+                    }
+                }
+            }
+            if r.at == before { r.fed = r.fed + 1 }
+            r.acc = (r.acc <<% 8) | b
+            r.count = r.count + 8
+        }
+    }
+
+    // The next n (0 to 16) bits.
+    fn get_bits { mut r: Reader, n: u32 } -> u32 {
+        if n == 0 { return 0 }
+        if r.count < n { fill_bits{ &r } }
+        let v = (r.acc >> (r.count - n)) & ((@as(u64, 1) << n) - 1)
+        r.count = r.count - n
+        return @as(u32, v)
+    }
+
+    // The next s bits as a signed value (JPEG's EXTEND): 0 to 2^(s-1) - 1 are the negatives.
+    fn receive_extend { mut r: Reader, s: u32 } -> i32 {
+        if s == 0 { return 0 }
+        let v = @as(i32, get_bits{ &r, n = s })
+        if v < (@as(i32, 1) << (s - 1)) { return v - (@as(i32, 1) << s) + 1 }
+        return v
+    }
+
+    // The next Huffman-coded symbol. Bits that are no code in the table are read as libjpeg
+    // reads them (it warns): 17 bits taken, and the symbol 0.
+    fn decode_huffman { mut r: Reader, h: Huffman } -> !u32 {
+        if r.count < 17 { fill_bits{ &r } }
+        let e = h.fast[@as(usize, (r.acc >> (r.count - 9)) & 511)]
+        if e != 0 {
+            r.count = r.count - @as(u32, e >> 8)
+            return @as(u32, e & 255)
+        }
+        for len in 10..17 {
+            let code = @as(i32, (r.acc >> (r.count - @as(u32, len))) & ((@as(u64, 1) << len) - 1))
+            if code <= h.maxcode[len] and code >= h.mincode[len] {
+                r.count = r.count - @as(u32, len)
+                return @as(u32, h.values[h.valptr[len] + code - h.mincode[len]])
+            }
+        }
+        r.count = r.count - 17
+        return 0
+    }
+
+    // A sequential block: its DC difference, then its AC coefficients by run and size, into
+    // `block` (zeroed by the caller, natural order).
+    fn decode_block { mut r: Reader, dc: Huffman, ac: Huffman, mut pred: i32, block: []mut i16 } -> ! {
+        let s = try decode_huffman{ &r, h = dc }
+        pred = pred +% receive_extend{ &r, s }
+        block[0] = @trunc(i16, pred)
+        let mut k: u32 = 1
+        while k < 64 {
+            let rs = try decode_huffman{ &r, h = ac }
+            let run = rs >> 4
+            let size = rs & 15
+            if size == 0 {
+                if run != 15 { break }
+                k = k + 16
+            } else {
+                k = k + run
+                block[ZIGZAG[k]] = @trunc(i16, receive_extend{ &r, s = size })
+                k = k + 1
+            }
+        }
+    }
+
+    // A progressive DC scan's first pass: the difference, shifted up by al.
+    fn decode_dc_first { mut r: Reader, dc: Huffman, mut pred: i32, coefs: []mut i16, al: u32 } -> ! {
+        let s = try decode_huffman{ &r, h = dc }
+        pred = pred +% receive_extend{ &r, s }
+        coefs[0] = @trunc(i16, pred <<% al)
+    }
+
+    // A progressive DC refinement: one more bit.
+    fn decode_dc_refine { mut r: Reader, coefs: []mut i16, al: u32 } -> ! {
+        let bit = get_bits{ &r, n = 1 }
+        if bit == 1 { coefs[0] = @trunc(i16, @as(i32, coefs[0]) | (@as(i32, 1) << al)) }
+    }
+
+    // A progressive AC scan's first pass over the band ss..se, with EOB runs.
+    fn decode_ac_first { mut r: Reader, ac: Huffman, coefs: []mut i16, ss: u32, se: u32, al: u32 } -> ! {
+        if r.eobrun > 0 {
+            r.eobrun = r.eobrun - 1
+            return
+        }
+        let mut k = ss
+        while k <= se {
+            let rs = try decode_huffman{ &r, h = ac }
+            let run = rs >> 4
+            let size = rs & 15
+            if size != 0 {
+                k = k + run
+                coefs[ZIGZAG[k]] = @trunc(i16, receive_extend{ &r, s = size } <<% al)
+                k = k + 1
+            } else if run < 15 {
+                r.eobrun = (@as(u32, 1) << run) + get_bits{ &r, n = run } - 1
+                break
+            } else {
+                k = k + 16
+            }
+        }
+    }
+
+    // A progressive AC refinement over the band ss..se, libjpeg's decode_mcu_AC_refine: each
+    // coefficient already nonzero takes a correction bit, and new ones of +-1 << al are placed
+    // after their runs of zeros. A block inside an EOB run takes only the correction bits, but
+    // its band is walked to find its nonzero coefficients, as libjpeg walks it.
+    fn decode_ac_refine { mut r: Reader, ac: Huffman, coefs: []mut i16, ss: u32, se: u32, al: u32 } -> ! {
+        let p1 = @as(i32, 1) << al
+        let mut k = ss
+        if r.eobrun == 0 {
+            while k <= se {
+                let rs = try decode_huffman{ &r, h = ac }
+                let mut run = @as(i32, rs >> 4)
+                let size = rs & 15
+                let mut value: i32 = 0
+                if size != 0 {
+                    let bit = get_bits{ &r, n = 1 }
+                    value = if bit == 1 { p1 } else { -p1 }
+                } else if run != 15 {
+                    r.eobrun = (@as(u32, 1) << @as(u32, run)) + get_bits{ &r, n = @as(u32, run) }
+                    break
+                }
+                while k <= se {
+                    let z = ZIGZAG[k]
+                    let c = @as(i32, coefs[z])
+                    if c != 0 {
+                        let bit = get_bits{ &r, n = 1 }
+                        if bit == 1 and (c & p1) == 0 {
+                            coefs[z] = @trunc(i16, if c >= 0 { c + p1 } else { c - p1 })
+                        }
+                    } else {
+                        run = run - 1
+                        if run < 0 { break }
+                    }
+                    k = k + 1
+                }
+                if value != 0 { coefs[ZIGZAG[k]] = @trunc(i16, value) }
+                k = k + 1
+            }
+        }
+        if r.eobrun > 0 {
+            // No data pays for this walk: it is held to the frame's budget.
+            if k <= se {
+                let walk = @as(u64, se - k + 1)
+                if r.work < walk { return unsupported{ why = "a progression that refines its blocks over 8 times" } }
+                r.work = r.work - walk
+            }
+            while k <= se {
+                let z = ZIGZAG[k]
+                let c = @as(i32, coefs[z])
+                if c != 0 {
+                    let bit = get_bits{ &r, n = 1 }
+                    if bit == 1 and (c & p1) == 0 {
+                        coefs[z] = @trunc(i16, if c >= 0 { c + p1 } else { c - p1 })
+                    }
+                }
+                k = k + 1
+            }
+            r.eobrun = r.eobrun - 1
+        }
+    }
+
+    // How the components become RGB, as libjpeg decides it (see the top of the file).
+    fn choose_color { frame: Frame, markers: Markers } -> Color {
+        if frame.count == 1 { return Color::gray }
+        if frame.count == 4 {
+            if markers.adobe and markers.transform != 0 { return Color::ycck }
+            return Color::cmyk
+        }
+        if markers.jfif { return Color::ycc }
+        if markers.adobe { return if markers.transform == 0 { Color::rgb } else { Color::ycc } }
+        if frame.comps[0].id == 'R' and frame.comps[1].id == 'G' and frame.comps[2].id == 'B' { return Color::rgb }
+        return Color::ycc
+    }
+
+    // The EXIF orientation (1 to 8) in an APP1 segment, or 0 for none: IFD0's tag 0x0112, a
+    // SHORT, in either byte order.
+    fn read_orientation { seg: []u8 } -> u32 {
+        if seg.len < 14 or seg[..6] != "Exif\x00\x00" { return 0 }
+        let tiff = seg[6..]
+        let little = if tiff[0] == 'I' and tiff[1] == 'I' { true } else if tiff[0] == 'M' and tiff[1] == 'M' { false } else { return 0 }
+        if read_tiff16{ b = tiff, at = 2, little } != 42 { return 0 }
+        let lo = @as(usize, read_tiff16{ b = tiff, at = 4, little })
+        let hi = @as(usize, read_tiff16{ b = tiff, at = 6, little })
+        let first = if little { (hi << 16) | lo } else { (lo << 16) | hi }
+        if first > tiff.len or tiff.len - first < 2 { return 0 }
+        let n = @as(usize, read_tiff16{ b = tiff, at = first, little })
+        for i in 0..n {
+            let e = first + 2 + i * 12
+            if e + 12 > tiff.len { return 0 }
+            if read_tiff16{ b = tiff, at = e, little } == 0x0112 {
+                if read_tiff16{ b = tiff, at = e + 2, little } != 3 { return 0 }
+                let v = read_tiff16{ b = tiff, at = e + 8, little }
+                return if v >= 1 and v <= 8 { @as(u32, v) } else { 0 }
+            }
+        }
+        return 0
+    }
+
+    fn read_tiff16 { b: []u8, at: usize, little: bool } -> u16 {
+        if little { return @as(u16, b[at]) | (@as(u16, b[at + 1]) << 8) }
+        return (@as(u16, b[at]) << 8) | @as(u16, b[at + 1])
+    }
+
+}

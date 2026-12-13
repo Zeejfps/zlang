@@ -275,6 +275,8 @@ namespace ui {
             stopped: bool,              // the key handler stopped the frame's input here (the editor: Enter submitted, Tab left for the focus)
             stop_at: usize,             // then, the stroke of get_keys the rest of the input starts at
             change: text::Change,       // what the edits since it was last cleared did to the text
+            images: bool,               // a paste takes the clipboard's picture before its text (the editor's EditorRules.images); Ctrl+Shift+V the text only
+            image: bool,                // a paste this frame brought a picture (with `images`): the program takes it (take_paste_image)
         }
 
         // The look a field has: the field colour (the control's when it takes no input), its
@@ -309,6 +311,7 @@ namespace ui {
                 caret_w = to_pixels{ ui, length = 1.0 }, end_align,
                 caret = 0, anchor = 0, scroll = 0, clicks = 1, unit_start = 0, unit_end = 0, blink = 0.0, moved = false,
                 lines = [], line_count = 0, breaks = false, tab_width = 1, read_only = false, up = false, stopped = false, stop_at = 0, change = text::Change{ .. },
+                images = false, image = false,
             }
             if let r = get_rect{ ui, id } {
                 let pad = to_pixel_sides{ ui, insets = box.padding ifnull Insets{ .. } }
@@ -544,6 +547,7 @@ namespace ui {
             // before the next frame, so the flag lasts one frame whatever came.
             if values.f[2] != 0.0 {
                 values.f[2] = 0.0
+                if f.images and not f.read_only { f.image = has_paste_image{ ui } }
                 let pasted = take_paste{ &ui }
                 if pasted.len > 0 { _ = insert_text{ &ui, &f, &text, history, input = pasted, rules, kind = Kind::other } }
             }
@@ -717,7 +721,7 @@ namespace ui {
                         cut_selection{ &ui, &f, &text, history }
                     } else if k.key == Key::v {
                         if not f.read_only {
-                            ask_paste{ &ui }
+                            if f.images and not shift { ask_paste_image{ &ui } } else { ask_paste{ &ui } }
                             values.f[2] = 1.0
                         }
                     } else if k.key == Key::y or shift {

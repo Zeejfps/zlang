@@ -89,6 +89,25 @@ age-days = { $n }d
 composer-hint = Message { -agent }
 composer-tooltip = Enter sends it, Shift+Enter starts a new line
 composer-send = Send
+## The composer's pictures (attach.ctx): a picture's tooltip (what is sent: its name, its kind,
+## its size in pixels, its bytes), its remove button, and why one was not added.
+# @arg name: []u8
+# @arg kind: []u8
+# @arg width: i64
+# @arg height: i64
+# @arg kilobytes: i64
+attach-info = { $name }: { $kind }, { $width } × { $height }, { $kilobytes } KB as sent
+attach-remove = Remove the picture
+# The name a pasted picture is shown by.
+attach-pasted = Pasted picture
+# @arg most: i64
+attach-too-many = At most { $most } pictures go with a message.
+# @arg name: []u8
+attach-not-picture = { $name } is not a picture zultree reads (PNG, JPEG, GIF, BMP, WebP).
+# @arg name: []u8
+attach-too-large = { $name } is too large to send.
+# @arg name: []u8
+attach-unreadable = { $name } could not be read.
 transcript-empty = Nothing yet.
 
 ## A transcript entry's heading: who wrote it.

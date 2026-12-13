@@ -1,0 +1,63 @@
+// Pictures on the desk (plan section 12.16, the review's 3 and 8): a texture given back in the frame
+// that last draws it is freed after that frame is drawn; two windows asking for a paste in one
+// round each get their own answer.
+use std::{Fs, Io, Mem, Test, arena}
+
+struct Shown { ticket: u64, image: ui::Image, frames: u32, release_at: u32 }
+
+// Asks for a 2 by 2 texture, draws it once made, and gives it back in frame `release_at`, which
+// still draws it.
+fn show_picture { mut shown: Shown, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    if turn is frame {
+        shown.frames = shown.frames + 1
+        let rgba: [16]u8 = [200; 16]
+        if shown.ticket == 0 and shown.image.id == 0 { shown.ticket = ui::ask_image{ &ui, width = 2, height = 2, rgba = rgba[..], smooth = false } }
+        if shown.ticket != 0 {
+            if ui::take_image{ &ui, ticket = shown.ticket } is made{ image } {
+                shown.image = image
+                shown.ticket = 0
+            }
+        }
+        if shown.image.id != 0 {
+            ui::paint_region{ &ui, rect = ui::Rect{ x = 0, y = 0, w = 20, h = 20 }, region = ui::Region{ image = shown.image, width = 2, height = 2, .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. } }
+            if shown.frames >= shown.release_at {
+                ui::release_image{ &ui, image = shown.image }
+                shown.image = ui::Image{ .. }
+            }
+        }
+        return ui_desk::Reply{ changed = true, .. }
+    }
+    return ui_desk::Reply{ .. }
+}
+
+#test
+fn frees_a_texture_after_the_frame_that_last_draws_it { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut h = std::heap::new{ &mem }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    ui::give_heap{ ui = &uis[0], heap = &h }
+    let mut shown = Shown{ ticket = 0, image = ui::Image{ .. }, frames = 0, release_at = 3 }
+    for _ in 0..6 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = show_picture{ &shown, _ } } }
+    // It was drawn, given back in a frame that drew it, and nothing was skipped as a dead texture.
+    @expect(&t, shown.frames >= 4)
+    @expect(&t, desk.dev.stats.dropped == 0 and desk.dropped == 0)
+}
+
+#test
+fn answers_each_window_s_paste_to_that_window { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let w2 = try ui_desk::add_window{ &desk, &sdl, title = "second", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    // The main window asked for a picture, the second for text, in one round.
+    @require(&t, ui_sdl::keep_image{ &sdl, host = &desk.host, bytes = "PICTURE", dib = false })
+    ui_sdl::note_paste{ host = &desk.host, window = ui_sdl::MAIN_WINDOW, image = true }
+    ui_sdl::read_clipboard{ &sdl, host = &desk.host }
+    ui_sdl::note_paste{ host = &desk.host, window = w2, image = false }
+    let a = ui_sdl::poll{ &sdl, host = &desk.host } ifnull ui_sdl::Routed{ window = null, event = ui_sdl::Event::quit }
+    let b = ui_sdl::poll{ &sdl, host = &desk.host } ifnull ui_sdl::Routed{ window = null, event = ui_sdl::Event::quit }
+    @expect(&t, a.window == ui_sdl::MAIN_WINDOW and a.event is paste_image)
+    @expect(&t, b.window == w2 and b.event is paste)
+}

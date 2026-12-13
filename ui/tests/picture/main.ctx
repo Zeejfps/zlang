@@ -1,0 +1,160 @@
+// Pictures in and shown (plan section 12.16). Each file a part:
+//
+//   drop.ctx     dropped files: the topmost target under the point, through what takes no files,
+//                none behind a modal, the drop no target took, `hovering` between the begin and the
+//                end, several paths, a path with a zero byte left out
+//   paste.ctx    a pasted picture: the editor that takes pictures (Ctrl+V and its menu's Paste),
+//                Ctrl+Shift+V the text, an editor that takes none the text, the core's buffer
+//   texture.ctx  textures by ticket: asked, made, failed, cancelled, released, unknown in another
+//                Ui, the most waiting; thumbnails at scales 1 and 1.5 (their pixels and where they
+//                are drawn), a scale change making the thumbnail again, the view fitted, freeing
+//
+// The scene: a column at (10, 10) of a row of two drop targets ("left", "right", 100 by 60 units,
+// the left holding a button that takes no files), an editor that takes pictures, and a thumbnail
+// of the scene's picture, 64 units square. The driver makes numbered stand-ins for textures.
+
+use std::{arena, heap, slice}
+
+struct Scene {
+    edit: ui::TextEdit,
+    images: bool,                           // the editor takes pictures
+    read_only: bool,                        // the editor is read-only
+    extra: u32,                             // pictures of 1 by 1 asked for each frame before the thumbnail (the most waiting)
+    left_over: bool, right_over: bool,      // the targets' `hovering`
+    unclaimed: u32, unclaimed_paths: [256]u8, unclaimed_len: usize, unclaimed_x: i32, unclaimed_y: i32,   // the last drop no target took
+    left_drops: u32, right_drops: u32, left_paths: [256]u8, left_len: usize,
+    pasted: u32, pasted_bytes: [64]u8, pasted_len: usize, pasted_dib: bool,
+    pic: ui_pic::Picture, thumb: bool, view: bool, closed: u32,
+    modal: bool,                            // a modal over everything
+    heap: *mut heap::Heap,
+}
+
+fn make_scene { heap: *mut heap::Heap } -> Scene {
+    return Scene{
+        edit = ui::make_text_edit{ heap }, images = true, read_only = false, extra = 0,
+        left_over = false, right_over = false, unclaimed = 0, unclaimed_paths = [0; 256], unclaimed_len = 0, unclaimed_x = 0, unclaimed_y = 0,
+        left_drops = 0, right_drops = 0, left_paths = [0; 256], left_len = 0,
+        pasted = 0, pasted_bytes = [0; 64], pasted_len = 0, pasted_dib = false,
+        pic = ui_pic::Picture{ .. }, thumb = false, view = false, closed = 0, modal = false, heap,
+    }
+}
+
+fn show_scene { mut ui: ui::Ui, mut s: Scene } {
+    let left = ui::to_pixel_position{ ui, position = 10.0 }
+    let mut box = ui::place_pixels{ rect = ui::Rect{ x = left, y = left, w = ui::to_pixels{ ui, length = 280.0 }, h = ui::to_pixels{ ui, length = 600.0 } } }
+    box.gap = 8.0
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box }
+    let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+    {
+        let id = ui::make_id{ ui, name = "left" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 60.0 }, fill = ui.theme.control, .. } }
+        _ = ui::add_button{ &ui, label = "inside", opts = ui::Opts{ .. } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::panel, label = "left", value = 0.0, flags = 0 }
+        let target = ui::accept_file_drop{ &ui, id }
+        s.left_over = target.hovering
+        if let d = target.drop {
+            s.left_drops = s.left_drops + 1
+            s.left_len = @min(d.paths.len, s.left_paths.len)
+            slice::copy(u8){ dst = s.left_paths[..s.left_len], src = d.paths[..s.left_len] }
+        }
+    }
+    {
+        let id = ui::make_id{ ui, name = "right" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 60.0 }, fill = ui.theme.control, .. } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::panel, label = "right", value = 0.0, flags = 0 }
+        let target = ui::accept_file_drop{ &ui, id }
+        s.right_over = target.hovering
+        if target.drop != null { s.right_drops = s.right_drops + 1 }
+    }
+    ui::end{ &ui, scope = row }
+    let e = ui::add_text_editor{ &ui, label = "editor", edit = &s.edit, rules = ui::EditorRules{ images = s.images, read_only = s.read_only, .. }, opts = ui::Opts{ .. } }
+    if e.image {
+        if let p = ui::take_paste_image{ &ui } {
+            s.pasted = s.pasted + 1
+            s.pasted_len = @min(p.bytes.len, s.pasted_bytes.len)
+            slice::copy(u8){ dst = s.pasted_bytes[..s.pasted_len], src = p.bytes[..s.pasted_len] }
+            s.pasted_dib = p.dib
+        }
+    }
+    let one: [4]u8 = [1, 2, 3, 255]
+    for _ in 0..s.extra { _ = ui::ask_image{ &ui, width = 1, height = 1, rgba = one[..], smooth = false } }
+    if s.thumb {
+        if ui_pic::add_thumbnail{ &ui, heap = s.heap, pic = &s.pic, label = "thumb", side = 64.0, opts = ui::Opts{ .. } } { s.view = true }
+    }
+    ui::end{ &ui, scope = col }
+    if s.view {
+        if ui_pic::add_picture_view{ &ui, heap = s.heap, pic = &s.pic, label = "view" } {
+            s.view = false
+            s.closed = s.closed + 1
+        }
+    }
+    if s.modal {
+        let m = ui::begin_modal{ &ui, id = "modal", opts = ui::Opts{ .. } }
+        ui::add_label{ &ui, text = "modal", opts = ui::Opts{ .. } }
+        ui::end{ &ui, scope = m }
+    }
+    if let d = ui::take_file_drop{ &ui } {
+        s.unclaimed = d.count
+        s.unclaimed_len = @min(d.paths.len, s.unclaimed_paths.len)
+        slice::copy(u8){ dst = s.unclaimed_paths[..s.unclaimed_len], src = d.paths[..s.unclaimed_len] }
+        s.unclaimed_x = d.x
+        s.unclaimed_y = d.y
+    }
+}
+
+struct Rig { ui: ui::Ui, d: ui_test::Driver }
+
+// The scene's Ui at `scale` on a surface 300 by 400 units, its buffers growing on `grow`.
+fn make_rig { mut heap: arena::Arena, grow: *mut heap::Heap, scale: f32 } -> !Rig {
+    let mut ui = try make_ui{ &heap, dark = true }
+    ui::give_heap{ &ui, heap = grow }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::round_pixels{ v = 300.0 * scale }, height = ui::round_pixels{ v = 400.0 * scale }, scale, dt = 0.125, clipboard = 256 }
+    return Rig{ ui, d }
+}
+
+fn step { mut r: Rig, mut s: Scene } {
+    ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_scene{ &s, _ } }
+}
+
+fn step_n { mut r: Rig, mut s: Scene, n: u32 } {
+    for _ in 0..n { step{ &r, &s } }
+}
+
+// A picture `width` by `height` of a known pattern, on the heap.
+fn make_pattern { heap: *mut heap::Heap, width: u32, height: u32 } -> !ui_pic::Picture {
+    let mut pixels = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap, width, height }
+    for y in 0..height {
+        for x in 0..width {
+            let at = (@as(usize, y) * @as(usize, width) + @as(usize, x)) * 4
+            pixels.rgba[at] = @trunc(u8, x)
+            pixels.rgba[at + 1] = @trunc(u8, y)
+            pixels.rgba[at + 2] = 128
+            pixels.rgba[at + 3] = 255
+        }
+    }
+    return ui_pic::Picture{ pixels, kind = image::Kind::png, bytes = 1000, .. }
+}
+
+// The last unclaimed drop as a FileDrop over the scene's copy.
+fn get_unclaimed { s: *Scene } -> ui::FileDrop {
+    return ui::FileDrop{ paths = s.unclaimed_paths[..s.unclaimed_len], count = s.unclaimed, x = s.unclaimed_x, y = s.unclaimed_y }
+}
+
+// The rectangles the frame's image shapes are drawn at, and their textures' ids, in paint order.
+struct Shapes { count: usize = 0, rects: [8]ui::Rect = [ui::Rect{ .. }; 8], ids: [8]u32 = [0; 8] }
+
+fn find_images { ui: ui::Ui } -> Shapes {
+    let mut out = Shapes{ .. }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is image{ rect, image } {
+            if out.count < 8 {
+                out.rects[out.count] = rect
+                out.ids[out.count] = image.id
+                out.count = out.count + 1
+            }
+        }
+    }
+    return out
+}

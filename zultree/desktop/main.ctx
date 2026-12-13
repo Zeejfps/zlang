@@ -352,9 +352,13 @@ fn take_turn {
                 _ = ui_sdl::open_url{ &sdl, url = list::items{ list = shell.app.opened } }
                 shell.app.opened.len = 0
             }
+            // Files dropped on a thread's tab: read into its draft's pictures, drawn in the next frame.
+            let dropped = shell.app.dropped.len > 0
+            desk::release_pictures{ &ui, app = &shell.app }
+            desk::read_dropped_pictures{ app = &shell.app, &fs }
             set_title{ &shell, &desk, &sdl, &ui, window, root }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
-            return ui_desk::Reply{ changed = desk::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
+            return ui_desk::Reply{ changed = dropped or desk::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
         event{ window, event } => {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }

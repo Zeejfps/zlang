@@ -1,0 +1,103 @@
+// A pasted picture (plan section 12.16): the editor that takes pictures asks for one on Ctrl+V and
+// says it came; Ctrl+Shift+V, and an editor that takes none, paste the text.
+use std::{Mem, Test, heap, slice}
+
+const PICTURE: []u8 = "\x89PNG\r\n\x1a\nnot a whole picture"
+
+// A click inside the editor's first line, which gives it the focus.
+fn focus_editor { mut r: Rig, mut s: Scene } {
+    let n = ui::find_node{ ui = r.ui, path = "editor" } ifnull { return }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = n.rect.x + 12, y = n.rect.y + 12 }
+    step{ &r, &s }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    step{ &r, &s }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    step{ &r, &s }
+}
+
+#test
+fn pastes_the_picture_before_the_text { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    focus_editor{ &r, &s }
+    ui_test::set_clipboard{ d = &r.d, text = "hello" }
+    ui_test::set_clipboard_image{ d = &r.d, bytes = PICTURE, dib = false }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    // The frame asked for a paste that takes pictures.
+    @expect(&t, r.d.requests.paste and r.d.requests.paste_image)
+    step{ &r, &s }
+    @expect(&t, s.pasted == 1)
+    @expect(&t, slice::eq_bytes{ a = s.pasted_bytes[..s.pasted_len], b = PICTURE })
+    @expect(&t, not s.pasted_dib)
+    // The text is left alone.
+    @expect(&t, ui::get_edit_text{ edit = s.edit }.len == 0)
+    step{ &r, &s }
+    @expect(&t, s.pasted == 1)
+    @expect(&t, r.d.unclean == 0)
+}
+
+#test
+fn pastes_the_text_with_shift { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    focus_editor{ &r, &s }
+    ui_test::set_clipboard{ d = &r.d, text = "hello" }
+    ui_test::set_clipboard_image{ d = &r.d, bytes = PICTURE, dib = true }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL | ui::MOD_SHIFT }
+    step{ &r, &s }
+    @expect(&t, r.d.requests.paste and not r.d.requests.paste_image)
+    step{ &r, &s }
+    @expect(&t, s.pasted == 0)
+    @expect(&t, slice::eq_bytes{ a = ui::get_edit_text{ edit = s.edit }, b = "hello" })
+}
+
+#test
+fn pastes_the_text_where_no_picture_is_taken { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    s.images = false
+    step_n{ &r, &s, n = 2 }
+    focus_editor{ &r, &s }
+    ui_test::set_clipboard{ d = &r.d, text = "words" }
+    ui_test::set_clipboard_image{ d = &r.d, bytes = PICTURE, dib = false }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, s.pasted == 0)
+    @expect(&t, slice::eq_bytes{ a = ui::get_edit_text{ edit = s.edit }, b = "words" })
+}
+
+#test
+fn pastes_the_text_when_the_clipboard_has_no_picture { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    focus_editor{ &r, &s }
+    ui_test::set_clipboard{ d = &r.d, text = "only text" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, s.pasted == 0)
+    @expect(&t, slice::eq_bytes{ a = ui::get_edit_text{ edit = s.edit }, b = "only text" })
+}
+
+#test
+fn drops_a_picture_without_a_heap_and_counts_it { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    _ = ui::push_event{ &ui, event = ui::Event::paste_image{ bytes = PICTURE, dib = false } }
+    ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 100, height = 100, scale = 1.0, dt = 0.1 } }
+    // No heap given: nothing to keep it in.
+    @expect(&t, ui::take_paste_image{ &ui } == null)
+    ui::end_frame{ &ui }
+    @expect(&t, ui.stats.dropped == 1)
+}

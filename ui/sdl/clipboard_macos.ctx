@@ -1,0 +1,69 @@
+// ui_sdl: a picture on the clipboard, on macOS (plan section 12.16). The general pasteboard's
+// `public.png` is handed over as it is; without one, its `public.tiff` (what most programs put: a
+// TIFF the core's decoders do not read) is made a PNG by AppKit (`NSBitmapImageRep`'s
+// `representationUsingType:NSBitmapImageFileTypePNG`), so the program gets a file it reads.
+//
+// The Objective-C runtime is theme_macos.ctx's (MacosWatch: libobjc opened by SDL_LoadObject,
+// `objc_msgSend` cast to each method's type); AppKit is the program's already, through SDL. The
+// objects asked for are autoreleased, in a pool of their own pushed and popped around the read.
+// It has not run on a Mac: it was checked by ctxc's front end and C emission only.
+namespace ui_sdl {
+    type SendSize = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> usize
+    type SendBytes = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> ?*u8
+    type SendTypeAndObject = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, kind: u64, arg: ?*mut u8 } -> ?*mut u8
+    type PoolPush = extern fn{ mut sdl: Sdl } -> ?*mut u8
+    type PoolPop = extern fn{ mut sdl: Sdl, pool: *mut u8 }
+
+    const NS_BITMAP_IMAGE_FILE_TYPE_PNG: u64 = 4
+
+    // The clipboard's picture into the host (`keep_image`): true when there was one.
+    fn read_macos_image { mut sdl: Sdl, mut host: Host } -> bool {
+        let w = host.watch.macos
+        let lib = w.objc ifnull { return false }
+        let push_pool = SDL_LoadFunction{ &sdl, handle = lib, name = "objc_autoreleasePoolPush" } ifnull { return false }
+        let pop_pool = SDL_LoadFunction{ &sdl, handle = lib, name = "objc_autoreleasePoolPop" } ifnull { return false }
+        let push = @cast(PoolPush, push_pool)
+        let pop = @cast(PoolPop, pop_pool)
+        let pool = push{ &sdl } ifnull { return false }
+        let got = read_pasteboard_image{ &sdl, &host, watch = w }
+        pop{ &sdl, pool }
+        return got
+    }
+
+    fn read_pasteboard_image { mut sdl: Sdl, mut host: Host, watch: MacosWatch } -> bool {
+        let get_class = watch.get_class ifnull { return false }
+        let send = watch.send ifnull { return false }
+        let send_object = @cast(SendObject, send)
+        let send_arg = @cast(SendObjectArg, send)
+        let send_with_text = @cast(SendWithText, send)
+        let send_size = @cast(SendSize, send)
+        let send_bytes = @cast(SendBytes, send)
+        let send_type = @cast(SendTypeAndObject, send)
+        let board_class = get_class{ &sdl, name = "NSPasteboard" } ifnull { return false }
+        let string_class = get_class{ &sdl, name = "NSString" } ifnull { return false }
+        let general = get_macos_selector{ &sdl, watch, name = "generalPasteboard" } ifnull { return false }
+        let data_for = get_macos_selector{ &sdl, watch, name = "dataForType:" } ifnull { return false }
+        let with_text = get_macos_selector{ &sdl, watch, name = "stringWithUTF8String:" } ifnull { return false }
+        let length = get_macos_selector{ &sdl, watch, name = "length" } ifnull { return false }
+        let bytes = get_macos_selector{ &sdl, watch, name = "bytes" } ifnull { return false }
+        let board = send_object{ &sdl, receiver = board_class, selector = general } ifnull { return false }
+        let png_type = send_with_text{ &sdl, receiver = string_class, selector = with_text, text = "public.png" } ifnull { return false }
+        let mut data = send_arg{ &sdl, receiver = board, selector = data_for, arg = png_type }
+        if data == null {
+            let tiff_type = send_with_text{ &sdl, receiver = string_class, selector = with_text, text = "public.tiff" } ifnull { return false }
+            let tiff = send_arg{ &sdl, receiver = board, selector = data_for, arg = tiff_type } ifnull { return false }
+            let rep_class = get_class{ &sdl, name = "NSBitmapImageRep" } ifnull { return false }
+            let dict_class = get_class{ &sdl, name = "NSDictionary" } ifnull { return false }
+            let rep_with = get_macos_selector{ &sdl, watch, name = "imageRepWithData:" } ifnull { return false }
+            let represent = get_macos_selector{ &sdl, watch, name = "representationUsingType:properties:" } ifnull { return false }
+            let empty = get_macos_selector{ &sdl, watch, name = "dictionary" } ifnull { return false }
+            let rep = send_arg{ &sdl, receiver = rep_class, selector = rep_with, arg = tiff } ifnull { return false }
+            let props = send_object{ &sdl, receiver = dict_class, selector = empty }
+            data = send_type{ &sdl, receiver = rep, selector = represent, kind = NS_BITMAP_IMAGE_FILE_TYPE_PNG, arg = props }
+        }
+        let d = data ifnull { return false }
+        let n = send_size{ &sdl, receiver = d, selector = length }
+        let p = send_bytes{ &sdl, receiver = d, selector = bytes } ifnull { return false }
+        return keep_image{ &sdl, &host, bytes = @slice(p, n), dib = false }
+    }
+}

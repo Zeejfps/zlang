@@ -1,0 +1,240 @@
+// image: WebP, read from its RIFF container (the WebP Container Specification, RFC 9649):
+//
+//   simple     "RIFF" size "WEBP", then one "VP8 " chunk (lossy, vp8.ctx) or "VP8L" chunk
+//              (lossless, vp8l.ctx).
+//   extended   a "VP8X" chunk first (flags and the canvas size), then chunks in any order of which
+//              ICCP, EXIF, XMP and unknown ones are skipped, an "ALPH" chunk (the last one before
+//              the picture, as libwebp takes it) giving a lossy picture its alpha, and the
+//              picture's chunk. The picture is the canvas's size.
+//   animated   VP8X's animation flag: the first "ANMF" frame only, at its offset on a transparent
+//              canvas of the VP8X size, as WebPAnimDecoder draws a first frame (no blending:
+//              nothing is under it). A frame is an optional ALPH and its picture's chunk (an ALPH
+//              before a lossless picture, or any other chunk first, is malformed, as libwebp's
+//              demuxer has it), the picture the frame's size and inside the canvas. Durations,
+//              loops, blending, disposal and the background colour are for the frames after, so
+//              not read.
+//
+// ALPH: compression 0 (raw bytes) or 1 (a VP8L stream without its header whose green is the
+// alpha); filtering 0 to 3 (none, horizontal, vertical, gradient), undone as libwebp's
+// WebPUnfilters; the pre-processing bits are accepted and their dithering not done (dwebp
+// doesn't by default). A lossless picture has its own alpha: an ALPH beside it is skipped.
+//
+// Sizes as libwebp checks them: the RIFF size at least 12 and not past the file (bytes after it
+// are ignored), a chunk's size not past the file, the extended chunks before the picture inside
+// the RIFF size, odd sizes padded by a byte. The canvas, and every picture and frame, is checked
+// against the limits before memory is taken for its pixels.
+
+use std::{alloc, slice}
+
+namespace image {
+    fn decode_webp(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, limits: Limits } -> error(malformed, unsupported, too_large, alloc::out_of_memory)!Pixels {
+        return webp::decode_file(S){ realloc, &heap, bytes, limits }
+    }
+
+    namespace webp {
+        const ANIMATION_FLAG: u8 = 0x02
+
+        fn read_le24 { b: []u8, at: usize } -> u32 {
+            return @as(u32, b[at]) | (@as(u32, b[at + 1]) << 8) | (@as(u32, b[at + 2]) << 16)
+        }
+
+        fn read_le32 { b: []u8, at: usize } -> u32 {
+            return read_le24{ b, at } | (@as(u32, b[at + 3]) << 24)
+        }
+
+        // A chunk: its four-letter tag, its payload, and where the next one starts (past the
+        // padding byte of an odd size).
+        struct Chunk { tag: []u8, body: []u8, next: usize }
+
+        // The chunk at `at` in `data` (past its end where the chunk before was odd and its pad
+        // byte missing); its payload must be inside `data`.
+        fn read_chunk { data: []u8, at: usize } -> !Chunk {
+            if at > data.len or data.len - at < 8 { return malformed{ why = "a WebP chunk header is cut short" } }
+            let size = @as(usize, read_le32{ b = data, at = at + 4 })
+            if size > data.len - at - 8 { return malformed{ why = "a WebP chunk runs past the file" } }
+            let end = at + 8 + size
+            return Chunk{ tag = data[at..at + 4], body = data[at + 8..end], next = end + (size & 1) }
+        }
+
+        fn is_picture { tag: []u8 } -> bool {
+            return tag == "VP8 " or tag == "VP8L"
+        }
+
+        struct PictureSize { width: u32, height: u32 }
+
+        // A picture chunk's size, from its own header.
+        fn read_picture_size { chunk: Chunk } -> !PictureSize {
+            if chunk.tag == "VP8L" {
+                let h = try read_lossless_header{ bytes = chunk.body }
+                return PictureSize{ width = h.width, height = h.height }
+            }
+            let s = try read_lossy_size{ bytes = chunk.body }
+            return PictureSize{ width = s.width, height = s.height }
+        }
+
+        // A picture chunk decoded; with `has_alpha`, `alpha` is the ALPH chunk's payload that a
+        // lossy one takes its alpha from (without, it is opaque). A lossy picture's memory is
+        // taken once, as words, which a lossless alpha is decoded into before the colours.
+        fn decode_picture(S) { realloc: alloc::Fn(S), mut heap: S, chunk: Chunk, alpha: []u8, has_alpha: bool, limits: Limits } -> !Pixels {
+            if chunk.tag == "VP8L" { return decode_lossless(S){ realloc, &heap, bytes = chunk.body, limits } }
+            let size = try read_lossy_size{ bytes = chunk.body }
+            try check_size{ width = size.width, height = size.height, limits }
+            let words = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, size.width) * @as(usize, size.height) }
+            let mut pixels = Pixels{ width = size.width, height = size.height, rgba = slice::cast(u32, u8){ s = words } }
+            fill_lossy_picture(S){ realloc, &heap, chunk, alpha, has_alpha, words } iferr err{ error } {
+                free_pixels(S){ realloc, &heap, &pixels }
+                return error
+            }
+            return pixels
+        }
+
+        // A lossy picture's alpha (or 255) and colours into `words`, its RGBA bytes.
+        fn fill_lossy_picture(S) { realloc: alloc::Fn(S), mut heap: S, chunk: Chunk, alpha: []u8, has_alpha: bool, words: []mut u32 } -> ! {
+            let rgba = slice::cast(u32, u8){ s = words }
+            let size = try read_lossy_size{ bytes = chunk.body }
+            if has_alpha {
+                try decode_alpha(S){ realloc, &heap, chunk = alpha, width = size.width, height = size.height, words }
+            } else {
+                for i in 0..words.len { rgba[i * 4 + 3] = 255 }
+            }
+            try decode_lossy(S){ realloc, &heap, bytes = chunk.body, rgba }
+        }
+
+        // An ALPH chunk's alpha into the alpha bytes of `words` (a width by height picture's RGBA
+        // bytes): its header byte, the values raw or lossless (whose ARGB words are decoded into
+        // `words` and their green moved to the alpha byte), then the filter undone a row at a
+        // time.
+        fn decode_alpha(S) { realloc: alloc::Fn(S), mut heap: S, chunk: []u8, width: u32, height: u32, words: []mut u32 } -> ! {
+            if chunk.len <= 1 { return malformed{ why = "a WebP alpha chunk is empty" } }
+            let method = chunk[0] & 3
+            let filter = (chunk[0] >> 2) & 3
+            if method > 1 or ((chunk[0] >> 4) & 3) > 1 or (chunk[0] >> 6) != 0 { return malformed{ why = "a WebP alpha chunk's header is not known" } }
+            let w = @as(usize, width)
+            let h = @as(usize, height)
+            let alpha = slice::cast(u32, u8){ s = words }
+            if method == 0 {
+                if chunk.len - 1 < w * h { return malformed{ why = "a WebP alpha chunk is cut short" } }
+                for i in 0..w * h { alpha[i * 4 + 3] = chunk[1 + i] }
+            } else {
+                try decode_lossless_alpha(S){ realloc, &heap, bytes = chunk[1..], width, height, pixels = words }
+                for i in 0..w * h {
+                    let green = @trunc(u8, words[i] >> 8)
+                    alpha[i * 4 + 3] = green
+                }
+            }
+            if filter == 0 { return }
+            // Alpha i is byte 4 * i + 3.
+            let row_bytes = 4 * w
+            for y in 0..h {
+                let row = y * row_bytes + 3
+                let end = row + row_bytes
+                if y == 0 or filter == 1 {
+                    let mut pred: u8 = if y == 0 { 0 } else { alpha[row - row_bytes] }
+                    let mut i = row
+                    while i < end {
+                        pred = pred +% alpha[i]
+                        alpha[i] = pred
+                        i = i + 4
+                    }
+                } else if filter == 2 {
+                    let mut i = row
+                    while i < end {
+                        alpha[i] = alpha[i] +% alpha[i - row_bytes]
+                        i = i + 4
+                    }
+                } else {
+                    let mut top_left = alpha[row - row_bytes]
+                    let mut left = top_left
+                    let mut i = row
+                    while i < end {
+                        let top = alpha[i - row_bytes]
+                        let pred = @as(u8, @clamp(@as(i32, left) + @as(i32, top) - @as(i32, top_left), 0, 255))
+                        left = alpha[i] +% pred
+                        top_left = top
+                        alpha[i] = left
+                        i = i + 4
+                    }
+                }
+            }
+        }
+
+        fn decode_file(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8, limits: Limits } -> !Pixels {
+            if bytes.len < 12 or bytes[..4] != "RIFF" or bytes[8..12] != "WEBP" { return malformed{ why = "not a WebP file" } }
+            let riff = @as(usize, read_le32{ b = bytes, at = 4 })
+            if riff < 12 { return malformed{ why = "a WebP RIFF size too small" } }
+            if riff > bytes.len - 8 { return malformed{ why = "a WebP file cut short" } }
+            let data = bytes[12..]
+            let first = try read_chunk{ data, at = 0 }
+            if is_picture{ tag = first.tag } {
+                if first.body.len > riff - 12 { return malformed{ why = "a WebP picture chunk past the RIFF size" } }
+                return decode_picture(S){ realloc, &heap, chunk = first, alpha = slice::empty(u8){}, has_alpha = false, limits }
+            }
+            if first.tag != "VP8X" { return malformed{ why = "a WebP file without VP8, VP8L or VP8X first" } }
+            if first.body.len != 10 { return malformed{ why = "a WebP VP8X chunk is not 10 bytes" } }
+            let flags = first.body[0]
+            let canvas_w = read_le24{ b = first.body, at = 4 } + 1
+            let canvas_h = read_le24{ b = first.body, at = 7 } + 1
+            try check_size{ width = canvas_w, height = canvas_h, limits }
+            // The chunks after VP8X, each inside the RIFF size, up to the picture or first frame.
+            let mut total: usize = 4 + 8 + 10
+            let mut at = first.next
+            let mut alpha: []u8 = slice::empty(u8){}
+            let mut has_alpha = false
+            while true {
+                let c = try read_chunk{ data, at }
+                total = total + 8 + c.body.len + (c.body.len & 1)
+                if total > riff { return malformed{ why = "a WebP chunk past the RIFF size" } }
+                if (flags & ANIMATION_FLAG) != 0 {
+                    if c.tag == "ANMF" { return decode_first_frame(S){ realloc, &heap, frame = c.body, canvas_w, canvas_h, limits } }
+                } else if is_picture{ tag = c.tag } {
+                    let size = try read_picture_size{ chunk = c }
+                    if size.width != canvas_w or size.height != canvas_h { return malformed{ why = "a WebP picture is not its canvas's size" } }
+                    return decode_picture(S){ realloc, &heap, chunk = c, alpha, has_alpha, limits }
+                } else if c.tag == "ALPH" {
+                    alpha = c.body
+                    has_alpha = true
+                }
+                at = c.next
+            }
+            return malformed{ why = "a WebP file without a picture" }
+        }
+
+        // An ANMF chunk's frame (its offset and size, then an optional ALPH and its picture)
+        // drawn on a transparent canvas.
+        fn decode_first_frame(S) { realloc: alloc::Fn(S), mut heap: S, frame: []u8, canvas_w: u32, canvas_h: u32, limits: Limits } -> !Pixels {
+            if frame.len < 16 { return malformed{ why = "a WebP animation frame's header is cut short" } }
+            let x = 2 * read_le24{ b = frame, at = 0 }
+            let y = 2 * read_le24{ b = frame, at = 3 }
+            let w = read_le24{ b = frame, at = 6 } + 1
+            let h = read_le24{ b = frame, at = 9 } + 1
+            if @as(u64, x) + @as(u64, w) > @as(u64, canvas_w) or @as(u64, y) + @as(u64, h) > @as(u64, canvas_h) {
+                return malformed{ why = "a WebP animation frame outside its canvas" }
+            }
+            let parts = frame[16..]
+            let mut c = try read_chunk{ data = parts, at = 0 }
+            let mut alpha: []u8 = slice::empty(u8){}
+            let mut has_alpha = false
+            if c.tag == "ALPH" {
+                alpha = c.body
+                has_alpha = true
+                c = try read_chunk{ data = parts, at = c.next }
+                if c.tag == "VP8L" { return malformed{ why = "a WebP lossless frame with an alpha chunk" } }
+            }
+            if not is_picture{ tag = c.tag } { return malformed{ why = "a WebP animation frame without a picture" } }
+            let size = try read_picture_size{ chunk = c }
+            if size.width != w or size.height != h { return malformed{ why = "a WebP animation frame's picture is not the frame's size" } }
+            let mut picture = try decode_picture(S){ realloc, &heap, chunk = c, alpha, has_alpha, limits }
+            // A frame that is the whole canvas is the picture; another is copied onto a canvas
+            // taken once the frame's decoding has given back all but its pixels.
+            if x == 0 and y == 0 and w == canvas_w and h == canvas_h { return picture }
+            defer free_pixels(S){ realloc, &heap, pixels = &picture }
+            let canvas = try make_pixels(S){ realloc, &heap, width = canvas_w, height = canvas_h }
+            let row_bytes = @as(usize, w) * 4
+            for j in 0..@as(usize, h) {
+                let dst = ((@as(usize, y) + j) * @as(usize, canvas_w) + @as(usize, x)) * 4
+                slice::copy(u8){ dst = canvas.rgba[dst..dst + row_bytes], src = picture.rgba[j * row_bytes..(j + 1) * row_bytes] }
+            }
+            return canvas
+        }
+    }
+}

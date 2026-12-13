@@ -1,0 +1,196 @@
+// A test a finding of the review of 12.16 (each fails without its fix).
+use std::{Mem, Test, heap, slice}
+
+const REVIEW_FRAME: ui::FrameInfo = ui::FrameInfo{ width = 100, height = 100, scale = 1.0, dt = 0.1 }
+
+// 1, 2: two windows' tickets are never equal, a ticket taken in another window's Ui is unknown
+// there, and a texture made and never taken is given back by its Ui after EXPIRE_FRAMES.
+#test
+fn keeps_tickets_to_their_window_and_gives_back_what_nobody_took { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut a = try make_ui{ heap = &arena_heap, dark = true }
+    let mut b = try make_ui{ heap = &arena_heap, dark = true }
+    ui::give_heap{ ui = &a, heap = &h }
+    ui::give_heap{ ui = &b, heap = &h }
+    ui::set_window_key{ ui = &a, key = 1 }
+    ui::set_window_key{ ui = &b, key = 2 }
+    let rgba: [4]u8 = [1; 4]
+    ui::begin_frame{ ui = &a, frame = REVIEW_FRAME }
+    let ta = ui::ask_image{ ui = &a, width = 1, height = 1, rgba = rgba[..], smooth = false }
+    ui::end_frame{ ui = &a }
+    ui::begin_frame{ ui = &b, frame = REVIEW_FRAME }
+    let tb = ui::ask_image{ ui = &b, width = 1, height = 1, rgba = rgba[..], smooth = false }
+    @expect(&t, ta != tb)
+    // B does not answer A's ticket with its own picture.
+    @expect(&t, ui::take_image{ ui = &b, ticket = ta } is unknown)
+    ui::end_frame{ ui = &b }
+    let u = ui::take_upload{ ui = &a } ifnull ui::Upload{ .. }
+    ui::finish_upload{ ui = &a, ticket = u.ticket, image = ui::Image{ id = 5, width = 1, height = 1 } }
+    // Nobody takes it: within EXPIRE_FRAMES of A's frames it comes back to the host.
+    let mut back: u32 = 0
+    for _ in 0..ui::EXPIRE_FRAMES + 2 {
+        ui::begin_frame{ ui = &a, frame = REVIEW_FRAME }
+        ui::end_frame{ ui = &a }
+        while true {
+            let i = ui::take_release{ ui = &a } ifnull { break }
+            if i.id == 5 { back = back + 1 }
+        }
+    }
+    @expect(&t, back == 1)
+}
+
+// 12: an upload the host holds keeps its pixels through a cancel, and its texture comes back.
+#test
+fn keeps_a_held_upload_s_pixels_through_a_cancel { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    ui::give_heap{ &ui, heap = &h }
+    let rgba: [16]u8 = [7, 8, 9, 10, 7, 8, 9, 10, 7, 8, 9, 10, 7, 8, 9, 10]
+    ui::begin_frame{ &ui, frame = REVIEW_FRAME }
+    let ticket = ui::ask_image{ &ui, width = 2, height = 2, rgba = rgba[..], smooth = false }
+    ui::end_frame{ &ui }
+    let u = ui::take_upload{ &ui } ifnull ui::Upload{ .. }
+    ui::cancel_image{ &ui, ticket }
+    @expect(&t, u.rgba.len == 16 and slice::eq_bytes{ a = u.rgba, b = rgba[..] })
+    ui::finish_upload{ &ui, ticket, image = ui::Image{ id = 9, width = 2, height = 2 } }
+    let back = ui::take_release{ &ui } ifnull ui::Image{ .. }
+    @expect(&t, back.id == 9)
+    @expect(&t, ui::take_image{ &ui, ticket } is unknown)
+}
+
+// 13: textures given back past MAX_RELEASES in one frame all come back to the host.
+#test
+fn gives_back_every_texture_past_the_most_a_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    ui::give_heap{ &ui, heap = &h }
+    ui::begin_frame{ &ui, frame = REVIEW_FRAME }
+    for i in 0..300 { ui::release_image{ &ui, image = ui::Image{ id = @as(u32, i) + 1, width = 1, height = 1 } } }
+    ui::end_frame{ &ui }
+    let mut n: u32 = 0
+    while ui::take_release{ &ui } != null { n = n + 1 }
+    @expect(&t, n == 300)
+    @expect(&t, ui.stats.dropped == 0)
+}
+
+// 16: a size whose bytes overflow is refused, not a panic.
+#test
+fn refuses_a_picture_whose_size_overflows { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    ui::begin_frame{ &ui, frame = REVIEW_FRAME }
+    @expect(&t, ui::ask_image{ &ui, width = 0x80000000, height = 0x80000000, rgba = "", smooth = false } == 0)
+    ui::end_frame{ &ui }
+}
+
+// 14: a thumbnail whose ask found MAX_UPLOADS waiting asks again and gets its texture once there
+// is room (here, when the Ui gives back the textures nobody took, EXPIRE_FRAMES on).
+#test
+fn asks_again_for_a_thumbnail_the_ui_had_no_room_for { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &hp, scale = 1.0 }
+    let mut s = make_scene{ heap = &hp }
+    s.pic = try make_pattern{ heap = &hp, width = 300, height = 200 }
+    s.thumb = true
+    s.extra = @as(u32, ui::MAX_UPLOADS)
+    step{ &r, &s }
+    s.extra = 0
+    @expect(&t, s.pic.thumb.image.id == 0)
+    step_n{ &r, &s, n = @as(u32, ui::EXPIRE_FRAMES) + 3 }
+    @expect(&t, s.pic.thumb.image.id != 0)
+    @expect(&t, find_images{ ui = r.ui }.count == 1)
+}
+
+// 15: a picture with the pixels for its drawn size is made that size, not fitted again smaller.
+#test
+fn makes_the_texture_the_size_it_is_drawn { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    let pic = try make_pattern{ heap = &hp, width = 561, height = 30 }
+    ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 200, height = 200, scale = 1.5, dt = 0.1 } }
+    let box = ui::to_pixels{ ui, length = 56.0 }
+    let fit = ui_pic::fit_picture{ ui, pic, most_width = box, most_height = box }
+    ui::end_frame{ &ui }
+    @expect(&t, fit.drawn == image::Size{ width = 84, height = 4 })
+    @expect(&t, fit.texels == fit.drawn)
+}
+
+// 17: the view on a surface of an extreme size draws without a panic.
+#test
+fn shows_the_view_on_a_surface_of_any_size { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut ui = try make_ui{ heap = &arena_heap, dark = true }
+    ui::give_heap{ &ui, heap = &hp }
+    let mut pic = try make_pattern{ heap = &hp, width = 20, height = 20 }
+    for size in [-2147483648, 0, 2147483647] {
+        ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = size, height = size, scale = 1.0, dt = 0.1 } }
+        _ = ui_pic::add_picture_view{ &ui, heap = &hp, pic = &pic, label = "view" }
+        ui::end_frame{ &ui }
+    }
+    @expect(&t, true)
+}
+
+// 21: the view's close button, reached by Tab, closes it with Enter.
+#test
+fn closes_the_view_from_its_button_by_keys { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut hp = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &hp, scale = 1.0 }
+    let mut s = make_scene{ heap = &hp }
+    s.pic = try make_pattern{ heap = &hp, width = 40, height = 30 }
+    s.view = true
+    step_n{ &r, &s, n = 3 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::tab, mods = 0 }
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, s.view)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, not s.view)
+    @expect(&t, s.closed == 1)
+}
+
+// 22: an editor made read-only before the picture came says none came.
+#test
+fn takes_no_picture_into_an_editor_made_read_only { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    focus_editor{ &r, &s }
+    ui_test::set_clipboard_image{ d = &r.d, bytes = PICTURE, dib = false }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    s.read_only = true
+    step_n{ &r, &s, n = 2 }
+    @expect(&t, s.pasted == 0)
+}
+
+// 5: two drops before one frame reach their own targets, one a frame.
+#test
+fn delivers_two_drops_that_came_before_one_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena_heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena_heap, grow = &h, scale = 1.0 }
+    let mut s = make_scene{ heap = &h }
+    step_n{ &r, &s, n = 2 }
+    let left = center_of{ r = find_rect{ ui = r.ui, path = "left" } }
+    let right = center_of{ r = find_rect{ ui = r.ui, path = "right" } }
+    let a: [1][]u8 = ["a.png"]
+    let b: [1][]u8 = ["b.png"]
+    ui_test::drop_files{ ui = &r.ui, paths = a[..], x = left.x, y = left.y }
+    ui_test::drop_files{ ui = &r.ui, paths = b[..], x = right.x, y = right.y }
+    step{ &r, &s }
+    // The first frame has the first drop; the frame asks for the next, which has the second.
+    @expect(&t, s.left_drops == 1 and s.right_drops == 0)
+    @expect(&t, slice::eq_bytes{ a = s.left_paths[..s.left_len], b = "a.png\x00" })
+    @expect(&t, r.d.requests.wake != null)
+    step{ &r, &s }
+    @expect(&t, s.right_drops == 1 and s.left_drops == 1)
+}

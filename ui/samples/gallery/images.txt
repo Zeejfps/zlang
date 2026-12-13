@@ -1,0 +1,15 @@
+# The images page (ui/PLAN.md section 12.16), photographed: the pictures made in code, files of
+# each format dropped on it (and one that is no picture: its note), a picture shown whole, closed.
+# Run from the repository's root (the paths are its):
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Images --script ui/samples/gallery/images.txt
+frames 3
+shot ui/out/gallery-Images.png
+drop 500 400 image/tests/samples/bmp_32_v5.bmp image/tests/samples/gif_palette.gif image/tests/samples/jpeg_3x2.jpg image/tests/build.ctx
+frames 4
+shot ui/out/gallery-Images-dropped.png
+click "#0/thumb"
+frames 3
+shot ui/out/gallery-Images-view.png
+key escape
+frames 3
+shot ui/out/gallery-Images-closed.png

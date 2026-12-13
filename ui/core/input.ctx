@@ -114,6 +114,22 @@ namespace ui {
                 }
                 return true
             }
+            paste_image{ bytes, dib } => {
+                transfer::push_image{ &ui, bytes, dib }
+                return true
+            }
+            drop_begin => {
+                transfer::begin_drop{ &ui }
+                return true
+            }
+            drop_file{ path } => {
+                transfer::add_path{ &ui, path }
+                return true
+            }
+            drop_end{ x, y } => {
+                transfer::end_drop{ &ui, x, y }
+                return true
+            }
             focus{ gained } => {
                 // The window lost the keyboard: buttons that are down come up as cancelled, which
                 // ends a capture and clicks nothing, and no modifier is held any more.
@@ -440,6 +456,7 @@ namespace ui {
         let r = ui.input.requests
         ui.input.requests.copy = ""
         ui.input.requests.paste = false
+        ui.input.requests.paste_image = false
         return r
     }
 

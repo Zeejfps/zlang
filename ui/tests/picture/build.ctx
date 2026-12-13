@@ -1,0 +1,20 @@
+use build::Build
+
+// Pictures in and shown (plan section 12.16): pasted pictures through the editor and the driver's
+// fake clipboard, dropped files routed to their targets, the textures asked by ticket and their
+// lifetime, thumbnails and the view at scales 1 and 1.5 (ui/picture over image/core). How to run
+// them: ui/AGENTS.md.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_test_picture", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../picture" }
+    build::add_sources{ &b, exe, dir = "../../../image/core" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../support" }
+    build::add_sources{ &b, exe, dir = "../scene" }
+    build::deny_unchecked{ &b, exe, except = ["../../core"] }
+}

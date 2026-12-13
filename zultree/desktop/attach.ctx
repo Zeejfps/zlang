@@ -1,0 +1,322 @@
+// The composer's pictures (PLAN.md §6.3 "Paste or drop images", ui/PLAN.md §12.16): pictures
+// pasted into a thread's composer or dropped on its tab, kept with the thread's draft while the
+// app runs, each shown as a thumbnail above the text and kept in the form it is sent in (M7 step 2
+// sends them, as binary WebSocket messages, §5.3).
+//
+// The form sent is what Claude takes (§10 has nothing on pictures: M0 sent none; these are the
+// Messages API's limits): PNG, JPEG, GIF or WebP, at most MOST_SENT_BYTES (5 MB) a picture, at most
+// MOST_PICTURES (20) a message, and no larger than Claude looks at: it scales a picture down to at
+// most MOST_EDGE (2576) pixels on its long side and MOST_TILES (4784) tiles of 28 by 28 pixels,
+// so a larger one costs bytes and time and shows Claude nothing more. A picture already within all
+// of that goes as its own file's bytes; any other (a BMP, a clipboard's DIB, one too large) is
+// scaled to that size (`fit_for_claude`, Claude's own rule) and written as a PNG, or as a JPEG
+// (quality 90, over white) when the PNG is over the bytes' limit (a photograph); one that is over
+// even then is refused with a note. Files that are no picture are refused with a note too: a file
+// is not attached as a reference to its path, because the path is the client's and the agent runs
+// on the server's machine.
+//
+// Removing a picture is its button, or Delete or Backspace on its focused thumbnail; Backspace at
+// the start of the text does not remove one (the text's key, which would take a picture away
+// unseen). Sending the text leaves the pictures in the draft until M7 sends them with it.
+
+use std::{Fs, alloc, fs, heap, list}
+
+namespace desk {
+    const MOST_PICTURES: usize = 20
+    const MOST_SENT_BYTES: usize = 5242880
+    const MOST_EDGE: u32 = 2576
+    const MOST_TILES: u64 = 4784
+    const TILE: u64 = 28
+    // The largest file read to make a picture of.
+    const MOST_READ_BYTES: usize = 67108864
+    // A thumbnail's side, logical units.
+    const ATTACH_SIDE: f32 = 56.0
+
+    // A picture of a draft: shown from its decoded pixels, sent as `sent` (`media`: png, jpeg, gif
+    // or webp), `width` by `height`; `name` its file's (or "Pasted picture").
+    struct Attachment {
+        pic: ui_pic::Picture,
+        sent: list::List(u8, heap::Heap), media: image::Kind, width: u32, height: u32,
+        name: list::List(u8, heap::Heap),
+    }
+
+    // Why a picture was not added (the composer says it under the pictures).
+    enum AttachNote: u8 { none, too_many, not_picture, too_large, unreadable }
+
+    // How many 28 by 28 tiles Claude counts a picture of this size as.
+    fn count_tiles { width: u32, height: u32 } -> u64 {
+        return ((@as(u64, width) + TILE - 1) / TILE) * ((@as(u64, height) + TILE - 1) / TILE)
+    }
+
+    // The largest size of the picture's shape with its long side at most MOST_EDGE and at most
+    // MOST_TILES tiles: the size Claude scales it to, found by halving over the long side.
+    fn fit_for_claude { width: u32, height: u32 } -> image::Size {
+        let edge = image::fit_size{ width, height, most_width = MOST_EDGE, most_height = MOST_EDGE }
+        if count_tiles{ width = edge.width, height = edge.height } <= MOST_TILES { return edge }
+        let long = @max(edge.width, edge.height)
+        let mut lo: u32 = 1
+        let mut hi: u32 = long
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            let s = image::fit_size{ width, height, most_width = mid, most_height = mid }
+            if count_tiles{ width = s.width, height = s.height } <= MOST_TILES { lo = mid } else { hi = mid - 1 }
+        }
+        return image::fit_size{ width, height, most_width = lo, most_height = lo }
+    }
+
+    // Whether Claude takes a file of this kind as it is.
+    fn is_sent_kind { kind: image::Kind } -> bool {
+        return kind == image::Kind::png or kind == image::Kind::jpeg or kind == image::Kind::gif or kind == image::Kind::webp
+    }
+
+    // `bytes` (a file's, or a DIB's: `kind`) added to the draft as a picture named `name`, in the
+    // form it is sent in; the note when it is not.
+    fn add_attachment { mut draft: Draft, heap: *mut heap::Heap, bytes: []u8, kind: image::Kind, name: []u8 } -> AttachNote {
+        if draft.attachments.len >= MOST_PICTURES { return AttachNote::too_many }
+        let pic = ui_pic::read_picture{ heap, bytes, kind, limits = image::Limits{ .. } } iferr err{ error } {
+            return if error is image::too_large { AttachNote::too_large } else { AttachNote::not_picture }
+        }
+        let mut a = Attachment{
+            pic, sent = list::new(u8){ realloc = heap::alloc, heap }, media = pic.kind, width = pic.pixels.width, height = pic.pixels.height,
+            name = list::new(u8){ realloc = heap::alloc, heap },
+        }
+        let note = make_sent_form{ &a, heap, bytes }
+        if note != AttachNote::none {
+            free_attachment_memory{ &a, heap }
+            return note
+        }
+        push_bytes{ list = &a.name, bytes = name }
+        list::push{ list = &draft.attachments, item = a } iferr {
+            free_attachment_memory{ &a, heap }
+            return AttachNote::unreadable
+        }
+        return AttachNote::none
+    }
+
+    // The bytes the picture is sent as (the rule at the top of this file).
+    fn make_sent_form { mut a: Attachment, heap: *mut heap::Heap, bytes: []u8 } -> AttachNote {
+        let w = a.pic.pixels.width
+        let h = a.pic.pixels.height
+        let fit = fit_for_claude{ width = w, height = h }
+        if is_sent_kind{ kind = a.pic.kind } and fit.width == w and fit.height == h and bytes.len <= MOST_SENT_BYTES {
+            push_bytes{ list = &a.sent, bytes }
+            if a.sent.len != bytes.len { return AttachNote::unreadable }
+            return AttachNote::none
+        }
+        let mut scaled = image::scale_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = a.pic.pixels, width = fit.width, height = fit.height } iferr { return AttachNote::unreadable }
+        defer image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &scaled }
+        let alpha = has_alpha{ pixels = scaled }
+        let png_bytes = png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap, image = png::Image{ width = scaled.width, height = scaled.height, rgba = scaled.rgba }, alpha } iferr { return AttachNote::unreadable }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = png_bytes, count = 0 }
+        a.width = scaled.width
+        a.height = scaled.height
+        if png_bytes.len <= MOST_SENT_BYTES {
+            push_bytes{ list = &a.sent, bytes = png_bytes }
+            a.media = image::Kind::png
+            return if a.sent.len == png_bytes.len { AttachNote::none } else { AttachNote::unreadable }
+        }
+        let jpeg_bytes = image::encode_jpeg(heap::Heap){ realloc = heap::alloc, heap, pixels = scaled, quality = 90, background = [255, 255, 255] } iferr { return AttachNote::unreadable }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = jpeg_bytes, count = 0 }
+        if jpeg_bytes.len > MOST_SENT_BYTES { return AttachNote::too_large }
+        push_bytes{ list = &a.sent, bytes = jpeg_bytes }
+        a.media = image::Kind::jpeg
+        return if a.sent.len == jpeg_bytes.len { AttachNote::none } else { AttachNote::unreadable }
+    }
+
+    // Whether any pixel is not opaque.
+    fn has_alpha { pixels: image::Pixels } -> bool {
+        let mut i: usize = 3
+        while i < pixels.rgba.len {
+            if pixels.rgba[i] != 255 { return true }
+            i = i + 4
+        }
+        return false
+    }
+
+    fn push_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } {
+        list::reserve{ list = &list, extra = bytes.len } iferr { return }
+        for b in bytes { list::push{ list = &list, item = b } iferr { return } }
+    }
+
+    // An attachment's memory but its textures (an attachment never shown has none).
+    fn free_attachment_memory { mut a: Attachment, heap: *mut heap::Heap } {
+        image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &a.pic.pixels }
+        list::free{ list = &a.sent }
+        list::free{ list = &a.name }
+    }
+
+    // Removes the draft's picture `index`, its textures given back to the window's Ui.
+    fn remove_attachment { mut ui: ui::Ui, mut draft: Draft, heap: *mut heap::Heap, index: usize } {
+        let items = list::items{ list = draft.attachments }
+        if index >= items.len { return }
+        ui_pic::free_picture{ &ui, heap, pic = &items[index].pic }
+        free_attachment_memory{ a = &items[index], heap }
+        for i in index..items.len - 1 { items[i] = items[i + 1] }
+        draft.attachments.len = draft.attachments.len - 1
+        if draft.viewing == index { draft.viewing = NO_VIEW }
+        else if draft.viewing != NO_VIEW and draft.viewing > index { draft.viewing = draft.viewing - 1 }
+    }
+
+    // A draft's pictures freed where no Ui is at hand (its thread went): their textures kept in
+    // `app.released` for the next frame to give back (`release_pictures`), the rest freed now.
+    fn free_draft_pictures { mut app: App, mut draft: Draft } {
+        for &a in list::items{ list = draft.attachments } {
+            for image in [a.pic.thumb.image, a.pic.view.image] { if image.id != 0 { list::push{ list = &app.released, item = image } iferr {} } }
+            free_attachment_memory{ &a, heap = app.heap }
+        }
+        list::free{ list = &draft.attachments }
+        list::free{ list = &draft.notes }
+    }
+
+    // The textures `free_draft_pictures` kept, given back through a window's Ui.
+    fn release_pictures { mut ui: ui::Ui, mut app: App } {
+        for image in list::items{ list = app.released } { ui::release_image{ &ui, image } }
+        app.released.len = 0
+    }
+
+    const NO_VIEW: usize = 18446744073709551615
+
+    // Files dropped on a thread's tab, read and added to its draft (the host calls it after the
+    // frame that took the drop: panels have no file system). Each path is followed by a zero byte.
+    fn read_dropped_pictures { mut app: App, mut fs: Fs } {
+        if app.dropped.len == 0 { return }
+        let thread = app.dropped_thread
+        let paths = list::items{ list = app.dropped }
+        let mut draft = find_draft{ &app, thread } ifnull {
+            app.dropped.len = 0
+            return
+        }
+        // The drop's notes, each file's that was not added, are shown together.
+        draft.notes.len = 0
+        let mut at: usize = 0
+        while at < paths.len {
+            let mut end = at
+            while end < paths.len and paths[end] != 0 { end = end + 1 }
+            let path = paths[at..end]
+            let name = get_file_name{ path }
+            add_draft_note{ draft, note = read_dropped_file{ &fs, draft, heap = app.heap, path, name }, name }
+            at = end + 1
+        }
+        app.dropped.len = 0
+    }
+
+    // A dropped file added to the draft, or why not. Its size is asked first: a file over
+    // MOST_READ_BYTES is never read.
+    fn read_dropped_file { mut fs: Fs, mut draft: Draft, heap: *mut heap::Heap, path: []u8, name: []u8 } -> AttachNote {
+        let size = fs::size{ &fs, path } iferr { return AttachNote::unreadable }
+        if size > @as(u64, MOST_READ_BYTES) { return AttachNote::too_large }
+        let bytes = fs::read_all{ &fs, heap, realloc = heap::alloc, path } iferr { return AttachNote::unreadable }
+        // A file that grew past the limit between the two is refused as well.
+        let note = if bytes.len > MOST_READ_BYTES { AttachNote::too_large } else { add_attachment{ &draft, heap, bytes, kind = image::Kind::unknown, name } }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 } iferr {}
+        return note
+    }
+
+    // A path's file name: what follows its last slash or backslash.
+    fn get_file_name { path: []u8 } -> []u8 {
+        let mut start: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { start = i + 1 } }
+        return path[start..]
+    }
+
+    // A note of a picture not added (none: nothing), after the others of its paste or drop: the
+    // kind's byte, the name, a zero byte.
+    fn add_draft_note { mut draft: Draft, note: AttachNote, name: []u8 } {
+        if note == AttachNote::none { return }
+        list::push{ list = &draft.notes, item = @as(u8, note) } iferr { return }
+        for b in name { if b != 0 { list::push{ list = &draft.notes, item = b } iferr { return } } }
+        list::push{ list = &draft.notes, item = 0 } iferr {}
+    }
+
+    // The draft's notes, in order, with their names.
+    struct NoteAt { note: AttachNote, name: []u8, next: usize }
+
+    fn read_draft_note { draft: Draft, at: usize } -> ?NoteAt {
+        let bytes = list::items{ list = draft.notes }
+        if at >= bytes.len { return null }
+        let mut end = at + 1
+        while end < bytes.len and bytes[end] != 0 { end = end + 1 }
+        let note: AttachNote = match bytes[at] { 1 => AttachNote::too_many, 2 => AttachNote::not_picture, 3 => AttachNote::too_large, else => AttachNote::unreadable }
+        return NoteAt{ note, name = bytes[at + 1..end], next = end + 1 }
+    }
+
+    // The composer's pictures, a row of thumbnails, each with its remove button at its corner and a
+    // tooltip of what is sent (its name, kind, size and bytes); a click shows it whole; Delete or
+    // Backspace on a focused one removes it. And the note of a picture not added.
+    fn show_attachments { mut ui: ui::Ui, mut app: App, mut draft: Draft } {
+        let t = ui.theme
+        let lang = ui.lang
+        if draft.attachments.len > 0 {
+            // Rows that wrap at the composer's width (its width last frame), so every picture and
+            // its button can be reached.
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "pictures", box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
+            let room = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "pictures" } } { r.w } else { ui.info.width }
+            let cell = ui::to_pixels{ ui, length = ATTACH_SIDE }
+            let gap = ui::to_pixels{ ui, length = t.gap }
+            let per_row = @max(ui::add_pixels{ a = room, b = gap } / @max(cell + gap, 1), 1)
+            let mut row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
+            let mut removed: ?usize = null
+            let items = list::items{ list = draft.attachments }
+            for i in 0..items.len {
+                if i > 0 and @as(i64, i) % @as(i64, per_row) == 0 {
+                    ui::end{ &ui, scope = row }
+                    row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
+                }
+                let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                let mut a = items[i]
+                ui::write_fmt{ &ui, text = tr::attach_info{ lang, name = list::items{ list = a.name }, kind = get_media_name{ kind = a.media },
+                    width = @as(i64, a.width), height = @as(i64, a.height), kilobytes = @as(i64, (a.sent.len + 1023) / 1024), _ } }
+                let tip = ui::take_text{ &ui }
+                let cell = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ATTACH_SIDE }, height = ui::fix{ size = ATTACH_SIDE }, .. } }
+                if ui_pic::add_thumbnail{ &ui, heap = app.heap, pic = &a.pic, label = "picture", side = ATTACH_SIDE, opts = ui::Opts{ tip, .. } } { draft.viewing = i }
+                let thumb = ui::make_id{ ui, name = "picture" }
+                if ui::is_focused{ ui, id = thumb } {
+                    if ui::take_key{ &ui, key = ui::Key::delete, mods = 0 } or ui::take_key{ &ui, key = ui::Key::backspace, mods = 0 } { removed = i }
+                }
+                // The remove button, over the thumbnail's top right corner.
+                let side = ui::get_title_button_side{ theme = t }
+                let cell_px = ui::to_pixels{ ui, length = ATTACH_SIDE }
+                let side_px = ui::to_pixels{ ui, length = side }
+                let inset = ui::to_pixels{ ui, length = 2.0 }
+                let corner = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+                    pixels = ui::Rect{ x = cell_px - side_px - inset, y = inset, w = side_px, h = side_px }, fill = t.surface, radius = ui::round{ radius = t.radius }, ..
+                } }
+                let remove_id = ui::make_id{ ui, name = "remove" }
+                let it = ui::press{ &ui, id = remove_id, opts = ui::PressOpts{ .. } }
+                ui::add_title_button{ &ui, it, icon = ui::lucide::x, size = ui::get_mark_size{ theme = t }, side, label = "remove", enabled = true, flags = 0 }
+                ui::add_tooltip{ &ui, anchor = remove_id, text = tr::attach_remove{ lang } }
+                if it.clicked or ui::take_activation{ &ui, it } { removed = i }
+                ui::end{ &ui, scope = corner }
+                ui::end{ &ui, scope = cell }
+                ui::end{ &ui, scope }
+                items[i] = a
+            }
+            ui::end{ &ui, scope = row }
+            ui::end{ &ui, scope = col }
+            if let r = removed { remove_attachment{ &ui, &draft, heap = app.heap, index = r } }
+        }
+        let mut at: usize = 0
+        while true {
+            let n = read_draft_note{ draft, at } ifnull { break }
+            at = n.next
+            let name = n.name
+            match n.note {
+                too_many => { ui::write_fmt{ &ui, text = tr::attach_too_many{ lang, most = @as(i64, MOST_PICTURES), _ } } }
+                not_picture => { ui::write_fmt{ &ui, text = tr::attach_not_picture{ lang, name, _ } } }
+                too_large => { ui::write_fmt{ &ui, text = tr::attach_too_large{ lang, name, _ } } }
+                unreadable => { ui::write_fmt{ &ui, text = tr::attach_unreadable{ lang, name, _ } } }
+                none => {}
+            }
+            let text = ui::take_text{ &ui }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.warning, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        if draft.viewing != NO_VIEW and draft.viewing < draft.attachments.len {
+            let items = list::items{ list = draft.attachments }
+            if ui_pic::add_picture_view{ &ui, heap = app.heap, pic = &items[draft.viewing].pic, label = "picture-view" } { draft.viewing = NO_VIEW }
+        }
+    }
+
+    fn get_media_name { kind: image::Kind } -> []u8 {
+        return match kind { png => "PNG", jpeg => "JPEG", gif => "GIF", webp => "WebP", bmp => "BMP", dib => "DIB", unknown => "" }
+    }
+}

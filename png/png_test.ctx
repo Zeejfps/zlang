@@ -95,6 +95,49 @@ namespace png_tests {
         @expect(&t, wrong == 0)
     }
 
+    // The zlib stream read across IDAT chunks where it lies: a stored-block file re-cut into
+    // IDAT chunks of 7 bytes, and a compressed one into chunks of 3, read as the whole.
+    #test
+    fn a_stream_across_many_idat_chunks_decodes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let pixels = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 70 * 50 }
+        for p at i in pixels { _ = p; pixels[i] = @trunc(u8, i *% 13 +% i / 70) }
+        let stored = try png::encode_gray8(heap::Heap){ realloc = heap::alloc, heap = &h, width = 70, height = 50, pixels }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 70 * 50 * 4 }
+        for p at i in rgba { _ = p; rgba[i] = @trunc(u8, (i / 4) % 70 + (i % 4) * 50) }
+        let packed = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap = &h, image = png::Image{ width = 70, height = 50, rgba }, alpha = true }
+        let pieces: [2]usize = [7, 3]
+        let files: [2][]u8 = [stored, packed]
+        for file at k in files {
+            let cut = try recut_idat{ heap = &h, bytes = file, piece = pieces[k] }
+            let a = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = file }
+            let b = try png::decode_rgba(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = cut }
+            @expect(&t, a.data[..] == b.data[..])
+        }
+    }
+
+    // `bytes` (signature, IHDR, one IDAT, IEND) with its IDAT cut into chunks of `piece` bytes.
+    fn recut_idat { heap: *mut heap::Heap, bytes: []u8, piece: usize } -> ![]u8 {
+        let idat_at: usize = 8 + 25
+        let len = @as(usize, png::read_be32{ b = bytes, at = idat_at })
+        let zlib = bytes[idat_at + 8..idat_at + 8 + len]
+        let count = (len + piece - 1) / piece
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = idat_at + count * 12 + len + 12 }
+        let mut w = png::Writer{ out, at = 0 }
+        png::put{ &w, bytes = bytes[..idat_at] }
+        let mut done: usize = 0
+        while done < len {
+            let n = @min(piece, len - done)
+            let start = png::begin_chunk{ &w, kind = "IDAT", len = @as(u32, n) }
+            png::put{ &w, bytes = zlib[done..done + n] }
+            png::end_chunk{ &w, start }
+            done = done + n
+        }
+        let end = png::begin_chunk{ &w, kind = "IEND", len = 0 }
+        png::end_chunk{ &w, start = end }
+        return out
+    }
+
     // Every cut-short copy and every one-byte change is an error value, never a panic or a
     // wrong image passing silently.
     #test

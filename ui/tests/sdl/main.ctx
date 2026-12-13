@@ -534,3 +534,58 @@ fn lets_only_the_focused_window_turn_text_input { mut t: Test } {
     ui_sdl::note_focus{ &focused, window = main, gained = false }
     @expect(&t, focused == other)
 }
+
+// ---- dropped files and pasted pictures (plan section 12.16)
+
+// SDL_DropEvent: type, timestamp, file at 8, windowID at 16. A drop's begin and end name their
+// window as a file does; a file's path is SDL's string, handed over as it is (route frees it at the
+// next event); the begin and the end come at (0, 0), which route replaces with the pointer.
+#test
+fn turns_a_drop_into_the_core_s_events { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    let mut begin = make_raw{ kind = ui_sdl::DROPBEGIN }
+    put_u32{ raw = &begin, at = 16, v = 5 }
+    let mut done = make_raw{ kind = ui_sdl::DROPCOMPLETE }
+    put_u32{ raw = &done, at = 16, v = 6 }
+    @expect(&t, ui_sdl::get_event_window_id{ raw = begin } == 5 and ui_sdl::get_event_window_id{ raw = done } == 6)
+    @expect(&t, ui_sdl::decode{ &sdl, raw = begin } is drop_begin{ x == 0, y == 0 })
+    @expect(&t, ui_sdl::decode{ &sdl, raw = done } is drop_end{ x == 0, y == 0 })
+    let mut path: [16]u8 = [0; 16]
+    let name = "C:/a b.png"
+    for c at i in name { path[i] = c }
+    let mut file = make_raw{ kind = ui_sdl::DROPFILE }
+    file.drop = ui_sdl::DropEvent{ kind = ui_sdl::DROPFILE, timestamp = 0, file = &path[0], window_id = 5 }
+    let decoded = ui_sdl::decode{ &sdl, raw = file }
+    let mut path_ok = false
+    if decoded is drop_file{ path = p } { path_ok = slice::eq_bytes{ a = p, b = name } }
+    @expect(&t, path_ok)
+    @expect(&t, ui_sdl::is_drop_event{ event = decoded } and not ui_sdl::is_drop_event{ event = ui_sdl::Event::leave })
+    // The pointer's place, in the window's device pixels, put on the begin and the end only.
+    @expect(&t, ui_sdl::place_drop{ event = ui_sdl::Event::drop_end{ x = 0, y = 0 }, x = 40, y = 30 } is drop_end{ x == 40, y == 30 })
+    @expect(&t, ui_sdl::place_drop{ event = decoded, x = 40, y = 30 } is drop_file)
+    // To the core: the place as it is (already device pixels: no pointer scale), the path as it is.
+    let end = ui_sdl::to_event{ event = ui_sdl::Event::drop_end{ x = 40, y = 30 }, pointer_scale = 2.0 } ifnull ui::Event::pointer_leave
+    @expect(&t, end is drop_end{ x == 40, y == 30 })
+    let start = ui_sdl::to_event{ event = ui_sdl::Event::drop_begin{ x = 40, y = 30 }, pointer_scale = 2.0 } ifnull ui::Event::pointer_leave
+    @expect(&t, start is drop_begin)
+    let f = ui_sdl::to_event{ event = decoded, pointer_scale = 1.0 } ifnull ui::Event::pointer_leave
+    let mut core_ok = false
+    if f is drop_file{ path = p } { core_ok = slice::eq_bytes{ a = p, b = name } }
+    @expect(&t, core_ok)
+    let pic = ui_sdl::to_event{ event = ui_sdl::Event::paste_image{ bytes = "BMP", dib = true }, pointer_scale = 1.0 } ifnull ui::Event::pointer_leave
+    let mut pic_ok = false
+    if pic is paste_image{ bytes, dib } { pic_ok = dib and slice::eq_bytes{ a = bytes, b = "BMP" } }
+    @expect(&t, pic_ok)
+}
+
+// The Windows clipboard's "PNG" is its file's bytes to the end of IEND: its memory may be longer
+// (GlobalSize rounds up), and what follows is no part of the picture (the review's 11).
+#test
+fn cuts_a_clipboard_png_at_its_iend { mut t: Test } {
+    let png: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xaeB`\x82junk after the file"
+    @expect(&t, (ui_sdl::find_png_length{ bytes = png } ifnull 0) == 20)
+    // Cut before IEND, or not a PNG: no length.
+    @expect(&t, ui_sdl::find_png_length{ bytes = png[..18] } == null)
+    @expect(&t, ui_sdl::find_png_length{ bytes = "BMxxxxxxxxxxxxxxxxxx" } == null)
+    // A chunk that claims more than there is.
+    @expect(&t, ui_sdl::find_png_length{ bytes = "\x89PNG\r\n\x1a\n\xff\xff\xff\xffIDAT" } == null)
+}
