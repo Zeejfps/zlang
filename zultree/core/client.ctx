@@ -4,12 +4,16 @@
 //
 // A transcript is the thread's events as entries a person reads (`Entry`): your messages (each
 // waiting until its turn starts, or removed), an agent's text (its pieces joined as they stream,
-// then replaced by the whole), its reasoning, a tool it ran and how it ended, a turn's end with
-// its usage, errors, the agent's mode, a session the agent couldn't resume, its approvals
-// (PLAN.md §4.9), each with its answer once it has one, and what an agent was caught up on
-// (PLAN.md §4.2). Each entry says the agent it came from or went to. Events of other kinds change
-// nothing here. `received` is the number of the last event taken, from which a reconnect
-// follows the thread again.
+// then replaced by the whole), its reasoning, a tool it ran (`Tool`: what it acts on, its input
+// and its output whole, the output's pieces as they stream, and whether it runs, was done,
+// failed or was denied), a turn's end with its usage, errors, the agent's mode, a session the
+// agent couldn't resume, its approvals (PLAN.md §4.9), each with its answer once it has one, what
+// an agent was caught up on (PLAN.md §4.2), and an agent added, changed, taken out or given its
+// role (`AgentNote`). Each entry says the agent it came from or went to. Events of other kinds
+// change nothing here: a turn's start (its message stops waiting), the agent's session, Codex's
+// turn diff (its checkpoint's files are the turn's line) and what no other event fits (`other`,
+// the agent's own line, kept in the server's log for fixing bugs). `received` is the number of
+// the last event taken, from which a reconnect follows the thread again.
 //
 // Every project's todo lists (PLAN.md §4.4) are kept live: the client follows each project the
 // server lists, gets its lists whole, then each change as it is made (todos.ctx makes it), and
@@ -24,14 +28,50 @@
 use std::{Mem, alloc, arena, heap, json, list, mem, slice, sync, utf8}
 
 namespace client {
-    // How much of a tool's input or output a transcript keeps, and of what an approval's tool
-    // would write.
+    // How much of an MCP or other tool's input an approval shows, and of what an approval's tool
+    // would write; how long a tool's summary is at most.
     const TOOL_TEXT_MOST: usize = 400
     const PREVIEW_MOST: usize = 4000
+    const SUMMARY_MOST: usize = 1000
     // The scratch memory one message is read into.
     const SCRATCH_MOST: usize = 268435456
 
-    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost, caught_up }
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost, caught_up, agent_added, agent_changed, agent_removed, role_taken }
+
+    // How a tool call stands: running until it ends; then done, failed (a command's exit code
+    // other than 0 too), denied (its approval was answered no, or Codex says it was declined), or
+    // interrupted (its turn ended with no end of its own, as after a server that died).
+    enum ToolState: u8 { running, done, failed, denied, interrupted }
+
+    // A tool call of a transcript (a Kind::tool entry's `tool`), from the client's heap: the
+    // agent's id of it (`id`: Claude's tool_use_id, Codex's item id), its name and kind as the
+    // agent gave them; what it acts on, on one line (`summary`: the first of its
+    // input's command, file, path, pattern, query, URL or description; a Codex file change's
+    // paths); its input as a person reads it (`input`: each field of its JSON on a line of its own,
+    // `name: value`, a string decoded and one of several lines indented under its name; a list's
+    // objects one after another; anything else as its JSON); its output whole (`output`: the
+    // pieces Codex streams of a command's output, then what the tool gave back at its end, its
+    // text decoded); a command's exit code; its state; and the approval that asked for it last, if
+    // one did (0: none), by which a deny makes it denied: the approval that names its id, or
+    // where an approval names no call, the agent's one running call of its name.
+    struct Tool {
+        id: list::List(u8, heap::Heap), name: list::List(u8, heap::Heap), kind: proto::ToolKind, summary: list::List(u8, heap::Heap), input: list::List(u8, heap::Heap),
+        output: list::List(u8, heap::Heap), exit_code: ?i64 = null, state: ToolState = ToolState::running, approval: u32 = 0,
+    }
+
+    // What an agent was caught up on (proto::Event's `caught_up`): the turns, the messages and the
+    // tool calls it was told of, the older turns left out for size, and whether it was a new
+    // session's catch-up of the whole thread.
+    struct CaughtUp { turns: u32, messages: u32, tools: u32, left: u32, fresh: bool }
+
+    // An agent added, changed, or given its role (from the client's heap): its program, model and
+    // effort (empty: the program's own) and name then; its role's name and version (empty and 0:
+    // none) or the new role it was added to research (empty: none); and for a change, whether its
+    // session ended (another program).
+    struct AgentNote {
+        agent: proto::Agent, model: list::List(u8, heap::Heap), effort: list::List(u8, heap::Heap), name: list::List(u8, heap::Heap),
+        role: list::List(u8, heap::Heap), role_version: u64, new_role: list::List(u8, heap::Heap), fresh: bool,
+    }
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
     // the item it is (proto::Event's `item`) and whether it is whole. The thread archived: its
@@ -46,12 +86,19 @@ namespace client {
     // number (`message`, which remove_message names), whether it waits for its turn (`waiting`:
     // until a turn starts for it, it is removed, or the thread is listed idle) and whether it
     // was removed, or dropped, without running (`removed`). A session lost: why, as its text. An
-    // agent caught up: what it was given, as its text, and how many messages that held as its
-    // item. `agent`: the agent's number in the thread (0: the thread's own event).
-    // `version` counts its changes (a piece added, the whole set, a tool's end, its checkpoint,
-    // an approval's answer, a message's turn starting or its removal), so a window redoes only
-    // what changed.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0, mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0, by: ?proto::By = null }
+    // agent caught up: what it was given, as its text, how many messages that held as its item,
+    // and the rest in `caught`. A tool: no text, its item the tool's, the call in `tool`, `failed`
+    // as its end said. An agent added: its mode, and the rest in `note`, as an agent changed and a
+    // role taken have theirs; an agent taken out has nothing more.
+    // `agent`: the agent's number in the thread (0: the thread's own event).
+    // `version` counts its changes (a piece added, the whole set, a tool's output or end or
+    // denial, its checkpoint, an approval's answer, a message's turn starting or its removal), so
+    // a window redoes only what changed.
+    struct Entry {
+        kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0,
+        mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0, by: ?proto::By = null,
+        tool: ?*mut Tool = null, caught: ?CaughtUp = null, note: ?*mut AgentNote = null,
+    }
 
     // An approval of a transcript's (proto::Event's `approval`), from the client's heap: what it
     // is for, the tool, what the tool would write (an edit's text, a tool's input; cut at
@@ -72,7 +119,10 @@ namespace client {
     // is known: from the list the client had then, else from the first list after). Its events
     // past that one happened while it was followed: a turn's end among them is news, `finished`;
     // none is news before the bound is known, so history replayed first is never announced.
-    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap), live_after: u64 = 0, bounded: bool = false }
+    // A record that couldn't be taken (no memory) is asked for again: `resend` drops the records
+    // after it until it comes again (the next after `received`), and `ask_again` has take_inbox
+    // follow the thread again from `received`.
+    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap), live_after: u64 = 0, bounded: bool = false, resend: bool = false, ask_again: bool = false }
 
     // A turn that ended in a thread while the client followed it (the turn-done event the desktop
     // app notifies of), in the order they came; the app takes them.
@@ -320,6 +370,7 @@ namespace client {
             try follow_todos{ &client, &mailbox, &mem }
             return changed
         }
+        defer ask_again{ &client, &mailbox, &mem } iferr {}
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -332,6 +383,15 @@ namespace client {
         }
         try follow_todos{ &client, &mailbox, &mem }
         return true
+    }
+
+    // Follows again, from the last record taken, each thread a record of which couldn't be taken.
+    fn ask_again { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
+        for &tr in list::items{ list = client.transcripts } {
+            if not tr.ask_again { continue }
+            tr.ask_again = false
+            try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
+        }
     }
 
     // Follows the todo lists of each project the server lists that the client doesn't follow
@@ -465,8 +525,15 @@ namespace client {
                 let tr = find_transcript{ client, thread } ifnull { return }
                 for r in records {
                     if r.n <= tr.received { continue }     // sent before, on another connection
+                    if tr.resend and r.n != tr.received + 1 { continue }
+                    // One that can't be taken is asked for again, with those after it.
+                    apply_event{ client, &tr.entries, n = r.n, agent = r.agent ifnull 0, event = r.event } iferr {
+                        tr.resend = true
+                        tr.ask_again = true
+                        break
+                    }
                     tr.received = r.n
-                    try apply_event{ client, &tr.entries, n = r.n, agent = r.agent ifnull 0, event = r.event }
+                    tr.resend = false
                     if (r.event is checkpoint or r.event is reverted) and client.changes.thread == thread and client.changes.turn == 0 and client.changes.have { client.changes.stale = true }
                     if tr.bounded and r.n > tr.live_after {
                         if r.event is turn_ended{ turn, end, usage } { try list::push{ list = &client.finished, item = Finished{ thread, ended = to_turn_ended{ turn, end, usage } } } }
@@ -843,15 +910,14 @@ namespace client {
         try add_text{ &text, bytes = "..." }
     }
 
-    // A tool's output as text, cut as add_cut does: a JSON string decoded; a list of content
-    // blocks (Claude's), the text of each, a line between them, and `[image]` and the like for the
-    // others; anything else as its JSON.
-    fn add_output { client: Client, mut text: list::List(u8, heap::Heap), output: json::Raw } -> ! {
-        let mut out = new_text{ client }
-        defer list::free{ list = &out }
+    // A tool's output as text, whole: a JSON string decoded; a list of content blocks (Claude's),
+    // the text of each, a line between them, and `[image]` and the like for the others; nothing
+    // for null; anything else as its JSON.
+    fn add_output { mut out: list::List(u8, heap::Heap), output: json::Raw } -> ! {
         let mut reader = json::Reader{ input = output.text, .. }
         let first = json::read_token{ &reader } iferr { json::Token::end }
         match first {
+            null_ => {}
             string{ text = raw } => { try add_decoded{ &out, raw } }
             begin_array => {
                 let mut n: usize = 0
@@ -883,7 +949,170 @@ namespace client {
             }
             else => { try add_text{ text = &out, bytes = output.text } }
         }
-        try add_cut{ &text, bytes = list::items{ list = out } }
+    }
+
+    // What a tool's input says it acts on, on one line (Tool's `summary`): the first of its fields
+    // that names it, a string decoded, its line breaks and tabs spaces; a list's (a Codex file
+    // change's) objects' paths, a rename's `PATH → NEW`, a comma between them; at most SUMMARY_MOST bytes, cut where a
+    // character starts, "..." after; nothing where it names none.
+    fn add_tool_summary { client: Client, mut text: list::List(u8, heap::Heap), input: json::Raw } -> ! {
+        let mut found = new_text{ client }
+        defer list::free{ list = &found }
+        let mut reader = json::Reader{ input = input.text, .. }
+        let first = json::read_token{ &reader } iferr { return }
+        if first is begin_array {
+            while true {
+                let next = json::peek_token{ reader } iferr { break }
+                if not (next is begin_object) { break }
+                let mut one = new_text{ client }
+                defer list::free{ list = &one }
+                let mut to = new_text{ client }
+                defer list::free{ list = &to }
+                read_change_paths{ &reader, path = &one, to = &to } iferr { break }
+                if one.len == 0 { continue }
+                if found.len > 0 { try add_text{ text = &found, bytes = ", " } }
+                try add_text{ text = &found, bytes = list::items{ list = one } }
+                if to.len > 0 {
+                    try add_text{ text = &found, bytes = " → " }
+                    try add_text{ text = &found, bytes = list::items{ list = to } }
+                }
+            }
+        } else if first is begin_object {
+            let mut whole = json::Reader{ input = input.text, .. }
+            read_named_field{ reader = &whole, names = ["command", "file_path", "notebook_path", "path", "pattern", "query", "url", "description"], into = &found } iferr {}
+        }
+        let all: []u8 = list::items{ list = found }
+        let mut n = @min(all.len, SUMMARY_MOST)
+        while n > 0 and n < all.len and not utf8::is_boundary{ s = utf8::of{ chars = all }, i = n } { n = n - 1 }
+        try list::reserve{ list = &text, extra = n + 3 }
+        for c in all[..n] { try list::push{ list = &text, item = if c == '\n' or c == '\r' or c == '\t' { ' ' } else { c } } }
+        if n < all.len { try add_text{ &text, bytes = "..." } }
+    }
+
+    // A Codex file change, the object the reader is at: its `path`, and where a rename moves it
+    // (its `kind`'s `move_path`), each decoded; the rest of the object is read.
+    fn read_change_paths { mut reader: json::Reader, mut path: list::List(u8, heap::Heap), mut to: list::List(u8, heap::Heap) } -> ! {
+        if not (try json::read_token{ &reader } is begin_object) { return }
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text = name } = k else { break }
+            let v = try json::peek_token{ reader }
+            if json::match_string{ text = name, s = "path" } and v is string {
+                let string{ text = raw } = try json::read_token{ &reader } else { continue }
+                try add_decoded{ out = &path, raw }
+                continue
+            }
+            if json::match_string{ text = name, s = "kind" } and v is begin_object {
+                try read_named_field{ &reader, names = ["move_path"], into = &to }
+                continue
+            }
+            try json::skip_value{ &reader }
+        }
+    }
+
+    // The object the reader is at: the first of its fields named one of `names` (in their order)
+    // that is a string, decoded into `into`; the rest of the object is read.
+    fn read_named_field { mut reader: json::Reader, names: [][]u8, mut into: list::List(u8, heap::Heap) } -> ! {
+        if not (try json::read_token{ &reader } is begin_object) { return }
+        let mut rank = names.len
+        let mut best: []u8 = ""
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text = name } = k else { break }
+            let mut wanted = names.len
+            for w at i in names { if wanted == names.len and json::match_string{ text = name, s = w } { wanted = i } }
+            let v = try json::peek_token{ reader }
+            if wanted < rank and v is string {
+                let string{ text = raw } = try json::read_token{ &reader } else { continue }
+                rank = wanted
+                best = raw
+                continue
+            }
+            try json::skip_value{ &reader }
+        }
+        if rank < names.len { try add_decoded{ out = &into, raw = best } }
+    }
+
+    // A tool's input as a person reads it (Tool's `input`): an object's fields a line each,
+    // `name: value`, a string decoded, one of several lines under its name, each indented two
+    // spaces; another value (an object, a list, a number) as its JSON; a list's objects one after
+    // another, a blank line between; anything else, or JSON that doesn't read, as it was given.
+    fn add_tool_input { client: Client, mut text: list::List(u8, heap::Heap), input: json::Raw } -> ! {
+        let at = text.len
+        let mut reader = json::Reader{ input = input.text, .. }
+        let read = add_input_value{ client, &text, &reader }
+        if read is ok { return }
+        text.len = at
+        try add_text{ &text, bytes = input.text }
+    }
+
+    fn add_input_value { client: Client, mut text: list::List(u8, heap::Heap), mut reader: json::Reader } -> ! {
+        let first = try json::peek_token{ reader }
+        if first is begin_object {
+            try add_input_fields{ client, &text, &reader }
+            return
+        }
+        if not (first is begin_array) {
+            let raw = try json::read_raw{ &reader }
+            try add_text{ &text, bytes = raw.text }
+            return
+        }
+        _ = try json::read_token{ &reader }
+        let mut n: usize = 0
+        while true {
+            let next = try json::peek_token{ reader }
+            if next is end_array { break }
+            if n > 0 { try add_text{ &text, bytes = if next is begin_object { "\n\n" } else { "\n" } } }
+            n = n + 1
+            if next is begin_object {
+                try add_input_fields{ client, &text, &reader }
+            } else {
+                let raw = try json::read_raw{ &reader }
+                try add_text{ &text, bytes = raw.text }
+            }
+        }
+        _ = try json::read_token{ &reader }
+    }
+
+    // The object the reader is at, its fields a line each (add_tool_input).
+    fn add_input_fields { client: Client, mut text: list::List(u8, heap::Heap), mut reader: json::Reader } -> ! {
+        _ = try json::read_token{ &reader }
+        let mut n: usize = 0
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text = name } = k else { break }
+            if n > 0 { try add_text{ &text, bytes = "\n" } }
+            n = n + 1
+            try add_decoded{ out = &text, raw = name }
+            try add_text{ &text, bytes = ":" }
+            let v = try json::peek_token{ reader }
+            let string{ text = raw } = v else {
+                let value = try json::read_raw{ &reader }
+                try add_text{ &text, bytes = " " }
+                try add_text{ &text, bytes = value.text }
+                continue
+            }
+            _ = try json::read_token{ &reader }
+            let mut one = new_text{ client }
+            defer list::free{ list = &one }
+            try add_decoded{ out = &one, raw }
+            let value: []u8 = list::items{ list = one }
+            let mut lines = false
+            for c in value { if c == '\n' { lines = true } }
+            if not lines {
+                try add_text{ &text, bytes = " " }
+                try add_text{ &text, bytes = value }
+                continue
+            }
+            let mut from: usize = 0
+            for c at i in value {
+                if c != '\n' and i + 1 < value.len { continue }
+                let end = if c == '\n' { i } else { i + 1 }
+                try add_text{ &text, bytes = "\n  " }
+                try add_text{ &text, bytes = value[from..end] }
+                from = i + 1
+            }
+        }
     }
 
     // A JSON string's text between its quotes, decoded.
@@ -916,7 +1145,10 @@ namespace client {
                 try add_text{ text = &t, bytes = text }
                 try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, by, .. } }
             }
-            caught_up{ messages, text } => { try add_entry{ client, &entries, kind = Kind::caught_up, item = messages, whole = true, text } }
+            caught_up{ messages, text, turns, tools, left, fresh } => {
+                try add_entry{ client, &entries, kind = Kind::caught_up, item = messages, whole = true, text }
+                list::at{ list = entries, i = entries.len - 1 }.caught = CaughtUp{ turns, messages, tools, left, fresh }
+            }
             turn_started => {
                 // Its message is its agent's oldest that waits.
                 for &e in list::items{ list = entries } {
@@ -939,23 +1171,59 @@ namespace client {
             text{ item, text } => { try set_whole{ client, &entries, kind = Kind::agent, item, text } }
             reasoning_delta{ item, text } => { try add_piece{ client, &entries, kind = Kind::reasoning, item, text } }
             reasoning{ item, text } => { try set_whole{ client, &entries, kind = Kind::reasoning, item, text } }
-            tool_started{ item, name, input } => {
-                let mut t = new_text{ client }
-                try add_text{ text = &t, bytes = name }
-                try add_text{ text = &t, bytes = " " }
-                try add_cut{ text = &t, bytes = input.text }
-                try list::push{ list = &entries, item = Entry{ kind = Kind::tool, text = t, item, whole = false, failed = false, .. } }
+            tool_started{ item, id, name, kind, input } => {
+                let mut tool = Tool{ id = new_text{ client }, name = new_text{ client }, kind, summary = new_text{ client }, input = new_text{ client }, output = new_text{ client }, .. }
+                try add_text{ text = &tool.id, bytes = id }
+                try add_text{ text = &tool.name, bytes = name }
+                try add_tool_summary{ client, text = &tool.summary, input }
+                try add_tool_input{ client, text = &tool.input, input }
+                let made = try alloc::new(Tool, heap::Heap){ realloc = heap::alloc, heap = client.heap, value = tool }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::tool, text = new_text{ client }, item, whole = false, failed = false, tool = made, .. } }
             }
-            tool_ended{ item, output, failed } => {
+            tool_output_delta{ item, text } => {
+                let e = find_open{ entries, kind = Kind::tool, item } ifnull { return }
+                let tool = e.tool ifnull { return }
+                e.version = e.version +% 1
+                try add_text{ text = &tool.output, bytes = text }
+            }
+            tool_ended{ item, output, failed, exit_code } => {
                 let e = find_open{ entries, kind = Kind::tool, item } ifnull { return }
                 // A new version before any change: one that fails part way has changed too.
                 e.version = e.version +% 1
-                try add_text{ text = &e.text, bytes = "\n→ " }
-                try add_output{ client, text = &e.text, output }
+                let tool = e.tool ifnull { return }
+                // Codex's file change ends with its status as its output: no output, but a
+                // declined one was denied.
+                let name: []u8 = list::items{ list = tool.name }
+                let declined = name == "fileChange" and (output.text == "\"declined\"")
+                let status = name == "fileChange" and output.text.len > 0 and output.text[0] == '"'
+                // What the tool gave back at its end, in place of the pieces that streamed (the
+                // pieces stay where it gave nothing), in a list of its own size: read first, so
+                // one that finds no memory leaves the call running, to be sent again.
+                if not status {
+                    let mut read = list::new(u8){ realloc = tool.output.realloc, heap = tool.output.heap }
+                    defer list::free{ list = &read }
+                    try add_output{ out = &read, output }
+                    if read.len > 0 {
+                        let mut whole = list::new(u8){ realloc = tool.output.realloc, heap = tool.output.heap }
+                        try list::reserve{ list = &whole, extra = read.len }
+                        for c in list::items{ list = read } { try list::push{ list = &whole, item = c } }
+                        list::free{ list = &tool.output }
+                        tool.output = whole
+                    }
+                }
                 e.whole = true
                 e.failed = failed
+                tool.exit_code = exit_code
+                tool.state = if tool.state == ToolState::denied or declined { ToolState::denied } else if failed { ToolState::failed } else { ToolState::done }
             }
             turn_ended{ turn, end, usage } => {
+                // Its agent's calls still running end with it, interrupted.
+                for &t in list::items{ list = entries } {
+                    if t.kind != Kind::tool or t.whole or t.agent != agent { continue }
+                    t.whole = true
+                    t.version = t.version +% 1
+                    if let call = t.tool { if call.state == ToolState::running { call.state = ToolState::interrupted } }
+                }
                 try list::push{ list = &entries, item = Entry{ kind = Kind::turn, text = new_text{ client }, item = 0, whole = true, failed = false,
                     ended = to_turn_ended{ turn, end, usage }, .. } }
             }
@@ -971,9 +1239,20 @@ namespace client {
             reverted{ turn, ref } => { try add_entry{ client, &entries, kind = Kind::reverted, item = turn, whole = true, text = ref } }
             unarchived{ slot, restored } => { try add_entry{ client, &entries, kind = Kind::unarchived, item = @as(u32, restored), whole = true, text = slot } }
             mode{ mode } => { try list::push{ list = &entries, item = Entry{ kind = Kind::mode, text = new_text{ client }, item = 0, whole = true, failed = false, mode, .. } } }
-            // An agent added: the mode it starts in.
-            agent_added{ mode } => { try list::push{ list = &entries, item = Entry{ kind = Kind::mode, text = new_text{ client }, item = 0, whole = true, failed = false, mode, .. } } }
-            approval{ approval = id, kind, tool, summary, input, patterns } => {
+            agent_added{ agent = kind, model, effort, mode, name, role, role_version, new_role } => {
+                let note = try make_note{ client, kind, model, effort, name, role, role_version = role_version ifnull 0, new_role = new_role ifnull "", fresh = false }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::agent_added, text = new_text{ client }, item = 0, whole = true, failed = false, mode, note, .. } }
+            }
+            agent_changed{ agent = kind, model, effort, name, fresh, role, role_version } => {
+                let note = try make_note{ client, kind, model, effort, name, role = role ifnull "", role_version = role_version ifnull 0, new_role = "", fresh }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::agent_changed, text = new_text{ client }, item = 0, whole = true, failed = false, note, .. } }
+            }
+            role_taken{ role, version } => {
+                let note = try make_note{ client, kind = proto::Agent::claude, model = "", effort = "", name = "", role, role_version = version, new_role = "", fresh = false }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::role_taken, text = new_text{ client }, item = 0, whole = true, failed = false, note, .. } }
+            }
+            agent_removed => { try list::push{ list = &entries, item = Entry{ kind = Kind::agent_removed, text = new_text{ client }, item = 0, whole = true, failed = false, .. } } }
+            approval{ approval = id, kind, tool, summary, input, patterns, call = asked } => {
                 let mut a = Approval{
                     kind, tool = new_text{ client }, preview = new_text{ client }, patterns = new_text{ client },
                     answer = proto::Answer::unknown, message = new_text{ client }, told = true, mode = null, ..
@@ -988,6 +1267,10 @@ namespace client {
                 let mut t = new_text{ client }
                 try add_text{ text = &t, bytes = summary }
                 try list::push{ list = &entries, item = Entry{ kind = Kind::approval, text = t, item = id, whole = false, failed = false, approval = made, .. } }
+                // The call it asks for: the agent's running call it names, else its one running
+                // call of that name; the approval it asks for last (a request withdrawn and asked
+                // again is another approval).
+                if let call = find_asked_call{ entries, agent, call = asked, tool } { call.approval = id }
             }
             approval_answered{ approval = id, answer, message, told, mode } => {
                 let e = find_approval{ entries, approval = id } ifnull { return }
@@ -998,9 +1281,49 @@ namespace client {
                 a.told = told
                 a.mode = mode
                 try set_text{ text = &a.message, bytes = message ifnull "" }
+                // Denied, the tool it asked for is denied.
+                if answer != proto::Answer::deny { return }
+                for &t in list::items{ list = entries } {
+                    if t.kind != Kind::tool { continue }
+                    let call = t.tool ifnull { continue }
+                    if call.approval != id or call.state == ToolState::done { continue }
+                    call.state = ToolState::denied
+                    t.version = t.version +% 1
+                }
             }
             else => {}
         }
+    }
+
+    // The running tool call of agent `agent` an approval asks for: the one whose id is `call`;
+    // where it names none, the agent's one running call named `tool` (none where it has several).
+    fn find_asked_call { entries: list::List(Entry, heap::Heap), agent: u32, call: ?[]u8, tool: []u8 } -> ?*mut Tool from entries {
+        let mut found: ?*mut Tool = null
+        for e in list::items{ list = entries } {
+            if e.kind != Kind::tool or e.whole or e.agent != agent { continue }
+            let t = e.tool ifnull { continue }
+            if let id = call {
+                let own: []u8 = list::items{ list = t.id }
+                if own == id { return t }
+                continue
+            }
+            let named: []u8 = list::items{ list = t.name }
+            if named != tool { continue }
+            if found != null { return null }
+            found = t
+        }
+        return found
+    }
+
+    // An agent's note (Entry's `note`), from the client's heap.
+    fn make_note { client: Client, kind: proto::Agent, model: []u8, effort: []u8, name: []u8, role: []u8, role_version: u64, new_role: []u8, fresh: bool } -> !*mut AgentNote {
+        let mut note = AgentNote{ agent = kind, model = new_text{ client }, effort = new_text{ client }, name = new_text{ client }, role = new_text{ client }, role_version, new_role = new_text{ client }, fresh }
+        try add_text{ text = &note.model, bytes = model }
+        try add_text{ text = &note.effort, bytes = effort }
+        try add_text{ text = &note.name, bytes = name }
+        try add_text{ text = &note.role, bytes = role }
+        try add_text{ text = &note.new_role, bytes = new_role }
+        return try alloc::new(AgentNote, heap::Heap){ realloc = heap::alloc, heap = client.heap, value = note }
     }
 
     // The transcript's entry of approval `approval`.
@@ -1490,7 +1813,7 @@ namespace client {
                 bounded = true
             }
         }
-        try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap }, live_after, bounded } }
+        try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap }, live_after, bounded, .. } }
         try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
     }
 

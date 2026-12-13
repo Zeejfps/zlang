@@ -312,12 +312,12 @@ namespace e2e_tests {
     }
 
     fn check_claude { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), thread: u64 } -> ! {
-        // The transcript: the agent's mode (the project's default), your message, Claude's text
+        // The transcript: the agent added, in its mode (the project's default), your message, Claude's text
         // whole, and the turn's end.
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
         @require(&t, es.len == 4)
-        @expect(&t, es[0].kind == client::Kind::mode and es[0].mode == proto::Mode::auto_edit)
+        @expect(&t, es[0].kind == client::Kind::agent_added and es[0].mode == proto::Mode::auto_edit)
         @expect(&t, es[1].kind == client::Kind::you)
         @expect(&t, text_of{ e = es[1] } == "What is the name of the file you created?")
         @expect(&t, es[2].kind == client::Kind::agent)
@@ -341,11 +341,14 @@ namespace e2e_tests {
         let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
         let es = list::items{ list = tr.entries }
         @require(&t, es.len == 7)
-        @expect(&t, es[0].kind == client::Kind::mode)
+        @expect(&t, es[0].kind == client::Kind::agent_added)
         @expect(&t, es[1].kind == client::Kind::you)
         @expect(&t, es[2].kind == client::Kind::agent and es[2].whole)
         @expect(&t, text_of{ e = es[2] } == "My codename is OSPREY. I’ll call the zultree `todo_add` tool with “paint the boat.”\n")
         @expect(&t, es[3].kind == client::Kind::tool and es[3].failed)
+        // the MCP tool whose approval was denied is denied
+        let call = es[3].tool ifnull { return no_ready_line }
+        @expect(&t, call.state == client::ToolState::denied)
         @expect(&t, es[4].kind == client::Kind::approval and es[4].item == 1 and es[4].whole)
         @expect(&t, text_of{ e = es[4] } == "Allow the zultree MCP server to run tool \"todo_add\"?")
         let a = es[4].approval ifnull { return no_ready_line }

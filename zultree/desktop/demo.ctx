@@ -2,8 +2,10 @@
 // client does not know yet) and the panel's tests. The app's server, connected, has two projects:
 // zlang, its threads idle, running, and one an agent started that waits for an approval; and
 // kotor, folded, one of its threads running. With more servers, two more, folded: one connecting,
-// one down. Thread 9 has a short transcript, a question and an answer with code blocks
-// (`--demo 1 --thread 9`: its tab open, the code coloured; ui/PLAN.md §12.15). Thread 13, in Ask
+// one down. Thread 9 has two agents (`--demo 1 --thread 9`, PLAN.md §6.2): Claude 1 answers a
+// question with code blocks (coloured; ui/PLAN.md §12.15), runs a command and edits a file; Codex
+// 2 is added, caught up, runs the tests (a long output that fails) and is denied an edit; each
+// turn's end says how many files it changed. Thread 13, in Ask
 // mode, waits for an approval of a command, after one of an edit answered (`--demo 1 --thread 13`:
 // its cards, PLAN.md §4.9). With
 // `--demo-notice S`, S seconds in, thread 12's turn ends and an agent of thread 3 asks for an
@@ -45,14 +47,7 @@ namespace desk {
         try add_demo_slots{ c = &app.client }
         try add_demo_project{ c = &app.client, id = 2, path = "C:/dev/kotor" }
         for d in DEMO_THREADS { try add_demo_thread{ c = &app.client, d, now = app.now } }
-        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-        try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = DEMO_QUESTION }
-        try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = DEMO_ANSWER }
-        try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "$ ctxc test std/tests json\ntests: 41 run, 41 passed" }
-        // The turn's end, its checkpoint in: it changed two files.
-        try list::push{ list = &entries, item = client::Entry{ kind = client::Kind::turn, text = client::new_text{ client = app.client }, item = 0, whole = true, failed = false,
-            ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 18240, output_tokens = 412, cost_usd = 0.0213 }, saved = true, files = 2, .. } }
-        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+        try add_demo_review{ &app }
         try add_demo_approvals{ &app }
         app.client.state = client::State::connected
         app.client.listings = 1
@@ -73,6 +68,93 @@ namespace desk {
         _ = set_folded{ settings = &app.settings, server = hash_server{ address = "10.0.0.5:7421" }, project = 0, folded = true }
     }
 
+    // Thread 9's two agents, Claude 1 and Codex 2, as the thread list gives them, and its
+    // transcript: Claude 1 answers with code, runs the tests and edits a file, its turn changing
+    // two files; Codex 2 is added, caught up on that turn, runs the tests (a long output that
+    // fails) and is denied an edit, its turn changing one file; as the client makes them of the
+    // events.
+    fn add_demo_review { mut app: App } -> ! {
+        for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::auto_edit }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-5.1-codex", mode = proto::Mode::ask }] {
+            let mut agent = client::Agent{
+                thread = 9, number = a.number, agent = a.agent, model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = a.mode, name = client::new_text{ client = app.client },
+                running = false, approvals = 0, process = false, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+            }
+            try client::add_text{ text = &agent.model, bytes = a.model }
+            try list::push{ list = &app.client.agents, item = agent }
+        }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        let no_files: [0]proto::FileChange = []
+        let no_patterns: [0][]u8 = []
+        let claude: [_]proto::Event = [
+            proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null },
+            proto::Event::user_text{ text = DEMO_QUESTION, by = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::text{ item = 1, text = DEMO_ANSWER },
+            proto::Event::tool_started{ item = 2, id = "t2", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test std/tests json\",\"description\":\"Run the JSON tests\"}" } },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"tests: 41 run, 41 passed\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 3, id = "t3", name = "Edit", kind = proto::ToolKind::file_edit,
+                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"old_string\":\"text[i] == ' '\",\"new_string\":\"is_space{ c = text[i] }\"}" } },
+            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"The file C:/dev/zlang-pool/1/ctxlang/std/json.ctx has been updated.\"" }, failed = false, exit_code = null },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 18240, output_tokens = 412, cost_usd = 0.0213 } },
+            proto::Event::checkpoint{ turn = 1, base = "a1", commit = "b2", files = no_files[..], count = 2, error = null },
+        ]
+        let mut n: u64 = 0
+        for e in claude {
+            n = n + 1
+            try client::apply_event{ client = app.client, &entries, n, agent = 1, event = e }
+        }
+        let codex: [_]proto::Event = [
+            proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "", mode = proto::Mode::ask, name = "", role = "Reviewer", role_id = 1, role_version = 3, new_role = null },
+            proto::Event::user_text{ text = "Review Claude's change to the reader and run the tests.", by = null },
+            proto::Event::caught_up{ after = 0, through = 1, fresh = false, turns = 1, messages = 2, tools = 2, left = 0, text = DEMO_CATCH_UP },
+            proto::Event::turn_started{ turn = 2 },
+            proto::Event::text{ item = 4, text = "Running the whole std suite first." },
+            proto::Event::tool_started{ item = 5, id = "c5", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test ctxlang/std/tests\",\"cwd\":\"C:/dev/zlang-pool/1\"}" } },
+        ]
+        for e in codex {
+            n = n + 1
+            try client::apply_event{ client = app.client, &entries, n, agent = 2, event = e }
+        }
+        // The command's output streams in, 58 tests and a failure.
+        for k in 1..59 {
+            let mut buf: [64]u8
+            let mut f = std::fixed::new{ buf = buf[..] }
+            let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+            try std::utf8::push_fmt{ &b, text = @fmt("ok {} - json::reads_case_{}\n", k, k) }
+            n = n + 1
+            try client::apply_event{ client = app.client, &entries, n, agent = 2, event = proto::Event::tool_output_delta{ item = 5, text = std::utf8::view{ b }.bytes } }
+        }
+        let after: [_]proto::Event = [
+            proto::Event::tool_output_delta{ item = 5, text = "not ok 59 - json::tabs_are_space\n  expected [1, 2], got a malformed{ at = 1 }\ntests: 59 run, 58 passed, 1 failed\n" },
+            proto::Event::tool_ended{ item = 5, output = json::Raw{ text = "null" }, failed = true, exit_code = 1 },
+            proto::Event::tool_started{ item = 6, id = "c6", name = "fileChange", kind = proto::ToolKind::file_edit,
+                input = json::Raw{ text = "[{\"path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"kind\":{\"type\":\"update\"},\"diff\":\"-    c == ' '\\n+    c == ' ' or c == '\\\\t'\"}]" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/dev/zlang-pool/1/ctxlang/std/json.ctx", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "c6" },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = false, mode = null },
+            proto::Event::tool_ended{ item = 6, output = json::Raw{ text = "\"declined\"" }, failed = true, exit_code = null },
+            proto::Event::text{ item = 7, text = "One test fails: `is_space` doesn't take a tab. I was denied the fix to `json.ctx`, so the change stays as Claude left it." },
+            proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 30112, output_tokens = 830, cost_usd = null } },
+            proto::Event::checkpoint{ turn = 2, base = "b2", commit = "c3", files = no_files[..], count = 1, error = null },
+        ]
+        for e in after {
+            n = n + 1
+            try client::apply_event{ client = app.client, &entries, n, agent = 2, event = e }
+        }
+        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = n, entries, .. } }
+    }
+
+    struct DemoAgent { number: u32, agent: proto::Agent, model: []u8, mode: proto::Mode }
+
+    const DEMO_CATCH_UP: []u8 =
+        \\<zultree-catch-up>
+        \\Other agents in this zultree thread worked since your last turn. What happened, oldest first:
+        \\Turn 1, Claude 1:
+        \\  You: How does the reader skip whitespace? Show me, and the test.
+        \\  Claude 1: The reader skips whitespace in `skip_spaces`, before every value: ...
+        \\  [command] ctxc test std/tests json
+        \\  [edit] C:/dev/zlang-pool/1/ctxlang/std/json.ctx
+        \\</zultree-catch-up>
+
     // Thread 13's transcript: its mode, your message, the agent's text, an edit allowed for this
     // agent, a command waiting for its answer, and your next message, waiting for the turn; as
     // the client makes them of the events.
@@ -86,10 +168,10 @@ namespace desk {
             proto::Event::turn_started{ turn = 1 },
             proto::Event::text{ item = 1, text = "I'll fix the reply's error text first, then check the server builds." },
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/2/zultree/server/src/conn.ctx",
-                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/2/zultree/server/src/conn.ctx\",\"old_string\":\"why = why[..0]\",\"new_string\":\"why = text\"}" }, patterns = edit_patterns[..] },
+                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/2/zultree/server/src/conn.ctx\",\"old_string\":\"why = why[..0]\",\"new_string\":\"why = text\"}" }, patterns = edit_patterns[..], call = null },
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
             proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
-                input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..] },
+                input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..], call = null },
             proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null },
         ]
         for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }

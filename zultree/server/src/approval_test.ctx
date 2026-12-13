@@ -13,7 +13,7 @@ namespace approval_tests {
     const ECHO: []u8 = "{\"dir\": \"meta\", \"line\": \"{\\\"echo\\\": 1}\"}\n"
 
     fn new_ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask from tool and summary and paths {
-        return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true }
+        return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true, call = "" }
     }
 
     // A command's start, and what a command rule allows; a file's pattern; and whether earlier
@@ -720,7 +720,7 @@ namespace approval_tests {
         let patterns: [1][]u8 = ["git status"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::auto_edit },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..] },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null },
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
         ]
         try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
@@ -732,7 +732,7 @@ namespace approval_tests {
     }
 
     fn new_command { request: []u8, command: []u8 } -> approval::Ask from request and command {
-        return approval::Ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true }
+        return approval::Ask{ kind = proto::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true, call = "" }
     }
 
     fn take_ask_at { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, thread: u64, ask: approval::Ask } -> ! {
@@ -793,7 +793,7 @@ namespace approval_tests {
         let patterns: [1][]u8 = ["git status"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::ask },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..] },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null },
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
         ]
         try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
@@ -836,7 +836,7 @@ namespace approval_tests {
         try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::deny, message = null, mode = null, time = 0, _ } }
 
         // A plan: approved only into Ask, Auto-edit or Full, named.
-        let plan = approval::Ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false }
+        let plan = approval::Ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false, call = "" }
         try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = plan, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
         @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::plan, time = 0, _ } } is approval::bad_answer)

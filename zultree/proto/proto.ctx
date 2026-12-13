@@ -22,8 +22,8 @@ namespace proto {
     // changing an agent's model or program (§4.2). 9: todo lists (§4.4). 10: the zultree tools
     // (§4.5): a thread's parent and the thread whose slot it shares, and who sent a message. 11:
     // roles (§4.3): saved, read, restored, deleted and copied, listed live, and an agent added with
-    // one or with a new one to research.
-    const VERSION: u32 = 11
+    // one or with a new one to research. 12: an approval names the call it asks about.
+    const VERSION: u32 = 12
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -463,9 +463,11 @@ namespace proto {
         // numbered in the thread, what it is for, the tool, what it would do in a line or a few (a
         // command, the files' paths, an MCP server's question, a plan's text), the tool's input
         // as the agent gave it, and what allowing it for this agent allows from then on: a
-        // command's start, a folder's files of one extension (`DIR/*.EXT`), or a tool's name. The
-        // approval waits until it is answered.
-        approval{ approval: u32, kind: ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, patterns: [][]u8 },
+        // command's start, a folder's files of one extension (`DIR/*.EXT`), or a tool's name; and
+        // the agent's id of the tool call it asks for (`tool_started`'s `id`: Claude's tool_use_id,
+        // Codex's item id; null where the agent names none, as Codex's MCP form). The approval
+        // waits until it is answered.
+        approval{ approval: u32, kind: ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, patterns: [][]u8, call: ?[]u8 },
         // Approval `approval` was answered: how, the message the agent was given with a deny,
         // whether the agent could be given it (`told`; Codex takes no message with a refusal),
         // and for a plan approved, the mode its agent is in now.

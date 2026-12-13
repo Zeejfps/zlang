@@ -31,12 +31,20 @@ namespace desk {
     // key its entry's index; each entry's line breaks, by index; and what is selected in it, over
     // every entry (`keys`: each entry's index, those not loaded into the rows too).
     // A thread's transcript as shown: its rows, the entries loaded (from `from`), each entry's line
-    // breaks, the selection, the rows' keys; and an agent's entries as markdown (`docs`, made when
-    // an entry is first shown; `doc_of` an entry's place in them, NO_DOC for none).
+    // breaks (a tool's input's in `texts`, its output's in `outputs`), the selection, the rows'
+    // keys; an agent's entries as markdown (`docs`, made when an entry is first shown; `doc_of` an
+    // entry's place in them, NO_DOC for none); each entry's look (`shown`: a tool's or a
+    // catch-up's block open, a tool's output shown whole; transcript.ctx), and a change of it
+    // asked for, which the next frame makes (`toggle`).
     struct TranscriptView {
         thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap),
         docs: list::List(ui_md::Doc, heap::Heap), doc_of: list::List(u32, heap::Heap),
+        outputs: list::List(ui::TextLines, heap::Heap), shown: list::List(u8, heap::Heap), toggle: ?Toggle,
     }
+
+    // A block's look asked to change by a click (EntryAct::toggle): entry `entry`'s `flag`, its row
+    // `top` pixels below the view's top when it was clicked.
+    struct Toggle { entry: usize, flag: u8, top: i32 }
     const NO_DOC: u32 = 4294967295
 
     struct App {
@@ -204,8 +212,11 @@ namespace desk {
             let mut gone = list::items{ list = app.views }[i]
             ui::free_row_cache{ rows = &gone.rows }
             for &lines in list::items{ list = gone.texts } { ui::free_text_lines{ &lines } }
+            for &lines in list::items{ list = gone.outputs } { ui::free_text_lines{ &lines } }
             for &doc in list::items{ list = gone.docs } { ui_md::free_doc{ &doc } }
             list::free{ list = &gone.texts }
+            list::free{ list = &gone.outputs }
+            list::free{ list = &gone.shown }
             list::free{ list = &gone.keys }
             list::free{ list = &gone.docs }
             list::free{ list = &gone.doc_of }

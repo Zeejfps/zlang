@@ -1,10 +1,12 @@
-# A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script: the View menu,
-# the Devices dialog, the settings, and a thread's tab torn off into a window of its own by its menu. It drives the
-# main window at its default size (1440 by 900 units) at scale 1, headless (the right click on the
-# tab is at a pixel), with the thread given by --thread open; the torn-off window is in --shots'
-# pictures (zultree-dock-float1.png).
+# A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script, on the demo's
+# data: the View menu, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
+# their tool blocks opened, a catch-up, the turns' lines of the files they changed), and a
+# thread's tab torn off into a window of its own by its menu. It drives the main window at its
+# default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
+# pixel), with the thread given by --thread open; the torn-off window is in --shots' pictures
+# (zultree-dock-float1.png).
 #
-#   kotor/tools/ctxc run zultree/desktop -- --headless --thread 3 --app-data ui/out/zultree-app --script zultree/desktop/tour.txt --shots ui/out
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 3 --app-data ui/out/zultree-app --script zultree/desktop/tour.txt --shots ui/out
 
 frames 10
 
@@ -42,6 +44,48 @@ frames 40
 shot ui/out/zultree-settings-notify.png
 key escape
 frames 2
+
+# Thread 9's transcript: Claude 1 and Codex 2 told apart, Codex 2 caught up, the tool blocks
+# closed with how each ended, each turn's line of the files it changed.
+click "std: json reader"
+frames 8
+expect "Codex 2 was caught up on 2 messages"
+expect "Command ctxc test ctxlang/std/tests (Failed, exit code 1)"
+expect "Edit C:/dev/zlang-pool/1/ctxlang/std/json.ctx (Denied)"
+expect "Turn 2 changed 1 file"
+shot ui/out/zultree-transcript.png
+# A tool's block opened by a click: its heading stays where it was; its input and its output,
+# cut short, then all of it.
+click "Command ctxc test ctxlang/std/tests (Failed, exit code 1)"
+frames 6
+expect "Command ctxc test ctxlang/std/tests (Failed, exit code 1)" open
+move 600 400
+wheel -6
+frames 6
+expect "show all"
+shot ui/out/zultree-transcript-tool.png
+click "show all"
+frames 6
+wheel 4
+frames 4
+shot ui/out/zultree-transcript-tool-all.png
+# What Codex 2 was caught up on, opened.
+wheel 40
+frames 6
+wheel -5
+frames 6
+click "Codex 2 was caught up on 2 messages"
+frames 6
+expect "Codex 2 was caught up on 2 messages" open
+shot ui/out/zultree-transcript-catch-up.png
+# Back at the end; the line of turn 2's files: its changes asked for in Changes.
+key end
+wheel -100
+frames 8
+expect "Turn 2 changed 1 file"
+click "Turn 2 changed 1 file"
+frames 4
+shot ui/out/zultree-transcript-changes.png
 
 # The thread's tab (the first tab of the middle group) torn off: its menu's Open in a new window.
 move 300 46

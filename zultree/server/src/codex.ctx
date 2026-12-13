@@ -155,7 +155,7 @@ namespace codex {
     // item/commandExecution/requestApproval's: the command, where it runs, and what Codex read
     // it as (each action's command).
     #json_gen::codec
-    struct CommandApproval { command: ?[]u8, cwd: ?[]u8, commandActions: ?[]CommandAction, kind: ?[]u8, networkApprovalContext: ?NetworkContext, threadId: ?[]u8, turnId: ?[]u8 }
+    struct CommandApproval { command: ?[]u8, cwd: ?[]u8, commandActions: ?[]CommandAction, kind: ?[]u8, networkApprovalContext: ?NetworkContext, threadId: ?[]u8, turnId: ?[]u8, itemId: ?[]u8 }
 
     #json_gen::codec
     struct NetworkContext { host: []u8, protocol: []u8 }
@@ -635,12 +635,12 @@ namespace codex {
             if let net = p.networkApprovalContext {
                 let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
                 try utf8::push_fmt{ &b, text = @fmt("{}://{}", net.protocol, net.host) }
-                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "network", summary = utf8::view{ b }.bytes, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false } } }
+                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "network", summary = utf8::view{ b }.bytes, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false, call = p.itemId ifnull "" } } }
             }
             if what == "writeStdin" {
-                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "commandExecution/writeStdin", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false } } }
+                return tell{ said = agent::Said::approval{ ask = approval::Ask{ kind = proto::ApprovalKind::other, tool = "commandExecution/writeStdin", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = false, call = p.itemId ifnull "" } } }
             }
-            let ask = approval::Ask{ kind = proto::ApprovalKind::command, tool = "commandExecution", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = own and what == "command" }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::command, tool = "commandExecution", summary = command, input, paths = none, request = id.text, reply = approval::Reply::codex_decision, rule = own and what == "command", call = p.itemId ifnull "" }
             return tell{ said = agent::Said::approval{ ask } }
         }
         if method == "item/fileChange/requestApproval" {
@@ -652,7 +652,7 @@ namespace codex {
             for path at i in paths { try utf8::push_fmt{ &b, text = @fmt("{}{}", if i > 0 { "\n" } else { "" }, path) } }
             if let root = p.grantRoot { try utf8::push_fmt{ &b, text = @fmt("\n(and to write anywhere under {} from now on)", root) } }
             let own = is_own{ state, thread = p.threadId, turn = p.turnId }
-            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null, call = p.itemId ifnull "" }
             return tell{ said = agent::Said::approval{ ask } }
         }
         let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
@@ -670,7 +670,7 @@ namespace codex {
             let tool = utf8::view{ b }.bytes
             // A form that names no tool can't be told from the server's other questions.
             let own = is_own{ state, thread = p.threadId, turn = p.turnId } and meta.tool_name != null
-            let ask = approval::Ask{ kind = proto::ApprovalKind::mcp, tool, summary = p.message ifnull tool, input = meta.tool_params ifnull json::Raw{ text = "{}" }, paths = none, request = id.text, reply = approval::Reply::codex_form, rule = own }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::mcp, tool, summary = p.message ifnull tool, input = meta.tool_params ifnull json::Raw{ text = "{}" }, paths = none, request = id.text, reply = approval::Reply::codex_form, rule = own, call = "" }
             return tell{ said = agent::Said::approval{ ask } }
         }
         try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }

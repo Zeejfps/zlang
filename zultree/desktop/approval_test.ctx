@@ -52,8 +52,8 @@ namespace approval_cards {
 
     const COMMAND: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"mode\",\"mode\":\"ask\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"status?\"}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status --short\",\"input\":{\"command\":\"git status --short\"},\"patterns\":[\"git status\"]}}]}"
 
-    // In a thread of Claude 1 and Codex 2, Codex's approval card and text say Codex, Claude's
-    // say Claude.
+    // In a thread of Claude 1 and Codex 2, Codex's approval card and text say Codex 2, Claude's
+    // say Claude 1.
     #test
     fn each_entry_names_its_own_agent { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -66,9 +66,9 @@ namespace approval_cards {
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         let mut p = try make_pane{ heap = &h }
         step{ &p, &app, &mailbox, &mem, count = 4 }
-        @expect(&t, has_shape{ ui = p.ui, text = "Codex wants to run a command" })
-        @expect(&t, not has_shape{ ui = p.ui, text = "Claude wants to run a command" })
-        @expect(&t, has_shape{ ui = p.ui, text = "Codex" } and has_shape{ ui = p.ui, text = "Claude" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex 2 wants to run a command" })
+        @expect(&t, not has_shape{ ui = p.ui, text = "Claude 1 wants to run a command" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex 2" } and has_shape{ ui = p.ui, text = "Claude 1" })
     }
 
     // A command's card: who wants to run what, its three buttons; Allow once sends its answer,

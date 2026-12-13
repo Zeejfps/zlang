@@ -141,20 +141,145 @@ entry-agent = { $agent ->
     [codex] Codex
    *[claude] Claude
 }
+# An agent in a thread of several: its program and its number there.
+# @arg number: i64
+entry-agent-number = { $agent ->
+    [codex] Codex { $number }
+   *[claude] Claude { $number }
+}
+# An entry of one agent's in a thread of several (thinking, an error, a new session): what it is,
+# and whose ($who: the agent, as entry-agent or entry-agent-number names it, or its name).
+# @arg what: []u8
+# @arg who: []u8
+entry-by = { $what } · { $who }
+# Your message in a thread of several agents ($from: who sent it, as entry-you or
+# entry-from-agent say), and the agent it went to.
+# @arg from: []u8
+# @arg who: []u8
+entry-to = { $from } → { $who }
 entry-thinking = Thinking
-entry-tool = Tool
-entry-tool-failed = Tool (failed)
 entry-error = Error
 # A session the agent couldn't resume (the session gone, or the agent changed).
 entry-session-lost = New session
 # @arg why: []u8
 entry-session-lost-text = The agent's earlier session couldn't be resumed ({ $why }). It started a new one, and your next message to it says so, with what happened in this thread so far.
-# What an agent was told of other agents' turns before your message (its text under it).
+# What an agent ($who) was told of other agents' turns before your message: its heading, which
+# opens to show what it held and the text it was given.
+# @arg who: []u8
 # @arg messages: i64
 entry-caught-up = { $messages ->
-    [one] Caught up on { $messages } message
-   *[other] Caught up on { $messages } messages
+    [one] { $who } was caught up on { $messages } message
+   *[other] { $who } was caught up on { $messages } messages
 }
+# @arg turns: i64
+entry-caught-up-turns = { $turns ->
+    [one] From { $turns } turn
+   *[other] From { $turns } turns
+}
+# @arg tools: i64
+entry-caught-up-tools = { $tools ->
+    [0] no tool calls
+    [one] { $tools } tool call
+   *[other] { $tools } tool calls
+}
+# What a catch-up held: its turns ($turns, entry-caught-up-turns) and tool calls ($tools,
+# entry-caught-up-tools).
+# @arg turns: []u8
+# @arg tools: []u8
+entry-caught-up-held = { $turns }, with { $tools }.
+# @arg left: i64
+entry-caught-up-left = { $left ->
+    [one] { $left } older turn was left out for size; the agent can read it.
+   *[other] { $left } older turns were left out for size; the agent can read them.
+}
+entry-caught-up-fresh = A new session: the whole thread so far, the agent's own turns too.
+entry-caught-up-tip = Show what the agent was given
+
+## An agent added, changed, given its role or taken out ($who: the agent).
+# @arg who: []u8
+entry-agent-added = { $who } joined the thread
+# @arg who: []u8
+entry-agent-changed = { $who } changed
+# @arg who: []u8
+entry-agent-removed = { $who } was taken out of the thread
+# @arg who: []u8
+entry-role-taken = { $who } took its role
+# An agent's program ($program: claude or codex), model, effort, name, mode and role, put
+# together with commas (entry-agent-is, entry-agent-now).
+entry-agent-program = { $program ->
+    [codex] Codex
+   *[claude] Claude
+}
+# @arg model: []u8
+entry-agent-model = model { $model }
+entry-agent-own-model = the program's own model
+# @arg effort: []u8
+entry-agent-effort = effort { $effort }
+# @arg name: []u8
+entry-agent-name = named { $name }
+# @arg name: []u8
+entry-agent-mode = mode { $name }
+# @arg role: []u8
+# @arg version: i64
+entry-agent-role = role { $role }, version { $version }
+# @arg role: []u8
+entry-agent-new-role = researching a new role: { $role }
+# What an agent added is ($what: the pieces above), and what an agent changed is now.
+# @arg what: []u8
+entry-agent-is = { $what }.
+# @arg what: []u8
+entry-agent-now = Now { $what }.
+entry-agent-fresh = Its session ended: its next message starts a new one, caught up on the thread.
+# @arg role: []u8
+# @arg version: i64
+entry-role-taken-text = { $role }, version { $version }, from its next process on.
+
+## A tool call's block in the transcript: its heading (what kind of tool, what it acts on, how it
+## stands), which opens to show its input and output.
+# $kind: command, file_edit, file_read, search, web, sub_agent; any other is named by its tool.
+tool-kind = { $kind ->
+    [command] Command
+    [file_edit] Edit
+    [file_read] Read
+    [search] Search
+    [web] Web
+    [sub_agent] Sub-agent
+   *[other] Tool
+}
+# How it stands ($state: running, done, failed, denied, interrupted: its turn ended first).
+tool-state = { $state ->
+    [running] Running
+    [done] Done
+    [failed] Failed
+    [denied] Denied
+    [interrupted] Interrupted
+   *[other] Ended
+}
+# A command that failed, with its exit code.
+# @arg code: i64
+tool-exit = Failed, exit code { $code }
+# The heading as one line, for a copy and for the accessibility tree.
+# @arg title: []u8
+# @arg summary: []u8
+# @arg state: []u8
+tool-head = { $title } { $summary } ({ $state })
+# The tool's name as the agent gave it, in the heading's tooltip.
+# @arg name: []u8
+tool-tip = { $name }: show its input and output
+tool-input = Input
+tool-output = Output
+tool-no-output = No output.
+tool-no-output-yet = No output yet.
+# A long output cut short: how many of its lines show.
+# @arg shown: i64
+# @arg lines: i64
+tool-clipped = Showing { $shown } of { $lines } lines
+# A long output cut inside a line: how many of its bytes show.
+# @arg shown: i64
+# @arg bytes: i64
+tool-clipped-bytes = Showing { $shown } of { $bytes } bytes
+tool-show-all = Show all
+tool-show-less = Show less
 # Your message, under it: while it waits for the agent's turn, with the button that takes it
 # out; and once it was taken out (or dropped) without running.
 entry-waiting = Waiting for the agent
@@ -195,7 +320,7 @@ entry-turn-changed = Turn { $turn } changed { $files ->
 # A turn whose checkpoint failed, and why.
 # @arg turn: i64
 entry-turn-unsaved = Turn { $turn }'s files couldn't be saved as a checkpoint: { $why }
-entry-show-changes = Show changes
+entry-show-changes-tip = Show this turn's changes in Changes
 entry-revert = Revert to this turn…
 # The transcript's line of a revert: the turn the files went back to (0: the thread's start),
 # and the hidden ref what they were before is kept at.
@@ -211,7 +336,7 @@ entry-reverted-text = { $turn ->
 follow-label = Follows the focused thread tab:
 follow-none = No thread tab focused yet.
 ## Changes: what the followed thread changed, a turn's or all of it, file by file.
-changes-pick = Pick "Show changes" on a turn's end, or see everything the thread changed.
+changes-pick = Pick a turn's line of the files it changed, or see everything the thread changed.
 changes-all = All changes
 changes-all-tooltip = Everything the thread changed, as its files are now
 changes-stale = The thread changed since: All changes shows it again.

@@ -3739,7 +3739,7 @@ held every element and line drawn and the app showed only its last 200 KB.
   `remove_rows{ &rows, at, count }`, `sync_rows{ &rows, keys }` (a list a program makes again each
   frame: heights and versions kept by key, nothing done when the keys are the same),
   `touch_row{ &rows, index, version }`, `forget_row_heights`, `pin_rows`, `scroll_to_row`,
-  `count_rows`, `get_row_height`, `find_row_top`, `free_row_cache`.
+  `hold_row`, `count_rows`, `get_row_height`, `find_row_top`, `free_row_cache`.
 - **Measured by the layout, a frame late.** A row's height is what the solve gave its element:
   `begin_list_item` notes the row (`ui.scroll.marks`, a fixed table of `hits / 32 + 16` rows a
   frame), `end_frame` notes each one's height, and the list's next frame takes them into the
@@ -3844,6 +3844,19 @@ held every element and line drawn and the app showed only its last 200 KB.
   them off its rows as listed, after folds and the filter (`ui/tests/widgets`,
   `draws_a_trees_guides_and_elbows_at_scale_1` and `_1_5`: every line's and elbow's rectangle,
   borders and radius).
+- **A row held where it is** (added for zultree's tool blocks, `zultree/PLAN.md` M7 step 1,
+  2026-12-13). `hold_row{ &rows, index, top }`, called before `begin_row_list`, puts the view so
+  row `index`'s top is `top` pixels below the view's top (its `ListItem.top` in the frame it was
+  clicked in; negative above it) and unpins the list. For that frame the row is the layout's
+  anchor itself, so rows above it that change height in the same frame don't move it, and the
+  list neither pins itself nor holds the view to the end, though the heights it knows put the view
+  there: a row the program
+  makes taller or shorter on purpose (a block opened or closed) keeps its top under the pointer and
+  what is below it moves, at a pinned end too. The list pins itself again, as any list does, once
+  the view reaches the end (`ui/tests/rows`, `holds_a_row_where_it_is_while_it_grows`: a row of a
+  pinned list grown by 200 pixels in place, rows appended below it, `pin_rows`, and the row shrunk
+  back at the end; `holds_a_row_where_it_is_while_rows_above_it_grow`: a row above it in view
+  grown by 100 pixels in the same frame).
 - **The fixed-height list stays.** `begin_list` (stage 12) is a list of rows of one height with a
   selection and a cursor the keys move: the data page's and the table's. It shares the region and
   its bars with the row list and is not made a case of it: its rows are found by arithmetic, and

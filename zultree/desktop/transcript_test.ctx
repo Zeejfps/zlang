@@ -2,7 +2,7 @@
 // added above with a frame to show them, the views of threads the server no longer lists freed,
 // and the tree's keys from every bit of a thread's id.
 
-use std::{Mem, Test, heap, list}
+use std::{Mem, Test, heap, json, list}
 
 // A Ui in the tests' glyph-table font, on the heap.
 fn make_transcript_ui { heap: *mut heap::Heap } -> !ui::Ui {
@@ -189,11 +189,16 @@ fn colours_an_agents_code_blocks { mut t: Test, mut mem: Mem } -> ! {
     let mut app = try make_test_app{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Run `let x`:\n\n```rust\nlet s = \"hi\";\n```" }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::tool, item = 0, whole = true, text = "let t = 1" }
+    try client::apply_event{ client = app.client, &entries, n = 2, agent = 1, event = proto::Event::tool_started{ item = 2, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"run\"}" } } }
+    try client::apply_event{ client = app.client, &entries, n = 3, agent = 1, event = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"let t = 1\"" }, failed = false, exit_code = 0 } }
     try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     ui::set_theme{ &ui, theme = desk::make_zultree_dark{} }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    // The tool's block open, its output shown.
+    let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+    list::items{ list = view.shown }[1] = desk::SHOWN_OPEN
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
     let keyword = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::keyword }
     let string = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::string }
@@ -307,16 +312,19 @@ fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 1, whole = true, text = "hi" }
     let e = list::items{ list = entries }[0]
-    @expect(&t, desk::get_entry_head{ &ui, e, agent = "codex" } == "Codex")
-    @expect(&t, desk::get_entry_head{ &ui, e, agent = "claude" } == "Claude")
+    @expect(&t, desk::get_entry_head{ &ui, e, who = "Codex", several = false } == "Codex")
+    @expect(&t, desk::write_agent_label{ &ui, agents = [], thread = 8, number = 1, kind = proto::Agent::codex, several = false } == "Codex")
+    @expect(&t, desk::write_agent_label{ &ui, agents = [], thread = 8, number = 2, kind = proto::Agent::claude, several = true } == "Claude 2")
     // A message: yours, or another thread's agent's or a device's, sent with the zultree tools.
     try client::apply_event{ client = app.client, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "mine", by = null } }
     try client::apply_event{ client = app.client, &entries, n = 3, agent = 1, event = proto::Event::user_text{ text = "review it", by = proto::By::agent{ thread = 4, agent = 2 } } }
     try client::apply_event{ client = app.client, &entries, n = 4, agent = 1, event = proto::Event::user_text{ text = "and this", by = proto::By::device{ device = 3 } } }
     let es = list::items{ list = entries }
-    @expect(&t, desk::get_entry_head{ &ui, e = es[1], agent = "claude" } == "You")
-    @expect(&t, desk::get_entry_head{ &ui, e = es[2], agent = "claude" } == "Thread 4's agent 2")
-    @expect(&t, desk::get_entry_head{ &ui, e = es[3], agent = "claude" } == "Device 3")
+    @expect(&t, desk::get_entry_head{ &ui, e = es[1], who = "Claude", several = false } == "You")
+    @expect(&t, desk::get_entry_head{ &ui, e = es[2], who = "Claude", several = false } == "Thread 4's agent 2")
+    @expect(&t, desk::get_entry_head{ &ui, e = es[3], who = "Claude", several = false } == "Device 3")
+    // In a thread of several agents, your message says which it went to.
+    @expect(&t, desk::get_entry_head{ &ui, e = es[1], who = "Codex 2", several = true } == "You → Codex 2")
     ui::write_fmt{ &ui, text = tr::composer_hint{ lang = ui.lang, agent = "codex", _ } }
     @expect(&t, ui::take_text{ &ui } == "Message Codex")
 }

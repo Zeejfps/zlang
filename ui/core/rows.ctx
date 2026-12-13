@@ -53,7 +53,9 @@ namespace ui {
     // the rows out at, `next_`), the anchor (a row, and how far
     // the view's top is into it, in pixels), whether it is pinned, a smooth wheel's leftover, and
     // the inserts and removes since the last frame (`edits_lost`: too many, or a sync: the last
-    // frame's rows are found by key). `jumped`: the program moved the view since. `epoch` counts
+    // frame's rows are found by key). `jumped`: the program moved the view since. `held`: the
+    // program held a row where it is (hold_row), so the next frame keeps the view there, pinned or
+    // not, at the end too. `epoch` counts
     // forget_row_heights, `marked` is the epoch the last frame recorded at: rows measured before a
     // forget do not land after it. `press_at`, `dragged`: where the view was when the thumb was
     // pressed, and whether it has moved since.
@@ -68,7 +70,7 @@ namespace ui {
         measured: i64, measured_count: i64,
         guess: f32, guess_px: i32, follow: bool, least: i32,
         width: i32, scale: f32, style: u64, next_scale: f32, next_style: u64,
-        anchor: u32, offset: i32, pinned: bool, rest: f32, jumped: bool,
+        anchor: u32, offset: i32, pinned: bool, rest: f32, jumped: bool, held: bool,
         edits: [ROW_EDITS]RowEdit, edit_count: u32, edits_lost: bool,
         epoch: u32, marked: u32, press_at: i64, dragged: bool,
     }
@@ -105,7 +107,7 @@ namespace ui {
             measured = 0, measured_count = 0,
             guess, guess_px = pick_max_i32{ a = 1, b = round_pixels{ v = guess } }, follow, least = 0,
             width = -1, scale = 0.0, style = 0, next_scale = 0.0, next_style = 0,
-            anchor = 0, offset = 0, pinned = follow, rest = 0.0, jumped = false,
+            anchor = 0, offset = 0, pinned = follow, rest = 0.0, jumped = false, held = false,
             edits = [RowEdit{ .. }; ROW_EDITS], edit_count = 0, edits_lost = false,
             epoch = 0, marked = 0, press_at = 0, dragged = false,
         }
@@ -305,6 +307,20 @@ namespace ui {
         rows.jumped = true
     }
 
+    // Keeps row `index` where it is in the view, its top `top` pixels below the view's top (a
+    // ListItem's `top`; negative above it), unpinned: for a row the program is about to make taller
+    // or shorter on purpose (a block opened or closed), so its top stays where the pointer is and
+    // what is below it moves, at the list's end too. Called before the list's next begin_row_list;
+    // the list pins itself again as any list does, once the view reaches the end afterwards.
+    fn hold_row { mut rows: RowCache, index: u32, top: i32 } {
+        if @as(usize, index) >= rows.keys.len { return }
+        rows.anchor = index
+        rows.offset = 0 - clamp_i32{ v = top, lo = 0 - MAX_PIXELS, hi = MAX_PIXELS }
+        rows.pinned = false
+        rows.jumped = true
+        rows.held = true
+    }
+
     // Moves the view of the row list named `id` (as begin_row_list is given it, in the same id
     // scope, before it this frame) the least that shows row `index`: its top at the view's top
     // when it is above, its bottom at the view's bottom when it is below (its top, when it is
@@ -372,6 +388,9 @@ namespace ui {
         let total = rows::find_top{ rows, index = n }
         let max = if total > @as(i64, view_h) { total - @as(i64, view_h) } else { 0 }
         if @as(usize, rows.anchor) >= n { rows.anchor = if n > 0 { @as(u32, n - 1) } else { 0 } }
+        // A row held (hold_row): it is the anchor the layout keeps this frame, at its offset.
+        let held_row = rows.anchor
+        let held_offset = rows.offset
         let mut cur: i64 = if rows.pinned { max } else { rows::find_top{ rows, index = @as(usize, rows.anchor) } + @as(i64, rows.offset) }
         if cur < 0 { cur = 0 }
         let room = if cur > max { cur } else { max }
@@ -462,7 +481,8 @@ namespace ui {
         // Pinned at the end; unpinned by any move up.
         let up = target < cur or moved_up
         let mut pinned = rows.pinned and not up
-        if rows.follow and not up and known {
+        let held = rows.held
+        if rows.follow and not up and known and not held {
             if target >= max { pinned = true }
             // A view the solve left at the end (its anchor asked for more than there was) is there.
             if let l = last { if l.y >= l.max_y and l.want_y > l.y and target == cur and not thumb.held and not rows.jumped { pinned = true } }
@@ -470,10 +490,12 @@ namespace ui {
         if to_end and rows.follow { pinned = true }
         // At the end without being pinned: the view is held to the end this frame, so the rows
         // recorded are those the layout can reach (an anchor past the end, or rows removed below it).
-        let mut at_end = pinned or (n > 0 and target >= max and known)
+        // A row held stays where it is, though the heights known put the view at the end.
+        let mut at_end = pinned or (n > 0 and target >= max and known and not held)
         if let l = last { if l.y >= l.max_y and l.want_y > l.y and target == cur and not thumb.held and not rows.jumped { at_end = true } }
         let base = if at_end { max } else { target }
         rows.jumped = false
+        rows.held = false
 
         // The anchor, and the rows to record.
         let over = @as(i64, to_pixels{ ui, length = OVERSCAN })
@@ -513,6 +535,12 @@ namespace ui {
                     up_px = up_px + rows::get_least_height{ rows, index = first }
                 }
                 capped = stop - first >= most
+            }
+            // The row held is the anchor itself, so rows above it that change height in this
+            // frame's layout don't move it.
+            if held and not at_end and held_row >= @as(u32, first) and held_row < @as(u32, stop) {
+                rows.anchor = held_row
+                rows.offset = held_offset
             }
         } else {
             rows.anchor = 0

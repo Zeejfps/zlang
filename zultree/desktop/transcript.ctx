@@ -1,0 +1,484 @@
+// A transcript's pieces beyond the plain entries (PLAN.md §6.2; panels.ctx draws the list, the
+// headings, the texts, the turns' ends and the approval cards):
+//
+//  - Each agent by its name, else its program ("Claude", "Codex"), with its number in a thread of
+//    several agents ("Codex 2"); its colour the theme's mark of its number (agent 1 the first
+//    mark, orange; agent 2 the second, teal; on through the eight, then round again), in the
+//    dark palette and the light one: a dot before its headings, their text in the mark's text
+//    colour, and its tool blocks' left edge.
+//  - A tool call is a block: a heading (a chevron, how it stands as an icon, what kind of tool,
+//    what it acts on, how it stands in words) that opens and closes it, by a click or Enter and
+//    Space; closed at first. Open, its input and its output (in the monospace face, selectable).
+//    An output of more than OUTPUT_LINES lines or OUTPUT_BYTES bytes shows its start, with how
+//    many of its lines show and Show all; shown whole, Show less.
+//  - What an agent was caught up on is a heading that opens the same way: what it held, then the
+//    text the agent was given.
+//  - An agent added, changed, given its role or taken out is a line with an icon: who, then what
+//    it is now.
+//
+// What is open, and what is shown whole, is the view's (`TranscriptView.shown`, a byte an entry),
+// kept while the app runs. A click asks for the change (`EntryAct::toggle`), which the next frame
+// makes with the block's row held where it is (ui::hold_row), so its heading stays under the
+// pointer and what is below it moves, at the transcript's pinned end too; the transcript pins
+// itself again once the view is back at its end. A copy of the transcript takes a block's
+// heading, and its input and output while it is open, as they are shown.
+
+use std::list
+
+namespace desk {
+    // An entry's look (TranscriptView.shown): its block open; its output shown whole.
+    const SHOWN_OPEN: u8 = 1
+    const SHOWN_ALL: u8 = 2
+    // How much of a tool's output shows before Show all.
+    const OUTPUT_LINES: usize = 30
+    const OUTPUT_BYTES: usize = 6000
+
+    // ---- agents
+
+    // Agent `number`'s mark in the theme: the marks in order from agent 1, round again past the
+    // last; agent 0 (the thread's own) the first's.
+    fn get_agent_mark { theme: ui::Theme, number: u32 } -> ui::Mark {
+        let i = if number == 0 { 0 } else { @as(usize, number - 1) % ui::MARK_COUNT }
+        return theme.marks[i]
+    }
+
+    // The colour of agent `number`'s headings: its mark's text colour.
+    fn get_agent_color { theme: ui::Theme, number: u32 } -> ui::Color {
+        return ui::get_mark_text{ theme, mark = get_agent_mark{ theme, number } }
+    }
+
+    fn find_agent { agents: []client::Agent, thread: u64, number: u32 } -> ?client::Agent {
+        for a in agents { if a.thread == thread and a.number == number { return a } }
+        return null
+    }
+
+    // Whether the thread has had more than one agent (one taken out counts: its entries stay).
+    fn has_several_agents { agents: []client::Agent, thread: u64 } -> bool {
+        let mut n: u32 = 0
+        for a in agents { if a.thread == thread { n = n + 1 } }
+        return n > 1
+    }
+
+    // Agent `number` of the thread as the transcript names it: its name, else its program, with
+    // its number where the thread has several agents (`several`); `kind`, the thread's agent's
+    // program, for an agent the client doesn't list and for the thread's own entries (0).
+    fn write_agent_label { mut ui: ui::Ui, agents: []client::Agent, thread: u64, number: u32, kind: proto::Agent, several: bool } -> []u8 {
+        let lang = ui.lang
+        let mut program = kind
+        if let a = find_agent{ agents, thread, number } {
+            let name: []u8 = list::items{ list = a.name }
+            if name.len > 0 {
+                ui::write_fmt{ &ui, text = @fmt("{}", name) }
+                return ui::take_text{ &ui }
+            }
+            program = a.agent
+        }
+        let word: []u8 = if program == proto::Agent::codex { "codex" } else { "claude" }
+        if not several or number == 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = word, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::entry_agent_number{ lang, agent = word, number = @as(i64, number), _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // A heading's dot and text in agent `number`'s colour, as part 0 of row `key`.
+    fn add_agent_head { mut ui: ui::Ui, key: u64, number: u32, text: []u8 } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+        add_dot{ &ui, color = get_agent_mark{ theme = t, number }.color }
+        ui::add_selectable_text{ &ui, key, part = 0, text, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // ---- a block's heading
+
+    // A heading that opens and closes its block: its scope (the caller records its content, then
+    // end_block_head), its id, whether the block is open, and whether it was asked to open or close.
+    struct BlockHead { scope: ui::Scope, id: ui::Id, open: bool, focused: bool, toggled: bool }
+
+    // Opens a block's heading (a tool's, a catch-up's): a click on it, or Enter or Space while it
+    // has the focus, asks to open or close the block (SHOWN_OPEN in `shown`, the entry's look);
+    // hovered, its fill; to the accessibility tree a tree node, open or not, labelled `label`. Its
+    // chevron first.
+    fn begin_block_head { mut ui: ui::Ui, label: []u8, shown: u8 } -> BlockHead {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name = "head" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let toggled = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        let open = shown & SHOWN_OPEN != 0
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let scope = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 8.0, top = 5.0, bottom = 5.0 }, gap = 6.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label, value = if open { 1.0 } else { 0.0 }, flags = if open { ui::NODE_OPEN } else { 0 } }
+        add_chevron{ &ui, folded = not open }
+        return BlockHead{ scope, id, open, focused = it.focused, toggled }
+    }
+
+    fn end_block_head { mut ui: ui::Ui, head: BlockHead } {
+        if head.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = head.scope }
+    }
+
+    // A small muted label over a block's part ("Input", "Output").
+    fn add_part_label { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+    }
+
+    // ---- tool calls
+
+    // A tool's title: what kind it is (a command, an edit, a read, a search, the web, a
+    // sub-agent); an MCP tool, a zultree tool and any other by its name, an MCP tool's
+    // `mcp__SERVER__TOOL` as `SERVER: TOOL`.
+    fn get_tool_title { mut ui: ui::Ui, tool: client::Tool } -> []u8 {
+        let lang = ui.lang
+        let kind: []u8 = match tool.kind {
+            command => "command", file_edit => "file_edit", file_read => "file_read", search => "search", web => "web", sub_agent => "sub_agent",
+            else => "",
+        }
+        if kind.len > 0 {
+            ui::write_fmt{ &ui, text = tr::tool_kind{ lang, kind, _ } }
+            return ui::take_text{ &ui }
+        }
+        let name: []u8 = list::items{ list = tool.name }
+        if name.len > 5 and name[..5] == "mcp__" {
+            let rest = name[5..]
+            for c at i in rest {
+                if c == '_' and i + 2 < rest.len and rest[i + 1] == '_' {
+                    ui::write_fmt{ &ui, text = @fmt("{}: {}", rest[..i], rest[i + 2..]) }
+                    return ui::take_text{ &ui }
+                }
+            }
+        }
+        ui::write_fmt{ &ui, text = @fmt("{}", name) }
+        return ui::take_text{ &ui }
+    }
+
+    // How a tool stands, in words: running, done, failed (a command's with its exit code), denied,
+    // interrupted.
+    fn write_tool_state { mut ui: ui::Ui, tool: client::Tool } -> []u8 {
+        let lang = ui.lang
+        if tool.state == client::ToolState::failed {
+            if let code = tool.exit_code {
+                if code != 0 {
+                    ui::write_fmt{ &ui, text = tr::tool_exit{ lang, code, _ } }
+                    return ui::take_text{ &ui }
+                }
+            }
+        }
+        let state: []u8 = match tool.state { running => "running", done => "done", failed => "failed", denied => "denied", interrupted => "interrupted" }
+        ui::write_fmt{ &ui, text = tr::tool_state{ lang, state, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    fn get_tool_state_color { theme: ui::Theme, state: client::ToolState } -> ui::Color {
+        return match state { running => theme.info, done => theme.success, failed => theme.danger, denied => theme.warning, interrupted => theme.text_muted }
+    }
+
+    fn get_tool_state_icon { state: client::ToolState } -> ui::Icon {
+        return match state { running => ui::lucide::loader_circle, done => ui::lucide::circle_check, failed => ui::lucide::circle_x, denied => ui::lucide::ban, interrupted => ui::lucide::circle_slash }
+    }
+
+    // A tool's heading as one line: its title, what it acts on, how it stands.
+    fn write_tool_head { mut ui: ui::Ui, tool: client::Tool } -> []u8 {
+        let lang = ui.lang
+        let title = get_tool_title{ &ui, tool }
+        let state = write_tool_state{ &ui, tool }
+        let summary: []u8 = list::items{ list = tool.summary }
+        ui::write_fmt{ &ui, text = tr::tool_head{ lang, title, summary, state, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // How many bytes of a tool's output show before Show all: its first OUTPUT_LINES lines, at
+    // most OUTPUT_BYTES, cut where a character starts, without the carriage return of a line cut
+    // at its break; all of a shorter one.
+    fn count_shown_bytes { text: []u8 } -> usize {
+        let mut lines: usize = 0
+        let mut n = text.len
+        for c at i in text {
+            if c != '\n' { continue }
+            lines = lines + 1
+            if lines == OUTPUT_LINES {
+                n = i
+                break
+            }
+        }
+        // A last line break before the end is the text's, not a line more.
+        if n + 1 == text.len and text[n] == '\n' { n = text.len }
+        if n > OUTPUT_BYTES {
+            n = OUTPUT_BYTES
+            while n > 0 and (text[n] & 0xC0) == 0x80 { n = n - 1 }
+        }
+        if n > 0 and n < text.len and text[n] == '\n' and text[n - 1] == '\r' { n = n - 1 }
+        return n
+    }
+
+    // Whether a text cut short at byte `n` is cut at a line's break.
+    fn is_cut_at_break { text: []u8, n: usize } -> bool {
+        if n >= text.len { return true }
+        return text[n] == '\n' or (text[n] == '\r' and n + 1 < text.len and text[n + 1] == '\n')
+    }
+
+    // What of a tool's output cut short shows, in words: how many of its lines, or where the cut
+    // is inside a line, how many of its bytes.
+    fn write_clipped { mut ui: ui::Ui, all: []u8, shown: []u8 } -> []u8 {
+        let lang = ui.lang
+        if is_cut_at_break{ text = all, n = shown.len } {
+            let mut breaks: usize = 0
+            for c in shown { if c == '\n' { breaks = breaks + 1 } }
+            ui::write_fmt{ &ui, text = tr::tool_clipped{ lang, shown = @as(i64, breaks + 1), lines = @as(i64, count_lines{ text = all }), _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::tool_clipped_bytes{ lang, shown = @as(i64, shown.len), bytes = @as(i64, all.len), _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // How many lines a text has: its line breaks, and one more unless it ends with one; 0 when empty.
+    fn count_lines { text: []u8 } -> usize {
+        if text.len == 0 { return 0 }
+        let mut n: usize = 0
+        for c in text { if c == '\n' { n = n + 1 } }
+        return if text[text.len - 1] == '\n' { n } else { n + 1 }
+    }
+
+    // The part of a tool's output that shows: all of it with SHOWN_ALL, else its start.
+    fn get_shown_output { tool: client::Tool, shown: u8 } -> []u8 from tool {
+        let out: []u8 = list::items{ list = tool.output }
+        if shown & SHOWN_ALL != 0 { return out }
+        return out[..count_shown_bytes{ text = out }]
+    }
+
+    // A tool call's block, row `key`: its heading (part 0 to a copy, not selectable itself: a
+    // click on it opens and closes the block), with agent `number`'s colour down its left edge;
+    // open, its input (part 1, its line breaks in `lines`) and its output (part 2, in `output`),
+    // cut short as get_shown_output says, with Show all or Show less. What of its look (`shown`)
+    // was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
+    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, number: u32, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8 } -> u8 {
+        let t = ui.theme
+        let lang = ui.lang
+        let tool = e.tool ifnull { return 0 }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let mark = get_agent_mark{ theme = t, number }
+        let bw = t.border_width
+        let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, gap = 0.0, padding = ui::inset{ by = 2.0 },
+            border = ui::SideColors{ top = t.border, right = t.border, bottom = t.border, left = mark.color }, border_width = ui::Insets{ left = 3.0, top = bw, right = bw, bottom = bw },
+            radius = ui::round{ radius = 4.0 }, ..
+        }, .. } }
+        let summary: []u8 = list::items{ list = tool.summary }
+        let head_text = write_tool_head{ &ui, tool = tool.* }
+        let head = begin_block_head{ &ui, label = head_text, shown }
+        let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
+        let color = get_tool_state_color{ theme = t, state = tool.state }
+        ui::add_icon{ &ui, icon = get_tool_state_icon{ state = tool.state }, size = t.font_size * 0.9, color }
+        ui::add_text{ &ui, text = get_tool_title{ &ui, tool = tool.* }, style = ui::TextStyle{ size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = write_tool_state{ &ui, tool = tool.* }, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        end_block_head{ &ui, head }
+        let name: []u8 = list::items{ list = tool.name }
+        ui::write_fmt{ &ui, text = tr::tool_tip{ lang, name, _ } }
+        let tip = ui::take_text{ &ui }
+        ui::add_tooltip{ &ui, anchor = head.id, text = tip }
+        if head.open {
+            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+                width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 6.0, bottom = 6.0 }, gap = 4.0,
+                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = bw, .. }, ..
+            }, .. } }
+            let code = ui::TextStyle{ font = mono, size = t.font_size * 0.85, .. }
+            add_part_label{ &ui, text = tr::tool_input{ lang } }
+            ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = tool.input }, style = code, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            add_part_label{ &ui, text = tr::tool_output{ lang } }
+            let all: []u8 = list::items{ list = tool.output }
+            if all.len == 0 {
+                let none = if tool.state == client::ToolState::running { tr::tool_no_output_yet{ lang } } else { tr::tool_no_output{ lang } }
+                ui::add_text{ &ui, text = none, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            } else {
+                let out = get_shown_output{ tool = tool.*, shown }
+                ui::add_selectable_long_text{ &ui, key, part = 2, text = out, style = code, box = ui::Box{ width = ui::GROW, .. }, lines = &output, version = e.version *% 2 +% @as(u32, shown & SHOWN_ALL) }
+                let whole = shown & SHOWN_ALL != 0
+                if whole or out.len < all.len {
+                    let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+                    if not whole {
+                        let clipped = write_clipped{ &ui, all, shown = out }
+                        // It gives room up to the button when the row is short.
+                        ui::add_text{ &ui, text = clipped, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                    }
+                    let label = if whole { tr::tool_show_less{ lang } } else { tr::tool_show_all{ lang } }
+                    if ui::add_button{ &ui, label, opts = ui::Opts{ id = "show all", icon = if whole { ui::lucide::chevrons_down_up } else { ui::lucide::chevrons_up_down }, .. } } { asked = SHOWN_ALL }
+                    ui::end{ &ui, scope = row }
+                }
+            }
+            ui::end{ &ui, scope = body }
+        }
+        ui::end{ &ui, scope = card }
+        return asked
+    }
+
+    // ---- catch-ups
+
+    // What a catch-up held, in words: its turns and tool calls, the turns left out, a new
+    // session's.
+    fn write_caught_up_held { mut ui: ui::Ui, caught: client::CaughtUp } -> []u8 {
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::entry_caught_up_turns{ lang, turns = @as(i64, caught.turns), _ } }
+        let turns = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::entry_caught_up_tools{ lang, tools = @as(i64, caught.tools), _ } }
+        let tools = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::entry_caught_up_held{ lang, turns, tools, _ } }
+        let held = ui::take_text{ &ui }
+        if caught.left == 0 and not caught.fresh { return held }
+        let mut left: []u8 = ""
+        if caught.left > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_caught_up_left{ lang, left = @as(i64, caught.left), _ } }
+            left = ui::take_text{ &ui }
+        }
+        let fresh = if caught.fresh { tr::entry_caught_up_fresh{ lang } } else { "" }
+        ui::write_fmt{ &ui, text = @fmt("{}{}{}{}{}", held, if left.len > 0 { " " } else { "" }, left, if fresh.len > 0 { " " } else { "" }, fresh) }
+        return ui::take_text{ &ui }
+    }
+
+    // What an agent was caught up on, row `key`: its heading (part 0 to a copy; a click opens and
+    // closes it), its icon and words in agent `number`'s colour; open, what it held (part 1) and
+    // the text the agent was given (part 2, its line breaks in `lines`). Whether it was asked to
+    // open or close.
+    fn show_catch_up { mut ui: ui::Ui, e: client::Entry, head_text: []u8, key: u64, number: u32, mut lines: ui::TextLines, shown: u8 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let color = get_agent_color{ theme = t, number }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
+        let head = begin_block_head{ &ui, label = head_text, shown }
+        ui::add_icon{ &ui, icon = ui::lucide::history, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
+        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        end_block_head{ &ui, head }
+        ui::add_tooltip{ &ui, anchor = head.id, text = tr::entry_caught_up_tip{ lang } }
+        if head.open {
+            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, gap = 4.0, .. }, .. } }
+            if let caught = e.caught {
+                ui::add_selectable_text{ &ui, key, part = 1, text = write_caught_up_held{ &ui, caught }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            }
+            let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+            ui::add_selectable_long_text{ &ui, key, part = 2, text = list::items{ list = e.text }, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            ui::end{ &ui, scope = body }
+        }
+        ui::end{ &ui, scope = col }
+        return head.toggled
+    }
+
+    // ---- agents added, changed, given a role, taken out
+
+    // What an agent added is, or an agent changed is now, or the role it took, in words (empty
+    // for an agent taken out): its program, model, effort, name, mode and role, as its note has
+    // them.
+    fn write_agent_note { mut ui: ui::Ui, e: client::Entry } -> []u8 {
+        let lang = ui.lang
+        let note = e.note ifnull { return "" }
+        let role: []u8 = list::items{ list = note.role }
+        if e.kind == client::Kind::role_taken {
+            ui::write_fmt{ &ui, text = tr::entry_role_taken_text{ lang, role, version = @as(i64, note.role_version), _ } }
+            return ui::take_text{ &ui }
+        }
+        ui::write_fmt{ &ui, text = tr::entry_agent_program{ lang, program = if note.agent == proto::Agent::codex { "codex" } else { "claude" }, _ } }
+        let program = ui::take_text{ &ui }
+        let model: []u8 = list::items{ list = note.model }
+        let effort: []u8 = list::items{ list = note.effort }
+        let name: []u8 = list::items{ list = note.name }
+        let new_role: []u8 = list::items{ list = note.new_role }
+        ui::write_fmt{ &ui, text = @fmt("{}, ", program) }
+        let mut what = ui::take_text{ &ui }
+        if model.len > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent_model{ lang, model, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = @fmt("{}", tr::entry_agent_own_model{ lang }) }
+        }
+        what = join_note{ &ui, what, more = ui::take_text{ &ui }, first = true }
+        if effort.len > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent_effort{ lang, effort, _ } }
+            what = join_note{ &ui, what, more = ui::take_text{ &ui }, first = false }
+        }
+        if name.len > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent_name{ lang, name, _ } }
+            what = join_note{ &ui, what, more = ui::take_text{ &ui }, first = false }
+        }
+        if e.kind == client::Kind::agent_added {
+            let mode = get_mode_name{ &ui, mode = e.mode }
+            ui::write_fmt{ &ui, text = tr::entry_agent_mode{ lang, name = mode, _ } }
+            what = join_note{ &ui, what, more = ui::take_text{ &ui }, first = false }
+        }
+        if role.len > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent_role{ lang, role, version = @as(i64, note.role_version), _ } }
+            what = join_note{ &ui, what, more = ui::take_text{ &ui }, first = false }
+        } else if new_role.len > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent_new_role{ lang, role = new_role, _ } }
+            what = join_note{ &ui, what, more = ui::take_text{ &ui }, first = false }
+        }
+        if e.kind == client::Kind::agent_changed {
+            ui::write_fmt{ &ui, text = tr::entry_agent_now{ lang, what, _ } }
+            let now = ui::take_text{ &ui }
+            if not note.fresh { return now }
+            ui::write_fmt{ &ui, text = @fmt("{} {}", now, tr::entry_agent_fresh{ lang }) }
+            return ui::take_text{ &ui }
+        }
+        ui::write_fmt{ &ui, text = tr::entry_agent_is{ lang, what, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // `what` and `more`, a comma between unless `what` is the program's word alone with its
+    // comma (`first`).
+    fn join_note { mut ui: ui::Ui, what: []u8, more: []u8, first: bool } -> []u8 {
+        ui::write_fmt{ &ui, text = @fmt("{}{}{}", what, if first { "" } else { ", " }, more) }
+        return ui::take_text{ &ui }
+    }
+
+    fn get_agent_note_icon { kind: client::Kind } -> ui::Icon {
+        return match kind { agent_added => ui::lucide::user_plus, agent_removed => ui::lucide::user_minus, role_taken => ui::lucide::id_card, else => ui::lucide::user_pen }
+    }
+
+    // An agent added, changed, given its role or taken out, row `key`: an icon and who (part 0) in
+    // agent `number`'s colour, and what it is now (part 1).
+    fn show_agent_note { mut ui: ui::Ui, e: client::Entry, head_text: []u8, key: u64, number: u32 } {
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = get_agent_note_icon{ kind = e.kind }, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
+            ui::add_selectable_text{ &ui, key, part = 0, text = head_text, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
+        }
+        let text = write_agent_note{ &ui, e }
+        if text.len > 0 { ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. } } }
+        ui::end{ &ui, scope = col }
+    }
+
+    // Whether an entry is an agent's note (show_agent_note).
+    fn is_agent_note { kind: client::Kind } -> bool {
+        return kind == client::Kind::agent_added or kind == client::Kind::agent_changed or kind == client::Kind::agent_removed or kind == client::Kind::role_taken
+    }
+
+    // ---- links
+
+    // A line of text that does something when clicked (or Enter and Space while it has the
+    // focus): `icon` and `text` in the theme's info colour, its fill while hovered, the hand over
+    // it, a button to the accessibility tree labelled `text`, `tip` its tooltip. It takes the rest
+    // of its row, and its text gives room up, cut short with dots, to what follows it in the row.
+    // Whether it was clicked.
+    fn add_link { mut ui: ui::Ui, name: []u8, text: []u8, icon: ui::Icon, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let clicked = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 6.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = t.info }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::button, label = text, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return clicked
+    }
+}

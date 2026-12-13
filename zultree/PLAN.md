@@ -520,7 +520,8 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     command carries its exit code.
   - **Diff:** the turn's diff, once at its end (Codex only).
   - **Checkpoints:** a turn's checkpoint, with the files it changed; the files reverted.
-  - **Approvals:** approval asked, approval answered.
+  - **Approvals:** approval asked (with the agent's id of the tool call it asks for, where the
+    agent gives one: Claude's tool_use_id, Codex's item id), approval answered.
   - **Plan:** an agent's to-do list changed.
 - A project's todo lists have records of their own (§4.4), not a thread's events.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
@@ -907,9 +908,9 @@ Every agent has a mode, and the mode can change between turns:
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
-  6), and what M7 builds: the real
-  transcript and composer (§6.2, §6.3; drafts are kept while the app runs), the diff view and the
-  todo lists (Changes and Todos only say which thread they follow). M6 step 11 made the composer
+  6), and what M7 builds: the composer (§6.3; drafts are kept while the app runs), the diff view
+  and the todo lists (Changes and Todos only say which thread they follow). M7 step 1 built the
+  transcript (§6.2). M6 step 11 made the composer
   the multi-line editor: Enter sends, Shift+Enter starts a new line, two to twelve lines high, each
   thread's draft its own editor's text (caret and undo included).
 - The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
@@ -926,31 +927,84 @@ Every agent has a mode, and the mode can change between turns:
 
 ### 6.2 Transcript
 
-- Each agent's messages are labelled and coloured by agent.
-- Markdown display for agent text, with coloured code blocks. M6 step 12 shows an agent's text as
-  markdown (`ui/markdown` over `md/`, `ui/PLAN.md` §12.14): code blocks in the monospace face with a
-  copy button, scrolled across when too wide; a line feed shows as a line break, as the agent's lines
-  were written; a link clicked opens in the OS's browser. A person's message is shown as it was
-  typed, plain (it is what they wrote, not a document), and a tool's output in the monospace face,
-  plain. A copy of selected markdown is its markdown source, as a chat app's is. M6 step 13
-  colours an agent's code blocks by their language (`syntax/`, `ui/PLAN.md` §12.15); inline code,
-  a person's message and a tool's output stay plain.
-- Tool calls shown as collapsible blocks: title, status, input, output.
-- Approval cards with allow once, allow for this agent, and deny. M4 step 4 built them: who wants
-  to do what, the command or the paths and what would be written, the buttons (Allow for this
-  agent's tooltip says what it allows; Deny… opens a field for the agent's message), and once
+M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/client.ctx`).
+
+- **Agents told apart.** An agent is named by its name, else by its program ("Claude", "Codex"),
+  with its number when the thread has had more than one agent ("Codex 2"). Its colour is the
+  theme's mark of its number: agent 1 the first mark (orange), agent 2 the second (teal), and so
+  on through the eight, then round again, in the dark and the light palette. Its texts have a dot
+  and its name in its colour over them, its tool blocks its colour down their left edge, its lines
+  (below) their icon in it. In a thread of several agents your message says which agent it went
+  to ("You → Codex 2"), and an agent's thinking, error, new session, mode and turn's end say whose
+  they are.
+- **Text.** An agent's text is markdown (`ui/markdown` over `md/`, `ui/PLAN.md` §12.14): code
+  blocks in the monospace face with a copy button, scrolled across when too wide, coloured by their
+  language (`syntax/`, §12.15); a line feed shows as a line break; a link clicked opens in the OS's
+  browser (web and mail addresses only). Inline code stays plain. Your message is shown as you
+  typed it, plain. Thinking is plain and muted.
+- **Tool calls** are blocks, closed at first. The heading has a chevron, an icon and a word for how
+  the call stands (running, done, failed, with a command's exit code, denied, or interrupted), what kind of tool
+  it is (command, edit, read, search, web, sub-agent; an MCP or zultree tool by its server and
+  name, "zultree: todo_add"), and what it acts on (its command, file, path, pattern, query, URL or
+  description; a Codex file change's paths). Its tooltip has the tool's name as the agent gave it.
+  A click on the heading, or Enter or Space while it has the focus, opens and closes it.
+  - Open, it shows the input, a field a line (`name: value`, a value of several lines indented
+    under its name), and the output, both in the monospace face. Codex's command output shows as
+    it comes.
+  - An output of more than 30 lines or 6,000 bytes shows its start, "Showing 30 of 412 lines" (cut
+    inside a line, "Showing 6,000 of 7,000 bytes") and Show all; shown whole, Show less. A line cut
+    at its break shows no carriage return.
+  - A call is denied when the last approval that asked for it was answered no, or when Codex says
+    it was declined. An approval asks for the running call whose id it names; one that names none
+    (Codex's MCP form) asks for its agent's one running call of that tool, and for none where the
+    agent has several.
+  - A turn's end ends its agent's calls still running, interrupted (as when the server died during
+    a command).
+  - Claude's and Codex's calls look the same: the client keeps each call's name, kind, summary,
+    input, whole output, exit code and state (`client::Tool`).
+- **Catch-ups.** What an agent was caught up on is a heading in its colour ("Codex 2 was caught up
+  on 3 messages") that opens the same way, to what it held (turns, tool calls, older turns left
+  out, a new session's whole thread) and the text the agent was given.
+- **Other events**, each a line:
+  - An agent added, changed, given its role or taken out: an icon and who, then what it is: its
+    program, model (or the program's own), effort, name, mode and role, or the new role it
+    researches. A change says what the agent is now, and whether its session ended.
+  - The agent's mode, where it is set.
+  - A session the agent couldn't resume, and why.
+  - Errors, in the danger colour.
+  - An archive, an unarchive and a revert.
+  - Not shown: a turn's start (your message stops waiting for it), the agent's session id, Codex's
+    turn diff (the turn's line of changed files covers it), and an `other` event (the agent's own
+    line, kept in the server's log for fixing bugs).
+- **Approval cards** with allow once, allow for this agent, and deny. M4 step 4 built them: who
+  wants to do what, the command or the paths and what would be written, the buttons (Allow for
+  this agent's tooltip says what it allows; Deny… opens a field for the agent's message), and once
   answered, how (another client's answer, or the server's own, shows the same). A plan's card has
-  Approve… (the mode to go on in) and Keep planning…. The agent's mode is a line where it is set.
-  The Threads tree's amber dot, the status bar's "N approvals waiting" and the desktop
-  notifications go by the thread list's count.
+  Approve… (the mode to go on in) and Keep planning…. The Threads tree's amber dot, the status
+  bar's "N approvals waiting" and the desktop notifications go by the thread list's count.
 - A message sent with the zultree tools is headed by who sent it ("Thread 3's agent 1",
   "Device 2"), not "You".
-- Text can be selected and copied anywhere in the transcript.
-- Stays pinned to the bottom while agents write; stays put if you have scrolled up.
-- Loads the last few turns first, older turns as you scroll up. M6 step 9 does this in the
-  window: the transcript's list starts with the last 40 entries and adds 40 older ones above as
-  the view nears its top; the client still receives the whole transcript from the server.
-- "Turn 7 changed 4 files" links to that turn's diff.
+- **A turn's end** says how it ended, its tokens and its cost. Once its checkpoint is in it says
+  "Turn 7 changed 4 files", a link across the line, its words cut short with dots where the
+  line is narrow, that opens that turn's changes in Changes (the Changes panel of
+  §6.5 until the diff view, M7 step 5), and Revert to this turn…. A checkpoint that failed says
+  why.
+- **Selecting and copying.** Text can be selected and copied anywhere in the transcript, entries
+  scrolled out of view too. A block's heading is copied as one line (its kind, what it acts on, how
+  it stands), and its input and output while it is open, as much of the output as shows. A click
+  on a heading opens or closes its block; it doesn't select.
+- **Scrolling.** The transcript stays at the bottom while agents write, whichever agents; it stays
+  put if you have scrolled up. Opening or closing a block keeps its heading where it was, and what
+  is below it moves, at the bottom too; a block that gets shorter with its heading above the view
+  (Show less at the end of a long output) has its heading at the view's top. Scrolled back to the
+  bottom, the transcript follows again.
+- **Older turns.** The transcript starts with the last 40 entries and adds 40 older ones above as
+  the view nears its top. The client still receives the whole transcript from the server. An
+  event the client can't take (no memory) is asked for again, with those after it. Which
+  blocks are open, and which outputs are shown whole, is kept while the app runs, and stays as
+  older entries load.
+- `--demo 1 --thread 9` shows a thread of Claude 1 and Codex 2 with all of this; the tour
+  (`desktop/tour.txt`) opens its blocks.
 
 ### 6.3 Composer
 
@@ -987,8 +1041,8 @@ Every agent has a mode, and the mode can change between turns:
 - Handles very long diffs without slowing down.
 - "Revert to this turn" button.
 - M4 step 3 built a first version: a turn's end in the transcript says "Turn 7 changed 4 files",
-  with Show changes and Revert to this turn…; Changes lists the files of a turn or of all
-  changes, and an opened file shows its diff in diff colours.
+  with Revert to this turn… (the line a link to the turn's changes since M7 step 1); Changes lists
+  the files of a turn or of all changes, and an opened file shows its diff in diff colours.
 
 ### 6.6 Inside the app
 
@@ -1174,7 +1228,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 
 ### M7: Full desktop app
 
-- [ ] 1. The real transcript (section 6.2).
+- [x] 1. The real transcript (section 6.2).
 - [ ] 2. The composer (section 6.3).
 - [ ] 3. Approval cards.
 - [ ] 4. Todo lists (section 6.4).

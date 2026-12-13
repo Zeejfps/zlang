@@ -351,6 +351,77 @@ fn reveals_a_row_by_the_least_move { mut t: Test, mut mem: Mem } -> ! {
 
 // ---- the pin
 
+// A row held keeps its place though rows above it in view change height in the same frame
+// (review #5): row 45 held at 200 while row 40 grows by 100 and row 45 itself by 200.
+#test
+fn holds_a_row_where_it_is_while_rows_above_it_grow { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 50, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @require(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    ui::hold_row{ rows = &s.cache, index = 45, top = 200 }
+    for k in [40, 45] {
+        list::items{ list = s.heights }[k] = if k == 40 { 120.0 } else { 220.0 }
+        list::items{ list = s.versions }[k] = 1
+        ui::touch_row{ rows = &s.cache, index = @as(u32, k), version = 1 }
+    }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // held: its top where it was, the grown row above it pushed up instead
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 40 } }.y == 200 - 120 - 4 * 20)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A row held where it is (hold_row: a block the program opens) keeps its top in the view while it
+// grows, at a pinned list's end too: the list is unpinned, rows appended after it move nothing, and
+// it pins itself again once the view reaches the end.
+#test
+fn holds_a_row_where_it_is_while_it_grows { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 50, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // pinned: the 1000 pixels' last 300 in view, row 45 at 200
+    @require(&t, s.list.pinned)
+    @require(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    ui::hold_row{ rows = &s.cache, index = 45, top = 200 }
+    list::items{ list = s.heights }[45] = 220.0
+    list::items{ list = s.versions }[45] = 1
+    ui::touch_row{ rows = &s.cache, index = 45, version = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // the frame it grows in: its top where it was, the end below the view
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    @expect(&t, not s.list.pinned)
+    try add_rows{ &s, at = 50, count = 10, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // rows appended: nothing moves
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y == 200)
+    // back at the end: pinned again
+    ui::pin_rows{ rows = &s.cache }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 59 } }.y == 280)
+    // held at the end and shrunk back: the view held to the new end, pinned again after
+    ui::hold_row{ rows = &s.cache, index = 45, top = find_row{ ui = w.ui, key = get_key{ s, index = 45 } }.y }
+    list::items{ list = s.heights }[45] = 20.0
+    list::items{ list = s.versions }[45] = 2
+    ui::touch_row{ rows = &s.cache, index = 45, version = 2 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 59 } }.y == 280)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
 // A following list starts at its end and stays there: rows appended, a last row that grows, a
 // short list that becomes long.
 #test

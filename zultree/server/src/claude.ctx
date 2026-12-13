@@ -62,9 +62,10 @@ namespace claude {
         unknown,
     }
 
-    // A control request of Claude's: can_use_tool's tool, its input, and what it is about.
+    // A control request of Claude's: can_use_tool's tool, its input, what it is about, and the
+    // tool call it asks for.
     #json_gen::codec
-    struct ControlIn { subtype: []u8, tool_name: ?[]u8, input: ?json::Raw, description: ?[]u8, agent_id: ?[]u8 }
+    struct ControlIn { subtype: []u8, tool_name: ?[]u8, input: ?json::Raw, description: ?[]u8, agent_id: ?[]u8, tool_use_id: ?[]u8 }
 
     // Claude's answer to a control request of the server's: an error says why it was refused.
     #json_gen::codec
@@ -414,20 +415,21 @@ namespace claude {
         let tool_kind = kind_of{ name = tool }
         // A sub-agent's request is its own, not the thread's agent's: never by a rule.
         let own = request.agent_id == null
+        let call = request.tool_use_id ifnull ""
         if tool == "ExitPlanMode" {
-            return approval::Ask{ kind = proto::ApprovalKind::plan, tool, summary = fields.plan ifnull "", input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_plan, rule = false }
+            return approval::Ask{ kind = proto::ApprovalKind::plan, tool, summary = fields.plan ifnull "", input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_plan, rule = false, call }
         }
         if tool_kind == proto::ToolKind::command {
-            return approval::Ask{ kind = proto::ApprovalKind::command, tool, summary = fields.command ifnull about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own }
+            return approval::Ask{ kind = proto::ApprovalKind::command, tool, summary = fields.command ifnull about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call }
         }
         if tool_kind == proto::ToolKind::file_edit {
             let path = fields.file_path ifnull (fields.notebook_path ifnull "")
             let paths = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = if path.len > 0 { 1 } else { 0 } }
             if path.len > 0 { paths[0] = path }
-            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own }
+            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own, call }
         }
         let kind = if tool_kind == proto::ToolKind::mcp or tool_kind == proto::ToolKind::zultree { proto::ApprovalKind::mcp } else { proto::ApprovalKind::other }
-        return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own }
+        return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call }
     }
 
     fn start_turn { mut state: State, emit: Emit } -> ! {

@@ -1,5 +1,5 @@
 // A turn's checkpoint in the transcript and the Changes panel (panels.ctx, changes.ctx): the turn's
-// end says how many files it changed, its Show changes and Revert to this turn… say what was
+// end says how many files it changed, a link to them, and its link and Revert to this turn… say what was
 // pressed; the panel lists the changes' files, and a file opened shows its diff, coloured as a
 // diff, asked of the server once.
 
@@ -29,7 +29,8 @@ fn a_turns_end_says_what_it_changed { mut t: Test, mut mem: Mem } -> ! {
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
     @expect(&t, has_drawn{ ui, text = "Turn 3 changed 4 files" })
-    @require(&t, ui_test::click{ &d, &ui, path = "show changes", show = desk::show_transcript{ &app, thread = 9, _ } })
+    // The line is a link to the turn's changes.
+    @require(&t, ui_test::click{ &d, &ui, path = "Turn 3 changed 4 files", show = desk::show_transcript{ &app, thread = 9, _ } })
     @expect(&t, app.entry_act == desk::EntryAct::turn{ turn = 3, revert = false })
     app.entry_act = null
     @require(&t, ui_test::click{ &d, &ui, path = "revert", show = desk::show_transcript{ &app, thread = 9, _ } })

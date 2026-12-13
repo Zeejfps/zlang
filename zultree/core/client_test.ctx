@@ -45,6 +45,10 @@ namespace client_tests {
         return list::items{ list = e.text }
     }
 
+    fn list_text { l: list::List(u8, heap::Heap) } -> []u8 from l {
+        return list::items{ list = l }
+    }
+
     #test
     fn a_threads_events_make_its_transcript { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -82,8 +86,10 @@ namespace client_tests {
         @expect(&t, entry_text{ e = es[1] } == "Let me look.")
         @expect(&t, es[1].whole)
         @expect(&t, es[2].kind == client::Kind::tool)
-        @expect(&t, entry_text{ e = es[2] } == "Bash {\"command\":\"ls\"}\n→ no such file")
         @expect(&t, es[2].failed)
+        let tool = es[2].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = tool.name } == "Bash" and list_text{ l = tool.summary } == "ls" and list_text{ l = tool.input } == "command: ls")
+        @expect(&t, list_text{ l = tool.output } == "no such file" and tool.state == client::ToolState::failed)
         // a turn's end is its data, which the app writes in its own words
         @expect(&t, es[3].kind == client::Kind::turn and entry_text{ e = es[3] }.len == 0)
         @expect(&t, es[3].ended == client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 10, output_tokens = 2, cost_usd = 0.25 })
@@ -391,7 +397,8 @@ namespace client_tests {
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let tr = client::find_transcript{ client = c, thread = 1 } ifnull { return alloc::out_of_memory }
         @require(&t, tr.entries.len == 1)
-        @expect(&t, entry_text{ e = list::items{ list = tr.entries }[0] } == "Read {}\n→ a\tb\n[image]\nc")
+        let tool = list::items{ list = tr.entries }[0].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = tool.output } == "a\tb\n[image]\nc" and tool.state == client::ToolState::done)
     }
 
     // The connection's task wakes the window only when the mailbox had nothing the window had not
@@ -438,7 +445,8 @@ namespace client_tests {
         let c = client::new_client{ heap = &h }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
         try client::apply_event{ client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
-        list::items{ list = entries }[0].text.realloc = refuse_large
+        let tool = list::items{ list = entries }[0].tool ifnull { return alloc::out_of_memory }
+        tool.output.realloc = refuse_large
         let before = list::items{ list = entries }[0].version
         let long = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
         let failed = client::apply_event{ client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
@@ -683,5 +691,208 @@ namespace client_tests {
         let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
         try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"roles\",\"project\":{},\"roles\":[{{\"id\":1,\"versions\":2,\"latest\":{{\"n\":2,\"time\":1,\"by\":{{\"type\":\"you\"}},\"name\":\"Reviewer\",\"mode\":\"plan\",\"size\":3}}}}]}}", project) }
         return std::utf8::view{ b }.bytes
+    }
+    // A thread of two agents' entries, made from their events.
+    fn apply_events { c: client::Client, mut entries: list::List(client::Entry, heap::Heap), events: []proto::Event, agents: []u32 } -> ! {
+        for e at i in events { try client::apply_event{ client = c, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+    }
+
+    // A tool call (the transcript's tool blocks, PLAN.md §6.2): what it acts on in a line, its input
+    // a field a line (a string of several lines indented under its name), Codex's command output
+    // as it streams and then whole, its exit code and failure; one whose approval is denied is
+    // denied (Claude's, linked by its agent and name, before its end and after), as is a Codex
+    // file change declined, whose status is no output; a file change's summary is its paths.
+    #test
+    fn a_tool_call_keeps_its_input_output_and_state { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make test\",\"cwd\":\"C:/w\"}" } },
+            proto::Event::tool_output_delta{ item = 1, text = "ok 1\n" },
+            proto::Event::tool_output_delta{ item = 1, text = "not ok 2\n" },
+            // Agent 1's edit, asked for and denied.
+            proto::Event::tool_started{ item = 2, id = "b", name = "Edit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"C:/w/a.txt\",\"old_string\":\"one\\ntwo\",\"new_string\":\"three\",\"replace_all\":false}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/w/a.txt", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = "no", told = true, mode = null },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"no\"" }, failed = true, exit_code = null },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"ok 1\\nnot ok 2\\n1 failed\\n\"" }, failed = true, exit_code = 2 },
+            proto::Event::tool_started{ item = 3, id = "c", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.txt\",\"kind\":{\"type\":\"add\"}},{\"path\":\"b.txt\"}]" } },
+            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"declined\"" }, failed = true, exit_code = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 1, 1, 1, 1, 2, 2, 2]
+        try apply_events{ c, &entries, events = events[..], agents = agents[..] }
+        let es = list::items{ list = entries }
+        @require(&t, es.len == 4)
+        let command = es[0].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = command.summary } == "make test" and list_text{ l = command.input } == "command: make test\ncwd: C:/w")
+        @expect(&t, list_text{ l = command.output } == "ok 1\nnot ok 2\n1 failed\n")
+        @expect(&t, command.state == client::ToolState::failed and command.exit_code == 2 and es[0].failed and es[0].agent == 2)
+        let edit = es[1].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, edit.approval == 1 and edit.state == client::ToolState::denied)
+        @expect(&t, list_text{ l = edit.summary } == "C:/w/a.txt")
+        @expect(&t, list_text{ l = edit.input } == "file_path: C:/w/a.txt\nold_string:\n  one\n  two\nnew_string: three\nreplace_all: false")
+        let change = es[3].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = change.summary } == "a.txt, b.txt" and change.state == client::ToolState::denied and change.output.len == 0)
+        @expect(&t, list_text{ l = change.input } == "path: a.txt\nkind: {\"type\":\"add\"}\n\npath: b.txt")
+
+        // Denied while it runs: denied at once, and still once it ends.
+        let mut more = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let later: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "d", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm -r x\"}" } },
+            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r x", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+        ]
+        let by: [_]u32 = [1, 1]
+        try apply_events{ c, entries = &more, events = later[..], agents = by[..] }
+        let first = list::items{ list = more }[0]
+        let before = first.version
+        try client::apply_event{ client = c, entries = &more, n = 3, agent = 1, event = proto::Event::approval_answered{ approval = 4, answer = proto::Answer::deny, message = null, told = true, mode = null } }
+        let call = list::items{ list = more }[0]
+        let state = call.tool ifnull { return alloc::out_of_memory }
+        @expect(&t, state.state == client::ToolState::denied and call.version != before and not call.whole)
+    }
+
+    // What an agent was caught up on, and an agent added, changed, given its role and taken out:
+    // an entry each, with what the event said.
+    #test
+    fn agent_events_and_catch_ups_are_entries { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5", effort = "high", mode = proto::Mode::ask, name = "", role = "Reviewer", role_id = 3, role_version = 2, new_role = null },
+            proto::Event::caught_up{ after = 0, through = 2, fresh = false, turns = 2, messages = 3, tools = 4, left = 1, text = "<zultree-catch-up>" },
+            proto::Event::agent_changed{ agent = proto::Agent::claude, model = "", effort = "", name = "Rev", fresh = true, role = null, role_id = null, role_version = null },
+            proto::Event::role_taken{ role = "Tester", id = 4, version = 1 },
+            proto::Event::agent_removed,
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2]
+        try apply_events{ c, &entries, events = events[..], agents = agents[..] }
+        let es = list::items{ list = entries }
+        @require(&t, es.len == 5)
+        @expect(&t, es[0].kind == client::Kind::agent_added and es[0].mode == proto::Mode::ask and es[0].agent == 2)
+        let added = es[0].note ifnull { return alloc::out_of_memory }
+        @expect(&t, added.agent == proto::Agent::codex and list_text{ l = added.model } == "gpt-5" and list_text{ l = added.role } == "Reviewer" and added.role_version == 2)
+        @expect(&t, es[1].kind == client::Kind::caught_up and es[1].item == 3 and list_text{ l = es[1].text } == "<zultree-catch-up>")
+        @expect(&t, es[1].caught == client::CaughtUp{ turns = 2, messages = 3, tools = 4, left = 1, fresh = false })
+        let changed = es[2].note ifnull { return alloc::out_of_memory }
+        @expect(&t, es[2].kind == client::Kind::agent_changed and changed.fresh and changed.agent == proto::Agent::claude and list_text{ l = changed.name } == "Rev")
+        let taken = es[3].note ifnull { return alloc::out_of_memory }
+        @expect(&t, es[3].kind == client::Kind::role_taken and list_text{ l = taken.role } == "Tester" and taken.role_version == 1)
+        @expect(&t, es[4].kind == client::Kind::agent_removed)
+    }
+    // Review of M7 step 1: an approval reaches the call it names (#1), the last of its approvals
+    // (#2); one that names none, the agent's one running call of that name, and none where it
+    // has two.
+    #test
+    fn an_approval_reaches_the_call_it_names { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "ta", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"a\"}" } },
+            proto::Event::tool_started{ item = 2, id = "tb", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"b\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = "ta" },
+            // withdrawn and asked again: the second is the one answered
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::cancelled, message = null, told = true, mode = null },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = "ta" },
+            proto::Event::approval_answered{ approval = 2, answer = proto::Answer::deny, message = null, told = true, mode = null },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = 0 },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"no\"" }, failed = true, exit_code = null },
+            // naming no call: two running calls of that name, so neither
+            proto::Event::tool_started{ item = 3, id = "tc", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
+            proto::Event::tool_started{ item = 4, id = "td", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
+            proto::Event::approval{ approval = 3, kind = proto::ApprovalKind::command, tool = "Bash", summary = "c", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+            proto::Event::tool_ended{ item = 4, output = json::Raw{ text = "null" }, failed = false, exit_code = 0 },
+            // and now its one running call of that name
+            proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "c", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        try apply_events{ c, &entries, events = events[..], agents = agents[..] }
+        let es = list::items{ list = entries }
+        let a = es[0].tool ifnull { return alloc::out_of_memory }
+        let b = es[1].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, a.approval == 2 and a.state == client::ToolState::denied)
+        @expect(&t, b.approval == 0 and b.state == client::ToolState::done)
+        let tc = es[4].tool ifnull { return alloc::out_of_memory }
+        let td = es[5].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, tc.approval == 4 and td.approval == 0)
+    }
+
+    // A turn's end closes its agent's calls still running, interrupted (#3); an approval after it
+    // reaches none of them.
+    #test
+    fn a_turns_end_interrupts_its_running_calls { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "a", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null },
+        ]
+        // agent 2's call goes on: its turn hasn't ended
+        let agents: [_]u32 = [1, 2, 1, 1]
+        try apply_events{ c, &entries, events = events[..], agents = agents[..] }
+        let es = list::items{ list = entries }
+        let a = es[0].tool ifnull { return alloc::out_of_memory }
+        let b = es[1].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, a.state == client::ToolState::interrupted and es[0].whole and a.approval == 0)
+        @expect(&t, b.state == client::ToolState::running and not es[1].whole)
+    }
+
+    // A streamed output replaced by the whole keeps one copy's room (#8); a Codex rename's summary
+    // has where it goes (#11).
+    #test
+    fn a_streamed_output_keeps_one_copy_and_a_rename_says_where { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        try client::apply_event{ client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "a", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
+        let piece: [1000]u8 = ['x'; 1000]
+        for _ in 0..100 { try client::apply_event{ client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_output_delta{ item = 1, text = piece[..] } } }
+        let mut whole = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try client::add_text{ text = &whole, bytes = "\"" }
+        for _ in 0..100 { try client::add_text{ text = &whole, bytes = piece[..] } }
+        try client::add_text{ text = &whole, bytes = "\"" }
+        try client::apply_event{ client = c, &entries, n = 3, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = list::items{ list = whole } }, failed = false, exit_code = 0 } }
+        let call = list::items{ list = entries }[0].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, call.output.len == 100000)
+        @expect(&t, call.output.items.len < 150000)
+        try client::apply_event{ client = c, &entries, n = 4, agent = 1, event = proto::Event::tool_started{ item = 2, id = "b", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.md\",\"kind\":{\"type\":\"update\",\"move_path\":\"b.md\"}},{\"path\":\"c.md\"}]" } } }
+        let change = list::items{ list = entries }[1].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = change.summary } == "a.md → b.md, c.md")
+    }
+
+    // A record that can't be taken for memory isn't lost (#9): the call stays running, the records
+    // after it wait, and the thread is followed again from before it; sent again, it is taken.
+    #test
+    fn a_record_that_finds_no_memory_is_asked_for_again { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":1,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"item\":1,\"id\":\"t\",\"name\":\"Bash\",\"kind\":\"command\",\"input\":{}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        let tr = client::find_transcript{ client = c, thread = 1 } ifnull { return alloc::out_of_memory }
+        let call = list::items{ list = tr.entries }[0].tool ifnull { return alloc::out_of_memory }
+        call.output.realloc = refuse_large
+        let rest = "{\"type\":\"events\",\"thread\":1,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"tool_ended\",\"item\":1,\"output\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"failed\":false}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":2,\"text\":\"after\"}}]}"
+        try post{ &mailbox, &mem, text = rest }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, tr.received == 1 and not list::items{ list = tr.entries }[0].whole and tr.entries.len == 1)
+        let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, asked == "{\"type\":\"subscribe\",\"thread\":1,\"after\":1}\n")
+        // A record past it, before it is sent again, waits for it.
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":1,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":2,\"text\":\"after\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, tr.received == 1 and tr.entries.len == 1)
+        call.output.realloc = heap::alloc
+        try post{ &mailbox, &mem, text = rest }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, tr.received == 3 and tr.entries.len == 2 and list::items{ list = tr.entries }[0].whole)
+        @expect(&t, list_text{ l = call.output }.len == 106 and call.state == client::ToolState::done)
     }
 }

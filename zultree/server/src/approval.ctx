@@ -68,10 +68,11 @@ namespace approval {
     // An agent's request for approval, as its conversion tells it: what it is for, the tool, its
     // summary and input (proto::Event's `approval`), the files an edit writes, the agent's id of
     // the request (Claude's request_id; Codex's JSON-RPC id as it was written), how it is
-    // answered, and whether allowing it for this agent may make a rule, or a rule allow it
-    // (`rule`; the header says which can't).
+    // answered, whether allowing it for this agent may make a rule, or a rule allow it (`rule`;
+    // the header says which can't), and the agent's id of the tool call it asks for (`call`:
+    // Claude's tool_use_id, Codex's item id; empty where it names none), which its event carries.
     #json_gen::codec
-    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool }
+    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool, call: []u8 = "" }
 
     // What allowing an approval for this agent allows (the header): its agent, its kind and tool,
     // and its pattern, a command's start or a files' pattern (none for another tool's: its name
@@ -427,7 +428,7 @@ namespace approval {
         let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent, ask, patterns, windows = value.windows }
         let stopping = a.link.stop != hub::Stop::none
         let id = t.last_approval + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval{ approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval{ approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns, call = if ask.call.len > 0 { ask.call } else { null } } }
         let u = hub::find{ value, id = thread } ifnull { return }
         let p = find_pending{ t = u, approval = id } ifnull { return }
         for c in ask.request { try list::push{ list = &p.request, item = c } }

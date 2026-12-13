@@ -1,0 +1,528 @@
+// The transcript's agents and blocks (transcript.ctx, PLAN.md §6.2): each agent named and in its
+// colour, in both palettes; a tool's block closed at first, opened by a click to its input and
+// output, a long output cut short until Show all, its state in words; a catch-up that opens to
+// what the agent was given; an agent's note; a copy of what is shown; the test language; the view
+// pinned while two agents write, and still where it was when a block opens or closes; a block
+// kept open as older entries load above it.
+
+use std::{Mem, Test, heap, json, list, utf8}
+
+namespace blocks {
+    struct Pane { ui: ui::Ui, d: ui_test::Driver }
+
+    fn make_pane { heap: *mut heap::Heap, height: i32 } -> !Pane {
+        let pane_ui = try make_transcript_ui{ heap }
+        return Pane{ ui = pane_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 600, height, scale = 1.0, dt = 0.125, clipboard = 65536 } }
+    }
+
+    // Frames until one asks for no other (at least 2, at most 10).
+    fn settle { mut p: Pane, mut app: desk::App } {
+        let mut n: u32 = 0
+        while n < 10 {
+            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            n = n + 1
+            if n >= 2 and not p.d.requests.animating { break }
+        }
+    }
+
+    // A click on the node labelled `label`, then frames until the transcript settles.
+    fn click { mut p: Pane, mut app: desk::App, label: []u8 } -> bool {
+        let n = find_labeled{ ui = p.ui, label } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        settle{ &p, &app }
+        return true
+    }
+
+    fn is_open { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return n.flags & ui::NODE_OPEN != 0
+    }
+
+    // The colour the last frame drew `text` in; null where it drew none.
+    fn find_text_color { ui: ui::Ui, text: []u8 } -> ?ui::Color {
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span, color } { if ui::get_text{ ui, span } == text { return color } }
+        }
+        return null
+    }
+
+    // Where the last frame drew `text` (its top); null where it drew none.
+    fn find_text_y { ui: ui::Ui, text: []u8 } -> ?i32 {
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span, y } { if ui::get_text{ ui, span } == text { return y } }
+        }
+        return null
+    }
+
+    // Thread 9, listed, of Claude 1 and Codex 2.
+    fn add_two_agents { mut app: desk::App } -> ! {
+        try add_thread{ c = &app.client, id = 9, project = 1 }
+        for number in [1, 2] {
+            let mut a = client::Agent{
+                thread = 9, number = @as(u32, number), agent = if number == 1 { proto::Agent::claude } else { proto::Agent::codex },
+                model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = proto::Mode::ask, name = client::new_text{ client = app.client },
+                running = false, approvals = 0, process = false, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+            }
+            try list::push{ list = &app.client.agents, item = a }
+        }
+    }
+
+    // Thread 9's transcript of `events`, each by the agent `agents` gives it.
+    fn add_events { mut app: desk::App, events: []proto::Event, agents: []u32 } -> ! {
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
+    }
+
+    // `count` lines of output, `ok N` each.
+    fn write_lines { count: usize, into: *mut utf8::Builder(heap::Heap) } -> ![]u8 {
+        for k in 1..count + 1 { try utf8::push_fmt{ b = into, text = @fmt("ok {}\n", k) } }
+        return utf8::view{ b = into.* }.bytes
+    }
+
+    const RUN_LABEL: []u8 = "Command make test (Failed, exit code 2)"
+
+    // Codex 2's command, its 40 lines of output failing: closed at first, its heading its kind,
+    // what it runs and how it ended; opened by a click, its input and its first 30 lines, with how
+    // many show and Show all, which shows them all; a copy has the heading, the input and the
+    // output shown; a click on the heading closes it.
+    #test
+    fn a_tool_block_opens_to_its_input_and_output { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let out = try write_lines{ count = 40, into = &b }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make test\",\"cwd\":\"C:/w\"}" } },
+            proto::Event::tool_output_delta{ item = 1, text = out },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "null" }, failed = true, exit_code = 2 },
+        ]
+        let agents: [_]u32 = [2, 2, 2]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try make_pane{ heap = &h, height = 900 }
+        settle{ &p, &app }
+        @expect(&t, find_labeled{ ui = p.ui, label = RUN_LABEL } != null and not is_open{ ui = p.ui, label = RUN_LABEL })
+        @expect(&t, has_shape{ ui = p.ui, text = "Command" } and has_shape{ ui = p.ui, text = "make test" } and has_shape{ ui = p.ui, text = "Failed, exit code 2" })
+        @expect(&t, not has_shape{ ui = p.ui, text = "ok 1" })
+        @require(&t, click{ &p, &app, label = RUN_LABEL })
+        @expect(&t, is_open{ ui = p.ui, label = RUN_LABEL })
+        @expect(&t, has_shape{ ui = p.ui, text = "command: make test" } and has_shape{ ui = p.ui, text = "ok 30" } and not has_shape{ ui = p.ui, text = "ok 31" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 40 lines" })
+        // the output's colour is the text's: no code colours
+        @expect(&t, find_text_color{ ui = p.ui, text = "ok 30" } == p.ui.theme.text)
+        @require(&t, click{ &p, &app, label = "show all" })
+        @expect(&t, has_shape{ ui = p.ui, text = "ok 40" } and not has_shape{ ui = p.ui, text = "Showing 30 of 40 lines" })
+        // Ctrl+A and Ctrl+C: the heading, the input and the output as shown
+        let line = find_text_y{ ui = p.ui, text = "ok 2" } ifnull -1
+        @require(&t, line >= 0)
+        _ = ui_test::move_pointer{ ui = &p.ui, x = 40, y = line + 4 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        let copied = ui_test::get_clipboard{ d = p.d }
+        let mut want = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &want, text = @fmt("{}\ncommand: make test\ncwd: C:/w\n{}", RUN_LABEL, out) }
+        @expect(&t, copied == utf8::view{ b = want }.bytes)
+        // closed again by a click on its heading
+        @require(&t, click{ &p, &app, label = RUN_LABEL })
+        @expect(&t, not is_open{ ui = p.ui, label = RUN_LABEL } and not has_shape{ ui = p.ui, text = "ok 1" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // A tool's state in words and its icon's colour: running, done, failed, denied (its approval
+    // answered no); the keys open a focused heading.
+    #test
+    fn a_tool_block_says_how_it_stands { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Read", kind = proto::ToolKind::file_read, input = json::Raw{ text = "{\"file_path\":\"a.txt\"}" } },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm -r x\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = true, mode = null },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"denied\"" }, failed = true, exit_code = null },
+            proto::Event::tool_started{ item = 3, id = "c", name = "mcp__zultree__todo_add", kind = proto::ToolKind::zultree, input = json::Raw{ text = "{\"text\":\"paint\"}" } },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try make_pane{ heap = &h, height = 900 }
+        ui::set_theme{ ui = &p.ui, theme = desk::make_zultree_light{} }
+        settle{ &p, &app }
+        let th = p.ui.theme
+        @expect(&t, find_text_color{ ui = p.ui, text = "Done" } == th.success)
+        @expect(&t, find_text_color{ ui = p.ui, text = "Denied" } == th.warning)
+        @expect(&t, find_text_color{ ui = p.ui, text = "Running" } == th.info)
+        // an MCP tool by its server and name
+        @expect(&t, has_shape{ ui = p.ui, text = "zultree: todo_add" })
+        @expect(&t, find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } != null)
+        // the keys: Enter on the focused heading opens it
+        let n = find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } ifnull { return }
+        ui::set_focus{ ui = &p.ui, id = n.id }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
+        settle{ &p, &app }
+        @expect(&t, is_open{ ui = p.ui, label = "Read a.txt (Done)" } and has_shape{ ui = p.ui, text = "one" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Two agents told apart: each heading names its agent with its number, in its mark's text
+    // colour, in the dark palette and the light one; your message says which it went to.
+    #test
+    fn each_agent_is_named_and_coloured_dark { mut t: Test, mut mem: Mem } -> ! { try check_agent_colours{ &t, &mem, dark = true } }
+
+    #test
+    fn each_agent_is_named_and_coloured_light { mut t: Test, mut mem: Mem } -> ! { try check_agent_colours{ &t, &mem, dark = false } }
+
+    fn check_agent_colours { mut t: Test, mut mem: Mem, dark: bool } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "hi", by = null },
+            proto::Event::text{ item = 1, text = "from claude" },
+            proto::Event::text{ item = 2, text = "from codex" },
+        ]
+        let agents: [_]u32 = [2, 1, 2]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try make_pane{ heap = &h, height = 600 }
+        ui::set_theme{ ui = &p.ui, theme = if dark { desk::make_zultree_dark{} } else { desk::make_zultree_light{} } }
+        settle{ &p, &app }
+        let th = p.ui.theme
+        let one = ui::get_mark_text{ theme = th, mark = th.marks[0] }
+        let two = ui::get_mark_text{ theme = th, mark = th.marks[1] }
+        @expect(&t, one != two)
+        @expect(&t, find_text_color{ ui = p.ui, text = "Claude 1" } == one)
+        @expect(&t, find_text_color{ ui = p.ui, text = "Codex 2" } == two)
+        @expect(&t, has_shape{ ui = p.ui, text = "You → Codex 2" })
+        // every mark's text against the transcript's background: the palettes' check (theme_test.ctx)
+        @expect(&t, ui::get_contrast{ a = one, b = th.background } >= 4.5 and ui::get_contrast{ a = two, b = th.background } >= 4.5)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    const CATCH_UP: []u8 = "<zultree-catch-up>\nTurn 1, Claude 1:\n  You: hi\n</zultree-catch-up>"
+
+    // A catch-up's heading says who and on how many messages; closed, its text isn't shown;
+    // opened, what it held and the text. An agent added, changed and taken out: a line each.
+    #test
+    fn a_catch_up_opens_and_agents_have_their_lines { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let events: [_]proto::Event = [
+            proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5", effort = "high", mode = proto::Mode::ask, name = "", role = "Reviewer", role_id = 3, role_version = 2, new_role = null },
+            proto::Event::caught_up{ after = 0, through = 1, fresh = false, turns = 1, messages = 3, tools = 2, left = 1, text = CATCH_UP },
+            proto::Event::agent_changed{ agent = proto::Agent::claude, model = "", effort = "", name = "", fresh = true, role = null, role_id = null, role_version = null },
+            proto::Event::agent_removed,
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try make_pane{ heap = &h, height = 600 }
+        settle{ &p, &app }
+        let label = "Codex 2 was caught up on 3 messages"
+        @expect(&t, find_labeled{ ui = p.ui, label } != null and not has_shape{ ui = p.ui, text = "  You: hi" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex 2 joined the thread" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex, model gpt-5, effort high, mode Ask, role Reviewer, version 2." })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex 2 changed" } and has_shape{ ui = p.ui, text = "Codex 2 was taken out of the thread" })
+        @expect(&t, approval_cards::has_shape_starting{ ui = p.ui, text = "Now Claude, the program's own model. Its session ended:" })
+        @require(&t, click{ &p, &app, label })
+        @expect(&t, is_open{ ui = p.ui, label })
+        @expect(&t, has_shape{ ui = p.ui, text = "  You: hi" })
+        @expect(&t, approval_cards::has_shape_starting{ ui = p.ui, text = "From 1 turn, with 2 tool calls. 1 older turn was left out" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // In the test language: the blocks' words are its, and nothing is dropped or misused.
+    #test
+    fn blocks_show_in_the_test_language { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let events: [_]proto::Event = [
+            proto::Event::caught_up{ after = 0, through = 1, fresh = true, turns = 1, messages = 1, tools = 0, left = 0, text = CATCH_UP },
+            proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ls\"}" } },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } },
+            proto::Event::checkpoint{ turn = 1, base = "", commit = "c", files = [], count = 2, error = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try make_pane{ heap = &h, height = 600 }
+        p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
+        settle{ &p, &app }
+        @require(&t, click_first_head{ &p, &app })
+        let mut pseudo = 0
+        for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
+            if c is text{ text = span } {
+                let s = ui::get_text{ ui = p.ui, span }
+                if s.len >= 3 and s[..3] == "⟦" { pseudo = pseudo + 1 }
+            }
+        }
+        @expect(&t, pseudo >= 4)
+        @expect(&t, has_shape{ ui = p.ui, text = "  You: hi" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // The first block heading's click (a tree node), whatever its words.
+    fn click_first_head { mut p: Pane, mut app: desk::App } -> bool {
+        for i in 0..ui::get_node_count{ ui = p.ui } {
+            let n = ui::get_node{ ui = p.ui, index = i } ifnull { continue }
+            if n.role != ui::Role::tree_node { continue }
+            _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+            settle{ &p, &app }
+            return true
+        }
+        return false
+    }
+
+    // Two agents writing at once keep the transcript at its end; a block opened there keeps its
+    // heading where it was (the list unpinned, the end below the view); scrolled back to the end,
+    // the transcript is pinned again and follows; a block closed keeps its heading too.
+    #test
+    fn stays_pinned_while_two_agents_write_and_still_when_a_block_opens { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let out = try write_lines{ count = 25, into = &b }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        for k in 0..12 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null } }
+            try list::push{ list = &agents, item = @as(u32, k % 2) + 1 }
+        }
+        try list::push{ list = &events, item = proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
+        try list::push{ list = &agents, item = 1 }
+        try list::push{ list = &events, item = proto::Event::tool_output_delta{ item = 1, text = out } }
+        try list::push{ list = &agents, item = 1 }
+        try list::push{ list = &events, item = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "null" }, failed = false, exit_code = 0 } }
+        try list::push{ list = &agents, item = 1 }
+        try list::push{ list = &events, item = proto::Event::text_delta{ item = 2, text = "Claude: " } }
+        try list::push{ list = &agents, item = 1 }
+        try list::push{ list = &events, item = proto::Event::text_delta{ item = 3, text = "Codex: " } }
+        try list::push{ list = &agents, item = 2 }
+        try add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let mut p = try make_pane{ heap = &h, height = 300 }
+        settle{ &p, &app }
+        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        // both agents' texts grow, turn about
+        for k in 0..12 {
+            let es = list::items{ list = tr.entries }
+            let e = &es[es.len - 2 + k % 2]
+            try client::add_text{ text = &e.text, bytes = "more words that wrap the line further " }
+            e.version = e.version + 1
+            settle{ &p, &app }
+            let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+            @expect(&t, view.rows.pinned)
+        }
+        let label = "Command make (Done)"
+        let before = find_labeled{ ui = p.ui, label } ifnull { return }
+        @require(&t, click{ &p, &app, label })
+        let after = find_labeled{ ui = p.ui, label } ifnull { return }
+        // the heading where it was, the list unpinned
+        @expect(&t, after.rect.y == before.rect.y)
+        @expect(&t, is_open{ ui = p.ui, label })
+        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        @expect(&t, not view.rows.pinned)
+        // more text: the view stays
+        let es = list::items{ list = tr.entries }
+        try client::add_text{ text = &es[es.len - 1].text, bytes = "and more" }
+        es[es.len - 1].version = es[es.len - 1].version + 1
+        settle{ &p, &app }
+        @expect(&t, (find_labeled{ ui = p.ui, label } ifnull before).rect.y == before.rect.y)
+        // closed again: its heading where it was
+        @require(&t, click{ &p, &app, label })
+        @expect(&t, not is_open{ ui = p.ui, label })
+        // End: pinned again
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
+        let rows_id = ui::make_id{ ui = p.ui, name = "transcript" }
+        ui::set_focus{ ui = &p.ui, id = rows_id }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
+        settle{ &p, &app }
+        let again = desk::find_view{ &app, thread = 9 } ifnull { return }
+        @expect(&t, again.rows.pinned)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // A block opened among the last entries stays open as older entries load above it: its look is
+    // its entry's, not its row's.
+    #test
+    fn a_block_stays_open_as_older_entries_load { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        for _ in 0..99 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null } }
+            try list::push{ list = &agents, item = 1 }
+        }
+        try list::push{ list = &events, item = proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
+        try list::push{ list = &agents, item = 2 }
+        try add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let mut p = try make_pane{ heap = &h, height = 300 }
+        settle{ &p, &app }
+        let label = "Command make (Running)"
+        @require(&t, click{ &p, &app, label })
+        @expect(&t, is_open{ ui = p.ui, label })
+        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        @require(&t, view.from == 60)
+        // to the top: older entries load above
+        for _ in 0..30 {
+            _ = ui_test::move_pointer{ ui = &p.ui, x = 100, y = 100 }
+            _ = ui_test::turn_wheel{ ui = &p.ui, dx = 0.0, dy = 10.0 }
+            settle{ &p, &app }
+        }
+        let moved = desk::find_view{ &app, thread = 9 } ifnull { return }
+        @expect(&t, moved.from == 0)
+        @expect(&t, list::items{ list = moved.shown }[99] == desk::SHOWN_OPEN)
+        // and back down to it, still open
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
+        ui::set_focus{ ui = &p.ui, id = ui::make_id{ ui = p.ui, name = "transcript" } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
+        settle{ &p, &app }
+        @expect(&t, is_open{ ui = p.ui, label } and has_shape{ ui = p.ui, text = "No output yet." })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+    // Review of M7 step 1, #7: a cut output keeps no carriage return of a line cut at its break;
+    // the lines shown count an empty one; a cut inside a line says bytes.
+    #test
+    fn a_cut_output_says_what_shows { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut crlf = utf8::builder{ realloc = heap::alloc, heap = &h }
+        for k in 0..31 { try utf8::push_fmt{ b = &crlf, text = @fmt("line {}\r\n", k) } }
+        let a = utf8::view{ b = crlf }.bytes
+        let n = desk::count_shown_bytes{ text = a }
+        @expect(&t, a[n - 1] != '\r' and a[n - 1] == '9')
+        @expect(&t, desk::write_clipped{ &ui, all = a, shown = a[..n] } == "Showing 30 of 31 lines")
+        let mut gap = utf8::builder{ realloc = heap::alloc, heap = &h }
+        for k in 0..29 { try utf8::push_fmt{ b = &gap, text = @fmt("line {}\n", k) } }
+        try utf8::push_fmt{ b = &gap, text = @fmt("\nlast") }
+        let g = utf8::view{ b = gap }.bytes
+        let m = desk::count_shown_bytes{ text = g }
+        @expect(&t, desk::write_clipped{ &ui, all = g, shown = g[..m] } == "Showing 30 of 31 lines")
+        let long: [7000]u8 = ['x'; 7000]
+        let l = desk::count_shown_bytes{ text = long[..] }
+        @expect(&t, l == 6000 and desk::write_clipped{ &ui, all = long[..], shown = long[..l] } == "Showing 6,000 of 7,000 bytes")
+    }
+
+    // #4: a block clicked in the frame older entries load above it keeps its heading where it was.
+    #test
+    fn a_block_clicked_as_older_entries_load_stays_put { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        for _ in 0..99 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null } }
+            try list::push{ list = &agents, item = 1 }
+        }
+        try list::push{ list = &events, item = proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
+        try list::push{ list = &agents, item = 2 }
+        try add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let mut p = try make_pane{ heap = &h, height = 300 }
+        settle{ &p, &app }
+        let label = "Command make (Running)"
+        let before = find_labeled{ ui = p.ui, label } ifnull { return }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = before.rect.x + 4, y = before.rect.y + before.rect.h / 2 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        // the click's frame loads 40 older entries above
+        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        @require(&t, view.toggle != null)
+        try desk::add_older_entries{ view }
+        settle{ &p, &app }
+        let after = find_labeled{ ui = p.ui, label } ifnull { return }
+        @expect(&t, is_open{ ui = p.ui, label } and after.rect.y == before.rect.y)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // #6: Show less clicked at the end of a long output shown whole puts the block's heading at
+    // the view's top, not far past it.
+    #test
+    fn show_less_at_a_long_outputs_end_shows_its_heading { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let out = try write_lines{ count = 1000, into = &b }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "null" }, failed = false, exit_code = 0 },
+            proto::Event::text{ item = 2, text = "after" },
+        ]
+        let agents: [_]u32 = [1, 1, 1]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        let call = list::items{ list = tr.entries }[0].tool ifnull { return }
+        try client::add_text{ text = &call.output, bytes = out }
+        let mut p = try make_pane{ heap = &h, height = 300 }
+        settle{ &p, &app }
+        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        list::items{ list = view.shown }[0] = desk::SHOWN_OPEN | desk::SHOWN_ALL
+        ui::pin_rows{ rows = &view.rows }
+        settle{ &p, &app }
+        @require(&t, find_labeled{ ui = p.ui, label = "show all" } != null)
+        @require(&t, click{ &p, &app, label = "show all" })
+        let head = find_labeled{ ui = p.ui, label = "Command make (Done)" } ifnull { return }
+        @expect(&t, head.rect.y >= 0 and head.rect.y < 60)
+        @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 1000 lines" } or has_shape{ ui = p.ui, text = "ok 1" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // #10: in the test language, in a narrow transcript, a cut output's Show all and a turn's
+    // Revert stay inside it.
+    #test
+    fn controls_stay_in_a_narrow_transcript_in_the_test_language { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_agents{ &app }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let out = try write_lines{ count = 40, into = &b }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } },
+            proto::Event::tool_output_delta{ item = 1, text = out },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "null" }, failed = false, exit_code = 0 },
+            proto::Event::turn_ended{ turn = 12, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } },
+            proto::Event::checkpoint{ turn = 12, base = "", commit = "c", files = [], count = 24, error = null },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1]
+        try add_events{ &app, events = events[..], agents = agents[..] }
+        let narrow_ui = try make_transcript_ui{ heap = &h }
+        let mut p = Pane{ ui = narrow_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 220, height = 2000, scale = 1.0, dt = 0.125, clipboard = 16 } }
+        p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
+        settle{ &p, &app }
+        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        list::items{ list = view.shown }[0] = desk::SHOWN_OPEN
+        settle{ &p, &app }
+        // the transcript's 16 units of padding each side
+        let right = 220 - 16
+        let all = find_labeled{ ui = p.ui, label = "show all" } ifnull { return }
+        let revert = find_labeled{ ui = p.ui, label = "revert" } ifnull { return }
+        @expect(&t, all.rect.x + all.rect.w <= right)
+        @expect(&t, revert.rect.x + revert.rect.w <= right)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+}

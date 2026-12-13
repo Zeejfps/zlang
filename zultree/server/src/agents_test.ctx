@@ -1081,7 +1081,7 @@ namespace agents_tests {
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 4294967295, time = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "", effort = "", mode = proto::Mode::full, name = "", role = "", role_id = null, role_version = null, new_role = null } }
         @expect(&t, hub::add_agent{ &value, &fs, &mem, thread, kind = proto::Agent::claude, mode = null, model = "", effort = "", name = "", role = hub::RoleChoice{ .. }, time = 0 } is hub::too_many_agents)
         // An approval of agent 7, which the thread hasn't: cancelling ends.
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 7, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ls", input = json::Raw{ text = "{}" }, patterns = [] } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 7, time = 0, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ls", input = json::Raw{ text = "{}" }, patterns = [], call = null } }
         @expect(&t, (hub::find{ value, id = thread } ifnull { return }).approvals.len == 1)
         try approval::cancel_all{ &value, &fs, &mem, thread, agent = null, time = 0, write = false }
         @expect(&t, (hub::find{ value, id = thread } ifnull { return }).approvals.len == 0)
