@@ -6,7 +6,10 @@ use build::Build
 // server on its own), and `kotor/tools/ctxc test zultree/server` for its tests and proto's. Its
 // tests start fakeagent (zultree/fakeagent), which this builds too: `--exe fakeagent`. The
 // end-to-end test (zultree/tests) is a program of this build as well, which needs the server and
-// fakeagent: `ctxc test zultree/server --exe e2e`.
+// fakeagent: `ctxc test zultree/server --exe e2e`. On Windows it builds zultree-serverw
+// (zultree/serverw) too, the server without a console window that the login task runs, which
+// goes beside zultree-server: `kotor/tools/ctxc exe zultree/server --exe zultree-serverw -o
+// DIR/zultree-serverw.exe`.
 #build::sources{ dir = "../../json_gen" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree-server", root = "src" }
@@ -27,5 +30,12 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     if not json_gen::generate{ &b, &fs, &mem, exe = e2e } { return 1 }
     build::tests_need{ &b, exe = e2e, program = exe }
     build::tests_need{ &b, exe = e2e, program = fake }
+    // On Windows, the server without a console window, for the task that starts it at login
+    // (service.ctx): a GUI-subsystem program that runs zultree-server beside it.
+    if build::os{ &b } == std::Os::windows {
+        let windowless = build::exe{ &b, name = "zultree-serverw", root = "../serverw" }
+        build::hide_console{ &b, exe = windowless, on = true }
+        build::deny_unchecked{ &b, exe = windowless, except = [] }
+    }
     return 0
 }

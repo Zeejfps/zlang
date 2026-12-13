@@ -72,7 +72,7 @@ namespace agent {
     // server's (a test's fakeagent takes its recording so), how long a Stop waits (and a closed
     // process before it is killed), a failed start's first wait, and how long a process with
     // nothing to do stays.
-    struct Programs { claude: [][]u8, codex: [][]u8, stop_ns: u64 = STOP_NS, retry_ns: u64 = RETRY_NS, idle_ns: u64 = IDLE_NS }
+    struct Programs { claude: [][]u8, codex: [][]u8, stop_ns: u64 = STOP_NS, retry_ns: u64 = RETRY_NS, idle_ns: u64 = IDLE_NS, data: []u8 = "" }
 
     // What your message starts with after the agent's session couldn't be resumed.
     const LOST_NOTE: []u8 = "(zultree: your earlier session in this thread couldn't be resumed, so this is a new session: it has none of the thread's earlier messages.)\n\n"
@@ -480,6 +480,11 @@ namespace agent {
         }
         let options = proc::Options{ env = list::items{ list = env }, dir = start.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, die_with_parent = true, .. }
         let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
+        // Its group, in the data folder until it has been waited for (groups.ctx): what a server
+        // that dies leaves of it, the next ends. One that can't be recorded runs all the same.
+        let mut gb: [groups::PATH_MOST]u8
+        let recorded = groups::record{ &proc, &fs, data = programs.data, child, into = gb[..] } iferr { gb[..0] }
+        defer groups::forget{ &fs, path = recorded }
         // The pipes are this task's, closed once the tasks that use them have ended (the tasks,
         // declared after, end first): never by the wait that releases the child while they read.
         let mut input = child.stdin

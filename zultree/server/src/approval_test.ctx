@@ -6,7 +6,7 @@
 // what waits; and a mode changed between turns, which the next turn takes. Each recording starts
 // with fakeagent's `echo`, so what the server wrote to the agent is in the thread's stderr.log.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, arena, fs, heap, json, list, mem, slice, sync, task, test, utf8}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, arena, fs, heap, json, list, mem, proc, slice, sync, task, test, utf8}
 
 namespace approval_tests {
     const SECOND: u64 = 1000000000
@@ -916,5 +916,61 @@ namespace approval_tests {
         @expect(&t, asked < two and two < written.len)
         @expect(&t, find{ text = written[two + 1..], part = "\"text\":\"two\"" } == written.len - two - 1)
         @expect(&t, not contains{ text = written, part = "after the recording's end" })
+    }
+
+    // A file is inside the slot as it really is: one there, one not there yet (in a folder that
+    // isn't there either), but not one through a link made in the slot to a folder outside it
+    // (a junction on Windows, a symbolic link elsewhere), nor, on Linux and macOS, a file that is
+    // a link out of it. Made in a folder beside the test, and removed, the links as links.
+    #test
+    fn a_link_out_of_the_slot_leads_out_of_it { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let mut h = heap::new{ &mem }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let mut bb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &bb, text = @fmt("{}/link_slot_test", test::dir{ &t }) }
+        let base = utf8::view{ b = bb }.bytes
+        slot_tests::remove_tree{ &fs, &mem, dir = base }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = base }
+        let slot = try join{ heap = &h, a = base, b = "slot" }
+        let outside = try join{ heap = &h, a = base, b = "outside" }
+        let link = try join{ heap = &h, a = slot, b = "out" }
+        try fs::make_dir{ &fs, path = base }
+        try fs::make_dir{ &fs, path = slot }
+        try fs::make_dir{ &fs, path = outside }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "a.txt" }, bytes = "a" }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = outside, b = "b.txt" }, bytes = "b" }
+        if windows {
+            @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = link }, try backslashed{ heap = &h, path = outside }], env = [] } == 0)
+        } else {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", outside, link], env = [] } == 0)
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", try join{ heap = &h, a = outside, b = "b.txt" }, try join{ heap = &h, a = slot, b = "f.txt" }], env = [] } == 0)
+        }
+        @expect(&t, inside{ &fs, &mem, slot, path = try join{ heap = &h, a = slot, b = "a.txt" }, windows })
+        @expect(&t, inside{ &fs, &mem, slot, path = try join{ heap = &h, a = slot, b = "new.txt" }, windows })
+        @expect(&t, inside{ &fs, &mem, slot, path = try join{ heap = &h, a = slot, b = "sub/new.txt" }, windows })
+        @expect(&t, not inside{ &fs, &mem, slot, path = try join{ heap = &h, a = link, b = "b.txt" }, windows })
+        @expect(&t, not inside{ &fs, &mem, slot, path = try join{ heap = &h, a = link, b = "new.txt" }, windows })
+        if not windows {
+            @expect(&t, not inside{ &fs, &mem, slot, path = try join{ heap = &h, a = slot, b = "f.txt" }, windows })
+        }
+    }
+
+    fn inside { mut fs: Fs, mut mem: Mem, slot: []u8, path: []u8, windows: bool } -> bool {
+        let paths: [1][]u8 = [path]
+        return approval::are_really_inside{ &fs, &mem, paths = paths[..], cwd = slot, windows }
+    }
+
+    // `path` with `\\` for each `/`, for cmd's commands, from the heap.
+    fn backslashed { mut heap: heap::Heap, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = path.len }
+        for c at i in path { out[i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
+    // a, `/`, b, from the heap.
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut out = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &out, text = @fmt("{}/{}", a, b) }
+        return list::take{ list = &out.bytes }
     }
 }

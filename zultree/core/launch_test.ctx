@@ -20,21 +20,6 @@ namespace launch_tests {
         @expect(&t, argv[1] == "service" and argv[2] == "install" and argv[3] == "--data" and argv[6] == "1")
     }
 
-    // A data folder in full: as it is, from the working folder, from the working drive's root,
-    // from a drive's working folder only where that is the working drive.
-    #test
-    fn a_data_folder_is_made_full { mut t: Test } {
-        let mut b: [256]u8
-        @expect(&t, client::qualify_path{ path = "/srv/z", working = "/home/a", windows = false, into = b[..] } == "/srv/z")
-        @expect(&t, client::qualify_path{ path = "z", working = "/home/a", windows = false, into = b[..] } == "/home/a/z")
-        @expect(&t, client::qualify_path{ path = "C:\\z", working = "G:/w", windows = true, into = b[..] } == "C:\\z")
-        @expect(&t, client::qualify_path{ path = "\\\\host\\z", working = "G:/w", windows = true, into = b[..] } == "\\\\host\\z")
-        @expect(&t, client::qualify_path{ path = "\\stores", working = "G:/w", windows = true, into = b[..] } == "G:/stores")
-        @expect(&t, client::qualify_path{ path = "g:stores\\z", working = "G:/w", windows = true, into = b[..] } == "G:/w/stores\\z")
-        @expect(&t, client::qualify_path{ path = "D:stores", working = "G:/w", windows = true, into = b[..] } == null)
-        @expect(&t, client::qualify_path{ path = "stores", working = "G:/w", windows = true, into = b[..] } == "G:/w/stores")
-    }
-
     // A server started here listens on 127.0.0.1 only: no other address is one to start it for.
     #test
     fn a_server_is_started_for_127_0_0_1_only { mut t: Test } -> ! {

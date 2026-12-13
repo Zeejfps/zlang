@@ -1,0 +1,15 @@
+// zultree-serverw's own (main.ctx): the server beside it, and the data folder its arguments give.
+
+use std::Test
+
+namespace serverw_tests {
+    #test
+    fn finds_the_server_beside_it_and_the_data_folder { mut t: Test } {
+        let mut b: [64]u8
+        @expect(&t, serverw::find_server{ exe = "C:/Program Files/z/zultree-serverw.exe", windows = true, into = b[..] } == "C:/Program Files/z/zultree-server.exe")
+        @expect(&t, serverw::find_server{ exe = "/opt/z/zultree-serverw", windows = false, into = b[..] } == "/opt/z/zultree-server")
+        @expect(&t, serverw::find_server{ exe = "zultree-serverw", windows = false, into = b[..] } == null)
+        @expect(&t, serverw::find_data{ args = ["--data", "C:/d", "--port", "7421"] } == "C:/d")
+        @expect(&t, serverw::find_data{ args = ["--port", "7421", "--data"] } == null)
+    }
+}

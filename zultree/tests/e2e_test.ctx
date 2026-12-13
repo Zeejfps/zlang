@@ -37,16 +37,17 @@ namespace e2e_tests {
 
     fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
         let mut h = heap::new{ &mem }
-        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
-        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
-        for name in names {
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries {
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { continue }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, e.name) } iferr { continue }
             let path = utf8::view{ b }.bytes
-            if fs::size{ &fs, path } is fs::is_directory {
-                remove_tree{ &fs, &mem, dir = path }
-            } else {
-                _ = fs::remove{ &fs, path } iferr {}
+            match e.kind {
+                directory => { remove_tree{ &fs, &mem, dir = path } }
+                // A link as a link, never what it leads to: a junction is removed as a folder.
+                link => { fs::remove_dir{ &fs, path } iferr { _ = fs::remove{ &fs, path } iferr {} } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
             }
         }
         _ = fs::remove_dir{ &fs, path = dir } iferr {}
@@ -480,11 +481,12 @@ namespace e2e_tests {
         return try read_address{ &proc, out, into = line[..] }
     }
 
-    // A server killed while its agent runs a turn: the agent and what it started end with it (a
-    // Job Object). The next server, on the same data folder, ends the turn interrupted. Windows
-    // only: elsewhere what the agent started outlives a server that dies (on Linux
-    // PR_SET_PDEATHSIG ends the agent alone; macOS ends nothing), and std can't end a group a
-    // process that died left, so the test would leave its processes running.
+    // A server killed while its agent runs a turn, the agent having started a process of its own
+    // (it adds to beat.txt while it runs). The next server, on the same data folder, ends what
+    // the dead one left running, and the turn interrupted. On Windows the agent and what it
+    // started end with the server (a Job Object); on Linux the agent does (PR_SET_PDEATHSIG), and
+    // what it started is left, as on macOS the agent too, for the next server to end: the groups
+    // the dead server recorded in the data folder (groups.ctx).
     #test
     fn a_server_that_dies_leaves_no_agent_behind { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
         let server = test::program{ &t, name = "zultree-server" } ifnull {
@@ -493,10 +495,6 @@ namespace e2e_tests {
         }
         let fake = test::program{ &t, name = "fakeagent" } ifnull {
             test::skip{ &t, why = "run through ctxc test zultree/server, which builds fakeagent" }
-            return
-        }
-        if proc::os{ &proc } != std::Os::windows {
-            test::skip{ &t, why = "what an agent started outlives a server that dies, but on Windows: std can't end it" }
             return
         }
         let mut h = heap::new{ &mem }
@@ -557,18 +555,19 @@ namespace e2e_tests {
             _ = proc::kill{ &proc, child } iferr {}
             _ = proc::wait{ &proc, &child } iferr {}
         }
-        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
-        let before = get_size{ &fs, path = beat }
-        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
-        @expect(&t, get_size{ &fs, path = beat } == before)
 
-        // The next server ends the turn the dead one left running.
+        // The next server ends what the dead one left running, before it says it listens, and
+        // the turn the dead one left running.
         let mut child: proc::Child
         let address = try start_server{ &proc, server, fake, data, recording, &child }
         defer {
             _ = proc::kill{ &proc, child } iferr {}
             _ = proc::wait{ &proc, &child } iferr {}
         }
+        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
+        let before = get_size{ &fs, path = beat }
+        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
+        @expect(&t, get_size{ &fs, path = beat } == before)
         let mut token: [64]u8
         try client::read_local_token{ &fs, data, into = &token }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }

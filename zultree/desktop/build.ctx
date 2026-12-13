@@ -42,6 +42,9 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::link{ &b, exe, lib = "freetype" }
     build::link{ &b, exe, lib = "harfbuzz" }
     build::optimize{ &b, exe, level = 2 }
+    // No console window on Windows: the app is started from a shortcut or the desktop, not a
+    // terminal.
+    build::hide_console{ &b, exe, on = true }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
     if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
     return 0

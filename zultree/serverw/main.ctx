@@ -1,0 +1,79 @@
+// zultree-serverw (PLAN.md §5.1): zultree-server without a console window, for the Task Scheduler
+// task that starts it at each login on Windows (server/src/service.ctx). It is built as a
+// GUI-subsystem program (build::hide_console), to which Windows gives no console, and so shows no
+// window. It runs zultree-server from its own folder with the arguments it was given, the
+// server's output and errors going into the data folder's start.log (`--data`'s), and ends when
+// the server ends, with its exit code. The server ends with it (std's die_with_parent), as when
+// Task Scheduler ends the task. The server has a console of its own that shows no window, as std
+// gives every program a program without a console starts, and so has what it starts.
+
+use std::{Args, Fs, Proc, fs, proc, slice}
+
+namespace serverw {
+    // The file in the data folder the server's output goes to, as `zultree-server start`'s does.
+    const START_LOG: []u8 = "start.log"
+    // The most arguments the server is given: the task gives four.
+    const ARGS_MOST: usize = 64
+
+    // zultree-server (zultree-server.exe on Windows) in the folder of `exe`, this program's
+    // path, into `into`; null where `exe` has no folder or the path doesn't fit.
+    fn find_server { exe: []u8, windows: bool, into: []mut u8 } -> ?[]u8 from into {
+        let name: []u8 = if windows { "zultree-server.exe" } else { "zultree-server" }
+        let mut dir = exe.len
+        while dir > 0 and exe[dir - 1] != '/' and exe[dir - 1] != '\\' { dir = dir - 1 }
+        if dir == 0 or dir + name.len > into.len { return null }
+        slice::copy(u8){ dst = into[..dir], src = exe[..dir] }
+        slice::copy(u8){ dst = into[dir..dir + name.len], src = name }
+        return into[..dir + name.len]
+    }
+
+    // Makes `dir` and each folder on the way to it that isn't there, as the server would.
+    fn make_dirs { mut fs: Fs, dir: []u8 } -> ! {
+        for c at i in dir {
+            if (c == '/' or c == '\\') and i > 0 and dir[i - 1] != ':' and dir[i - 1] != '/' and dir[i - 1] != '\\' {
+                try make_one_dir{ &fs, dir = dir[..i] }
+            }
+        }
+        try make_one_dir{ &fs, dir }
+    }
+
+    fn make_one_dir { mut fs: Fs, dir: []u8 } -> ! {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+    }
+
+    // The data folder `--data` gives among `args`, if it gives one.
+    fn find_data { args: [][]u8 } -> ?[]u8 from args {
+        for a at i in args { if a == "--data" and i + 1 < args.len { return args[i + 1] } }
+        return null
+    }
+}
+
+fn main { mut fs: Fs, mut proc: Proc, args: Args } -> i32 {
+    let mut sb: [4200]u8
+    let server = serverw::find_server{ exe = proc::exe_path{ &proc }, windows = proc::os{ &proc } == std::Os::windows, into = sb[..] } ifnull { return 1 }
+    if args.len + 1 > serverw::ARGS_MOST { return 2 }
+    let mut argv: [64][]u8
+    argv[0] = server
+    for a at i in args { argv[i + 1] = a }
+    // The server's output into start.log, in the data folder (made if it isn't there), where
+    // there is one.
+    let mut log: ?fs::File = null
+    if let data = serverw::find_data{ args } {
+        let mut pb: [4200]u8
+        let n = data.len + 1 + serverw::START_LOG.len
+        if n <= pb.len and serverw::make_dirs{ &fs, dir = data } is ok {
+            slice::copy(u8){ dst = pb[..data.len], src = data }
+            pb[data.len] = '/'
+            slice::copy(u8){ dst = pb[data.len + 1..n], src = serverw::START_LOG }
+            log = fs::open{ &fs, path = pb[..n], mode = fs::Mode::write } iferr { null }
+        }
+    }
+    let output = if let f = log { proc::Stdio::file{ file = f } } else { proc::Stdio::ignore }
+    let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = output, stderr = output, die_with_parent = true, .. }
+    let spawned = proc::spawn{ &proc, argv = argv[..args.len + 1], options }
+    if let f = log { _ = fs::close{ &fs, file = f } iferr {} }
+    let mut child = spawned iferr { return 1 }
+    return proc::wait{ &proc, &child } iferr { 1 }
+}

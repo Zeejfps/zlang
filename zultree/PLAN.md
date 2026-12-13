@@ -168,19 +168,20 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   seconds later (2 when the system asks: Windows ends a program 5 seconds after it asks) is
   killed, with everything it started, and the turns end interrupted in their logs, written by the
   server itself for an agent that didn't finish within a second more. A second Ctrl-C ends the
-  server at once. On Windows an agent shares the server's console, so a Ctrl-C typed there
-  reaches it too, and a turn whose agent ends of it first ends failed rather than interrupted:
-  std's process group (a Job Object) doesn't start a process in a console group of its own
-  (`CREATE_NEW_PROCESS_GROUP`), as a POSIX process group keeps the terminal's SIGINT away. A server that dies writes
+  server at once. A Ctrl-C typed in the server's terminal or console doesn't reach an agent:
+  it runs in a group of its own (a console process group of its own, with Ctrl-C off, on
+  Windows). A server that dies writes
   nothing: loading a log whose turn was left open ends it interrupted, and says which messages
   didn't run (a `message_removed` event each). A script or git that runs as the server stops is
   killed. A message the agent's process took and never started a turn for, or that is dropped
   after failed starts, gets a `message_removed` event besides the `error`.
 - An agent's process runs in a group of its own (a Job Object on Windows, a process group
   elsewhere) that is killed with it, and dies with the server. On Windows a server that dies takes
-  the whole group with it. On Linux only the agent dies with it (`PR_SET_PDEATHSIG`); what the agent
-  started is left, and std has no way yet to find or end a group left by an earlier run (no
-  process listing, no kill by id), so the next server can't clean it up. A log line that can't be read is kept in
+  the whole group with it. On Linux only the agent dies with it (`PR_SET_PDEATHSIG`), and on macOS
+  nothing does. So the server lists each group it starts (an agent's, a script's) in the data
+  folder's `groups` folder while it runs, and takes it off once it has ended. A server that
+  starts ends what is left of each group listed there, if it is still that group and not one that
+  took its number since, then empties the folder. It ends no other process. A log line that can't be read is kept in
   `events.jsonl.bad` and replaced by an error event, so the log always loads.
 - Writing to an agent that has closed its input fails, and doesn't end the server.
 
@@ -384,8 +385,9 @@ Every agent has a mode, and the mode can change between turns:
   that names no tool, Codex's input to a running command, its `humanCommand`, a network host, and
   a file change asking for a root. The server answers what a rule allows itself (`rule`). The
   rules come from the log, so they last through a restart; setting a stricter mode (Plan, Ask,
-  Auto-edit, Full, in that order) drops them. std can't tell a link in a path, so a link made in
-  the slot (a command, which asks) is followed.
+  Auto-edit, Full, in that order) drops them. A file a link leads out of the slot isn't inside
+  it: a file in a folder that is a link to one outside the slot, or a file that is itself such a
+  link. The server follows the links in the part of the path that is there.
 - A deny's message goes to Claude with its deny. Codex's `decline` takes no message: the event
   says it wasn't told.
 - **Plan:** Claude's `ExitPlanMode` asks as a plan, whose card shows it. Approve, which names the
@@ -429,15 +431,16 @@ Every agent has a mode, and the mode can change between turns:
   admin rights. M4 step 6 built it (`server/src/service.ctx`):
   - Windows: the task `zultree-server-DOMAIN-USER`, your own, with a logon trigger for you, made
     by `schtasks /create /xml` from a definition written as UTF-16 into the data folder and removed
-    after; `schtasks /run` starts it. Task Scheduler expands `%NAME%`, so a program or data folder
-    with a `%` in its path is refused. Linux: `zultree.service` in `$XDG_CONFIG_HOME/systemd/user`
+    after; `schtasks /run` starts it. It runs `zultree-serverw` (below). Task Scheduler expands
+    `%NAME%`, so a program or data folder with a `%` in its path is refused. Linux: `zultree.service` in `$XDG_CONFIG_HOME/systemd/user`
     (`~/.config/systemd/user` without it), `systemctl --user daemon-reload`, `enable`, `restart`;
     it is started again 5 seconds after it fails, but not after exit code 3 (another server has
     the data folder). macOS:
     `~/Library/LaunchAgents/zlang.zultree.server.plist`, `launchctl load -w` (it starts at once and
     at each login; its output goes to `start.log`).
-  - It runs the program that installed it, where it is: nothing is copied. A new build in the same
-    place is the one that runs; a program moved is installed again. It is given the data folder and
+  - It runs the program that installed it, where it is (on Windows `zultree-serverw` beside it):
+    nothing is copied. A new build in the same place is the one that runs; a program moved is
+    installed again. It is given the data folder and
     the port (`--data`, `--port`), and on Linux and macOS the `PATH` of the shell that installed it,
     where `claude` and `codex` are found.
   - Install again replaces it, each file written to a new file and renamed; a step that fails puts
@@ -453,9 +456,8 @@ Every agent has a mode, and the mode can change between turns:
   folder, or something else answers on the port. `zultree-server stop` asks the one on the data
   folder and port to stop (with the local token: a paired device may not), and waits until it has
   ended and let go of the folder.
-- A data folder is made a full path first: on Windows `\x` gets the working drive, and `C:x` the
-  working folder where `C:` is its drive, else it is refused (std's make_absolute takes both for
-  full paths).
+- A data folder is made a full path first: on Windows `\x` gets the working drive, and `C:x` that
+  drive's working folder.
 - If the desktop app finds no local server, it offers to start one. The server then runs on its
   own, not as a child of the app. M4 step 6 built it (`desktop/start.ctx`, `core/launch.ctx`): a
   server on this machine (any loopback address, without `--token`) is reached with the local
@@ -464,16 +466,19 @@ Every agent has a mode, and the mode can change between turns:
   offers "Start server", with "Start it when I log in" (the service), or "Not now"; the status bar
   then has "Start…". The program is `--server-exe`, else `zultree-server` beside the app, else
   `zultree-server` on `PATH`. The app runs its `start` (or `service install`) and waits for it to
-  end: `start` starts the server with its output in `start.log`, in a process group of its own
-  (std's `group`: a Job Object that doesn't end it with its starter on Windows, a process group
-  that the terminal's Ctrl-C doesn't reach elsewhere), and ends once it answers (15 seconds); the
-  app never holds the server. A start that failed says the last line of what `start` wrote.
-- What std can't do yet (ctxlang's to add): on Windows the server is a console program (a build
-  can't make a GUI-subsystem program): it shares the console of whoever started it and ends when
-  that console's window closes, and a task started at login shows a console window; nothing starts
-  it outside a Job Object of its starter's that kills what it holds (`CREATE_BREAKAWAY_FROM_JOB`)
-  or without a console (`CREATE_NO_WINDOW`, `DETACHED_PROCESS`); on Linux and macOS it stays in
-  its starter's session (no `setsid`).
+  end: `start` starts the server on its own, with its output in `start.log`, and lets go of it
+  once it answers (15 seconds); the app never holds the server. A start that failed says the last
+  line of what `start` wrote.
+- A server that `start` starts runs on its own. On Windows it has a console of its own without a
+  window, so it shows none, and neither its starter's Ctrl-C nor the closing of its starter's
+  console reaches it; it leaves a Job Object of its starter's where that job lets it. On Linux
+  and macOS it runs in a session of its own, apart from its starter's terminal.
+- On Windows `zultree-server` is a console program, so run by hand in a terminal it shows its
+  output there. The login task runs `zultree-serverw` instead, which goes beside `zultree-server`:
+  a program without a console that runs the server with no console window, the server's output in
+  `start.log`, and ends the server when the task ends. Build it with `kotor/tools/ctxc exe
+  zultree/server --exe zultree-serverw -o DIR/zultree-serverw.exe`; install refuses to make the
+  task without it.
 - By default the server only listens on this machine (loopback) or on a Tailscale address.
   Listening anywhere else needs `--insecure-bind`.
 - For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption

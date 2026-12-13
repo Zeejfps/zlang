@@ -24,9 +24,11 @@
 //   `C:/work/a/*.txt`; a file without an extension gives `DIR/*`. Only files the server can place
 //   are taken: inside the thread's folder (its slot), named with no `.`, `..` or empty part and
 //   no `:` past it, `\` read as `/` on Windows only (elsewhere a path with `\` isn't taken), the
-//   folder compared without case on Windows. An edit with any other file is asked every time.
-//   std has no way to see a link in a path (no lstat or realpath): a link made in the slot is
-//   followed; making one is a command, which asks.
+//   folder compared without case on Windows. Nor is one that a link leads out of the slot: the
+//   part of its path that is there, and the slot, are taken as they really are, every link on the
+//   way followed (fs::resolve), so a file in a folder that is a link made in the slot to one
+//   outside it, or a file that is itself a link, is outside where it leads. An edit with any
+//   other file is asked every time.
 // - An MCP server's tool, or another tool: the same tool, whatever its input.
 // - Asked once only, never by a rule: a plan (Claude's ExitPlanMode), a request of another agent
 //   than the thread's own (Claude's sub-agent's, `agent_id`; Codex's of another thread or turn),
@@ -55,7 +57,7 @@
 // Each is an `approval_answered` event. A thread's approvals are numbered to 4294967295; past it,
 // the agent is refused and an `error` says so.
 
-use std::{Fs, Mem, arena, heap, json, list, utf8}
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, utf8}
 
 namespace approval {
     // How an approval's answer is written to its agent: Claude's control response to can_use_tool
@@ -189,6 +191,48 @@ namespace approval {
         try list::push{ list = &b.bytes, item = '*' }
         for c in path[dot..] { try list::push{ list = &b.bytes, item = c } }
         return true
+    }
+
+    // Whether every file of `paths` is inside `cwd` as the two really are (the header): for each,
+    // the part of its path that is there, with every link on the way followed (fs::resolve), is
+    // in the folder `cwd` really is. The paths are inside `cwd` as written (write_path_pattern).
+    fn are_really_inside { mut fs: Fs, mut mem: Mem, paths: [][]u8, cwd: []u8, windows: bool } -> bool {
+        let mut h = heap::new{ &mem }
+        let root = fs::resolve{ &fs, heap = &h, realloc = heap::alloc, path = cwd } iferr { return false }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = root, count = 0 }
+        for path in paths {
+            if not is_really_inside{ &fs, heap = &h, path, root, windows } { return false }
+        }
+        return true
+    }
+
+    // Whether `path` is in the folder `root` (resolved) as it really is: the longest start of it
+    // that is there, resolved, a file that isn't there yet being in the folder it is to be in.
+    fn is_really_inside { mut fs: Fs, mut heap: heap::Heap, path: []u8, root: []u8, windows: bool } -> bool {
+        let mut end = path.len
+        while end > 0 {
+            let real = fs::resolve{ &fs, &heap, realloc = heap::alloc, path = path[..end] } iferr err{ error } {
+                if not (error is fs::not_found | fs::not_directory) { return false }
+                // Not there: the folder it is in.
+                while end > 0 and path[end - 1] != '/' and not (windows and path[end - 1] == '\\') { end = end - 1 }
+                while end > 0 and (path[end - 1] == '/' or (windows and path[end - 1] == '\\')) { end = end - 1 }
+                continue
+            }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = real, count = 0 }
+            return is_within{ real, root, windows }
+        }
+        return false
+    }
+
+    // Whether the resolved path `real` is the folder `root` or in it: `/` between their parts, as
+    // fs::resolve gives them, without case on Windows.
+    fn is_within { real: []u8, root: []u8, windows: bool } -> bool {
+        if real.len < root.len { return false }
+        for c at i in root {
+            let d = real[i]
+            if c != d and not (windows and std::ascii::to_lower{ c } == std::ascii::to_lower{ c = d }) { return false }
+        }
+        return real.len == root.len or root[root.len - 1] == '/' or real[root.len] == '/'
     }
 
     // Whether two files' patterns are one: byte for byte, but letters of either case alike on
@@ -356,7 +400,8 @@ namespace approval {
             _ = try hub::record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::error{ text = NO_NUMBERS } }
             return
         }
-        let patterns = try make_patterns{ ask, cwd = t.cwd, windows = value.windows, &scratch }
+        let mut patterns = try make_patterns{ ask, cwd = t.cwd, windows = value.windows, &scratch }
+        if ask.kind == proto::ApprovalKind::file_edit and patterns.len > 0 and not are_really_inside{ &fs, &mem, paths = ask.paths, cwd = t.cwd, windows = value.windows } { patterns = patterns[..0] }
         let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent = 1, ask, patterns, windows = value.windows }
         let stopping = t.link.stop != hub::Stop::none
         let id = t.last_approval + 1

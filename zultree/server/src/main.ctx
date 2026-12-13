@@ -174,19 +174,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         return 1
     }
     // In full: scripts and git run in other folders (slot.ctx), and a started server or a
-    // service is given it (client::qualify_path; std's make_absolute takes `C:x` and `\x` for
-    // full paths).
+    // service is given it. On Windows `\x` gets the working drive, and `C:x` that drive's working
+    // folder (std's make_absolute).
     let mut ah = heap::new{ &mem }
-    let here = fs::make_absolute{ &fs, heap = &ah, realloc = heap::alloc, path = "." } iferr err{ error } {
-        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't find the working folder: {}\n", error) }
+    let full = fs::make_absolute{ &fs, heap = &ah, realloc = heap::alloc, path = found } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't make the data folder {} a full path: {}\n", found, error) }
         return 1
     }
-    let working: []u8 = here[..here.len - 2]
-    let mut qb: [4096]u8
-    let dir = client::qualify_path{ path = found, working, windows = proc::os{ &proc } == std::Os::windows, into = qb[..] } ifnull {
-        io::eprint_fmt{ &io, text = @fmt("zultree-server: the data folder {} is from another drive's working folder: give it in full\n", found) }
-        return 1
-    }
+    let dir: []u8 = full
     return match options.action {
         serve => serve{ &io, &fs, &mem, &proc, &net, &threads, &clock, &random, &stop, dir, options },
         start => start_command{ &io, &fs, &proc, &net, &threads, &random, dir, options },
@@ -208,6 +203,13 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
         return service::LOCKED_EXIT
     }
     defer _ = fs::close{ &fs, file = lock } iferr {}
+    // What a server of this folder that died left running: the groups it recorded (groups.ctx).
+    match groups::end_left{ &proc, &fs, &mem, data = dir } {
+        ok{ value } => {
+            if value > 0 { io::println_fmt{ &io, text = @fmt("zultree-server: ended {} process group{} the last server left running", value, if value == 1 { "" } else { "s" }) } }
+        }
+        err{ error } => { io::eprint_fmt{ &io, text = @fmt("zultree-server: can't end what the last server left running: {}\n", error) } }
+    }
     let mut token: [64]u8
     read_token{ &fs, &random, dir, make = true, into = &token } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read or make the token in {}: {}\n", dir, error) }
@@ -231,7 +233,7 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
 
     let claude = options.claude
     let codex = options.codex
-    let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], idle_ns = options.idle_ns, .. }
+    let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], idle_ns = options.idle_ns, data = dir, .. }
     let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, programs }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
@@ -514,6 +516,12 @@ fn service_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut n
             return 0
         }
         install => {
+            // Windows' task runs zultree-serverw beside this program: no task without it.
+            let missing = os == std::Os::windows and not (fs::size{ &fs, path = at.exe } is ok)
+            if missing and not options.dry_run {
+                io::eprint_fmt{ &io, text = @fmt("zultree-server: the task runs {}, which isn't there: build it beside this program, with `kotor/tools/ctxc exe zultree/server --exe zultree-serverw -o {}`\n", at.exe, at.exe) }
+                return 1
+            }
             let address = net::Address{ ip = net::LOOPBACK_V4, port = options.port }
             let answering = client::find_answering{ &net, &threads, &random, &fs, data = dir, address }
             let plan = service::plan_install{ os, at, heap = &h } iferr err{ error } {
@@ -527,6 +535,7 @@ fn service_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut n
             if answering is other { io::eprint_fmt{ &io, text = @fmt("zultree-server: something else answers on 127.0.0.1:{}: the service's server can't listen there while it does\n", options.port) } }
             let ours = answering is ours
             if options.dry_run {
+                if missing { io::println_fmt{ &io, text = @fmt("would refuse while {} isn't there, which the task runs", at.exe) } }
                 service::write_plan{ &io, plan, answering = ours }
                 return 0
             }
@@ -612,7 +621,9 @@ fn find_where { mut io: Io, mut proc: Proc, mut heap: heap::Heap, os: std::Os, e
         utf8::push_fmt{ &b, text = @fmt("{}\\{}", domain, name) } iferr { return null }
         let user = utf8::view{ b }.bytes
         let task = service::find_task_name{ user, &heap } iferr { return null }
-        return service::Where{ exe, data, port, path, user, task, .. }
+        // The task runs zultree-serverw beside this program, which shows no console window.
+        let windowless = service::find_windowless{ exe, &heap } iferr { return null }
+        return service::Where{ exe = windowless, data, port, path, user, task, .. }
     }
     let home = proc::env{ &proc, name = "HOME" } ifnull ""
     if home.len == 0 {

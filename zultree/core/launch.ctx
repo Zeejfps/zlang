@@ -1,23 +1,18 @@
 // Starting a server on this machine that runs on its own (PLAN.md §5.1).
 //
 // `zultree-server start` (start_server) starts the server's program with its input from nothing
-// and its output and errors into the data folder's start.log, in a process group of its own
-// (std's `group`: a Job Object on Windows that doesn't end it when its starter ends, its own
-// process group on Linux and macOS, which a terminal's Ctrl-C doesn't reach), and ends once the
-// server welcomes a hello with the data folder's token: the server outlives it, and is the
-// system's to reap. Nothing is started where that folder's server answers already, or another
-// server holds the folder (its start.log is left as it is); a program that ends first failed,
-// and the end of start.log says why.
+// and its output and errors into the data folder's start.log, on its own (std's `detached`: on
+// Windows in a console of its own without a window, apart from its starter's console, its
+// Ctrl-C and its closing, and out of a Job Object of its starter's; on Linux and macOS in a
+// session of its own, apart from its starter's terminal), and ends once the server welcomes a
+// hello with the data folder's token, letting go of it (proc::release): the server outlives it,
+// and the system reaps it. Nothing is started where that folder's server answers already, or
+// another server holds the folder (its start.log is left as it is); a program that ends first
+// failed, and the end of start.log says why.
 //
 // The desktop app's "Start server" (launch_server) runs `zultree-server start`, or
 // `zultree-server service install`, as a child of its own that it waits for: the app never holds
 // the server itself.
-//
-// What std can't do yet (ctxlang's to add): on Windows the server shares the console of the
-// program that started it, if it has one, and is ended with it when that console's window
-// closes (proc::Options has no CREATE_NO_WINDOW or DETACHED_PROCESS); nothing starts it outside a
-// Job Object of its starter's that ends what it holds (no CREATE_BREAKAWAY_FROM_JOB); on Linux
-// and macOS it stays in its starter's session (no setsid).
 
 use std::{Fs, Net, Proc, Random, Threads, fixed, fs, http, json, net, proc, slice, task, utf8, websocket}
 
@@ -161,7 +156,7 @@ namespace client {
         slice::copy(u8){ dst = pb[data.len + 1..n], src = START_LOG }
         let log_path = pb[..n]
         let log = try fs::open{ &fs, path = log_path, mode = fs::Mode::write }
-        let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::file{ file = log }, stderr = proc::Stdio::file{ file = log }, group = true, leftovers = proc::Leftovers::keep, .. }
+        let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::file{ file = log }, stderr = proc::Stdio::file{ file = log }, detached = true, leftovers = proc::Leftovers::keep, .. }
         let spawned = proc::spawn{ &proc, argv, options }
         _ = fs::close{ &fs, file = log } iferr {}
         let mut child = try spawned
@@ -169,6 +164,7 @@ namespace client {
         while waited < START_NS {
             // Waiting for it to end is the step's pause.
             let ended = proc::wait_for{ &proc, &child, nanoseconds = POLL_NS } iferr err{ error } {
+                proc::release{ &proc, &child }
                 read_log_end{ &fs, path = log_path, &why }
                 return error
             }
@@ -177,9 +173,13 @@ namespace client {
                 return stopped_at_start{ code }
             }
             // Something answers: the server, once it welcomes the token it made.
-            if find_answering{ &net, &threads, &random, &fs, data, address } is ours { return }
+            if find_answering{ &net, &threads, &random, &fs, data, address } is ours {
+                proc::release{ &proc, &child }
+                return
+            }
             waited = waited + POLL_NS
         }
+        proc::release{ &proc, &child }
         read_log_end{ &fs, path = log_path, &why }
         return no_answer
     }

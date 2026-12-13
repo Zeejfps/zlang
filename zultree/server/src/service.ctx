@@ -4,9 +4,10 @@
 // - Windows: a Task Scheduler task named for the user (find_task_name:
 //   `zultree-server-DOMAIN-USER`), with a logon trigger for the user, made with `schtasks
 //   /create /xml` from a definition written into the data folder (as UTF-16, as Task Scheduler
-//   reads it) and removed after; `schtasks /run` starts it now. Task Scheduler expands `%NAME%`
-//   in a task's program and arguments, so a program or data folder with a `%` in its path is
-//   refused.
+//   reads it) and removed after; `schtasks /run` starts it now. It runs zultree-serverw beside the
+//   program that installed it (find_windowless; zultree/serverw), which runs the server without
+//   a console window. Task Scheduler expands `%NAME%` in a task's program and arguments, so a
+//   program or data folder with a `%` in its path is refused.
 // - Linux: a systemd user unit, UNIT, in $XDG_CONFIG_HOME/systemd/user (~/.config/systemd/user
 //   where that isn't set), enabled and started with `systemctl --user`. It isn't restarted when
 //   it ends with LOCKED_EXIT (another server uses the data folder), and is otherwise after 5
@@ -80,6 +81,16 @@ namespace service {
     }
 
     fn make_plan {} -> Plan { return Plan{ steps = [Step::remove{ path = "" }; 8], count = 0 } }
+
+    // zultree-serverw.exe in the folder of the server's program `exe`, which Windows' task runs:
+    // the server without a console window (zultree/serverw). From `heap`.
+    fn find_windowless { exe: []u8, mut heap: heap::Heap } -> ![]u8 {
+        let mut dir = exe.len
+        while dir > 0 and exe[dir - 1] != '/' and exe[dir - 1] != '\\' { dir = dir - 1 }
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}zultree-serverw.exe", exe[..dir]) }
+        return try list::take{ list = &b.bytes }
+    }
 
     // The task's name for `user` (DOMAIN\USER): `zultree-server-DOMAIN-USER`, each character Task
     // Scheduler takes for a folder or refuses in a name (\ / : * ? " < > |) a `-`. From `heap`.

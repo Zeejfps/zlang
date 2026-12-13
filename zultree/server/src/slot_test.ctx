@@ -1011,19 +1011,20 @@ namespace slot_tests {
         try agent_tests::keep_log{ &t, &fs, text }
     }
 
-    // A folder and everything in it.
+    // A folder and everything in it, a link in it removed as a link.
     fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
         let mut h = heap::new{ &mem }
-        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
-        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
-        for name in names {
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries {
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { continue }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, e.name) } iferr { continue }
             let path = utf8::view{ b }.bytes
-            if fs::size{ &fs, path } is fs::is_directory {
-                remove_tree{ &fs, &mem, dir = path }
-            } else {
-                _ = fs::remove{ &fs, path } iferr {}
+            match e.kind {
+                directory => { remove_tree{ &fs, &mem, dir = path } }
+                // A link as a link, never what it leads to: a junction is removed as a folder.
+                link => { fs::remove_dir{ &fs, path } iferr { _ = fs::remove{ &fs, path } iferr {} } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
             }
         }
         _ = fs::remove_dir{ &fs, path = dir } iferr {}

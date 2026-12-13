@@ -157,15 +157,13 @@ namespace slot {
     // spawn_git's run of argv, whichever program it is.
     fn spawn_said { mut proc: Proc, mut fs: Fs, argv: [][]u8, env: [][]u8, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
         let mut pb: [4200]u8
+        // Its errors' file, open to read and write (fs::Mode::create): what git writes there is
+        // read back through it, so it is never opened again once written, which a virus scanner
+        // could hold a moment under load.
         let mut err: fs::File
         let err_path = try open_temp{ &proc, &fs, into = pb[..], file = &err }
         defer _ = fs::remove{ &fs, path = err_path } iferr {}
-        let mut closed = false
-        defer if not closed { _ = fs::close{ &fs, file = err } iferr {} }
-        // Its reading handle, opened now: a file just written may be held a moment (a virus
-        // scanner, under load), and is never opened again once git has written it.
-        let file = try fs::open{ &fs, path = err_path, mode = fs::Mode::read }
-        defer _ = fs::close{ &fs, file } iferr {}
+        defer _ = fs::close{ &fs, file = err } iferr {}
         let stdin = if let i = input { proc::Stdio::file{ file = i } } else { proc::Stdio::ignore }
         let options = proc::Options{ env, stdin, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, .. }
         let mut child = try proc::spawn{ &proc, argv, options }
@@ -176,10 +174,10 @@ namespace slot {
         if let out = child.stdout { read_stdout{ &proc, pipe = out, whole, most, &said } iferr err{ error } { return kill_child{ &proc, child, error } } }
         said.stdout_len = said.len
         said.code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, child, error } }
-        _ = fs::close{ &fs, file = err } iferr {}
-        closed = true
+        // git wrote through a copy of the handle, which shares its position: back to the start.
+        try fs::seek{ &fs, file = err, offset = 0 }
         while said.len < said.out.len {
-            let n = try fs::read{ &fs, file, into = said.out[said.len..] }
+            let n = try fs::read{ &fs, file = err, into = said.out[said.len..] }
             if n == 0 { break }
             said.len = said.len + n
         }
@@ -193,7 +191,7 @@ namespace slot {
     }
 
     // A new empty file in the system's temporary folder for git's standard error: its path, in
-    // `into`, and the file open to write (`file`), which the caller closes. Named after a
+    // `into`, and the file open to read and write (`file`), which the caller closes. Named after a
     // counter, taken where no file has the name.
     fn open_temp { mut proc: Proc, mut fs: Fs, into: []mut u8, mut file: fs::File } -> ![]u8 {
         let windows = proc::os{ &proc } == std::Os::windows
@@ -756,6 +754,10 @@ namespace slot {
         let argv: [][]u8 = if windows { shell[..] } else { posix[..] }
         let options = proc::Options{ env = list::items{ list = vars }, dir = if windows { dir } else { slot }, stdin = proc::Stdio::ignore, stdout = proc::Stdio::file{ file = out }, stderr = proc::Stdio::file{ file = out }, group = true, .. }
         let mut child = try proc::spawn{ &proc, argv, options }
+        // Its group, in the data folder until it has been waited for (groups.ctx).
+        let mut gb: [groups::PATH_MOST]u8
+        let recorded = groups::record{ &proc, &fs, data = run.data, child, into = gb[..] } iferr { gb[..0] }
+        defer groups::forget{ &fs, path = recorded }
         let mut waited: u64 = 0
         let mut code: i32 = 0
         let mut timed_out = false
@@ -813,40 +815,42 @@ namespace slot {
     // ---- links
 
     // The links in `dir` and the folders under it (Windows' junctions and symbolic links; none
-    // elsewhere, where git's delete doesn't follow links), each as a path, those under another
-    // left out, into `into` (`text` holds them). Found by `cmd /u /d /c dir /s /b /a:l` started in
-    // `dir` (no path on cmd's line), which goes into the links too. links_unlisted where cmd
-    // fails other than finding none.
+    // elsewhere, where git's delete doesn't follow links), each as a path, into `into` (`text`
+    // holds them): each folder's entries as std lists them (fs::list_entries), a link as a link,
+    // whose folder isn't gone into. links_unlisted where a folder can't be listed.
     fn find_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, dir: []u8, mut text: list::List(u8, heap::Heap), mut into: list::List([]u8, heap::Heap) } -> ! {
         if proc::os{ &proc } != std::Os::windows { return }
-        let mut h = heap::new{ &mem }
-        let argv: [8][]u8 = ["cmd", "/u", "/d", "/c", "dir", "/s", "/b", "/a:l"]
-        let options = proc::Options{ dir, stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::ignore, .. }
-        let mut child = try proc::spawn{ &proc, argv = argv[..], options }
-        let mut raw = list::new(u8){ realloc = heap::alloc, heap = &h }
-        defer list::free{ list = &raw }
-        if let out = child.stdout {
-            let mut chunk: [4096]u8
-            while true {
-                let n = proc::read{ &proc, pipe = out, into = chunk[..] } iferr err{ error } { return kill_child{ &proc, child, error } }
-                if n == 0 { break }
-                for c in chunk[..n] { try list::push{ list = &raw, item = c } }
-            }
-        }
-        let code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, child, error } }
-        // 1 with nothing written: no link found.
-        if code != 0 and not (code == 1 and raw.len == 0) { return links_unlisted }
         list::clear{ list = &text }
-        try push_utf16{ &text, bytes = list::items{ list = raw } }
+        add_links{ &fs, &mem, dir, &text } iferr err{ error } {
+            if error is alloc::out_of_memory { return error }
+            return links_unlisted
+        }
         let lines: []u8 = list::items{ list = text }
         let mut from: usize = 0
         for c at i in lines {
             if c != '\n' { continue }
-            let mut line = lines[from..i]
+            try list::push{ list = &into, item = lines[from..i] }
             from = i + 1
-            if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
-            if line.len == 0 or is_under{ path = line, links = list::items{ list = into } } { continue }
-            try list::push{ list = &into, item = line }
+        }
+    }
+
+    // Each link in `dir` and the folders under it, `DIR\NAME` and a line break, added to `text`.
+    fn add_links { mut fs: Fs, mut mem: Mem, dir: []u8, mut text: list::List(u8, heap::Heap) } -> ! {
+        let mut h = heap::new{ &mem }
+        let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries {
+            if e.kind != fs::Kind::link and e.kind != fs::Kind::directory { continue }
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ &b }
+            try utf8::push_fmt{ &b, text = @fmt("{}\\{}", dir, e.name) }
+            let path = utf8::view{ b }.bytes
+            if e.kind == fs::Kind::directory {
+                try add_links{ &fs, &mem, dir = path, &text }
+                continue
+            }
+            for c in path { try list::push{ list = &text, item = c } }
+            try list::push{ list = &text, item = '\n' }
         }
     }
 
@@ -902,45 +906,6 @@ namespace slot {
             }
             fs::remove_dir{ &fs, path = link } iferr {
                 try fs::remove{ &fs, path = link }
-            }
-        }
-    }
-
-    // Whether `path` is under one of `links`.
-    fn is_under { path: []u8, links: [][]u8 } -> bool {
-        for l in links {
-            if path.len > l.len and path[..l.len] == l and path[l.len] == '\\' { return true }
-        }
-        return false
-    }
-
-    // UTF-16 (little-endian, as cmd /u writes it) as UTF-8, added to `text`.
-    fn push_utf16 { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
-        let mut i: usize = 0
-        while i + 1 < bytes.len {
-            let mut c = @as(u32, bytes[i]) | (@as(u32, bytes[i + 1]) << 8)
-            i = i + 2
-            if c >= 0xD800 and c < 0xDC00 and i + 1 < bytes.len {
-                let low = @as(u32, bytes[i]) | (@as(u32, bytes[i + 1]) << 8)
-                if low >= 0xDC00 and low < 0xE000 {
-                    c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00)
-                    i = i + 2
-                }
-            }
-            if c < 0x80 {
-                try list::push{ list = &text, item = @as(u8, c) }
-            } else if c < 0x800 {
-                try list::push{ list = &text, item = @as(u8, 0xC0 | (c >> 6)) }
-                try list::push{ list = &text, item = @as(u8, 0x80 | (c & 0x3F)) }
-            } else if c < 0x10000 {
-                try list::push{ list = &text, item = @as(u8, 0xE0 | (c >> 12)) }
-                try list::push{ list = &text, item = @as(u8, 0x80 | ((c >> 6) & 0x3F)) }
-                try list::push{ list = &text, item = @as(u8, 0x80 | (c & 0x3F)) }
-            } else {
-                try list::push{ list = &text, item = @as(u8, 0xF0 | (c >> 18)) }
-                try list::push{ list = &text, item = @as(u8, 0x80 | ((c >> 12) & 0x3F)) }
-                try list::push{ list = &text, item = @as(u8, 0x80 | ((c >> 6) & 0x3F)) }
-                try list::push{ list = &text, item = @as(u8, 0x80 | (c & 0x3F)) }
             }
         }
     }

@@ -58,41 +58,4 @@ namespace client {
             if not (error is fs::exists) { return error }
         }
     }
-
-    // `path` in full, from the working folder `working` (in full): as it is where it is; on
-    // Windows (`windows`), one from a drive's root (`C:\x`, `C:/x`) or a share (`\\host\x`) is
-    // in full, one from the working drive's root (`\x`) gets that drive, and one from a drive's
-    // working folder (`C:x`) gets the working folder where it is that drive's, else null (no
-    // program knows another drive's working folder); anything else is joined to `working`. Into
-    // `into`; null where it doesn't fit.
-    fn qualify_path { path: []u8, working: []u8, windows: bool, into: []mut u8 } -> ?[]u8 from into and path {
-        let sep = path.len > 0 and (path[0] == '/' or (windows and path[0] == '\\'))
-        if not windows {
-            if sep { return path }
-            return join_into{ into, a = working, b = path }
-        }
-        let has_drive = path.len >= 2 and path[1] == ':'
-        if has_drive and path.len >= 3 and (path[2] == '/' or path[2] == '\\') { return path }
-        if path.len >= 2 and sep and (path[1] == '/' or path[1] == '\\') { return path }
-        if sep {
-            if working.len < 2 or working[1] != ':' { return null }
-            return join_into{ into, a = working[..2], b = path[1..] }
-        }
-        if has_drive {
-            let same = working.len >= 2 and working[1] == ':' and (path[0] | 0x20) == (working[0] | 0x20)
-            if not same { return null }
-            return join_into{ into, a = working, b = path[2..] }
-        }
-        return join_into{ into, a = working, b = path }
-    }
-
-    // a, `/`, b, in `into`; null where it doesn't fit.
-    fn join_into { into: []mut u8, a: []u8, b: []u8 } -> ?[]u8 from into {
-        let n = a.len + 1 + b.len
-        if n > into.len { return null }
-        slice::copy(u8){ dst = into[..a.len], src = a }
-        into[a.len] = '/'
-        slice::copy(u8){ dst = into[a.len + 1..n], src = b }
-        return into[..n]
-    }
 }

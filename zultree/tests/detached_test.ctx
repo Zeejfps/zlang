@@ -142,8 +142,11 @@ namespace detached_tests {
         match proc::os{ &proc } {
             windows => {
                 @expect(&t, contains{ text = out, part = "zultree-task.xml (as UTF-16) (removed after):\n<?xml" })
-                // The task is the user's own; the folder's name whole, its accent too.
+                // The task is the user's own; the folder's name whole, its accent too. It runs
+                // zultree-serverw beside the server, which isn't beside a test's.
                 @expect(&t, contains{ text = out, part = "would run: schtasks /create /tn zultree-server-" })
+                @expect(&t, contains{ text = out, part = "zultree-serverw.exe</Command>" })
+                @expect(&t, contains{ text = out, part = "would refuse while " })
                 @expect(&t, contains{ text = out, part = "dry run Jos\u{E9}&quot; --port 7499</Arguments>" })
                 // A % Task Scheduler would expand: refused.
                 let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }

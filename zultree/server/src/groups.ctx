@@ -1,0 +1,78 @@
+// The process groups the server starts, agents' and scripts' (PLAN.md §4.1), recorded in its data
+// folder while they run, so that a server started after one that died ends what that one left.
+//
+// Each group is a file in the data folder's `groups` folder, named after its mark
+// (proc::mark_group): `GROUP-STARTED-BOOT`, its group's id, when its first process started and
+// which start of the system that was, so a group that has taken the number since is left alone
+// (proc::end_group). It is made once the group has started, and removed once the server has
+// waited for it, which ends what is left of the group. A server that dies leaves its files;
+// the next one, once it holds the data folder, ends each group they name that still runs, and
+// removes them. It only ever ends a group a file in its own data folder names.
+
+use std::{Fs, Mem, Proc, fs, heap, proc, utf8}
+
+namespace groups {
+    // The folder in the data folder, and the longest path of a group's file.
+    const FOLDER: []u8 = "groups"
+    const PATH_MOST: usize = 4200
+
+    // Records `child`'s group (one started with `group`) in `data`'s groups folder: its file's
+    // path, written into `into`. Empty where `data` is (a test's agents, recorded nowhere).
+    fn record { mut proc: Proc, mut fs: Fs, data: []u8, child: proc::Child, into: []mut u8 } -> ![]u8 from into {
+        if data.len == 0 { return into[..0] }
+        let mark = try proc::mark_group{ &proc, child }
+        let mut db: [4100]u8
+        let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/{}", data, FOLDER) }
+        try client::make_dirs{ &fs, dir }
+        let path = try slot::write_fmt{ into, text = @fmt("{}/{}-{}-{}", dir, mark.group, mark.started, mark.boot) }
+        _ = try fs::write_all{ &fs, path, bytes = "" }
+        return path
+    }
+
+    // Removes the file `record` made, once its group has been waited for; nothing for an empty
+    // path.
+    fn forget { mut fs: Fs, path: []u8 } {
+        if path.len == 0 { return }
+        _ = fs::remove{ &fs, path } iferr {}
+    }
+
+    // Ends each group a file in `data`'s groups folder names that still runs (an earlier server's,
+    // which died), and removes the files: how many groups it ended. A file whose name isn't a
+    // mark is removed too.
+    fn end_left { mut proc: Proc, mut fs: Fs, mut mem: Mem, data: []u8 } -> !u32 {
+        let mut h = heap::new{ &mem }
+        let mut db: [4100]u8
+        let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/{}", data, FOLDER) }
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr err{ error } {
+            if error is fs::not_found { return 0 }
+            return error
+        }
+        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        let mut ended: u32 = 0
+        for name in names {
+            if let mark = read_mark{ name } {
+                if try proc::end_group{ &proc, mark } { ended = ended + 1 }
+            }
+            let mut pb: [PATH_MOST]u8
+            let path = try slot::write_fmt{ into = pb[..], text = @fmt("{}/{}", dir, name) }
+            _ = fs::remove{ &fs, path } iferr {}
+        }
+        return ended
+    }
+
+    // The mark a group's file is named after, `GROUP-STARTED-BOOT`; null for another name.
+    fn read_mark { name: []u8 } -> ?proc::GroupMark {
+        let mut parts: [3]u64
+        let mut k: usize = 0
+        let mut from: usize = 0
+        for i in 0..name.len + 1 {
+            if i < name.len and name[i] != '-' { continue }
+            if k == 3 { return null }
+            parts[k] = utf8::parse_u64{ s = utf8::String{ bytes = name[from..i] } } ifnull { return null }
+            k = k + 1
+            from = i + 1
+        }
+        if k != 3 { return null }
+        return proc::GroupMark{ group = parts[0], started = parts[1], boot = parts[2] }
+    }
+}
