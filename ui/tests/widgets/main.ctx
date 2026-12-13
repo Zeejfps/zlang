@@ -11,6 +11,7 @@
 //   split.ctx     the splitter (plan section 12.3): drags, resizes, scales, keys, double click, extremes
 //   cursor.ctx    the pointer's look each widget asks for in each state (plan section 12.9)
 //   editor.ctx    the multi-line editor's caret between a kerned pair (plan section 12.13; its other tests are ui/tests/edit)
+//   complete.ctx  the completion list under an editor and a menu's dot items (plan section 12.18)
 //
 //   kotor/tools/ctxc test ui/tests/widgets                          (from anywhere)
 //   kotor/tools/ctxc test ui/tests/widgets -- --update-goldens   (after an intended change: rewrites the goldens)

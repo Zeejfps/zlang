@@ -23,6 +23,11 @@
 // whole on connecting and whenever one changes, the latest version of each; `ask_read_role`
 // reads a version's brief and every version's details, and the `ask_*_role` calls change them.
 //
+// Your message's pictures (PLAN.md §6.3) go as binary messages just before its `send`
+// (`ask_send_pictures`); an entry of yours names its pictures (`Entry.pictures`), whose bytes
+// `ask_picture` fetches once into `fetched`. `ask_list_files` asks for the files of a thread's
+// slot (the composer's `@` completion), into `files`.
+//
 // Every list and text here is from the client's heap, which outlives it.
 
 use std::{Mem, alloc, arena, heap, json, list, mem, slice, sync, utf8}
@@ -94,11 +99,39 @@ namespace client {
     // `version` counts its changes (a piece added, the whole set, a tool's output or end or
     // denial, its checkpoint, an approval's answer, a message's turn starting or its removal), so
     // a window redoes only what changed.
+    // Your message's pictures (`pictures`, null for none): each its name, kind and size.
     struct Entry {
         kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0,
         mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0, by: ?proto::By = null,
-        tool: ?*mut Tool = null, caught: ?CaughtUp = null, note: ?*mut AgentNote = null,
+        tool: ?*mut Tool = null, caught: ?CaughtUp = null, note: ?*mut AgentNote = null, pictures: ?*mut list::List(PictureRef, heap::Heap) = null,
     }
+
+    // A picture of your message, as its `user_text` event names it (proto::Picture): its name in
+    // the thread's folder, its kind and its size in bytes.
+    struct PictureRef { name: [48]u8 = [0; 48], name_len: usize = 0, media: proto::Media, size: u64 }
+
+    // A picture's bytes asked for (ask_picture): its thread and name, the request, whether they
+    // came (`have`) or the server refused (`failed`), its kind and its bytes. `version` counts
+    // the changes to `fetched`.
+    enum Fetch: u8 { asked, have, failed }
+    struct Fetched { thread: u64, name: [48]u8, name_len: usize, request: u32, state: Fetch, media: proto::Media, bytes: list::List(u8, heap::Heap) }
+
+    // A picture to send with your message: its kind and its bytes, sent as they are.
+    struct SendPicture { media: proto::Media, bytes: []u8 }
+
+    // How a `send` came out (take_send_result): taken, or refused with why. A send whose
+    // connection dropped before its reply came, and that didn't go out again on the next, is
+    // refused so (it may have reached the server: its transcript says).
+    struct SendResult { request: u32, ok: bool, why: [512]u8 = [0; 512], why_len: usize = 0 }
+    const SEND_LOST: []u8 = "the connection to the server dropped before it answered: if the message isn't in the transcript, send it again"
+    const DROPPED: []u8 = "the connection to the server dropped before it answered"
+    const SEND_TOO_LONG: []u8 = "the message is longer than the server takes (4 MiB)"
+
+    // The files of a thread's slot the last ask_list_files asked for: the thread, the request,
+    // whether they came or the server refused (`failed`, why in `why`), each path followed by a
+    // zero byte (`text`), how many, and whether the server left some out (`cut`). `version`
+    // counts their changes.
+    struct Files { thread: u64 = 0, request: u32 = 0, have: bool = false, failed: bool = false, text: list::List(u8, heap::Heap), count: u32 = 0, cut: bool = false, why: list::List(u8, heap::Heap), version: u32 = 0 }
 
     // An approval of a transcript's (proto::Event's `approval`), from the client's heap: what it
     // is for, the tool, what the tool would write (an edit's text, a tool's input; cut at
@@ -180,8 +213,8 @@ namespace client {
     // base branch (`base`, if `has_base`), its agent's program (null: its role's) and role (`role`
     // its id, 0 for none; `new_role` a new role's description, if `new_role_len` isn't 0); the
     // device to revoke.
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role }
-    const ASKED_COUNT: usize = 26
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files }
+    const ASKED_COUNT: usize = 28
     struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0 }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
@@ -275,6 +308,10 @@ namespace client {
         roles_version: u32,                             // counts the changes to `roles`
         made_roles: list::List(Made, heap::Heap),       // the roles role requests saved, each until it is taken
         role_read: RoleRead,                            // the role the last ask_read_role asked for
+        fetched: list::List(Fetched, heap::Heap),       // the pictures ask_picture asked for, each once
+        pictures_version: u32,                          // counts the changes to `fetched`
+        files: Files,                                   // the files the last ask_list_files asked for
+        send_results: list::List(SendResult, heap::Heap),   // how each send came out, until taken
     }
 
     fn new_client { heap: *mut heap::Heap } -> Client {
@@ -315,6 +352,10 @@ namespace client {
             roles_version = 0,
             made_roles = list::new(Made){ realloc = heap::alloc, heap },
             role_read = RoleRead{ request = 0, have = false, project = 0, role = 0, version = 0, brief = list::new(u8){ realloc = heap::alloc, heap }, versions = list::new(RoleVersion){ realloc = heap::alloc, heap }, .. },
+            fetched = list::new(Fetched){ realloc = heap::alloc, heap },
+            pictures_version = 0,
+            files = Files{ text = list::new(u8){ realloc = heap::alloc, heap }, why = list::new(u8){ realloc = heap::alloc, heap }, .. },
+            send_results = list::new(SendResult){ realloc = heap::alloc, heap },
         }
     }
 
@@ -364,6 +405,7 @@ namespace client {
                 if not p.ready { p.lost = false }
                 try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = p.project, after } }
             }
+            try ask_again_after_drop{ &client, &mailbox, &mem }
         }
         let items = list::items{ list = taken }
         if items.len == 0 {
@@ -376,13 +418,71 @@ namespace client {
         let mut scratch = arena::new{ buf = pages }
         for bytes in items {
             arena::reset{ heap = &scratch }
-            let mut reader = json::Reader{ input = bytes, .. }
-            let read = proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc }
-            if read is ok{ value } { try apply{ &client, message = value } }
+            if bytes.len > 0 and bytes[0] == BINARY {
+                // A picture asked for (ask_picture).
+                try take_picture{ &client, bytes = bytes[1..], &scratch }
+            } else {
+                let mut reader = json::Reader{ input = bytes, .. }
+                let read = proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc }
+                if read is ok{ value } { try apply{ &client, message = value } }
+            }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
         }
         try follow_todos{ &client, &mailbox, &mem }
         return true
+    }
+
+    // What a dropped connection left unanswered (a request that went out on it and didn't go
+    // out again on the new one): each send comes out refused (SEND_LOST); each other request's
+    // answer, where it is its kind's last, is done with an error that says so (a dialog waiting on
+    // it stops waiting); each picture still asked for, and the slot's files, are asked for again.
+    fn ask_again_after_drop { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
+        let mut i: usize = 0
+        while i < client.pending.len {
+            let p = list::items{ list = client.pending }[i]
+            if sync::with{ guarded = &mailbox, run = is_carried{ request = p.request, _ } } {
+                i = i + 1
+                continue
+            }
+            _ = take_pending{ &client, request = p.request }
+            if p.asked == Asked::send { try add_send_result{ &client, request = p.request, ok = false, why = SEND_LOST } }
+            let answer = &client.answers[@as(u8, p.asked)]
+            if answer.request == p.request and not answer.done {
+                answer.done = true
+                try set_text{ text = &answer.error, bytes = DROPPED }
+            }
+        }
+        for &f in list::items{ list = client.fetched } {
+            if f.state != Fetch::asked or sync::with{ guarded = &mailbox, run = is_carried{ request = f.request, _ } } { continue }
+            let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::picture, thread = f.thread, .. } }
+            f.request = request
+            try queue{ &mailbox, &mem, message = proto::ToServer::picture{ request, thread = f.thread, name = f.name[..f.name_len] } }
+        }
+        let files = client.files
+        if files.request != 0 and not files.have and not files.failed and not sync::with{ guarded = &mailbox, run = is_carried{ request = files.request, _ } } {
+            try ask_list_files{ &client, &mailbox, &mem, thread = files.thread }
+        }
+    }
+
+    fn add_send_result { mut client: Client, request: u32, ok: bool, why: []u8 } -> ! {
+        let mut r = SendResult{ request, ok, .. }
+        let mut n = @min(why.len, r.why.len)
+        while n > 0 and n < why.len and not utf8::is_boundary{ s = utf8::of{ chars = why }, i = n } { n = n - 1 }
+        for c at i in why[..n] { r.why[i] = c }
+        r.why_len = n
+        try list::push{ list = &client.send_results, item = r }
+    }
+
+    // How send `request` came out, once; null while its reply hasn't come.
+    fn take_send_result { mut client: Client, request: u32 } -> ?SendResult {
+        let items = list::items{ list = client.send_results }
+        for r at i in items {
+            if r.request != request { continue }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &client.send_results }
+            return r
+        }
+        return null
     }
 
     // Follows again, from the last record taken, each thread a record of which couldn't be taken.
@@ -449,6 +549,22 @@ namespace client {
     struct LinkView { state: State, connections: u64, why: [240]u8, why_len: usize }
 
     // ---- applying a message
+
+    // A binary message: the picture a `picture` request asked for (its head names it), kept in
+    // `fetched`. One that names no picture asked for is dropped.
+    fn take_picture { mut client: Client, bytes: []u8, mut scratch: arena::Arena } -> ! {
+        let split = proto::split_picture{ bytes } ifnull { return }
+        let mut reader = json::Reader{ input = split.head, .. }
+        let head = proto::read_picture_head{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return }
+        _ = take_pending{ &client, request = head.request }
+        for &f in list::items{ list = client.fetched } {
+            if f.request != head.request or f.state != Fetch::asked { continue }
+            try set_text{ text = &f.bytes, bytes = split.body }
+            f.media = head.media
+            f.state = Fetch::have
+            client.pictures_version = client.pictures_version +% 1
+        }
+    }
 
     fn apply { mut client: Client, message: proto::ToClient } -> ! {
         match message {
@@ -608,6 +724,22 @@ namespace client {
                 }
             }
             roles{ project, roles } => { try set_roles{ &client, project, roles } }
+            files{ request, thread, paths, cut } => {
+                // Only the answer to the last ask_list_files.
+                _ = take_pending{ &client, request } ifnull { return }
+                let f = &client.files
+                if f.request != request or f.thread != thread { return }
+                list::clear{ list = &f.text }
+                for p in paths {
+                    try add_text{ text = &f.text, bytes = p }
+                    try list::push{ list = &f.text, item = 0 }
+                }
+                f.count = @as(u32, @min(paths.len, 4294967295))
+                f.cut = cut
+                f.have = true
+                f.failed = false
+                f.version = f.version +% 1
+            }
             role{ request, project, role, version, brief, versions } => {
                 // Only the answer to the last ask_read_role.
                 _ = take_pending{ &client, request } ifnull { return }
@@ -638,9 +770,24 @@ namespace client {
                     try set_question{ &client, pending, question = q, why = error ifnull "" }
                     return
                 }
+                if asked == Asked::send { try add_send_result{ &client, request, ok = error == null, why = error ifnull "" } }
                 // An answer refused (answered already, or the thread gone): its card stops
                 // waiting for it.
                 if asked == Asked::answer and error != null { mark_sent{ &client, thread = pending.thread, approval = pending.approval, sent = false } }
+                // A picture the server hasn't: it stays failed.
+                if asked == Asked::picture and error != null {
+                    for &f in list::items{ list = client.fetched } {
+                        if f.request != request { continue }
+                        f.state = Fetch::failed
+                        client.pictures_version = client.pictures_version +% 1
+                    }
+                }
+                if asked == Asked::list_files and error != null and client.files.request == request {
+                    client.files.failed = true
+                    client.files.have = false
+                    try set_text{ text = &client.files.why, bytes = error }
+                    client.files.version = client.files.version +% 1
+                }
                 if asked == Asked::file_diff {
                     let why = error ifnull ""
                     for &d in list::items{ list = client.changes.diffs } {
@@ -662,6 +809,7 @@ namespace client {
                         add_agent => " (adding an agent)", remove_agent => " (taking an agent out)", change_agent => " (changing an agent)",
                         change_todos => " (changing a todo list)",
                         save_role => " (saving a role)", restore_role => " (restoring a role)", delete_role => " (deleting a role)", copy_role => " (copying a role)", read_role => " (reading a role)",
+                        picture => " (fetching a picture)", list_files => " (listing the slot's files)",
                     } }
                     if asked == Asked::read_role and client.role_read.request == request { client.role_read.changes = client.role_read.changes +% 1 }
                 } else {
@@ -1140,10 +1288,24 @@ namespace client {
 
     fn apply_one { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, event: proto::Event } -> ! {
         match event {
-            user_text{ text, by } => {
+            user_text{ text, by, pictures } => {
                 let mut t = new_text{ client }
                 try add_text{ text = &t, bytes = text }
-                try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, by, .. } }
+                let mut refs: ?*mut list::List(PictureRef, heap::Heap) = null
+                if let ps = pictures {
+                    if ps.len > 0 {
+                        let mut kept = list::new(PictureRef){ realloc = heap::alloc, heap = client.heap }
+                        for p in ps {
+                            let mut r = PictureRef{ media = p.media, size = p.size, .. }
+                            let n = @min(p.name.len, r.name.len)
+                            for c at i in p.name[..n] { r.name[i] = c }
+                            r.name_len = n
+                            try list::push{ list = &kept, item = r }
+                        }
+                        refs = try alloc::new(list::List(PictureRef, heap::Heap), heap::Heap){ realloc = heap::alloc, heap = client.heap, value = kept }
+                    }
+                }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::you, text = t, item = 0, whole = true, failed = false, message = n, waiting = true, by, pictures = refs, .. } }
             }
             caught_up{ messages, text, turns, tools, left, fresh } => {
                 try add_entry{ client, &entries, kind = Kind::caught_up, item = messages, whole = true, text }
@@ -1692,17 +1854,94 @@ namespace client {
 
     // Your message to the thread's agent `agent`.
     fn ask_send { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, text: []u8 } -> ! {
+        _ = try ask_send_pictures{ &client, &mailbox, &mem, thread, agent, text, pictures = [] }
+    }
+
+    // Your message with its pictures (PLAN.md §6.3): each a binary message just before the send
+    // (proto::PictureHead), queued in order with it. The request's number.
+    // A message longer than the server takes (its JSON over proto::TEXT_MOST) is refused here,
+    // `too_long`, and nothing is queued.
+    fn ask_send_pictures { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, text: []u8, pictures: []SendPicture } -> !u32 {
+        // The JSON's text is at most six bytes a byte of it (`\u00XX`), and its fields fewer
+        // than 200: what could pass is measured whole.
+        if text.len + 200 > proto::TEXT_MOST and try measure_send{ &mem, thread, agent, text } > proto::TEXT_MOST { return too_long }
         let request = try take_request{ &client, asked = Asked::send }
-        try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, agent, text } }
+        for p at i in pictures { try queue_picture{ &mailbox, &mem, request, index = @as(u32, i), picture = p } }
+        let count: ?u32 = if pictures.len > 0 { @as(u32, pictures.len) } else { null }
+        try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, agent, text, pictures = count } }
+        return request
+    }
+
+    error too_long
+
+    // How long a send's JSON is.
+    fn measure_send { mut mem: Mem, thread: u64, agent: u32, text: []u8 } -> !usize {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_to_server{ &writer, value = proto::ToServer::send{ request = 4294967295, thread, agent, text, pictures = proto::PICTURES_MOST } }
+        return json::view{ writer }.len
+    }
+
+    // A picture of send `request`, as a binary message (BINARY, its head, a line feed, its bytes)
+    // into the outbox.
+    fn queue_picture { mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, request: u32, index: u32, picture: SendPicture } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_picture_head{ &writer, value = proto::PictureHead{ request, index, media = picture.media, .. } }
+        let head = json::view{ writer }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 1 + head.len + 1 + picture.bytes.len }
+        out[0] = BINARY
+        slice::copy(u8){ dst = out[1..1 + head.len], src = head }
+        out[1 + head.len] = '\n'
+        slice::copy(u8){ dst = out[2 + head.len..], src = picture.bytes }
+        try sync::with{ guarded = &mailbox, run = push_outgoing{ bytes = out, _ } }
+    }
+
+    // Asks for the thread's picture `name` once (a failed one is not asked again), into
+    // `fetched` (find_fetched).
+    fn ask_picture { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, name: []u8 } -> ! {
+        if find_fetched{ client, thread, name } != null { return }
+        let mut f = Fetched{ thread, name = [0; 48], name_len = @min(name.len, 48), request = 0, state = Fetch::asked, media = proto::Media::unknown, bytes = new_text{ client } }
+        for c at i in name[..f.name_len] { f.name[i] = c }
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::picture, thread, .. } }
+        f.request = request
+        try list::push{ list = &client.fetched, item = f }
+        client.pictures_version = client.pictures_version +% 1
+        try queue{ &mailbox, &mem, message = proto::ToServer::picture{ request, thread, name } }
+    }
+
+    // The picture asked for of the thread named `name`, if it was.
+    fn find_fetched { client: Client, thread: u64, name: []u8 } -> ?*mut Fetched from client {
+        for &f in list::items{ list = client.fetched } { if f.thread == thread and f.name[..f.name_len] == name { return &f } }
+        return null
+    }
+
+    // Asks for the files of the thread's slot, into `files`, in place of what it had; those it
+    // had of the same thread stay until the answer comes.
+    fn ask_list_files { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::list_files, thread, .. } }
+        let f = &client.files
+        if f.thread != thread {
+            f.have = false
+            list::clear{ list = &f.text }
+            f.count = 0
+        }
+        f.thread = thread
+        f.request = request
+        f.failed = false
+        f.version = f.version +% 1
+        try queue{ &mailbox, &mem, message = proto::ToServer::list_files{ request, thread } }
     }
 
     // Adds an agent of `agent` (null: its role's) to the thread, with `model` and `effort` (null:
-    // its role's, else the program's own) and `name` (null: none), in its role's mode, else the
-    // project's, with saved role `role` (its id) or a new role to research (`new_role`), or
-    // neither; its number comes back in `made_agent`.
-    fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
+    // its role's, else the program's own) and `name` (null: none), with saved role `role` (its id)
+    // or a new role to research (`new_role`), or neither; its number comes back in `made_agent`.
+    // `mode`: its mode (null: its role's, else the project's).
+    fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: ?proto::Agent, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::add_agent, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::add_agent{ request, thread, agent, mode = null, model, effort, name, role, new_role } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::add_agent{ request, thread, agent, mode, model, effort, name, role, new_role } }
     }
 
     // ---- roles

@@ -642,6 +642,13 @@ fn keeps_a_popup_inside_the_surface { mut t: Test, mut io: Io, mut mem: Mem } ->
     let r7 = place_probe{ &d, &ui, &s, anchor = ui::Rect{ x = 100, y = -15, w = 40, h = 20 }, side = beside }
     // past the top edge it is held on the surface
     @expect(&t, is_rect{ r = r7, x = 140, y = 0, w = 88, h = 48 })
+    let above = ui::PopupSide::above
+    let r_above = place_probe{ &d, &ui, &s, anchor = ui::Rect{ x = 100, y = 100, w = 40, h = 20 }, side = above }
+    // above, with room, a popup is above its anchor, at its left edge
+    @expect(&t, is_rect{ r = r_above, x = 100, y = 52, w = 88, h = 48 })
+    let r_flipped = place_probe{ &d, &ui, &s, anchor = ui::Rect{ x = 350, y = 20, w = 40, h = 20 }, side = above }
+    // at the top edge it flips below its anchor, lined up with its right edge at the right one
+    @expect(&t, is_rect{ r = r_flipped, x = 302, y = 40, w = 88, h = 48 })
 
     // With no anchor it goes at the pointer, flipping at the right and bottom edges.
     move_to{ &ui, x = 395, y = 295 }

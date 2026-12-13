@@ -509,7 +509,7 @@ ui/
                 (a dialog's first tab stop), claim_focus (a press's focus, for a widget's part), is_focused,
                 is_focus_visible and set_focus_visible (the focus came by keys or by hover-focus: draw the ring;
                 a pointer press hides it)
-    layers.ctx  begin_overlay, begin_modal, begin_window_layer, raise_window, open_popup, open_popup_on, begin_popup,
+    layers.ctx  begin_overlay, begin_modal, begin_window_layer, raise_window, open_popup, open_popup_on (PopupSide: below, beside, above), begin_popup,
                 close_popup, close_popups, is_popup_open, get_open_popup, make_popup_id, is_tip_due, begin_tooltip
     scroll.ctx  begin_scroll, begin_scroll_with, begin_scroll_look (ScrollLook: no bars, edge fades), get_scroll, get_scroll_now (this frame's offset
                 as begun), set_scroll, find_rows (a virtual list's rows in view);
@@ -572,8 +572,10 @@ ui/
                 set_edit_text, insert_edit_text, select_edit_text, clear_edit_history), EditorRules (EnterKey, TabKey),
                 Editing, add_text_editor (its keys over the field's, its pointer, its view, its context menu;
                 EditorRules.images: Ctrl+V takes the clipboard's picture, Editing.image says one came, 12.16)
+    complete.ctx the completion list (12.18): take_completion_keys (CompletionKey), add_completion_list
+                (Completion: the row picked, closed), COMPLETION_ROWS
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
-                add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
+                add_menu_dot_item (an item marked by a dot of a colour, 12.18), add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
     drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), follow_drag (a drag without its ghost),
                 begin_drag_card and place_drag_card (the ghost where its source draws it), accept_drop, is_dragging,

@@ -47,10 +47,7 @@ fn write_rows { mut out: list::List(u8, heap::Heap), p: image::Pixels } {
 }
 
 fn make_draft { heap: *mut heap::Heap } -> desk::Draft {
-    return desk::Draft{
-        thread = 1, edit = ui::make_text_edit{ heap }, attachments = list::new(desk::Attachment){ realloc = heap::alloc, heap },
-        viewing = desk::NO_VIEW, notes = list::new(u8){ realloc = heap::alloc, heap },
-    }
+    return desk::make_draft{ thread = 1, heap }
 }
 
 #test

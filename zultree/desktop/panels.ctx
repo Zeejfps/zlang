@@ -11,9 +11,9 @@
 //    in the settings; the filter shows what it takes in folded projects too. Add project… at the
 //    bottom. A click on a thread brings its tab to the front or opens it.
 //  - A thread's tab: its header (the title and the project), its transcript, and a multi-line
-//    composer whose draft is the thread's own (Enter sends, Shift+Enter starts a new line;
-//    ui/PLAN.md §12.13), with a picker of its agent's mode (PLAN.md §4.9: Ask, Auto-edit, Full,
-//    Plan), which applies from the agent's next turn. An approval waiting is a card in the
+//    composer whose draft is the thread's own (composer.ctx, PLAN.md §6.3: who gets the message,
+//    adding an agent, the agent's model, effort and mode, what waits, pictures, `@` paths, Up's
+//    recall). An approval waiting is a card in the
 //    transcript (as the wireframe's): who wants to do what, the command or the files and what
 //    would be written, Allow once, Allow for this agent (its tooltip says what it allows) and
 //    Deny… (a field for the agent's message, Enter or Deny sends it); a plan's card has Approve…
@@ -24,7 +24,7 @@
 //    plain (what they wrote, not a document: a `*` in it is a `*`). Each agent is named and
 //    coloured, a tool call is a block that opens to its input and output, a catch-up one that
 //    opens to what the agent was given, and an agent added, changed or taken out a line
-//    (transcript.ctx, PLAN.md §6.2). The full composer is PLAN.md M7 (§6.3). The
+//    (transcript.ctx, PLAN.md §6.2); your message's pictures are thumbnails under it. The
 //    transcript's text is selectable (ui/PLAN.md §12.12): every
 //    entry's heading and text are one selection, dragged across entries (the view scrolls past
 //    its edges), copied with Ctrl+C while the transcript has the focus or from its context menu
@@ -937,6 +937,10 @@ namespace desk {
             ui::end{ &ui, scope = head }
         }
         show_transcript{ &ui, &app, thread }
+        // Your messages' pictures the transcript showed and the client hasn't asked for, and one
+        // shown whole (composer.ctx).
+        ask_sent_pictures{ &app, &mailbox, &mem }
+        show_sent_view{ &ui, &app }
         if let act = app.entry_act {
             app.entry_act = null
             take_entry_act{ &app, &mailbox, &mem, thread, act }
@@ -944,62 +948,6 @@ namespace desk {
         let archived = if let x = find_thread{ client = app.client, id = thread } { x.archived } else { false }
         if archived { show_archived_box{ &ui, &app, &mailbox, &mem, thread } } else { show_composer{ &ui, &app, &mailbox, &mem, thread } }
         ui::end{ &ui, scope = pane }
-    }
-
-    // A thread's composer (ui/PLAN.md §12.13): a multi-line editor of the thread's own draft, two
-    // to twelve lines high, then scrolling; Enter sends it, Shift+Enter starts a new line, Tab moves
-    // on. The draft goes only once the message is on its way (Ctrl+Z brings it back); a thread the
-    // server no longer lists takes none. Its pictures (attach.ctx, ui/PLAN.md §12.16) are above the
-    // text: pasted with Ctrl+V, dropped on the tab.
-    fn show_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
-        let t = ui.theme
-        let lang = ui.lang
-        // Files over the window: the composer shows it takes them (where the host can tell).
-        let edge = if ui::is_dragging_files{ ui } { t.accent } else { t.border }
-        let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
-            border = ui::color_sides{ color = edge }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
-        if let draft = find_draft{ &app, thread } {
-            show_attachments{ &ui, &app, draft }
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::end, .. }, .. } }
-            ui::write_fmt{ &ui, text = tr::composer_hint{ lang, agent = get_agent_name{ app, thread }, _ } }
-            let hint = ui::take_text{ &ui }
-            let rules = ui::EditorRules{ hint, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, images = true, .. }
-            let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
-            // A picture pasted (Ctrl+V with a picture on the clipboard; Ctrl+Shift+V pastes text).
-            if e.image {
-                if let p = ui::take_paste_image{ &ui } {
-                    let note = add_attachment{ draft, heap = app.heap, bytes = p.bytes, kind = if p.dib { image::Kind::dib } else { image::Kind::unknown }, name = tr::attach_pasted{ lang } }
-                    draft.notes.len = 0
-                    add_draft_note{ draft, note, name = tr::attach_pasted{ lang } }
-                }
-            }
-            let empty = trim{ text = ui::get_edit_text{ edit = draft.edit } }.len == 0
-            show_mode_picker{ &ui, &app, &mailbox, &mem, thread }
-            let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ icon = ui::lucide::send_horizontal, enabled = not empty, .. } }
-            let listed = is_thread_listed{ app, thread }
-            if (e.submitted or send) and not empty and listed {
-                let sent = client::ask_send{ client = &app.client, &mailbox, &mem, thread, agent = client::get_first_agent{ client = app.client, thread }, text = trim{ text = ui::get_edit_text{ edit = draft.edit } } }
-                if sent is ok { ui::set_edit_text{ edit = &draft.edit, text = "" } iferr {} }
-            }
-            ui::end{ &ui, scope = row }
-        }
-        ui::end{ &ui, scope = foot }
-    }
-
-    // The composer's picker of the thread's agent's mode (PLAN.md §4.9): the mode as the server
-    // lists it; one picked is asked for, and applies from the agent's next turn.
-    fn show_mode_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
-        let lang = ui.lang
-        let th = find_thread{ client = app.client, id = thread }
-        let now = if let x = th { x.mode } else { proto::Mode::unknown }
-        let open = ui::add_button{ &ui, label = get_mode_name{ &ui, mode = now }, opts = ui::Opts{ id = "mode", icon = ui::lucide::shield, tip = tr::composer_mode_tooltip{ lang }, enabled = th != null, .. } }
-        ui::write_fmt{ &ui, text = @fmt("mode {}", thread) }
-        let popup = ui::take_text{ &ui }
-        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
-        if menu.open {
-            if let m = add_mode_items{ &ui, now } { if m != now { client::ask_set_mode{ client = &app.client, &mailbox, &mem, thread, agent = client::get_first_agent{ client = app.client, thread }, mode = m } iferr {} } }
-        }
-        ui::end{ &ui, scope = menu }
     }
 
     // The four modes as a menu's items, each with what it asks before, the one `now` checked: the
@@ -1099,7 +1047,10 @@ namespace desk {
             let doc = if e.kind == client::Kind::agent and e.ended == null { find_entry_doc{ view, heap, at = k } } else { null }
             let who = write_agent_label{ &ui, agents = list::items{ list = app.client.agents }, thread, number = e.agent, kind, several }
             let look = EntryLook{ who, several, key = @as(u64, k) }
-            if let a = show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, thread, deny = &app.deny } {
+            let act = show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, thread, deny = &app.deny }
+            // Your message's pictures, under it.
+            if let refs = e.pictures { show_sent_pictures{ &ui, &app, thread, refs = list::items{ list = refs.* } } }
+            if let a = act {
                 // A block opened or closed: made in the next frame, its row held where it is.
                 if a is toggle{ flag } {
                     view.toggle = Toggle{ entry = k, flag, top = item.top }
@@ -1121,13 +1072,6 @@ namespace desk {
             // A frame with them at once, so what comes next (the wheel) finds them laid out.
             ui::set_animating{ &ui }
         }
-    }
-
-    // The thread's agent as the strings name it: "claude" or "codex" (Claude for a thread the
-    // client doesn't list): the first not taken out, which a message goes to.
-    fn get_agent_name { app: App, thread: u64 } -> []u8 {
-        let th = find_thread{ client = app.client, id = thread } ifnull { return "claude" }
-        return if th.agent == proto::Agent::codex { "codex" } else { "claude" }
     }
 
     // How an entry is shown: who its agent is (`who`, as write_agent_label names it), whether its

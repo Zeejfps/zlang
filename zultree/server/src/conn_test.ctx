@@ -47,6 +47,7 @@ namespace conn_tests {
             todo_changes => kind == "todo_changes",
             roles => kind == "roles",
             role => kind == "role",
+            files => kind == "files",
             unknown => false,
         }
     }
@@ -121,7 +122,7 @@ namespace conn_tests {
         let reply{ question } = full else { return proto_closed }
         @expect(&t, question is pool_full{ slots == 1, most == 1 })
 
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, agent = 1, text = "hello there\nsecond line" } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, agent = 1, text = "hello there\nsecond line", pictures = null } }
         @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" } is reply{ error == null })
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::subscribe{ thread = 1, after = 0 } }
         // The thread's first event is its agent's mode, the project's default (PLAN.md §4.9);

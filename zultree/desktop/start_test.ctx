@@ -120,6 +120,9 @@ namespace start_tests {
         @expect(&t, not desk::can_start_now{ app })
     }
 
+    // A connection welcomed (again), as the connection's task says so.
+    fn connect { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value } }
+
     #test
     fn devices_are_listed_and_revoked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -127,6 +130,9 @@ namespace start_tests {
         app.now = 3 * desk::DAY_MS
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut f = try make_frame{ heap = &h }
+        // Connected.
+        try sync::with{ guarded = &mailbox, run = connect{ _ } }
+        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
         desk::open_devices{ &app, &mailbox, &mem }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Asking the server…" })
@@ -148,26 +154,28 @@ namespace start_tests {
 
         // A revoke whose reply the lost connection never brings: after a new connection the
         // buttons work again.
-        app.client.connections = 1
         @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke" })
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @expect(&t, not is_enabled{ ui = f.ui, label = "revoke" })
-        app.client.connections = 2
+        try sync::with{ guarded = &mailbox, run = connect{ _ } }
+        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, is_enabled{ ui = f.ui, label = "revoke" })
+        // Its reply, were it to come late, answers nothing: the client answered it.
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
-        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let none: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @expect(&t, none.len == 0)
 
         // The app's own device: the server asks first.
         client::ask_revoke{ client = &app.client, &mailbox, &mem, device = 3 } iferr {}
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":6,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":5,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Revoke this device?" })
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @require(&t, click{ &f, &app, &mailbox, &mem, label = "yes" })
         let sure: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
-        @expect(&t, sure == "{\"type\":\"revoke\",\"request\":7,\"device\":3,\"sure\":true}\n")
+        @expect(&t, sure == "{\"type\":\"revoke\",\"request\":6,\"device\":3,\"sure\":true}\n")
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
 

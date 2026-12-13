@@ -211,8 +211,10 @@ namespace codex {
     #json_gen::codec
     union SandboxPolicy { readOnly, workspaceWrite, dangerFullAccess, unknown }
 
+    // A piece of your message: its text, or a picture (PLAN.md §6.3) by the path of its file,
+    // which Codex reads (`localImage`).
     #json_gen::codec
-    union InputItem { text{ text: []u8 }, unknown }
+    union InputItem { text{ text: []u8 }, localImage{ path: []u8 }, unknown }
 
     #json_gen::codec
     struct TurnInterruptParams { threadId: []u8, turnId: []u8 }
@@ -337,10 +339,16 @@ namespace codex {
 
     // Your message: turn/start in Codex's thread `thread`, request `id` (write_id), in `mode`,
     // with `model` and `effort` (empty: not given, so Codex keeps the last turn's, or its own).
-    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, id: []u8, mode: proto::Mode, model: []u8, effort: []u8 } -> ! {
-        let input: [1]InputItem = [InputItem::text{ text }]
+    // `pictures`: the paths of its pictures' files, each a `localImage` after its text.
+    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, pictures: [][]u8, id: []u8, mode: proto::Mode, model: []u8, effort: []u8 } -> ! {
+        let mut input: [21]InputItem = [InputItem::unknown; 21]
+        // No text item where the message is its pictures alone.
+        let first: usize = if text.len > 0 or pictures.len == 0 { 1 } else { 0 }
+        input[0] = InputItem::text{ text }
+        let n = @min(pictures.len, input.len - 1)
+        for path at i in pictures[..n] { input[i + first] = InputItem::localImage{ path } }
         try begin_message{ &writer, id, method = "turn/start" }
-        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..], approvalPolicy = approval_policy{ mode }, sandboxPolicy = get_sandbox_policy{ mode }, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null } } }
+        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..n + first], approvalPolicy = approval_policy{ mode }, sandboxPolicy = get_sandbox_policy{ mode }, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null } } }
         try end_message{ &writer }
     }
 

@@ -36,7 +36,7 @@
 //   with the line.
 // - A line that isn't JSON: `error`. raw.jsonl keeps every line as it came.
 
-use std::{alloc, arena, heap, json, list, slice, utf8}
+use std::{alloc, arena, base64, heap, json, list, slice, utf8}
 
 namespace claude {
     // ---- Claude's messages: the fields the conversion reads. json_gen skips the rest.
@@ -137,8 +137,16 @@ namespace claude {
     #json_gen::codec
     struct InputMessage { role: []u8, content: []InputBlock }
 
+    // A block of your message: its text, or a picture (PLAN.md §6.3) as the Messages API takes
+    // one, its bytes in base64.
     #json_gen::codec
-    union InputBlock { text{ text: []u8 }, unknown }
+    union InputBlock { text{ text: []u8 }, image{ source: ImageSource }, unknown }
+
+    #json_gen::codec
+    union ImageSource { base64{ media_type: []u8, data: []u8 }, unknown }
+
+    // A picture of your message: its kind and its bytes.
+    struct PictureBytes { media: proto::Media, bytes: []u8 }
 
     // ---- the command line and the input
 
@@ -223,6 +231,28 @@ namespace claude {
     fn write_user_text(S) { mut writer: json::Writer(S), text: []u8 } -> ! {
         let content: [1]InputBlock = [InputBlock::text{ text }]
         try write_input{ &writer, value = Input::user{ message = InputMessage{ role = "user", content = content[..] } } }
+        try json::end_line{ &writer }
+    }
+
+    // Your message with its pictures, as a line of Claude's input: its text's block, then an
+    // image block a picture, its bytes in base64 (in memory from `heap`, as the writer is).
+    fn write_user_pictures(S) { mut writer: json::Writer(S), mut heap: S, realloc: alloc::Fn(S), text: []u8, pictures: []PictureBytes } -> ! {
+        let content = try alloc::make(InputBlock, S){ realloc, &heap, count = pictures.len + 1 }
+        defer _ = alloc::resize(InputBlock, S){ realloc, &heap, mem = content, count = 0 }
+        let mut size: usize = 0
+        for p in pictures { size = size + base64::count_encoded{ count = p.bytes.len, pad = true } }
+        let all = try alloc::make(u8, S){ realloc, &heap, count = size }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = all, count = 0 }
+        // No text block where the message is its pictures alone: the API refuses an empty one.
+        let first: usize = if text.len > 0 { 1 } else { 0 }
+        content[0] = InputBlock::text{ text }
+        let mut at: usize = 0
+        for p at i in pictures {
+            let n = base64::encode{ bytes = p.bytes, into = all[at..], alphabet = base64::Alphabet::standard, pad = true }
+            content[i + first] = InputBlock::image{ source = ImageSource::base64{ media_type = proto::get_media_type{ media = p.media }, data = all[at..at + n] } }
+            at = at + n
+        }
+        try write_input{ &writer, value = Input::user{ message = InputMessage{ role = "user", content = content[..pictures.len + first] } } }
         try json::end_line{ &writer }
     }
 

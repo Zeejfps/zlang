@@ -32,7 +32,8 @@
 // layout, in device pixels, from its anchor's rectangle in the same frame (the rectangle
 // `get_rect` answers for it the next frame) and its own solved size: below the anchor, lined up
 // with its left edge, or with its right edge where the left one would run off the surface, and
-// above it where there is no room below but room above; beside it (to the right, or to the left
+// above it where there is no room below but room above; above it, lined up the same way, and
+// below it where there is no room above but room below; beside it (to the right, or to the left
 // where there is no room on the right), lined up with its top, or with its bottom where the top one
 // would run off. It is then held inside the surface, its left and top edges winning where it is
 // larger than the surface. A popup with no anchor is placed at the pointer where it was opened.
@@ -56,8 +57,9 @@
 use std::alloc
 
 namespace ui {
-    // Where a popup goes from its anchor: below it (a menu, a combo's list), or beside it (a submenu).
-    enum PopupSide: u8 { below, beside }
+    // Where a popup goes from its anchor: below it (a menu, a combo's list), beside it (a submenu),
+    // or above it (a completion list over a field at a window's bottom, plan section 12.18).
+    enum PopupSide: u8 { below, beside, above }
 
     // ---- overlays
 
@@ -598,6 +600,11 @@ namespace ui {
                     y = top
                     if x + ww > sw and left - ww >= 0 { x = left - ww }
                     if y + hh > sh { y = bottom - hh }
+                }
+                above => {
+                    y = top - hh
+                    if x + ww > sw { x = right - ww }
+                    if y < 0 and bottom + hh <= sh { y = bottom }
                 }
             }
             x = hold_between{ v = x, lo = 0, hi = sw - ww }

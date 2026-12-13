@@ -895,4 +895,176 @@ namespace client_tests {
         @expect(&t, tr.received == 3 and tr.entries.len == 2 and list::items{ list = tr.entries }[0].whole)
         @expect(&t, list_text{ l = call.output }.len == 106 and call.state == client::ToolState::done)
     }
+
+    // ---- pictures and a slot's files (PLAN.md §6.3)
+
+    // A message's pictures go just before its send, each a binary message (a zero byte in the
+    // mailbox, its head, a line feed, its bytes), the send counting them; a message without any
+    // names none. An entry of yours names its pictures.
+    #test
+    fn a_messages_pictures_go_before_it { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let pictures: [2]client::SendPicture = [client::SendPicture{ media = proto::Media::png, bytes = "\x89PNG\r\n\x1a\nA" }, client::SendPicture{ media = proto::Media::jpeg, bytes = "\xFF\xD8\xFFB" }]
+        let request = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread = 4, agent = 2, text = "look", pictures = pictures[..] }
+        @expect(&t, request == 1)
+        try client::ask_send{ client = &c, &mailbox, &mem, thread = 4, agent = 1, text = "plain" }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "\x00{\"request\":1,\"index\":0,\"media\":\"png\",\"thread\":0,\"name\":\"\"}\n\x89PNG\r\n\x1a\nA\n\x00{\"request\":1,\"index\":1,\"media\":\"jpeg\",\"thread\":0,\"name\":\"\"}\n\xFF\xD8\xFFB\n{\"type\":\"send\",\"request\":1,\"thread\":4,\"agent\":2,\"text\":\"look\",\"pictures\":2}\n{\"type\":\"send\",\"request\":2,\"thread\":4,\"agent\":1,\"text\":\"plain\"}\n")
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":2,\"event\":{\"type\":\"user_text\",\"text\":\"look\",\"pictures\":[{\"name\":\"0123456789abcdef.png\",\"media\":\"png\",\"size\":9},{\"name\":\"fedcba9876543210.jpg\",\"media\":\"jpeg\",\"size\":4}]}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"plain\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return }
+        let entries = list::items{ list = tr.entries }
+        @require(&t, entries.len == 2)
+        let refs = entries[0].pictures ifnull {
+            @expect(&t, false)
+            return
+        }
+        let ps = list::items{ list = refs.* }
+        @require(&t, ps.len == 2)
+        let one: []u8 = ps[0].name[..ps[0].name_len]
+        let two: []u8 = ps[1].name[..ps[1].name_len]
+        @expect(&t, one == "0123456789abcdef.png" and ps[0].media == proto::Media::png and ps[0].size == 9)
+        @expect(&t, two == "fedcba9876543210.jpg" and ps[1].media == proto::Media::jpeg)
+        @expect(&t, entries[1].pictures == null)
+    }
+
+    // A picture asked for once comes as a binary message whose head names it; one the server
+    // hasn't stays failed, and isn't asked again.
+    #test
+    fn a_picture_is_fetched_once { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_picture{ client = &c, &mailbox, &mem, thread = 4, name = "0123456789abcdef.png" }
+        try client::ask_picture{ client = &c, &mailbox, &mem, thread = 4, name = "0123456789abcdef.png" }
+        try client::ask_picture{ client = &c, &mailbox, &mem, thread = 4, name = "1111111111111111.gif" }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"picture\",\"request\":1,\"thread\":4,\"name\":\"0123456789abcdef.png\"}\n{\"type\":\"picture\",\"request\":2,\"thread\":4,\"name\":\"1111111111111111.gif\"}\n")
+        let asked = client::find_fetched{ client = c, thread = 4, name = "0123456789abcdef.png" } ifnull { return }
+        @expect(&t, asked.state == client::Fetch::asked)
+        let before = c.pictures_version
+        try post{ &mailbox, &mem, text = "\x00{\"request\":1,\"media\":\"png\",\"thread\":4,\"name\":\"0123456789abcdef.png\"}\n\x89PNG\r\n\x1a\nbytes" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"the thread has no such picture\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let got = client::find_fetched{ client = c, thread = 4, name = "0123456789abcdef.png" } ifnull { return }
+        @expect(&t, got.state == client::Fetch::have and got.media == proto::Media::png)
+        let bytes: []u8 = list::items{ list = got.bytes }
+        @expect(&t, bytes == "\x89PNG\r\n\x1a\nbytes")
+        let gone = client::find_fetched{ client = c, thread = 4, name = "1111111111111111.gif" } ifnull { return }
+        @expect(&t, gone.state == client::Fetch::failed)
+        @expect(&t, c.pictures_version != before and c.pending.len == 0)
+    }
+
+    // The files of a thread's slot: the last asked for come, each path in order; a refusal says
+    // why; an answer to an earlier ask is dropped.
+    #test
+    fn a_slots_files_come_for_the_last_ask { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_list_files{ client = &c, &mailbox, &mem, thread = 4 }
+        try client::ask_list_files{ client = &c, &mailbox, &mem, thread = 4 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"list_files\",\"request\":1,\"thread\":4}\n{\"type\":\"list_files\",\"request\":2,\"thread\":4}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"files\",\"request\":1,\"thread\":4,\"paths\":[\"old.txt\"],\"cut\":false}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"files\",\"request\":2,\"thread\":4,\"paths\":[\"README.md\",\"src/a b.ctx\"],\"cut\":true}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.files.have and c.files.count == 2 and c.files.cut)
+        let paths: []u8 = list::items{ list = c.files.text }
+        @expect(&t, paths == "README.md\x00src/a b.ctx\x00")
+        try client::ask_list_files{ client = &c, &mailbox, &mem, thread = 5 }
+        @expect(&t, not c.files.have)
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"the thread is archived: unarchive it first\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let why: []u8 = list::items{ list = c.files.why }
+        @expect(&t, c.files.failed and why == "the thread is archived: unarchive it first")
+    }
+
+    // An agent added with a mode asks for it.
+    #test
+    fn an_agent_is_added_in_a_mode { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread = 4, agent = proto::Agent::codex, mode = proto::Mode::plan, model = "gpt-6.2-sol", effort = "high", name = "checker", role = null, new_role = null }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":4,\"agent\":\"codex\",\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\",\"name\":\"checker\"}\n")
+    }
+
+    // Each send's outcome is kept until taken: taken, or refused with why. A connection that
+    // drops drops the pictures still in the outbox; a send that went out on it and has no reply
+    // comes out refused, one still in the outbox waits for its reply on the next connection.
+    #test
+    fn a_sends_outcome_survives_a_dropped_connection { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread = 4, agent = 1, text = "one" }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread = 4, agent = 1, text = "two" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"the thread is archived: unarchive it first\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let one = client::take_send_result{ client = &c, request = 1 } ifnull { return }
+        let two = client::take_send_result{ client = &c, request = 2 } ifnull { return }
+        let why: []u8 = two.why[..two.why_len]
+        @expect(&t, one.ok and not two.ok and why == "the thread is archived: unarchive it first")
+        @expect(&t, client::take_send_result{ client = &c, request = 1 } == null)
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        // Request 3 went out; request 4, with a picture, is still in the outbox when the
+        // connection drops: its picture is dropped, its send goes on the next connection.
+        try client::ask_send{ client = &c, &mailbox, &mem, thread = 4, agent = 1, text = "three" }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        let pictures: [1]client::SendPicture = [client::SendPicture{ media = proto::Media::png, bytes = "\x89PNG\r\n\x1a\n" }]
+        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread = 4, agent = 1, text = "four", pictures = pictures[..] }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let three = client::take_send_result{ client = &c, request = 3 } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, not three.ok and three.why[..three.why_len] == client::SEND_LOST)
+        @expect(&t, client::take_send_result{ client = &c, request = 4 } == null)
+        let left: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, left == "{\"type\":\"send\",\"request\":4,\"thread\":4,\"agent\":1,\"text\":\"four\",\"pictures\":1}\n")
+    }
+
+    // A picture and the slot's files still asked for when the connection drops are asked for
+    // again on the next.
+    #test
+    fn asks_again_for_pictures_and_files_after_a_drop { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::ask_picture{ client = &c, &mailbox, &mem, thread = 4, name = "a.png" }
+        try client::ask_list_files{ client = &c, &mailbox, &mem, thread = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let again: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, again == "{\"type\":\"picture\",\"request\":3,\"thread\":4,\"name\":\"a.png\"}\n{\"type\":\"list_files\",\"request\":4,\"thread\":4}\n")
+        try post{ &mailbox, &mem, text = "\x00{\"request\":3,\"media\":\"png\",\"thread\":4,\"name\":\"a.png\"}\nPNG" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let f = client::find_fetched{ client = c, thread = 4, name = "a.png" } ifnull { return }
+        @expect(&t, f.state == client::Fetch::have)
+    }
+
+    // A message longer than the server takes is refused before anything is queued.
+    #test
+    fn refuses_a_message_too_long_to_send { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let long = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = proto::TEXT_MOST }
+        for &b in long { b = 'a' }
+        @expect(&t, client::ask_send{ client = &c, &mailbox, &mem, thread = 4, agent = 1, text = long } is client::too_long)
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent.len == 0)
+    }
 }

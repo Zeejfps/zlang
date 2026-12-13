@@ -10,9 +10,58 @@
 // its cards, PLAN.md §4.9). With
 // `--demo-notice S`, S seconds in, thread 12's turn ends and an agent of thread 3 asks for an
 // approval (end_demo_turn), as the client would hear them from a server: the desktop
-// notifications to try (ui/PLAN.md §12.17). No message goes anywhere: the data is the client's alone.
+// notifications to try (ui/PLAN.md §12.17). The composer's (PLAN.md §6.3): thread 9's first message
+// has a picture (made here, as fetched), its slot's files are listed for `@`, and zlang has two
+// saved roles for Add agent; thread 13's last message waits for its agent's next turn. No message
+// goes anywhere: the data is the client's alone.
 
 use std::{heap, json, list}
+
+namespace desk {
+    // Thread 9's slot's files, as the server would list them.
+    const DEMO_FILES: [12][]u8 = [
+        ".gitignore", "README.md", "ctxlang/docs/quickref.md", "ctxlang/std/json.ctx", "ctxlang/std/tests/json_test.ctx",
+        "ctxlang/std/utf8.ctx", "zultree/PLAN.md", "zultree/core/client.ctx", "zultree/desktop/composer.ctx",
+        "zultree/proto/proto.ctx", "zultree/server/src/conn.ctx", "zultree/server/src/picture.ctx",
+    ]
+    const DEMO_PICTURE: []u8 = "a1b2c3d4e5f60718.png"
+
+    // zlang's saved roles: a reviewer that suggests Codex in Plan, a writer that suggests Claude.
+    fn add_demo_roles { mut app: App } -> ! {
+        let reviewer = proto::RoleVersion{ n = 3, time = 1, by = proto::By::you, name = "Reviewer", agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "high", mode = proto::Mode::plan, copied = null, .. }
+        let writer = proto::RoleVersion{ n = 1, time = 1, by = proto::By::you, name = "Doc writer", agent = proto::Agent::claude, model = "sonnet", effort = "", mode = null, copied = null, .. }
+        let roles: [2]proto::Role = [proto::Role{ id = 1, versions = 3, latest = reviewer }, proto::Role{ id = 2, versions = 1, latest = writer }]
+        try client::set_roles{ client = &app.client, project = 1, roles = roles[..] }
+    }
+
+    // Thread 9's slot's files, and its first message's picture as fetched: a blend made here.
+    fn add_demo_composer { mut app: App } -> ! {
+        let f = &app.client.files
+        f.thread = 9
+        f.have = true
+        for p in DEMO_FILES {
+            try client::add_text{ text = &f.text, bytes = p }
+            try list::push{ list = &f.text, item = 0 }
+        }
+        f.count = @as(u32, DEMO_FILES.len)
+        let mut pixels = try image::make_pixels(heap::Heap){ realloc = heap::alloc, heap = app.heap, width = 240, height = 150 }
+        defer image::free_pixels(heap::Heap){ realloc = heap::alloc, heap = app.heap, pixels = &pixels }
+        for y in 0..pixels.height {
+            for x in 0..pixels.width {
+                let at = (@as(usize, y) * @as(usize, pixels.width) + @as(usize, x)) * 4
+                pixels.rgba[at] = @trunc(u8, 40 + x * 160 / pixels.width)
+                pixels.rgba[at + 1] = @trunc(u8, 60 + y * 120 / pixels.height)
+                pixels.rgba[at + 2] = if (x / 30 + y / 30) % 2 == 0 { 200 } else { 120 }
+                pixels.rgba[at + 3] = 255
+            }
+        }
+        let bytes = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap = app.heap, image = png::Image{ width = pixels.width, height = pixels.height, rgba = pixels.rgba }, alpha = false }
+        let mut fetched = client::Fetched{ thread = 9, name = [0; 48], name_len = DEMO_PICTURE.len, request = 0, state = client::Fetch::have, media = proto::Media::png, bytes = client::new_text{ client = app.client } }
+        for c at i in DEMO_PICTURE { fetched.name[i] = c }
+        try client::add_text{ text = &fetched.bytes, bytes }
+        try list::push{ list = &app.client.fetched, item = fetched }
+    }
+}
 
 namespace desk {
     // A made-up thread: its id, project, title, state, the thread that started it, how long ago
@@ -49,6 +98,8 @@ namespace desk {
         for d in DEMO_THREADS { try add_demo_thread{ c = &app.client, d, now = app.now } }
         try add_demo_review{ &app }
         try add_demo_approvals{ &app }
+        try add_demo_roles{ &app }
+        try add_demo_composer{ &app }
         app.client.state = client::State::connected
         app.client.listings = 1
         let sh = hash_server{ address = app.server }
@@ -85,9 +136,10 @@ namespace desk {
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
         let no_files: [0]proto::FileChange = []
         let no_patterns: [0][]u8 = []
+        let demo_pictures: [1]proto::Picture = [proto::Picture{ name = DEMO_PICTURE, media = proto::Media::png, size = 4210 }]
         let claude: [_]proto::Event = [
             proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null },
-            proto::Event::user_text{ text = DEMO_QUESTION, by = null },
+            proto::Event::user_text{ text = DEMO_QUESTION, by = null, pictures = demo_pictures[..] },
             proto::Event::turn_started{ turn = 1 },
             proto::Event::text{ item = 1, text = DEMO_ANSWER },
             proto::Event::tool_started{ item = 2, id = "t2", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test std/tests json\",\"description\":\"Run the JSON tests\"}" } },
@@ -105,7 +157,7 @@ namespace desk {
         }
         let codex: [_]proto::Event = [
             proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "", mode = proto::Mode::ask, name = "", role = "Reviewer", role_id = 1, role_version = 3, new_role = null },
-            proto::Event::user_text{ text = "Review Claude's change to the reader and run the tests.", by = null },
+            proto::Event::user_text{ text = "Review Claude's change to the reader and run the tests.", by = null, pictures = null },
             proto::Event::caught_up{ after = 0, through = 1, fresh = false, turns = 1, messages = 2, tools = 2, left = 0, text = DEMO_CATCH_UP },
             proto::Event::turn_started{ turn = 2 },
             proto::Event::text{ item = 4, text = "Running the whole std suite first." },
@@ -164,7 +216,7 @@ namespace desk {
         let command_patterns: [1][]u8 = ["ctxc check"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::ask },
-            proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find.", by = null },
+            proto::Event::user_text{ text = "Review conn.ctx: check it builds, and fix what you find.", by = null, pictures = null },
             proto::Event::turn_started{ turn = 1 },
             proto::Event::text{ item = 1, text = "I'll fix the reply's error text first, then check the server builds." },
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/2/zultree/server/src/conn.ctx",
@@ -172,7 +224,7 @@ namespace desk {
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null },
             proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc check zultree/server",
                 input = json::Raw{ text = "{\"command\":\"ctxc check zultree/server\"}" }, patterns = command_patterns[..], call = null },
-            proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null },
+            proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null, pictures = null },
         ]
         for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }

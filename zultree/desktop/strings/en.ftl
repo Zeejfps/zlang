@@ -97,15 +97,74 @@ age-hours = { $n }h
 age-days = { $n }d
 
 ## A thread's tab: its transcript and the composer.
-# The composer's hint: the thread's agent ($agent: claude or codex).
-composer-hint = Message { $agent ->
-    [codex] Codex
-   *[claude] Claude
-}
-composer-tooltip = Enter sends it, Shift+Enter starts a new line
+# The composer's hint: the agent the message goes to, as the transcript names it.
+# @arg who: []u8
+composer-hint = Message { $who }
+composer-tooltip = Enter sends it, Shift+Enter starts a new line, Up recalls an earlier message, @ completes a file's path
 composer-send = Send
+# Send while the agent picked works: the message waits for its next turn.
+composer-queue = Queue
+# @arg who: []u8
+composer-queue-tooltip = { $who } is working: the message waits for its next turn
 # The agent's mode (PLAN.md §4.9): the composer's picker, and its menu.
 composer-mode-tooltip = What the agent asks before it does something. A change applies from its next turn.
+# The agent picker, and adding an agent.
+composer-agent-tooltip = Who gets the message
+composer-add-agent = Add agent…
+composer-add-agent-tooltip = Add an agent to the thread: of a saved role, of a new role, or plain
+# The agent's model and effort: their pickers and menus.
+composer-model-tooltip = The agent's model. A change applies from its next turn.
+composer-effort-tooltip = How hard the agent thinks. A change applies from its next turn.
+composer-model-own = Default model
+composer-effort-own = Default effort
+composer-model-other = Other model…
+# A message waiting for its agent's next turn ($who: the agent, as the transcript names it).
+# @arg who: []u8
+composer-queued = Queued for { $who }:
+composer-queued-remove = Remove
+composer-queued-remove-tooltip = Take the message out before the agent has it
+# The @ list's lines that are no path.
+composer-files-listing = Listing the slot's files…
+composer-files-failed = The slot's files can't be listed.
+composer-files-none = No file matches.
+# A message that didn't go: why (the server's words, or that the connection dropped); its
+# pictures and text are back in the draft.
+# @arg why: []u8
+composer-not-sent = Not sent: { $why }
+composer-not-sent-memory = there was no memory to send it
+# A picture of your message in the transcript: its kind and size, or why it doesn't show.
+# @arg kind: []u8
+# @arg kilobytes: i64
+sent-picture-info = { $kind }, { $kilobytes } KB
+sent-picture-loading = Fetching the picture…
+sent-picture-failed = The server has no such picture.
+
+## The Other model dialog: a model by its name.
+model-title = Model
+model-text = The model's name as its program takes it: letters, digits and . _ : / [ ] -, at most 100 of them. Empty is the program's own.
+model-hint = opus, gpt-6.2-sol…
+model-bad = A model is at most 100 letters, digits and . _ : / [ ] -
+button-set = Set
+
+## The Add agent dialog (PLAN.md §4.3).
+add-agent-title = Add an agent
+add-agent-kind-saved = A saved role
+add-agent-kind-new = A new role
+add-agent-kind-plain = A plain agent
+add-agent-role = Role
+add-agent-no-roles = The project has no saved roles.
+add-agent-sentence = New role
+add-agent-sentence-hint = The job, in a sentence: a reviewer of the docs…
+add-agent-need-sentence = Describe the new role in a sentence of at most 1,000 bytes.
+add-agent-program = Program
+add-agent-model = Model
+add-agent-effort = Effort
+add-agent-mode = Mode
+add-agent-mode-default = The role's, else the project's
+add-agent-name = Name
+add-agent-name-hint = None: shown by its program and number
+add-agent-bad-name = A name has no control characters.
+add-agent-adding = Adding the agent…
 ## The composer's pictures (attach.ctx): a picture's tooltip (what is sent: its name, its kind,
 ## its size in pixels, its bytes), its remove button, and why one was not added.
 # @arg name: []u8
@@ -119,6 +178,8 @@ attach-remove = Remove the picture
 attach-pasted = Pasted picture
 # @arg most: i64
 attach-too-many = At most { $most } pictures go with a message.
+# @arg megabytes: i64
+attach-too-much = A message's pictures are at most { $megabytes } MB in all.
 # @arg name: []u8
 attach-not-picture = { $name } is not a picture zultree reads (PNG, JPEG, GIF, BMP, WebP).
 # @arg name: []u8

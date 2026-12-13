@@ -1,0 +1,117 @@
+// A completion list (plan section 12.18): what a text field or an editor offers to complete what
+// is typed, in a popup below the field or above it (`side`; each flips where it has no room),
+// while the field keeps the keyboard. zultree's composer completes a file's path after `@` with it.
+//
+// The program owns what is offered and which row is lit. While the list is open and the field
+// has the focus, the program takes the list's keys before the field records
+// (`take_completion_keys`, as plan section 12.13 says a program does: the editor sees the keys
+// left): Up and Down move the lit row, round from one end to the other; Page Up and Page Down
+// move it by a page, held at the ends; Enter and Tab accept it. Then it records the list
+// (`add_completion_list`): a row an item, at most COMPLETION_ROWS shown and the rest scrolled
+// to, the lit row in view when it moved; a click on a row picks it. The list takes no focus, so
+// the caret stays in the field (`anchor`, which a press on a row gives the focus back to). Escape, and a press outside the list and its anchor, close it,
+// as every popup closes (ui/core/layers.ctx), and the list says so (`Completion.closed`) on the
+// frame it is recorded after, so the program stops offering until what is typed changes. Not
+// recorded in a frame, it closes.
+
+namespace ui {
+    const COMPLETION_ROWS: i32 = 8
+
+    // What a key did to an open completion list.
+    enum CompletionKey: u8 { none, moved, accepted }
+
+    // The keys an open list takes, before the field records (the header): `lit` moved among
+    // `count` rows, or accepted. Keys with Shift, Ctrl or Alt are left to the field.
+    fn take_completion_keys { mut ui: Ui, count: i32, mut lit: i32 } -> CompletionKey {
+        if count <= 0 { return CompletionKey::none }
+        let mut said = CompletionKey::none
+        while take_key{ &ui, key = Key::down, mods = 0 } {
+            lit = if lit < 0 or lit >= count - 1 { 0 } else { lit + 1 }
+            said = CompletionKey::moved
+        }
+        while take_key{ &ui, key = Key::up, mods = 0 } {
+            lit = if lit <= 0 or lit >= count { count - 1 } else { lit - 1 }
+            said = CompletionKey::moved
+        }
+        while take_key{ &ui, key = Key::page_down, mods = 0 } {
+            lit = @clamp(@max(lit, 0) + COMPLETION_ROWS, 0, count - 1)
+            said = CompletionKey::moved
+        }
+        while take_key{ &ui, key = Key::page_up, mods = 0 } {
+            lit = @clamp(lit - COMPLETION_ROWS, 0, count - 1)
+            said = CompletionKey::moved
+        }
+        if take_key{ &ui, key = Key::enter, mods = 0 } or take_key{ &ui, key = Key::tab, mods = 0 } {
+            if lit < 0 or lit >= count { lit = 0 }
+            return CompletionKey::accepted
+        }
+        return said
+    }
+
+    // What an open list did this frame: the row clicked (-1: none), and whether it was closed
+    // (Escape, or a press outside it) since the frame before, when it is not shown again.
+    struct Completion { picked: i32 = -1, closed: bool = false }
+
+    // The open list named `id` (its popup's name), on `side` of the element `anchor` (below or
+    // above), `width` units wide: `items` a row each, `lit` lit, scrolled to it when `moved`. The
+    // program calls it every frame it offers something; a frame that doesn't, closes it.
+    fn add_completion_list { mut ui: Ui, id: []u8, anchor: Id, side: PopupSide, items: [][]u8, lit: i32, moved: bool, width: f32 } -> Completion {
+        let t = ui.theme
+        let mut done = Completion{ .. }
+        let state_id = make_global_id{ name = id }
+        let mut v = load_state{ &ui, id = state_id }
+        let open = is_popup_open{ ui, id }
+        // Shown the frame before, and closed since by Escape or a press outside: not opened
+        // again. One the program stopped recording opens afresh.
+        let shown_last = v.f[0] != 0.0 and @as(u64, v.i[0]) + 1 == ui.frame
+        if shown_last and not open {
+            v.f[0] = 0.0
+            store_state{ &ui, id = state_id, values = v }
+            done.closed = true
+            return done
+        }
+        if not open { open_popup_on{ &ui, id, anchor, side } }
+        v.f[0] = 1.0
+        v.i[0] = @as(i64, ui.frame)
+        store_state{ &ui, id = state_id, values = v }
+        let count = @as(i32, @min(items.len, 1000000000))
+        let row = @max(1, to_pixels{ ui, length = t.row_height })
+        let rows = @clamp(count, 1, COMPLETION_ROWS)
+        let pop = begin_popup{ &ui, id, opts = Opts{ box = Box{ width = fix{ size = width }, padding = inset{ by = t.border_width }, .. }, .. } }
+        let scope = push_id{ &ui, name = id }
+        let list_id = make_id{ ui, name = "list" }
+        let view = @as(i64, rows) * @as(i64, row)
+        if moved and lit >= 0 {
+            // The lit row into view: its top above the view's, or its bottom below it.
+            let top = @as(i64, lit) * @as(i64, row)
+            let at = if let s = get_scroll{ ui, id = list_id } { @as(i64, s.y) } else { 0 }
+            if top < at {
+                set_scroll{ &ui, id = list_id, x = 0, y = hold_pixels{ v = top } }
+            } else if top + @as(i64, row) > at + view {
+                set_scroll{ &ui, id = list_id, x = 0, y = hold_pixels{ v = top + @as(i64, row) - view } }
+            }
+        }
+        _ = begin_scroll{ &ui, id = "list", opts = Opts{ box = Box{ width = GROW, height = fix_pixels{ size = hold_pixels{ v = view } }, .. }, .. } }
+        for i in 0..count {
+            let key = push_key{ &ui, key = @as(u64, i) }
+            let rid = make_id{ ui, name = "row" }
+            let it = press{ &ui, id = rid, opts = PressOpts{ focusable = false, .. } }
+            let on = i == lit
+            let fill = if on { t.selection } else if it.hovered { get_control_hovered{ theme = t } } else { Color{ a = 0, .. } }
+            let el = begin_element{ &ui, id = rid, axis = Axis::row, box = Box{
+                width = GROW, height = fix{ size = t.row_height },
+                padding = Insets{ left = t.padding * 0.5, right = t.padding * 0.5, .. }, align_y = Align::center, fill, ..
+            } }
+            add_text{ &ui, text = items[i], style = TextStyle{ color = t.text, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
+            end{ &ui, scope = el }
+            describe{ &ui, id = rid, role = Role::list_row, label = items[i], value = @as(f32, i), flags = if on { NODE_SELECTED } else { 0 } }
+            // A press here is no press on the field: its focus goes back there.
+            if it.pressed { claim_focus{ &ui, id = anchor } }
+            if it.clicked { done.picked = i }
+            end{ &ui, scope = key }
+        }
+        end{ &ui, scope = scope }
+        end{ &ui, scope = pop }
+        return done
+    }
+}

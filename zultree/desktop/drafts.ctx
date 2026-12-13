@@ -1,0 +1,257 @@
+// Unsent drafts kept on disk (PLAN.md §6.3), so a restarted app has each thread's draft back:
+// `drafts.json` in the app's folder (beside settings.json), and the drafts' pictures in its
+// `drafts` folder, each a file named by its bytes (proto::make_picture_name), as they are sent.
+//
+//   {"version":1,"drafts":[{"server":"127.0.0.1:7421","thread":9,"agent":2,"text":"Look at",
+//    "pictures":[{"file":"0123456789abcdef.png","media":"png","name":"Pasted picture"}]}]}
+//
+// A draft is its text, the agent picked for it (0: none) and its pictures (with those of a
+// message on its way until the server takes it), kept for its server (the app's address) and
+// thread; one with no text, no picture and no agent picked isn't written. Each write reads the
+// file first and keeps the drafts of other servers as they are (another run of the app, on
+// another server, has them). The app's own hold at most DRAFTS_MOST bytes of text and pictures in
+// all: a draft that would take them past is left out whole, the drafts in the app's order. The
+// file is written whole to `drafts.json.TAG.new` (TAG this run's own) and renamed over the old, at
+// most once a second while drafts change (main.ctx) and as the app ends; a picture's file too, to
+// `NAME.TAG.part`, unless a file of its name holds its bytes already. Then the pictures this run
+// read or wrote that no draft of any server names are removed, and no other: another run's are
+// its own. A file of a later version is never written over. Read as the app starts, a draft whose
+// thread the server no longer lists goes when the thread list comes (app.ctx's
+// drop_unlisted_drafts); a picture whose file is gone is left out.
+
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem, slice}
+
+namespace desk {
+    const DRAFTS_FILE: []u8 = "drafts.json"
+    const DRAFTS_NEW: []u8 = "drafts.json.new"
+    const DRAFTS_DIR: []u8 = "drafts"
+    const DRAFTS_VERSION: u32 = 1
+    // The most bytes of text and pictures the file keeps, and the most it reads.
+    const DRAFTS_MOST: usize = 67108864
+    const DRAFTS_READ_MOST: u64 = 134217728
+
+    #json_gen::codec
+    struct StoredDrafts { version: u32, drafts: []StoredDraft }
+
+    #json_gen::codec
+    struct StoredDraft { server: []u8, thread: u64, agent: u32 = 0, text: []u8, pictures: []StoredPicture = slice::empty(StoredPicture){} }
+
+    #json_gen::codec
+    struct StoredPicture { file: []u8, media: proto::Media, name: []u8 }
+
+    // Whether a draft is worth keeping: text, a picture or an agent picked.
+    fn has_draft { d: Draft } -> bool {
+        return d.edit.bytes.len > 0 or d.attachments.len > 0 or d.agent != 0
+    }
+
+    error newer_drafts
+
+    // Whether `file` (a picture's name and a zero byte each, in `names`) is among them.
+    fn has_file_name { names: []u8, file: []u8 } -> bool {
+        let mut from: usize = 0
+        for c at i in names {
+            if c != 0 { continue }
+            if names[from..i] == file { return true }
+            from = i + 1
+        }
+        return false
+    }
+
+    // The app's drafts written to its folder `dir` (the header), with their pictures, `tag` this
+    // run's own (its file in writing is `drafts.json.TAG.new`, so two runs never write one file).
+    // The file's drafts of other servers are kept as they are, their pictures with them. A file of
+    // a later version is left alone (newer_drafts). Then the pictures this run read or wrote that
+    // no draft names any more are removed; no other.
+    fn save_drafts { mut fs: Fs, mut mem: Mem, mut app: App, dir: []u8, tag: []u8 } -> ! {
+        try make_folders{ &fs, dir }
+        let mut fb: [4096]u8
+        let folder = try join_path{ into = fb[..], dir, name = DRAFTS_DIR }
+        _ = fs::make_dir{ &fs, path = folder } iferr {}
+        let mut h = heap::new{ &mem }
+        // The file as it is: another server's drafts, kept.
+        let mut pb: [4096]u8
+        let path = try join_path{ into = pb[..], dir, name = DRAFTS_FILE }
+        let old = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr { alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 0 } iferr { return alloc::out_of_memory } }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = old, count = 0 }
+        let pages = mem::reserve{ &mem, size = 4 * old.len + 65536 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut kept = list::new(StoredDraft){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &kept }
+        if old.len > 0 {
+            let mut reader = json::Reader{ input = old, .. }
+            if let stored = read_stored_drafts{ &reader, heap = &scratch, realloc = arena::alloc } iferr { null } {
+                if stored.version > DRAFTS_VERSION { return newer_drafts }
+                for d in stored.drafts { if d.server != app.server { try list::push{ list = &kept, item = d } } }
+            }
+        }
+        let mut pictures = list::new(StoredPicture){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &pictures }
+        let mut count: usize = 0
+        for d in list::items{ list = app.drafts } { count = count + d.attachments.len }
+        for s in list::items{ list = app.sending } { count = count + s.attachments.len }
+        try list::reserve{ list = &pictures, extra = count }
+        let mut size: usize = 0
+        for d in list::items{ list = app.drafts } {
+            // A message on its way is still the draft's until the server takes it.
+            let mut text: []u8 = ui::get_edit_text{ edit = d.edit }
+            let mut own = text.len
+            let mut sending = false
+            for s in list::items{ list = app.sending } {
+                if s.thread != d.thread { continue }
+                sending = true
+                for a in list::items{ list = s.attachments } { own = own + a.sent.len }
+                if text.len == 0 { text = list::items{ list = s.text } }
+            }
+            for a in list::items{ list = d.attachments } { own = own + a.sent.len }
+            if not has_draft{ d } and not sending { continue }
+            if size + own > DRAFTS_MOST { continue }
+            size = size + own
+            let first = pictures.len
+            for s in list::items{ list = app.sending } {
+                if s.thread != d.thread { continue }
+                for &a in list::items{ list = s.attachments } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
+            }
+            for &a in list::items{ list = d.attachments } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
+            try list::push{ list = &kept, item = StoredDraft{ server = app.server, thread = d.thread, agent = d.agent, text, pictures = list::items{ list = pictures }[first..] } }
+        }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_stored_drafts{ &writer, value = StoredDrafts{ version = DRAFTS_VERSION, drafts = list::items{ list = kept } } }
+        let mut nb: [96]u8
+        let mut ab: [4096]u8
+        let temp = try join_path{ into = ab[..], dir, name = try slot_name{ into = nb[..], tag } }
+        _ = try fs::write_all{ &fs, path = temp, bytes = json::view{ writer } }
+        try fs::rename{ &fs, from = temp, to = path }
+        // This run's pictures no draft names, any server's.
+        let mut left = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &left }
+        let known: []u8 = list::items{ list = app.draft_files }
+        let mut from: usize = 0
+        for c at i in known {
+            if c != 0 { continue }
+            let file = known[from..i]
+            from = i + 1
+            let mut used = false
+            for d in list::items{ list = kept } { for p in d.pictures { if p.file == file { used = true } } }
+            if used {
+                for b in file { try list::push{ list = &left, item = b } }
+                try list::push{ list = &left, item = 0 }
+                continue
+            }
+            let mut rb: [4096]u8
+            if let gone = join_path{ into = rb[..], dir = folder, name = file } iferr { null } { _ = fs::remove{ &fs, path = gone } iferr {} }
+        }
+        list::clear{ list = &app.draft_files }
+        for b in list::items{ list = left } { try list::push{ list = &app.draft_files, item = b } }
+    }
+
+    // `drafts.json.TAG.new`, into `into`.
+    fn slot_name { into: []mut u8, tag: []u8 } -> ![]u8 from into {
+        let mut n: usize = 0
+        for part in [DRAFTS_FILE, ".", tag, ".new"] {
+            if n + part.len > into.len { return fs::not_found }
+            for c in part {
+                into[n] = c
+                n = n + 1
+            }
+        }
+        return into[..n]
+    }
+
+    // Attachment `a`'s sent bytes kept in the drafts' folder under its name: written whole to a
+    // file of this run's own (`NAME.TAG.part`) and renamed over, unless a file of that name holds
+    // its bytes already; its name noted as this run's (app.draft_files) and in `pictures`.
+    fn keep_picture { mut fs: Fs, mut mem: Mem, mut app: App, folder: []u8, a: *Attachment, tag: []u8, mut pictures: list::List(StoredPicture, heap::Heap) } -> ! {
+        let file: []u8 = a.file[..a.file_len]
+        let bytes: []u8 = list::items{ list = a.sent }
+        let mut pb: [4096]u8
+        let path = try join_path{ into = pb[..], dir = folder, name = file }
+        if not has_file_bytes{ &fs, &mem, path, bytes } {
+            let mut tb: [160]u8
+            let mut n: usize = 0
+            for part in [file, ".", tag, ".part"] {
+                if n + part.len > tb.len { return fs::not_found }
+                for c in part {
+                    tb[n] = c
+                    n = n + 1
+                }
+            }
+            let mut qb: [4096]u8
+            let part = try join_path{ into = qb[..], dir = folder, name = tb[..n] }
+            _ = try fs::write_all{ &fs, path = part, bytes }
+            fs::rename{ &fs, from = part, to = path } iferr err{ error } {
+                _ = fs::remove{ &fs, path = part } iferr {}
+                return error
+            }
+        }
+        if not has_file_name{ names = list::items{ list = app.draft_files }, file } {
+            for b in file { try list::push{ list = &app.draft_files, item = b } }
+            try list::push{ list = &app.draft_files, item = 0 }
+        }
+        try list::push{ list = &pictures, item = StoredPicture{ file, media = to_media{ kind = a.media }, name = list::items{ list = a.name } } }
+    }
+
+    // Whether the file at `path` holds `bytes`, exactly.
+    fn has_file_bytes { mut fs: Fs, mut mem: Mem, path: []u8, bytes: []u8 } -> bool {
+        let size = fs::size{ &fs, path } iferr { return false }
+        if size != @as(u64, bytes.len) { return false }
+        let mut h = heap::new{ &mem }
+        let read = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr { return false }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = read, count = 0 }
+        let got: []u8 = read
+        return got == bytes
+    }
+
+    // What reading the drafts found: how many drafts of the app's server, and whether the file
+    // is a later version's (the app then writes none).
+    struct DraftsRead { count: usize = 0, newer: bool = false }
+
+    // The drafts in the app's folder `dir` for the app's server, into its drafts (made for their
+    // threads): each one's text (its undo history starting there), its agent and its pictures,
+    // whose names are noted as this run's (app.draft_files). A file that can't be read keeps
+    // none; a later version's is left alone and noted (`newer`), and the app writes none.
+    fn load_drafts { mut fs: Fs, mut mem: Mem, mut app: App, dir: []u8 } -> DraftsRead {
+        let mut pb: [4096]u8
+        let path = join_path{ into = pb[..], dir, name = DRAFTS_FILE } iferr { return DraftsRead{ .. } }
+        let size = fs::size{ &fs, path } iferr { return DraftsRead{ .. } }
+        if size > DRAFTS_READ_MOST { return DraftsRead{ .. } }
+        let mut h = heap::new{ &mem }
+        let text = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr { return DraftsRead{ .. } }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = text, count = 0 }
+        let pages = mem::reserve{ &mem, size = 4 * text.len + 65536 } ifnull { return DraftsRead{ .. } }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut reader = json::Reader{ input = text, .. }
+        let stored = read_stored_drafts{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return DraftsRead{ .. } }
+        if stored.version > DRAFTS_VERSION {
+            app.drafts_frozen = true
+            return DraftsRead{ newer = true, .. }
+        }
+        if stored.version != DRAFTS_VERSION { return DraftsRead{ .. } }
+        let mut fb: [4096]u8
+        let folder = join_path{ into = fb[..], dir, name = DRAFTS_DIR } iferr { return DraftsRead{ .. } }
+        let mut n: usize = 0
+        for s in stored.drafts {
+            if s.server != app.server { continue }
+            let draft = find_draft{ &app, thread = s.thread } ifnull { continue }
+            ui::set_edit_text{ edit = &draft.edit, text = s.text } iferr { continue }
+            ui::clear_edit_history{ edit = &draft.edit }
+            draft.agent = s.agent
+            for p in s.pictures {
+                if proto::read_picture_name{ name = p.file } == proto::Media::unknown { continue }
+                if not has_file_name{ names = list::items{ list = app.draft_files }, file = p.file } {
+                    for b in p.file { list::push{ list = &app.draft_files, item = b } iferr {} }
+                    list::push{ list = &app.draft_files, item = 0 } iferr {}
+                }
+                let mut ab: [4096]u8
+                let file = join_path{ into = ab[..], dir = folder, name = p.file } iferr { continue }
+                let bytes = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = file } iferr { continue }
+                _ = add_attachment{ draft, heap = app.heap, bytes, kind = image::Kind::unknown, name = p.name }
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 } iferr {}
+            }
+            n = n + 1
+        }
+        return DraftsRead{ count = n, .. }
+    }
+}

@@ -113,7 +113,7 @@ namespace agents_tests {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         let turn = t.turn + 1
         let item = t.item + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::user_text{ text = prompt, by = null } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::user_text{ text = prompt, by = null, pictures = null } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::turn_started{ turn } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::text_delta{ item, text = "x" } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time = 0, event = proto::Event::text{ item, text } }
@@ -364,7 +364,7 @@ namespace agents_tests {
         let w = hub::get_agent{ t = v, agent = 2 } ifnull { return }
         @expect(&t, agent::is_idle{ t = v.*, a = w.* })
         // A thread runs one turn at a time: agent 2 takes no message while agent 1's turn runs.
-        try list::push{ list = &w.inbox, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 99 } }
+        try list::push{ list = &w.inbox, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 99, .. } }
         @expect(&t, not agent::takes_message{ t = v.*, a = w.*, held = false })
         let z = hub::find_agent{ value, thread, agent = 1 } ifnull { return }
         z.busy = false
@@ -435,7 +435,7 @@ namespace agents_tests {
         let tt = hub::find{ value, id = thread } ifnull { return }
         let turn = tt.turn + 1
         let item = tt.item + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = "Fix it.", by = null } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = "Fix it.", by = null, pictures = null } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::turn_started{ turn } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::tool_started{ item, id = "f", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.txt\",\"kind\":{}},{\"path\":\"b.txt\"}]" } } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
@@ -1025,7 +1025,7 @@ namespace agents_tests {
         defer free_text{ &mem, text = long }
         let tt = hub::find{ value, id = thread } ifnull { return }
         let turn = tt.turn + 1
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = long, by = null } }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::user_text{ text = long, by = null, pictures = null } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::turn_started{ turn } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = 2, time = 0, event = proto::Event::text{ item = 1, text = reply } }
         for k in 0..3 {

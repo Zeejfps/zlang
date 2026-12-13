@@ -191,7 +191,7 @@ namespace blocks {
         let mut app = try make_test_app{ heap = &h }
         try add_two_agents{ &app }
         let events: [_]proto::Event = [
-            proto::Event::user_text{ text = "hi", by = null },
+            proto::Event::user_text{ text = "hi", by = null, pictures = null },
             proto::Event::text{ item = 1, text = "from claude" },
             proto::Event::text{ item = 2, text = "from codex" },
         ]
@@ -303,7 +303,7 @@ namespace blocks {
         let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
         let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
         for k in 0..12 {
-            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null } }
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null, pictures = null } }
             try list::push{ list = &agents, item = @as(u32, k % 2) + 1 }
         }
         try list::push{ list = &events, item = proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
@@ -370,7 +370,7 @@ namespace blocks {
         let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
         let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
         for _ in 0..99 {
-            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null } }
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null, pictures = null } }
             try list::push{ list = &agents, item = 1 }
         }
         try list::push{ list = &events, item = proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
@@ -433,7 +433,7 @@ namespace blocks {
         let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
         let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
         for _ in 0..99 {
-            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null } }
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null, pictures = null } }
             try list::push{ list = &agents, item = 1 }
         }
         try list::push{ list = &events, item = proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }

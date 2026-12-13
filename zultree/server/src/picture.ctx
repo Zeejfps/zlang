@@ -1,0 +1,257 @@
+// Your message's pictures (PLAN.md §6.3) and a slot's files, for conn.ctx.
+//
+// A client sends a message's pictures just before its `send`, each a binary message: a head
+// (proto::PictureHead: the send's request number, the picture's index from 0, its kind) on its
+// first line, then the picture's bytes. The connection keeps them (`Uploads`) until a text message
+// comes: a `send` takes those of its request, and every picture not taken is dropped then. At most
+// proto::PICTURES_MOST pictures and proto::MESSAGE_PICTURES_MOST bytes wait at once; past either,
+// the oldest go. A picture over proto::PICTURE_MOST bytes, whose head can't be read, or whose bytes
+// aren't the kind its head names (PNG, JPEG, GIF or WebP, by their signatures) is kept as refused,
+// and the send it belongs to is refused with why.
+//
+// The send's pictures are written to the thread's folder, `pictures/NAME` (proto::make_picture_name:
+// the SHA-1 of the bytes and the kind's extension, so a picture sent twice is one file), each to a
+// file of its own first (`NAME.CONN.part`, the connection's number in it, so two connections
+// writing one picture at once never share one) and renamed over, before its `user_text` event
+// names them. A file there already is kept only where its bytes are the picture's; another is
+// written over. `picture`
+// requests read them back, by a name the server gives only (proto::read_picture_name), so no
+// request reaches a file outside the folder.
+//
+// A slot's files (`list_files`) are git's: the tracked ones and the untracked ones it doesn't
+// ignore (`git ls-files -z --cached --others --exclude-standard`), at most proto::FILES_LIST_MOST
+// bytes of their paths, sorted by their bytes.
+
+use std::{Fs, Mem, Proc, alloc, fs, heap, json, list}
+
+namespace picture {
+    // A picture received for a send: the send's request number, its index, its kind, its bytes
+    // (from std's heap), and why it was refused, if it was (its bytes empty then).
+    struct Upload { request: u32, index: u32, media: proto::Media, bytes: []mut u8, refused: Refused = Refused::none }
+
+    enum Refused: u8 { none, head, too_large, not_picture }
+
+    // The pictures a connection keeps until the next text message, and their bytes in all.
+    struct Uploads { list: list::List(Upload, heap::Heap), size: usize = 0 }
+
+    fn make_uploads { heap: *mut heap::Heap } -> Uploads {
+        return Uploads{ list = list::new(Upload){ realloc = heap::alloc, heap }, .. }
+    }
+
+    // A binary message (its head, a line feed, the picture's bytes) kept: copied onto `heap`,
+    // the oldest let go while the most are past.
+    fn keep_upload { mut uploads: Uploads, heap: *mut heap::Heap, bytes: []u8 } -> ! {
+        let split = proto::split_picture{ bytes }
+        let mut request: u32 = 0
+        let mut index: u32 = 0
+        let mut media = proto::Media::unknown
+        let mut refused = Refused::none
+        let mut body: []u8 = ""
+        let mut scratch: [4096]u8
+        let mut f = std::fixed::new{ buf = scratch[..] }
+        if let s = split {
+            let mut reader = json::Reader{ input = s.head, .. }
+            if let h = proto::read_picture_head{ &reader, heap = &f, realloc = std::fixed::alloc } iferr { null } {
+                request = h.request
+                index = h.index
+                media = h.media
+                body = s.body
+            } else {
+                refused = Refused::head
+            }
+        } else {
+            refused = Refused::head
+        }
+        if refused == Refused::none and body.len > proto::PICTURE_MOST { refused = Refused::too_large }
+        if refused == Refused::none and (media == proto::Media::unknown or proto::find_media{ bytes = body } != media) { refused = Refused::not_picture }
+        let kept: []u8 = if refused == Refused::none { body } else { "" }
+        // Room: the oldest go while the most are past.
+        while uploads.list.len > 0 and (uploads.list.len + 1 > @as(usize, proto::PICTURES_MOST) or uploads.size + kept.len > proto::MESSAGE_PICTURES_MOST) {
+            drop_first{ &uploads, heap }
+        }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = kept.len }
+        std::slice::copy(u8){ dst = copy, src = kept }
+        list::push{ list = &uploads.list, item = Upload{ request, index, media, bytes = copy, refused } } iferr err{ error } {
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = copy, count = 0 }
+            return error
+        }
+        uploads.size = uploads.size + copy.len
+    }
+
+    fn drop_first { mut uploads: Uploads, heap: *mut heap::Heap } {
+        let items = list::items{ list = uploads.list }
+        let first = items[0]
+        for i in 1..items.len { items[i - 1] = items[i] }
+        _ = list::pop{ list = &uploads.list }
+        uploads.size = uploads.size - first.bytes.len
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = first.bytes, count = 0 }
+    }
+
+    // Every picture kept, let go.
+    fn clear_uploads { mut uploads: Uploads, heap: *mut heap::Heap } {
+        while uploads.list.len > 0 { drop_first{ &uploads, heap } }
+    }
+
+    fn free_uploads { mut uploads: Uploads, heap: *mut heap::Heap } {
+        clear_uploads{ &uploads, heap }
+        list::free{ list = &uploads.list }
+    }
+
+    error missing{ index: u32 }             // picture `index` of the send didn't come, or was let go for room
+    error refused_picture{ index: u32, why: Refused }
+    error too_many{ most: u32 }
+
+    // The send `request`'s `count` pictures, in order, written to the thread's folder `dir`
+    // (`pictures/NAME`) by connection `conn` and described in `into`'s first `count` (their names
+    // in `names`, proto::PICTURE_NAME_MOST bytes each): the event's Picture list. Fails where one
+    // is missing or was refused.
+    fn store_pictures { mut fs: Fs, mut mem: Mem, uploads: Uploads, request: u32, count: u32, dir: []u8, conn: u64, into: []mut proto::Picture, names: []mut u8 into into } -> ! {
+        if count > proto::PICTURES_MOST { return too_many{ most = proto::PICTURES_MOST } }
+        let items = list::items{ list = uploads.list }
+        let mut pb: [4200]u8
+        let mut fb: [4200]u8
+        let folder = try join{ into = pb[..], dir, name = "pictures" }
+        // Made once: a folder there already is no failure.
+        _ = fs::make_dir{ &fs, path = folder } iferr {}
+        for k in 0..count {
+            let mut found: ?Upload = null
+            for u in items { if u.request == request and u.index == k { found = u } }
+            let u = found ifnull { return missing{ index = k } }
+            if u.refused != Refused::none { return refused_picture{ index = k, why = u.refused } }
+            let at = @as(usize, k) * proto::PICTURE_NAME_MOST
+            let name = proto::make_picture_name{ bytes = u.bytes, media = u.media, into = names[at..at + proto::PICTURE_NAME_MOST] }
+            let path = try join{ into = fb[..], dir = folder, name }
+            if not has_bytes{ &fs, &mem, path, bytes = u.bytes } { try write_whole{ &fs, path, bytes = u.bytes, conn } }
+            into[k] = proto::Picture{ name, media = u.media, size = @as(u64, u.bytes.len) }
+        }
+    }
+
+    // Whether the file at `path` holds `bytes`, exactly.
+    fn has_bytes { mut fs: Fs, mut mem: Mem, path: []u8, bytes: []u8 } -> bool {
+        let size = fs::size{ &fs, path } iferr { return false }
+        if size != @as(u64, bytes.len) { return false }
+        let mut h = heap::new{ &mem }
+        let read = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr { return false }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = read, count = 0 }
+        let got: []u8 = read
+        return got == bytes
+    }
+
+    // A file written whole by connection `conn`: to `PATH.CONN.part`, then renamed over `path`.
+    fn write_whole { mut fs: Fs, path: []u8, bytes: []u8, conn: u64 } -> ! {
+        let mut pb: [4260]u8
+        let mut tb: [48]u8
+        let tail = try slot::write_fmt{ into = tb[..], text = @fmt(".{}.part", conn) }
+        if path.len + tail.len > pb.len { return fs::not_found }
+        for c at i in path { pb[i] = c }
+        for c at i in tail { pb[path.len + i] = c }
+        let part = pb[..path.len + tail.len]
+        _ = try fs::write_all{ &fs, path = part, bytes }
+        fs::rename{ &fs, from = part, to = path } iferr err{ error } {
+            _ = fs::remove{ &fs, path = part } iferr {}
+            return error
+        }
+    }
+
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+        if dir.len + 1 + name.len > into.len { return fs::not_found }
+        for c at i in dir { into[i] = c }
+        into[dir.len] = '/'
+        for c at i in name { into[dir.len + 1 + i] = c }
+        return into[..dir.len + 1 + name.len]
+    }
+
+    error bad_name
+
+    // The thread's picture `name` (one the server gave: proto::read_picture_name), read from its
+    // folder `dir` onto `heap` (the caller frees it), and its kind.
+    struct Read { media: proto::Media, bytes: alloc::Bytes }
+
+    fn read_picture { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> !Read {
+        let media = proto::read_picture_name{ name }
+        if media == proto::Media::unknown { return bad_name }
+        let mut pb: [4200]u8
+        let mut fb: [4200]u8
+        let folder = try join{ into = pb[..], dir, name = "pictures" }
+        let path = try join{ into = fb[..], dir = folder, name }
+        let bytes = try fs::read_all{ &fs, heap, realloc = heap::alloc, path }
+        return Read{ media, bytes }
+    }
+
+    // A binary message of the thread's picture: its head (proto::PictureHead, answering request
+    // `request`), a line feed, its bytes; from `heap` (the caller frees it).
+    fn write_picture_message { heap: *mut heap::Heap, request: u32, thread: u64, name: []u8, read: Read } -> ![]mut u8 {
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap }
+        defer json::free{ &writer }
+        try proto::write_picture_head{ &writer, value = proto::PictureHead{ request, index = 0, media = read.media, thread, name } }
+        let head = json::view{ writer }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = head.len + 1 + read.bytes.len }
+        for c at i in head { out[i] = c }
+        out[head.len] = '\n'
+        for c at i in read.bytes { out[head.len + 1 + i] = c }
+        return out
+    }
+
+    // The files of the slot at `cwd`, as git lists them (the header): each path, its `/`s as git
+    // writes them, at most proto::FILES_LIST_MOST bytes of them, into `paths` (their bytes in
+    // `text`); whether some were left out.
+    fn list_files { mut proc: Proc, mut fs: Fs, cwd: []u8, mut text: list::List(u8, heap::Heap), mut paths: list::List([]u8, heap::Heap) } -> !bool {
+        let mut said: slot::Said
+        // A byte past the most says whether more came.
+        try slot::read_step{ &proc, &fs, dir = cwd, args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], whole = &text, most = proto::FILES_LIST_MOST + 1, name = "list the slot's files", &said }
+        let all: []u8 = list::items{ list = text }
+        let cut = all.len > proto::FILES_LIST_MOST
+        let mut from: usize = 0
+        for c at i in all {
+            if c != 0 { continue }
+            if i > proto::FILES_LIST_MOST { break }
+            if i > from { try list::push{ list = &paths, item = all[from..i] } }
+            from = i + 1
+        }
+        sort_paths{ paths = list::items{ list = paths } }
+        return cut
+    }
+
+    // Paths sorted by their bytes (a heap sort: any number in n log n; std has no sort of its
+    // own but fs's of a directory's few names).
+    fn sort_paths { paths: []mut []u8 } {
+        let n = paths.len
+        let mut k = n / 2
+        while k > 0 {
+            k = k - 1
+            sift_path{ paths, at = k, n }
+        }
+        let mut end = n
+        while end > 1 {
+            end = end - 1
+            let top = paths[0]
+            paths[0] = paths[end]
+            paths[end] = top
+            sift_path{ paths, at = 0, n = end }
+        }
+    }
+
+    // Moves `paths[at]` down the heap of the first `n` until no child comes after it.
+    fn sift_path { paths: []mut []u8, at: usize, n: usize } {
+        let mut i = at
+        while true {
+            let l = 2 * i + 1
+            if l >= n { return }
+            let r = l + 1
+            let mut most = l
+            if r < n and is_before{ a = paths[l], b = paths[r] } { most = r }
+            if not is_before{ a = paths[i], b = paths[most] } { return }
+            let v = paths[i]
+            paths[i] = paths[most]
+            paths[most] = v
+            i = most
+        }
+    }
+
+    // Whether `a` comes before `b` by their bytes, as unsigned numbers (a prefix first).
+    fn is_before { a: []u8, b: []u8 } -> bool {
+        let n = @min(a.len, b.len)
+        for i in 0..n { if a[i] != b[i] { return a[i] < b[i] } }
+        return a.len < b.len
+    }
+}

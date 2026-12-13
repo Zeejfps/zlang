@@ -30,8 +30,10 @@ namespace hub {
     }
 
     // A message for an agent: its text, from the hub's heap, and for your message, its
-    // `user_text` event's number (0 for the lines an agent's tasks pass each other).
-    struct Message { text: []mut u8, n: u64 = 0 }
+    // `user_text` event's number (0 for the lines an agent's tasks pass each other) and the names
+    // of its pictures in the thread's `pictures` folder, each ending with a line feed, from the
+    // hub's heap (null: none; PLAN.md §6.3).
+    struct Message { text: []mut u8, n: u64 = 0, pictures: ?[]mut u8 = null }
 
     // Where a Stop of the agent's turn is (PLAN.md §4.1): asked by a client, then sent to the
     // agent by its writing task, until the turn ends.
@@ -891,31 +893,69 @@ namespace hub {
     // that comes while the agent's process is being closed waits for the next one, which the end
     // of that one starts (agent::settle).
     fn send { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8 } -> ! {
-        try send_by{ &value, &fs, &mem, thread, agent, time, text, by = null }
+        try send_by{ &value, &fs, &mem, thread, agent, time, text, by = null, pictures = [] }
+    }
+
+    // Your message with pictures, already in the thread's `pictures` folder (conn.ctx keeps
+    // them), as `send`'s.
+    fn send_pictures { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8, pictures: []proto::Picture } -> ! {
+        try send_by{ &value, &fs, &mem, thread, agent, time, text, by = null, pictures }
     }
 
     // A message to the thread's agent `agent`, as `send`'s, from `by` (null: you, a client).
-    fn send_by { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8, by: ?proto::By } -> ! {
+    fn send_by { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, text: []u8, by: ?proto::By, pictures: []proto::Picture } -> ! {
         if text.len > TEXT_MOST { return too_long{ most = TEXT_MOST } }
         let found = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         if found.archived { return archived_thread{ thread } }
         let a = try take_live{ t = found, agent }
         // What the agent reads: a message of another agent's in a frame that says so.
         let copied = if by is agent { try frame_message{ value, text, by } } else { try copy{ value, bytes = text } }
-        let ready = list::reserve{ list = &a.inbox, extra = 1 }
-        if ready is err{ error } {
+        let names = join_picture_names{ value, pictures } iferr err{ error } {
             free_bytes{ heap = value.heap, bytes = copied }
             return error
         }
-        let recorded = record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::user_text{ text, by } }
+        let message = Message{ text = copied, n = 0, pictures = names }
+        let ready = list::reserve{ list = &a.inbox, extra = 1 }
+        if ready is err{ error } {
+            free_message{ heap = value.heap, message }
+            return error
+        }
+        let listed: ?[]proto::Picture = if pictures.len > 0 { pictures } else { null }
+        let recorded = record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::user_text{ text, by, pictures = listed } }
         if recorded is err{ error } {
-            free_bytes{ heap = value.heap, bytes = copied }
+            free_message{ heap = value.heap, message }
             return error
         }
         let n = try recorded
         let b = find_agent{ value, thread, agent } ifnull { return no_thread{ id = thread } }
-        try list::push{ list = &b.inbox, item = Message{ text = copied, n } }
+        try list::push{ list = &b.inbox, item = Message{ text = copied, n, pictures = names } }
         if b.run == Run::idle { b.run = Run::wanted }
+    }
+
+    // Whether a message of `size` bytes to the thread's agent `agent` would be taken (send_by's
+    // checks), asked before its pictures are kept, so a refused one leaves none on disk.
+    fn check_send { value: Hub, thread: u64, agent: u32, size: usize } -> ! {
+        if size > TEXT_MOST { return too_long{ most = TEXT_MOST } }
+        let found = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        if found.archived { return archived_thread{ thread } }
+        _ = try take_live{ t = found, agent }
+    }
+
+    // The pictures' names, each ending with a line feed, from the hub's heap; null for none.
+    fn join_picture_names { value: Hub, pictures: []proto::Picture } -> !?[]mut u8 {
+        if pictures.len == 0 { return null }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = value.heap }
+        for p in pictures {
+            for c in p.name { try list::push{ list = &out, item = c } }
+            try list::push{ list = &out, item = '\n' }
+        }
+        return try list::take{ list = &out }
+    }
+
+    // A message's text and pictures' names, given back to `heap`.
+    fn free_message { heap: *mut heap::Heap, message: Message } {
+        free_bytes{ heap, bytes = message.text }
+        if let names = message.pictures { free_bytes{ heap, bytes = names } }
     }
 
     // A message another thread's agent sent with the zultree tools, as its agent reads it, from
@@ -962,10 +1002,10 @@ namespace hub {
         let left = list::items{ list = a.inbox }
         for m at i in left {
             if m.n != message { continue }
-            let gone = m.text
+            let gone = m
             for k in i + 1..left.len { left[k - 1] = left[k] }
             _ = list::pop{ list = &a.inbox }
-            free_bytes{ heap = value.heap, bytes = gone }
+            free_message{ heap = value.heap, message = gone }
             break
         }
         // No message left for an agent that wasn't started yet: none is.
@@ -1111,17 +1151,23 @@ namespace hub {
 
     // Frees each message's text and empties the list.
     fn free_messages { heap: *mut heap::Heap, mut list: list::List(Message, heap::Heap) } {
-        for m in list::items{ list } { _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = m.text, count = 0 } }
+        for m in list::items{ list } { free_message{ heap, message = m } }
         list::clear{ &list }
     }
 
-    // Takes the first message out of `list`: its text, the caller's to free from the hub's heap.
+    // Takes the first message out of `list`: its text, the caller's to free from the hub's heap
+    // (a message with no pictures: the lines an agent's tasks pass each other).
     fn take_first { mut list: list::List(Message, heap::Heap) } -> []mut u8 {
+        return take_first_message{ &list }.text
+    }
+
+    // Takes the first message out of `list`, the caller's to free (free_message).
+    fn take_first_message { mut list: list::List(Message, heap::Heap) } -> Message {
         let items = list::items{ list }
         let first = items[0]
         for i in 1..items.len { items[i - 1] = items[i] }
         _ = list::pop{ &list }
-        return first.text
+        return first
     }
 
     // The number after `n`, which stays at the largest a number can be rather than overflow: a

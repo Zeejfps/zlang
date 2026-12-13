@@ -26,7 +26,8 @@
 //                        turn and an agent asks for an approval in another (demo.ctx), as the
 //                        client would hear them: the desktop notifications to try (notices.ctx)
 //   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
-//                        layouts (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
+//                        layouts, and drafts.json and drafts/ the threads' unsent drafts (drafts.ctx)
+//                        (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree-dock-NAME.png
 //                        (main, preview, float1 to float7)
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
@@ -66,6 +67,8 @@ const WIDTH_LEAST: f32 = 760.0
 const HEIGHT_LEAST: f32 = 480.0
 // How long after a failed write of the settings the next is tried, in milliseconds.
 const RETRY_MS: u64 = 2000
+// The least time between two writes of the drafts while they change, in milliseconds.
+const DRAFTS_MS: u64 = 1000
 // How long after a thread's age label turns its tick comes, in milliseconds.
 const AGE_SLACK_MS: u64 = 50
 const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
@@ -201,6 +204,8 @@ fn main {
             return 1
         }
     }
+    // The drafts kept on disk (a demo's are its own: none are read).
+    if opts.demo == 0 { _ = desk::load_drafts{ &fs, &mem, &app, dir = folder } }
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
     // What waits before the first turn is no news (notices.ctx).
     desk::start_notices{ &app } iferr {}
@@ -309,6 +314,8 @@ struct Shell {
     retry_at: u64,                                  // after a write failed: when to try again (wall clock, ms)
     writes: u32, unwritten: bool,                   // settings.json written, and whether a write failed
     age_at: u64,                                    // when a thread's age label changes next (wall clock, ms; 0: none)
+    drafts_at: u64,                                 // when drafts.json was last written (wall clock, ms)
+    drafts_failed: bool,                            // a write of the drafts failed (said once)
 }
 
 fn run {
@@ -340,12 +347,15 @@ fn run {
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
         given = [null; 10], titles = [0; 8], titled = [null; 8],
         notice_at = if opts.demo_notice > 0.0 { app.now + @as(u64, opts.demo_notice * 1000.0) } else { 0 }, folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
+        drafts_at = 0, drafts_failed = false,
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
     let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &mailbox, &mem, &clock, _ } }
     shell.retry_at = 0
     save_if_dirty{ &shell, desk = &d, &sdl, &io, &fs, &mem }
+    shell.drafts_at = 0
+    save_drafts_if_dirty{ &shell, desk = &d, &sdl, &io, &fs, &mem }
     if let dir = opts.shots {
         if not ui_desk::write_dock_shots{ docks = shell.docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true }
     }
@@ -373,6 +383,10 @@ fn take_turn {
             let wall = clock::read_wall{ &clock }
             shell.app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
             let mut changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
+            // Messages on their way the server answered (composer.ctx), whatever tab is shown.
+            let sending = shell.app.sending.len
+            desk::follow_sends{ app = &shell.app }
+            if shell.app.sending.len != sending { changed = true }
             if desk::take_made_thread{ app = &shell.app, &mailbox, &mem } { changed = true }
             if desk::match_thread_tabs{ app = &shell.app } { changed = true }
             if desk::follow_start{ app = &shell.app } { changed = true }
@@ -384,6 +398,7 @@ fn take_turn {
             if follow_demo_notice{ &shell, &desk, &sdl } { changed = true }
             notify_wanted{ &shell, &desk, &sdl, &mem }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
+            save_drafts_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed, quit = shell.app.quit }
         }
         frame{ window } => {
@@ -415,6 +430,7 @@ fn take_turn {
             desk::read_dropped_pictures{ app = &shell.app, &fs }
             set_title{ &shell, &desk, &sdl, &ui, window, root }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
+            save_drafts_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed = dropped or desk::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
         event{ window, event } => {
@@ -511,6 +527,34 @@ fn save_if_dirty { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::S
     shell.saved = hash
     shell.app.dirty = false
     shell.writes = shell.writes + 1
+}
+
+// The drafts written to drafts.json (drafts.ctx) when one changed, at most once every DRAFTS_MS
+// (a tick asked of the loop for the rest of it), never in a run that writes no settings nor over a
+// later version's file; a write that failed is said once, and tried again at the next change.
+fn save_drafts_if_dirty { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    if not shell.app.drafts_dirty { return }
+    if shell.frozen or shell.app.drafts_frozen {
+        shell.app.drafts_dirty = false
+        return
+    }
+    if shell.drafts_at > 0 and shell.app.now < shell.drafts_at + DRAFTS_MS {
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, shell.drafts_at + DRAFTS_MS - shell.app.now) / 1000.0 }
+        return
+    }
+    shell.app.drafts_dirty = false
+    shell.drafts_at = if shell.app.now > 0 { shell.app.now } else { 1 }
+    if shell.app.drafts_frozen { return }
+    // This run's tag: its settings file's in writing (settings.json.TAG.new).
+    let tag = shell.fresh[desk::SETTINGS_FILE.len + 1..shell.fresh.len - 4]
+    desk::save_drafts{ &fs, &mem, app = &shell.app, dir = shell.folder, tag } iferr err{ error } {
+        if error is desk::newer_drafts {
+            shell.app.drafts_frozen = true
+            return
+        }
+        if not shell.drafts_failed { io::print_fmt{ &io, text = @fmt("zultree: can't write the drafts in {}: {}\n", shell.folder, error) } }
+        shell.drafts_failed = true
+    }
 }
 
 // The hash of what settings.json would hold now.

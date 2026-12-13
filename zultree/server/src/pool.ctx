@@ -372,7 +372,7 @@ namespace pool {
             return error
         }
         if first.len == 0 { return }
-        hub::send_by{ &value, &fs, &mem, thread = id, agent = 1, time, text = first, by } iferr err{ error } {
+        hub::send_by{ &value, &fs, &mem, thread = id, agent = 1, time, text = first, by, pictures = [] } iferr err{ error } {
             hub::drop_thread{ &value, &fs, id }
             return error
         }

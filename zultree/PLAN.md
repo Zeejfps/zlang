@@ -100,7 +100,8 @@ WebSocket (client and server), starting a process that outlives its parent.
 Added to `ui/`: more theme colours and following the system's dark or light setting,
 localization, a splitter, docked tabs, several windows with floating dock windows, a multi-line text editor, selectable text, a list that only draws what is on
 screen and handles rows of any height, markdown display, coloured code, images from the
-clipboard, desktop notifications, and a way for another thread to wake the window.
+clipboard, desktop notifications, a way for another thread to wake the window, a completion list
+under a field, and menu items marked by a coloured dot.
 
 Everything is built on `main`. Nothing is committed until the owner says so.
 
@@ -130,6 +131,13 @@ Everything is built on `main`. Nothing is committed until the owner says so.
     are dropped.
 - The permission mode is always passed. Without it Claude uses the user's own default, which may
   be `auto`.
+- **Your message's pictures** (§6.3) go with it. Claude gets an image block after the message's
+  text, its bytes in base64 (`{"type":"image","source":{"type":"base64","media_type":...,"data":...}}`),
+  read from the thread's folder by the task that writes to Claude, not while the server's lock is
+  held. Codex gets a `localImage` item after the text in `turn/start`, the picture's file's path. A
+  message of pictures alone has no text item. A picture whose file can't be read goes without it,
+  and the message says so. Another agent's catch-up says how many pictures your message had, without
+  them.
 - They use your own logins, so your subscriptions pay for them.
 - They use your normal setup: `CLAUDE.md`, `AGENTS.md`, settings, hooks, MCP servers, Codex's
   `config.toml`. zultree only sets the folder, model, effort, permission mode, resume id, role
@@ -211,7 +219,7 @@ M5 step 1 built this (`server/src/hub.ctx`, `agent.ctx`, `transcript.ctx`).
   are added at any time (`add_agent`), in the mode the request names, else the project's.
 - All agents in a thread share its slot.
 - Each message you send goes to one agent (`send`'s `agent`). The composer remembers the last one
-  you picked (M7 step 2; until then the desktop sends to the thread's first agent not taken out).
+  you picked for each thread (§6.3).
 - Each agent has its own: messages waiting, process (started, closed when idle and resumed on its
   own), session, mode, Stop, approvals and allows for this agent, and files in the thread's folder
   (agent 1's `raw.jsonl` and `stderr.log`, agent N's `raw-N.jsonl` and `stderr-N.log`). Every event
@@ -513,8 +521,9 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     effort and name now, whether its session ended, and its role's latest version after a switch
     of program), agent taken out, agent caught up
     (§4.2).
-  - **Content:** a message (yours, or one sent with the zultree tools, which names who sent it),
-    agent text (streamed in pieces, then whole), reasoning summary.
+  - **Content:** a message (yours, or one sent with the zultree tools, which names who sent it, and
+    the pictures sent with it: each one's name, kind and size), agent text (streamed in pieces,
+    then whole), reasoning summary.
   - **Tools:** tool started, tool output (streamed), tool ended. The kinds are command, file edit,
     file read, search, web, MCP, sub-agent, zultree tool, other. A file edit carries its diff; a
     command carries its exit code.
@@ -537,6 +546,11 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   - `raw.jsonl`: every line Claude or Codex sent, exactly as sent. Used to fix bugs and rebuild a
     log. Clients never see it. Agent 1's; agent N's is `raw-N.jsonl`, and its standard error
     `stderr-N.log` (agent 1's `stderr.log`).
+  - `pictures/`: the pictures sent with your messages, each a file named by the SHA-1 of its bytes
+    and its kind's extension, written whole (to a file of its connection's own, then renamed)
+    before the message's event names it; a picture sent twice is one file, and a file of its name
+    holding other bytes is written over. A message the server would refuse (to an archived thread,
+    to an agent taken out, too long) is refused before any picture is kept.
   - `meta.json`: the project, agent 1's program and the mode it starts in, where the thread
     works, the thread whose agent started it, and the thread whose slot it works in (§4.5). Its agents, and any change of agent 1, are the log's: a thread from before several
     agents loads as one with agent 1, its log unchanged.
@@ -851,7 +865,27 @@ Every agent has a mode, and the mode can change between turns:
 - Diffs: `changes{thread, turn, first}` lists the files a turn changed (turn 0: everything the
   thread changed, its start against its files now), 1000 at a time; `file_diff{thread, from, to,
   path}` sends one file's diff, at most 256 KiB, and says when a file is binary.
-- Images go as binary WebSocket messages.
+- Pictures go as binary WebSocket messages (protocol 13). A binary message is a picture: a head on
+  its first line (JSON: `request`, `index`, `media`, and from the server `thread` and `name`), a
+  line feed, then the picture's bytes. A client sends a message's pictures just before its `send`,
+  which counts them (`pictures`); the server keeps those of the connection until the next text
+  message, and a `send` takes those of its request. At most 20 pictures wait at once and 20 MiB of
+  them; past either, the oldest go. A picture over 5 MB, or whose bytes aren't the kind its head
+  names (PNG, JPEG, GIF or WebP, by their signatures), refuses its send, which says which picture
+  and why, as it does when one didn't come. A text message is at most 4 MiB, a binary one 8 MiB;
+  a longer text message is refused by its `request` (read alone), and the client refuses to send
+  one in the first place.
+- A connection that drops drops the client's pictures not yet sent; a send still queued goes on
+  the next connection (and is refused for want of them), and every request that went out on the
+  dropped one and has no answer is answered by the client itself, with the error that the
+  connection dropped. Pictures and the slot's files still asked for are asked for again.
+- `picture{thread, name}` asks for a picture of the thread's (one a `user_text` event names) and is
+  answered by a binary message whose head names it; a name that isn't one the server gives (40
+  lower-case hex digits and a kind's extension) is refused.
+- `list_files{thread}` lists the thread's slot's files (`files`): git's tracked ones and the
+  untracked ones it doesn't ignore (`git ls-files -z --cached --others --exclude-standard`), sorted
+  by their bytes, at most 4 MiB of their paths (`cut`: more were left out). An archived thread's
+  are refused.
 - Unknown fields are ignored. Unknown event kinds are kept as "unknown", not treated as errors.
 
 ---
@@ -908,11 +942,8 @@ Every agent has a mode, and the mode can change between turns:
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
-  6), and what M7 builds: the composer (§6.3; drafts are kept while the app runs), the diff view
-  and the todo lists (Changes and Todos only say which thread they follow). M7 step 1 built the
-  transcript (§6.2). M6 step 11 made the composer
-  the multi-line editor: Enter sends, Shift+Enter starts a new line, two to twelve lines high, each
-  thread's draft its own editor's text (caret and undo included).
+  6), and what M7 builds: the diff view and the todo lists (Changes and Todos only say which thread
+  they follow). M7 step 1 built the transcript (§6.2), M7 step 2 the composer (§6.3).
 - The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
   `Thread`'s `parent`, which the thread list carries since M5 step 3), and is built for what the
   client does not know yet: other
@@ -1008,25 +1039,84 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
 
 ### 6.3 Composer
 
-- Multi-line. Enter sends, Shift+Enter starts a new line.
-- A picker for which agent gets the message, and a button to add an agent.
-- Sending while that agent's turn is running queues the message for its next turn.
-- Paste or drop images. M6 step 14 (`ui/PLAN.md` §12.16) takes them: Ctrl+V pastes the
-  clipboard's picture before its text (Ctrl+Shift+V the text), and files dropped anywhere on the
-  thread's tab are read; each shows as a thumbnail above the text (its tooltip what is sent, a
-  click shows it whole, its corner button or Delete removes it) and is kept with the draft while
-  the app runs, in the form it is sent in (`desktop/attach.ctx`): Claude's limits, the Messages
-  API's (§10 has none: M0 sent no picture), are PNG, JPEG, GIF or WebP, 5 MB a picture and 20 a
-  message, and Claude scales a picture down to 2576 pixels a side and 4784 tiles of 28 pixels; a
-  file within all of that goes as it is, any other is scaled to that size and written as a PNG (a
-  JPEG when the PNG is over 5 MB). A file that is no picture is refused with a note (not attached
-  as a path: the path is the client's). Sending them is M7 step 2; sending the text leaves them in
-  the draft.
-- `@` completes file paths from the thread's slot.
-- Controls for the picked agent's model, effort and mode. Changes apply from its next turn. The
-  mode's picker is built (M4 step 4); the model's and effort's are M7.
-- Up recalls earlier prompts in this thread.
-- Unsent drafts are kept per thread, even after restarting the app.
+M7 step 2 built this (`desktop/composer.ctx`, `add_agent.ctx`, `drafts.ctx`, `attach.ctx`; the
+server's `picture.ctx`; `ui/PLAN.md` §12.18).
+
+- **The text.** A multi-line editor of the thread's own draft, two to twelve lines high: Enter
+  sends, Shift+Enter starts a new line, Tab moves on. Once the message is on its way the draft is
+  empty (Ctrl+Z brings the text back). Its hint names the agent it goes to.
+- **Who gets it.** Under the text, a picker shows the agent the message goes to, by its dot and
+  name as the transcript shows them; its menu lists the thread's agents not taken out, each by its
+  dot and name, the one picked checked, and Add agent…. The pick is the thread's draft's, kept
+  with it; with none picked, or one taken out since, the message goes to the thread's first agent
+  not taken out.
+- **Adding an agent.** A button beside the picker (and the picker's Add agent…) opens a dialog: the
+  agent is of a saved role (a list of the project's roles not deleted), of a new role described in a
+  sentence of at most 1,000 bytes, or plain; then its program, model, effort, mode and name. Picking
+  a saved role fills in its suggested program, model, effort and mode, which can be changed. Every
+  row is there whatever is picked, those that don't apply disabled, and a line of fixed height says
+  what is missing (a sentence, a model the server won't take, a name with control characters), that
+  the agent is being added, or why the server refused; the dialog keeps its size and its buttons
+  stay put. Once the server has added the agent the dialog closes and the picker picks it; closed
+  and opened again for the same thread meanwhile, it still waits for that answer.
+- **The agent's model, effort and mode.** Beside the picker, three menus for the picked agent:
+  its model (the program's own, then Claude's `default`, `opus`, `fable`, `sonnet` and `haiku`, or
+  Codex's models as the server lists them, and Other model…, a dialog for any name the server takes:
+  at most 100 letters, digits and `. _ : / [ ] -`, a fixed line saying when it isn't one); its effort
+  (the program's own, then Claude's `low` to `max`, or the efforts Codex's model takes, else
+  `low` to `max`); its mode (§4.9). A change applies from the agent's next turn.
+- **Queueing.** Send says Queue while the picked agent's turn runs: the message waits for its next
+  turn. Every message of yours waiting for its agent's turn shows above the text, who it waits for
+  and its first line, with Remove, which takes it out before the agent has it (`remove_message`);
+  the transcript says the same under the message.
+- **Pictures.** Ctrl+V pastes the clipboard's picture before its text (Ctrl+Shift+V the text), and
+  files dropped anywhere on the thread's tab are read; each shows as a thumbnail above the text (its
+  tooltip what is sent, a click shows it whole, its corner button or Delete removes it). A picture
+  is kept in the form it is sent in: Claude's limits, the Messages API's, are PNG, JPEG, GIF or
+  WebP, 5 MB a picture and 20 pictures a message, and Claude scales a picture down to 2576 pixels a
+  side and 4784 tiles of 28 pixels; a file within all of that goes as it is, any other is scaled to
+  that size and written as a PNG (a JPEG when the PNG is over 5 MB). A message's pictures are at
+  most 20 MiB in all (an API request is at most 32 MB, and base64 makes them a third larger); one
+  past it is refused with a note. A file that is no picture is refused with a note (not attached as
+  a path: the path is the client's). Send sends the pictures with the text, as binary messages just
+  before it (§5.3); the server keeps them in the thread's folder and gives them to the agent (§4.1).
+  A message of pictures alone may go without text. Once on its way, the message's text and
+  pictures leave the draft, and the app keeps them until the server answers: taken, they go;
+  refused, or the connection dropped before the answer, they come back into the draft (after any
+  pictures added since; the text where the draft has none), with a line that says why. A message
+  longer than the server takes (4 MiB) isn't sent, and says so. In the transcript your message shows its
+  pictures as thumbnails, each fetched from the server once (`picture`); a click shows one whole.
+- **`@` paths.** An `@` at the start of a word, and what follows it up to the caret, offers the
+  thread's slot's files in a list above the text (§5.3's `list_files`, asked for again at each new
+  `@`; the paths it had stay until the answer comes): those whose file name starts with what was
+  typed first, then those whose path does, then those that hold it, letters of either case alike, at
+  most 50; until they come, a line says they are being listed. A new `@` asks for them again only
+  where those the app has are another thread's or older than 30 seconds. A path with a control
+  character, or one that isn't UTF-8, isn't offered. Up and Down pick (round from one end to the
+  other), Enter, Tab or a click puts `@PATH ` in place of the word (`@"PATH" ` where the path has a
+  space or a quote, its quotes and backslashes after a backslash), Escape closes the list until
+  the text changes. The editor keeps the keyboard throughout.
+- **Up** on the first line recalls your earlier prompts in this thread, newest first (not messages
+  agents sent with the zultree tools); Down on the last line goes back toward the draft you had,
+  which comes back after the newest. Editing a recalled prompt makes it the draft.
+- **Drafts on disk.** Each thread's draft (its text, the agent picked and its pictures) is kept in
+  the app's folder, beside `settings.json` (`%LOCALAPPDATA%\zultree\desktop`,
+  `~/.local/share/zultree/desktop`, or `--app-data`): `drafts.json` lists them by server and thread,
+  and `drafts/` holds their pictures as they are sent, each a file named by its bytes' SHA-1. A
+  message on its way is still its draft's until the server takes it. Each write reads the file
+  first and keeps other servers' drafts as they are (another run of the app has them). The file is
+  written whole to `drafts.json.TAG.new` (TAG the run's own) and renamed over the old, at most once
+  a second while drafts change and as the app ends; a picture's file too (`NAME.TAG.part`), unless
+  a file of its name holds its bytes. Then the pictures that run read or wrote that no draft of
+  any server names are removed, no other. The app's own drafts hold at most 64 MiB of text and
+  pictures; a draft that would take them past is left out whole. A draft with no text, picture or
+  agent picked isn't written. A file of a later version is read as none and never written over.
+  As the app starts it reads the drafts of its server; a draft whose thread the server no longer
+  lists goes when the thread list comes. A demo reads and writes none.
+- Everything takes the keyboard (the picker, the menus, the dialogs, Remove, the thumbnails) and
+  shows in the dark and light palettes and in `en-XA`. `--demo 1 --thread 9` shows a message's
+  picture, the slot's files for `@` and two saved roles; thread 13 a message waiting. The tour
+  (`desktop/tour.txt`) opens the picker, the model menu, Add agent and the `@` list.
 
 ### 6.4 Todo lists
 
@@ -1055,7 +1145,7 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
   UI.
 - Only the window's thread changes the client's data.
 - The window only redraws when something changed. Idle, it waits with no end and uses no CPU.
-- The app stores on disk only: drafts, the layouts and their windows, and the settings.
+- The app stores on disk only: drafts (§6.3), the layouts and their windows, and the settings.
 
 ### 6.7 What `ui/` gains
 
@@ -1229,13 +1319,17 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 ### M7: Full desktop app
 
 - [x] 1. The real transcript (section 6.2).
-- [ ] 2. The composer (section 6.3).
+- [x] 2. The composer (section 6.3).
 - [ ] 3. Approval cards.
 - [ ] 4. Todo lists (section 6.4).
 - [ ] 5. The diff view (section 6.5).
 - [ ] 6. Several servers at once.
 
 **Done when:** you use it for daily work on zlang.
+
+Step 2's live test, a red picture to the real Claude (haiku) and Codex, each asked its colour, on a
+server of its own in DIR: `kotor/tools/ctxc test zultree/server live_pictures -- claude codex DIR`.
+Run 2026-12-13 (Claude Code 2.1.346, codex-cli 0.177.1): both said red.
 
 ### M8: Encryption (TLS)
 
@@ -1356,6 +1450,12 @@ in `zultree/fixtures/`.
    `default_tools_approval_mode = "approve"`.
 4. **Memory in slots:** in a worktree slot Claude uses the main repo's memory folder, so memory is
    shared. `.claude/settings.local.json` is a separate file in each slot.
+9. **Pictures** (checked 2026-12-13, Claude Code 2.1.346, haiku): a user message's `image` block
+   of a 4.5 MB PNG of noise, 6.0 MB as base64, went through `--input-format stream-json` and the
+   turn was done ("ok"), with no error: Claude Code takes a picture over 5 MB of base64, so the
+   limit zultree holds a picture to is 5 MB of its bytes, as the Messages API's documentation
+   says. With M7 step 2's live test, Claude (haiku) and Codex each named a red picture's colour
+   (§4.1: Claude's base64 block, Codex's `localImage`).
 8. **Another model on resume** (checked 2026-12-13, Claude Code 2.1.346): `--resume` with another
    `--model` and `--effort` keeps the session and its conversation, the turn on the new model.
 5. **Trust:** neither agent asked to trust a new slot folder.

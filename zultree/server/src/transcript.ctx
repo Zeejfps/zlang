@@ -197,7 +197,7 @@ namespace transcript {
             let m = arena::mark{ heap = scratch }
             let mut reader = json::Reader{ input = log::get{ lines = t.lines, n = mark.prompt }, .. }
             if proto::read_record{ &reader, heap = &scratch, realloc = arena::alloc } is ok{ value } {
-                if value.event is user_text{ text, by } {
+                if value.event is user_text{ text, by, pictures } {
                     // Who sent it: you, or another thread's agent or a device with the zultree tools.
                     let mut wb: [64]u8
                     let label: []u8 = match by ifnull proto::By::you {
@@ -207,6 +207,14 @@ namespace transcript {
                     }
                     try push{ &out, bytes = label }
                     try push_item{ &out, text, most = item_most }
+                    // Its pictures aren't carried: a line says how many there were.
+                    if let shown = pictures {
+                        if shown.len > 0 {
+                            try push{ &out, bytes = "\n  (pictures sent with it, not shown here: " }
+                            try push_number{ &out, prefix = "", n = @as(u64, shown.len) }
+                            try push{ &out, bytes = ")" }
+                        }
+                    }
                     try push{ &out, bytes = "\n" }
                     counts.messages = counts.messages + 1
                     try list::push{ list = &pieces, item = Piece{ end = out.len, tool = false } }

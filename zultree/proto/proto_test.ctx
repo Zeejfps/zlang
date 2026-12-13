@@ -78,6 +78,9 @@ namespace proto_tests {
             "{\"type\":\"delete_role\",\"request\":43,\"project\":1,\"role\":3}",
             "{\"type\":\"copy_role\",\"request\":44,\"project\":1,\"role\":3,\"to\":2}",
             "{\"type\":\"read_role\",\"request\":45,\"project\":1,\"role\":3,\"version\":2}",
+            "{\"type\":\"send\",\"request\":3,\"thread\":4,\"agent\":2,\"text\":\"what is this?\",\"pictures\":2}",
+            "{\"type\":\"picture\",\"request\":50,\"thread\":4,\"name\":\"0123456789abcdef.png\"}",
+            "{\"type\":\"list_files\",\"request\":51,\"thread\":4}",
         ]
         for text in to_server {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
@@ -95,6 +98,7 @@ namespace proto_tests {
             "{\"type\":\"roles\",\"project\":1,\"roles\":[{\"id\":3,\"versions\":2,\"latest\":{\"n\":2,\"time\":1764590400000,\"by\":{\"type\":\"agent\",\"thread\":4,\"agent\":1},\"name\":\"Reviewer\",\"agent\":\"claude\",\"model\":\"haiku\",\"effort\":\"\",\"mode\":\"ask\",\"deleted\":false,\"restored\":1,\"size\":120}},{\"id\":5,\"versions\":1,\"latest\":{\"n\":1,\"time\":1764590400000,\"by\":{\"type\":\"you\"},\"name\":\"Old\",\"model\":\"\",\"effort\":\"\",\"deleted\":true,\"restored\":0,\"copied\":{\"project\":2,\"role\":1,\"version\":4},\"size\":9}}]}",
             "{\"type\":\"role\",\"request\":45,\"project\":1,\"role\":3,\"version\":1,\"brief\":\"Check it.\",\"versions\":[{\"n\":1,\"time\":1,\"by\":{\"type\":\"device\",\"device\":2},\"name\":\"Reviewer\",\"model\":\"\",\"effort\":\"\",\"deleted\":false,\"restored\":0,\"size\":9}]}",
             "{\"type\":\"reply\",\"request\":2,\"thread\":4}",
+            "{\"type\":\"files\",\"request\":51,\"thread\":4,\"paths\":[\"README.md\",\"src/a b.ctx\"],\"cut\":false}",
             "{\"type\":\"reply\",\"request\":22,\"thread\":4,\"agent\":2}",
             "{\"type\":\"reply\",\"request\":31,\"made\":7}",
             "{\"type\":\"todos\",\"project\":1,\"version\":12,\"lists\":[{\"id\":1,\"name\":\"Release\"}],\"groups\":[{\"id\":1,\"list\":1,\"name\":\"Now\"}],\"items\":[{\"id\":2,\"group\":1,\"text\":\"Fix it\",\"state\":\"open\",\"notes\":\"\",\"threads\":[4,9],\"by\":{\"type\":\"you\"},\"time\":1764590400000},{\"id\":3,\"group\":1,\"text\":\"Ship\",\"state\":\"done\",\"notes\":\"n\",\"threads\":[],\"by\":{\"type\":\"agent\",\"thread\":4,\"agent\":2},\"time\":1764590400001}],\"first\":true,\"last\":true}",
@@ -138,6 +142,7 @@ namespace proto_tests {
             "{\"type\":\"agent_changed\",\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"name\":\"Rev\",\"fresh\":true}",
             "{\"type\":\"agent_changed\",\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"name\":\"\",\"fresh\":true,\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":4}",
             "{\"type\":\"agent_removed\"}",
+            "{\"type\":\"user_text\",\"text\":\"look\",\"pictures\":[{\"name\":\"0123456789abcdef.png\",\"media\":\"png\",\"size\":120},{\"name\":\"fedcba9876543210.jpg\",\"media\":\"jpeg\",\"size\":9}]}",
             "{\"type\":\"agent_added\",\"agent\":\"claude\",\"model\":\"haiku\",\"effort\":\"\",\"mode\":\"plan\",\"name\":\"\",\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":2}",
             "{\"type\":\"agent_added\",\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"new_role\":\"a reviewer of READMEs\"}",
             "{\"type\":\"role_taken\",\"role\":\"README reviewer\",\"id\":4,\"version\":1}",
@@ -222,14 +227,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":12,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":13,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":12,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":13,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":13}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":14}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":13,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":14,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)
@@ -267,5 +272,39 @@ namespace proto_tests {
             "",
         ]
         for text in others { @expect(&t, proto::find_refusal{ text, &heap, realloc = arena::alloc } == null) }
+    }
+
+    // A picture's kind by its bytes, its name made and read back, and a binary message split.
+    #test
+    fn pictures_are_named_by_their_bytes { mut t: Test } {
+        @expect(&t, proto::find_media{ bytes = "\x89PNG\r\n\x1a\n...." } == proto::Media::png)
+        @expect(&t, proto::find_media{ bytes = "\xFF\xD8\xFF\xE0" } == proto::Media::jpeg)
+        @expect(&t, proto::find_media{ bytes = "GIF89a.." } == proto::Media::gif)
+        @expect(&t, proto::find_media{ bytes = "RIFF\x00\x00\x00\x00WEBPVP8 " } == proto::Media::webp)
+        @expect(&t, proto::find_media{ bytes = "BM......" } == proto::Media::unknown)
+        @expect(&t, proto::find_media{ bytes = "" } == proto::Media::unknown)
+        let mut nb: [48]u8
+        let name = proto::make_picture_name{ bytes = "abc", media = proto::Media::jpeg, into = nb[..] }
+        // SHA-1 of "abc", 40 hex digits, and the kind's extension
+        @expect(&t, name == "a9993e364706816aba3e25717850c26c9cd0d89d.jpg")
+        @expect(&t, proto::read_picture_name{ name } == proto::Media::jpeg)
+        for bad in ["a9993e364706816aba3e25717850c26c9cd0d89d.exe", "A9993E364706816ABA3E25717850C26C9CD0D89D.jpg", "../../x/a9993e364706816aba3e25717850c26c9cd.jpg", "a9993e364706816aba3e25717850c26c9cd0d89d", "a9993e364706816aba3e25717850c26c9cd0d89d.png/..", "e71fa2190541574b.jpg", ""] {
+            @expect(&t, proto::read_picture_name{ name = bad } == proto::Media::unknown)
+        }
+        let split = proto::split_picture{ bytes = "{\"request\":3,\"media\":\"png\"}\n\x89PNG\n" } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, split.head == "{\"request\":3,\"media\":\"png\"}" and split.body == "\x89PNG\n")
+        @expect(&t, proto::split_picture{ bytes = "{}" } == null)
+    }
+
+    // A message's request read alone, as the server answers one too long to read.
+    #test
+    fn finds_a_messages_request { mut t: Test } {
+        @expect(&t, proto::find_request{ text = "{\"type\":\"send\",\"request\":42,\"thread\":9,\"text\":\"...\"" } == 42)
+        @expect(&t, proto::find_request{ text = "{\"type\":\"subscribe\",\"thread\":9}" } == null)
+        @expect(&t, proto::find_request{ text = "{\"request\":99999999999}" } == null)
+        @expect(&t, proto::find_request{ text = "" } == null)
     }
 }

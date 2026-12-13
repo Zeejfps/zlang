@@ -15,7 +15,10 @@
 // project's todo lists at once, each seeing the other's changes, and a third finds them as they
 // were after the server starts again (PLAN.md §4.4, M5 step 2). Two clients share a project's
 // roles live: saved, versioned, read, restored, copied to another project and deleted, and a
-// thread and an agent started with one (PLAN.md §4.3, M5 step 4).
+// thread and an agent started with one (PLAN.md §4.3, M5 step 4). A message with a picture runs,
+// and the picture comes back from the server as sent; a message queued behind it is removed
+// before its turn; the slot's files are listed (PLAN.md §6.3, M7 step 2). Live, never by default:
+// a red picture to the real Claude and Codex, each asked its colour.
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -706,7 +709,7 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
-        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, model = null, effort = null, name = null, role = null, new_role = null }
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, mode = null, model = null, effort = null, name = null, role = null, new_role = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_agent })
         @expect(&t, client::take_made_agent{ client = &c } == 2)
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_agents })
@@ -746,6 +749,262 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = send_done })
         let refused: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::send }.error }
         @expect(&t, refused == "the thread has no agent 2")
+    }
+
+    // A Claude whose turn works three seconds (your next message waits meanwhile), then one more.
+    const SLOW_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"c-1\"}"}
+        \\{"dir": "meta", "line": "{\"wait\": 3000}"}
+        \\{"dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"A small picture.\"}]}}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"c-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    // Bytes that start as a PNG's (the server checks a picture's kind by its signature).
+    const PICTURE: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0DIHDR a picture"
+
+    // Your entry of text `text`: whether it waits, was removed, and its pictures.
+    fn find_mine { c: client::Client, text: []u8 } -> ?client::Entry {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } { if e.kind == client::Kind::you and text_of{ e } == text { return e } }
+        }
+        return null
+    }
+    fn is_queued { c: client::Client } -> bool {
+        let e = find_mine{ c, text = "And then?" } ifnull { return false }
+        return e.waiting
+    }
+    fn is_removed { c: client::Client } -> bool {
+        let e = find_mine{ c, text = "And then?" } ifnull { return false }
+        return e.removed and not e.waiting
+    }
+    fn has_picture_entry { c: client::Client } -> bool {
+        let e = find_mine{ c, text = "What is this?" } ifnull { return false }
+        return e.pictures != null
+    }
+    fn has_fetched { c: client::Client } -> bool {
+        for f in list::items{ list = c.fetched } { if f.state != client::Fetch::asked { return true } }
+        return false
+    }
+    fn has_files { c: client::Client } -> bool { return c.files.have or c.files.failed }
+
+    // Through the client: a message with a picture to Claude runs; your next, sent while that
+    // turn runs, waits for the turn after, and is taken out before it starts; the picture comes
+    // back from the server as it was sent; the slot's files are listed; then a third message
+    // runs. The thread's turns: two.
+    #test
+    fn a_picture_comes_back_and_a_queued_message_is_removed { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let fake = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds fakeagent" }
+            return
+        }
+        let has_git = proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { -1 }
+        if has_git != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "e2e_pic_data" }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "e2e_pic_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try path_in{ &t, b = &pb, name = "e2e_pic_repo-pool" }
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = pool }
+        remove_tree{ &fs, &mem, dir = repo }
+        defer remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = pool }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let claude = try write_recording{ &t, &fs, b = &cb, name = "e2e_pic_claude", text = SLOW_CLAUDE }
+        defer _ = fs::remove{ &fs, path = claude } iferr {}
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+        try git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
+        try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/notes.md", repo) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = fb }.bytes, bytes = "notes\n" }
+        try git{ &t, &proc, repo, args = ["add", "notes.md"] }
+        try git{ &t, &proc, repo, args = ["commit", "-q", "-m", "first"] }
+
+        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", claude]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        let project = list::items{ list = c.projects }[0].id
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
+        try client::follow{ client = &c, &mailbox, &mem, thread }
+
+        let pictures: [1]client::SendPicture = [client::SendPicture{ media = proto::Media::png, bytes = PICTURE }]
+        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread, agent = 1, text = "What is this?", pictures = pictures[..] }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_picture_entry })
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "And then?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_queued })
+        let queued = find_mine{ c, text = "And then?" } ifnull { return no_ready_line }
+        try client::ask_remove_message{ client = &c, &mailbox, &mem, thread, message = queued.message }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_removed })
+        @expect(&t, client::get_answer{ client = c, asked = client::Asked::remove_message }.error.len == 0)
+
+        // The picture, back from the server as it was sent.
+        let mine = find_mine{ c, text = "What is this?" } ifnull { return no_ready_line }
+        let refs = mine.pictures ifnull { return no_ready_line }
+        let ps = list::items{ list = refs.* }
+        @require(&t, ps.len == 1)
+        @expect(&t, ps[0].media == proto::Media::png and ps[0].size == @as(u64, PICTURE.len))
+        let name: []u8 = ps[0].name[..ps[0].name_len]
+        try client::ask_picture{ client = &c, &mailbox, &mem, thread, name }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_fetched })
+        let got = client::find_fetched{ client = c, thread, name } ifnull { return no_ready_line }
+        let bytes: []u8 = list::items{ list = got.bytes }
+        @expect(&t, got.state == client::Fetch::have and got.media == proto::Media::png and bytes == PICTURE)
+
+        // The slot's files.
+        try client::ask_list_files{ client = &c, &mailbox, &mem, thread }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_files })
+        let files: []u8 = list::items{ list = c.files.text }
+        @expect(&t, c.files.have and files == "notes.md\x00")
+
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, agent = 1, text = "Thanks." }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_two_turns })
+        @expect(&t, count_turns{ c } == 2)
+    }
+
+    // ---- live: a picture to the real Claude and Codex (PLAN.md §6.3, §8's live tests)
+
+    // A 16 by 16 picture of one red.
+    const RED_PNG: []u8 = "\x89\x50\x4E\x47\x0D\x0A\x1A\x0A\x00\x00\x00\x0D\x49\x48\x44\x52\x00\x00\x00\x10\x00\x00\x00\x10\x08\x02\x00\x00\x00\x90\x91\x68\x36\x00\x00\x00\x16\x49\x44\x41\x54\x78\xDA\x63\xB8\x2B\x28\x48\x12\x62\x18\xD5\x30\xAA\x61\xF8\x6A\x00\x00\x5D\xF9\xFF\x01\x25\xA3\x87\x44\x00\x00\x00\x00\x49\x45\x4E\x44\xAE\x42\x60\x82"
+    const LIVE_NS: u64 = 240 * SECOND
+
+    // Takes the client's mail until `done` holds of it, or LIVE_NS passes.
+    fn wait_live { mut threads: Threads, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), done: &fn{ c: client::Client } -> bool } -> !bool {
+        let start = clock::read_monotonic{ &clock }
+        while clock::read_monotonic{ &clock } - start < LIVE_NS {
+            _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+            if done{ c } { return true }
+            thread::sleep{ &threads, nanoseconds = SECOND / 10 }
+        }
+        return false
+    }
+
+    // Agent `agent`'s texts in the first transcript, joined, in lower case ASCII.
+    fn write_said { c: client::Client, agent: u32, mut b: utf8::Builder(heap::Heap) } -> ! {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } {
+                if e.kind != client::Kind::agent or e.agent != agent { continue }
+                for ch in list::items{ list = e.text } { try list::push{ list = &b.bytes, item = if ch >= 'A' and ch <= 'Z' { ch + 32 } else { ch } } }
+                try list::push{ list = &b.bytes, item = '\n' }
+            }
+        }
+    }
+
+    // Never run by default: give Claude's program, Codex's and a scratch folder after `--`
+    // (`ctxc test zultree/server live_pictures -- claude codex DIR`). A server on its own data
+    // folder and port in DIR, a repo there; a thread with Claude (haiku) and Codex: each is sent
+    // a red picture and asked its colour, and says red. The thread's texts are written to
+    // DIR/live_pictures.txt.
+    #test
+    fn live_pictures_reach_claude_and_codex { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let args = test::args{ &t }
+        if args.len < 3 {
+            test::skip{ &t, why = "live: give Claude's program, Codex's and a scratch folder after --" }
+            return
+        }
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/data", args[2]) }
+        let data = utf8::view{ b = db }.bytes
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}/repo", args[2]) }
+        let repo = utf8::view{ b = rb }.bytes
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/repo-pool", args[2]) }
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = utf8::view{ b = pb }.bytes }
+        remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+        try git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
+        try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", args[0], "--codex", args[1]]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        let project = list::items{ list = c.projects }[0].id
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
+        try client::follow{ client = &c, &mailbox, &mem, thread }
+        try client::ask_change_agent{ client = &c, &mailbox, &mem, thread, agent = 1, kind = null, model = "haiku", effort = null, name = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = change_done })
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::codex, mode = null, model = null, effort = null, name = null, role = null, new_role = null }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_agent })
+        let pictures: [1]client::SendPicture = [client::SendPicture{ media = proto::Media::png, bytes = RED_PNG }]
+        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread, agent = 1, text = "What colour is this picture? Answer with the colour's name alone.", pictures = pictures[..] }
+        @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_one_turn })
+        _ = try client::ask_send_pictures{ client = &c, &mailbox, &mem, thread, agent = 2, text = "What colour is this picture? Answer with the colour's name alone.", pictures = pictures[..] }
+        @require(&t, try wait_live{ &threads, &mem, &clock, &c, &mailbox, done = has_two_turns })
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try write_said{ c, agent = 1, b = &cb }
+        let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try write_said{ c, agent = 2, b = &xb }
+        let claude_said = utf8::view{ b = cb }.bytes
+        let codex_said = utf8::view{ b = xb }.bytes
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &lb, text = @fmt("Claude (haiku): {}\nCodex: {}\n", claude_said, codex_said) }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/live_pictures.txt", args[2]) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = fb }.bytes, bytes = utf8::view{ b = lb }.bytes }
+        @expect(&t, agent_contains{ text = claude_said, part = "red" })
+        @expect(&t, agent_contains{ text = codex_said, part = "red" })
     }
 
     fn agent_contains { text: []u8, part: []u8 } -> bool {
@@ -1068,7 +1327,7 @@ namespace e2e_tests {
         let model: []u8 = list::items{ list = first.model }
         @expect(&t, first.agent == proto::Agent::codex and model == "gpt-x" and first.mode == proto::Mode::plan and first.role_id == id)
         // An agent with a new role to research.
-        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::claude, model = null, effort = null, name = null, role = null, new_role = "a tester of the build" }
+        try client::ask_add_agent{ client = &c, &mailbox, &mem, thread, agent = proto::Agent::claude, mode = null, model = null, effort = null, name = null, role = null, new_role = "a tester of the build" }
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_agent_role{ thread, number = 2, role = "", version = 0, new_role = "a tester of the build", _ } })
 
         // Deleted: seen so; a thread with it is refused.

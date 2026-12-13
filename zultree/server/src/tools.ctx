@@ -562,7 +562,7 @@ namespace tools {
             // is the user's trust in it, not in its caller's: an agent sends it nothing.
             for r in list::items{ list = t.rules } { if r.agent == number { return holds_rules{ thread = args.thread, agent = number } } }
         }
-        try hub::send_by{ &value, &fs, &mem, thread = args.thread, agent = number, time, text = args.text, by = caller }
+        try hub::send_by{ &value, &fs, &mem, thread = args.thread, agent = number, time, text = args.text, by = caller, pictures = [] }
         let u = hub::find_agent{ value, thread = args.thread, agent = number } ifnull { return hub::no_agent{ agent = number } }
         try utf8::push_fmt{ &b, text = @fmt("Sent to thread {}'s agent {} (", args.thread, number) }
         try push_agent{ &b, a = u.*, kind = u.kind }

@@ -30,6 +30,8 @@ namespace client {
     const MESSAGE_MOST: usize = 16777216
     // The most bytes of why a connection failed that are kept.
     const WHY_MOST: usize = 240
+    // The byte a binary message starts with in the mailbox.
+    const BINARY: u8 = 0
 
     // Where the connection is.
     enum State: u8 {
@@ -42,13 +44,16 @@ namespace client {
         start_failed,   // run_local: the server didn't start (`why`); not tried again until the window asks
     }
 
-    // What the connection task and the window share, under one lock.
+    // What the connection task and the window share, under one lock. A binary message (a
+    // picture: proto::PictureHead) is kept in the inbox and the outbox after a zero byte, which
+    // no JSON text starts with (BINARY).
     struct Mailbox {
         heap: *mut heap::Heap,
         inbox: list::List([]mut u8, heap::Heap),    // messages received, oldest first, from `heap`
         outbox: list::List([]mut u8, heap::Heap),   // messages to send, oldest first, from `heap`
         state: State,
         connections: u64,                           // how many times it was welcomed
+        carried: list::List(u32, heap::Heap),       // the requests still in the outbox when it was welcomed last: they go on that connection
         why: [240]u8,                               // why it is down or refused
         why_len: usize,
         waiting: bool,                              // something waits that the window has not taken, and it was woken for it
@@ -68,6 +73,7 @@ namespace client {
             waiting = false,
             start_asked = false,
             start_service = false,
+            carried = list::new(u32){ realloc = heap::alloc, heap },
         }
     }
 
@@ -265,11 +271,34 @@ namespace client {
     }
 
     // Whether the window is to be woken.
+    // A message's pictures don't outlive the connection they began on: those still in the outbox
+    // are dropped, and their `send` is refused for want of them (the composer keeps them until it
+    // hears: PLAN.md §6.3). The requests of the text messages left are noted (`carried`): they go
+    // on this connection, and their replies come on it.
     fn welcome { mut value: Mailbox } -> !bool {
         value.state = State::connected
         value.connections = value.connections + 1
         value.why_len = 0
+        list::clear{ list = &value.carried }
+        let items = list::items{ list = value.outbox }
+        let mut kept: usize = 0
+        for m in items {
+            if m.len > 0 and m[0] == BINARY {
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = m, count = 0 }
+                continue
+            }
+            if let r = proto::find_request{ text = m } { try list::push{ list = &value.carried, item = r } }
+            items[kept] = m
+            kept = kept + 1
+        }
+        value.outbox.len = kept
         return mark_waiting{ &value }
+    }
+
+    // Whether request `request` was in the outbox when the connection was welcomed last.
+    fn is_carried { value: Mailbox, request: u32 } -> bool {
+        for r in list::items{ list = value.carried } { if r == request { return true } }
+        return false
     }
 
     // Every message, into the inbox, until the connection ends.
@@ -285,7 +314,12 @@ namespace client {
                     slice::copy(u8){ dst = copy, src = text.bytes }
                     try deliver{ &mailbox, bytes = copy, wake }
                 }
-                binary => {}
+                binary{ bytes } => {
+                    let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len + 1 }
+                    copy[0] = BINARY
+                    slice::copy(u8){ dst = copy[1..], src = bytes }
+                    try deliver{ &mailbox, bytes = copy, wake }
+                }
                 close => { return }
             }
         }
@@ -302,7 +336,8 @@ namespace client {
         let mut h = heap::new{ &mem }
         while true {
             let bytes = try sync::when{ &threads, guarded = &mailbox, ready = has_outgoing{ _ }, run = take_outgoing{ &mem, _ } }
-            let sent = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } }
+            let binary = bytes.len > 0 and bytes[0] == BINARY
+            let sent = if binary { websocket::send_binary{ &net, &threads, &sender, bytes = bytes[1..] } } else { websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } } }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
             if sent is err{ error } { return error }
         }

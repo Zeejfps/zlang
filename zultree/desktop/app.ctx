@@ -17,13 +17,33 @@ use std::{Mem, heap, list, sync}
 namespace desk {
     const NAME_ROOM: usize = 64
 
-    // An unsent message of a thread's composer (kept while the app runs): the composer's text, its
-    // caret and its undo history, on the app's heap; its pictures (attach.ctx), the one shown whole
-    // (NO_VIEW: none), and the notes of the pictures the last paste or drop did not add.
+    // An unsent message of a thread's composer (composer.ctx; kept on disk too, drafts.ctx): the
+    // composer's text, its caret and its undo history, on the app's heap; its pictures (attach.ctx),
+    // the one shown whole (NO_VIEW: none), and the notes of the pictures the last paste or drop did
+    // not add. The agent picked to get it (0: none picked, so the thread's first not taken out).
+    // Up's recall of earlier prompts: how far back (`recall`, 0: none, 1 the newest), the text the
+    // draft had before (`kept`), and the editor's version the recall left (another version: the
+    // text was edited, and the recall is the draft). The `@` completion: the editor's version it
+    // was closed at (0: none), its lit row and whether that moved, whether it is offering, and
+    // what it offers (`offered`, for `offered_key`: list_offered).
     struct Draft {
         thread: u64, edit: ui::TextEdit,
         attachments: list::List(Attachment, heap::Heap), viewing: usize,
         notes: list::List(u8, heap::Heap),
+        agent: u32 = 0,
+        recall: usize = 0, kept: list::List(u8, heap::Heap), recall_version: u32 = 0,
+        offer_closed: u32 = 0, lit: i32 = 0, moved: bool = false, offering: bool = false,
+        offered: list::List([]u8, heap::Heap), offered_key: u64 = 0,
+    }
+
+    // An empty draft of `thread`, on `heap`.
+    fn make_draft { thread: u64, heap: *mut heap::Heap } -> Draft {
+        return Draft{
+            thread, edit = ui::make_text_edit{ heap },
+            attachments = list::new(Attachment){ realloc = heap::alloc, heap }, viewing = NO_VIEW,
+            notes = list::new(u8){ realloc = heap::alloc, heap }, kept = list::new(u8){ realloc = heap::alloc, heap },
+            offered = list::new([]u8){ realloc = heap::alloc, heap }, ..
+        }
     }
 
     // How a thread's transcript is shown (kept while the app runs; panels.ctx): its rows, the
@@ -100,6 +120,15 @@ namespace desk {
         // when I log in".
         can_start: bool, start_data: []u8, start_open: bool, start_offered: bool, start_service: bool,
         devices_open: bool,                 // the Devices dialog (devices.ctx)
+        adding_agent: AddAgent,             // the Add agent dialog (add_agent.ctx)
+        naming_model: ModelDialog,          // the Other model dialog (composer.ctx)
+        shown: list::List(SentPicture, heap::Heap),    // your messages' pictures, decoded once fetched (composer.ctx)
+        sent_view: usize,                   // the one shown whole (NO_VIEW: none)
+        drafts_dirty: bool,                 // a draft changed: drafts.json to be written (drafts.ctx)
+        drafts_frozen: bool,                // drafts.json is a later version's: none is written
+        draft_files: list::List(u8, heap::Heap),       // the pictures in drafts/ this run read or wrote, each name and a zero byte: the only ones it removes
+        sending: list::List(Sending, heap::Heap),      // messages on their way, their pictures and text kept until the server answers (composer.ctx)
+        files_at: u64,                      // when the slot's files were last asked for (the `@` list)
         revoke_on: u64,                     // the connection (the client's count) its last Revoke was sent on
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
@@ -129,6 +158,9 @@ namespace desk {
             configuring_project = false, setting = 0, fields = make_project_fields{ heap },
             changes_request = 0, change_docs = list::new(ChangeDoc){ realloc = heap::alloc, heap }, entry_act = null, deny = DenyDraft{ .. },
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
+            adding_agent = make_add_agent{ heap }, naming_model = ModelDialog{ .. },
+            shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
+            draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0,
         }
     }
 
@@ -148,6 +180,7 @@ namespace desk {
             +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
             +% @as(u64, app.archiving) +% app.archive_thread +% @as(u64, app.configuring_project) +% @as(u64, @as(u8, client::get_question{ client = app.client }.ask)) +% @as(u64, app.client.questions.len)
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
+            +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open)
     }
 
     // ---- opening threads
@@ -225,6 +258,7 @@ namespace desk {
             app.views.len = app.views.len - 1
         }
         drop_unlisted_drafts{ &app }
+        drop_unlisted_pictures{ &app }
     }
 
     // The drafts of threads the server no longer lists go, their editors' memory with them.
@@ -239,6 +273,9 @@ namespace desk {
             let mut gone = list::items{ list = app.drafts }[i]
             ui::free_text_edit{ edit = &gone.edit }
             free_draft_pictures{ &app, draft = &gone }
+            list::free{ list = &gone.kept }
+            list::free{ list = &gone.offered }
+            app.drafts_dirty = true
             let items = list::items{ list = app.drafts }
             items[i] = items[items.len - 1]
             app.drafts.len = app.drafts.len - 1
@@ -354,11 +391,7 @@ namespace desk {
     // The draft of `thread`'s composer, made empty the first time.
     fn find_draft { mut app: App, thread: u64 } -> ?*mut Draft from app {
         for &d in list::items{ list = app.drafts } { if d.thread == thread { return &d } }
-        let draft = Draft{
-            thread, edit = ui::make_text_edit{ heap = app.heap },
-            attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }, viewing = NO_VIEW,
-            notes = list::new(u8){ realloc = heap::alloc, heap = app.heap },
-        }
+        let draft = make_draft{ thread, heap = app.heap }
         list::push{ list = &app.drafts, item = draft } iferr { return null }
         let items = list::items{ list = app.drafts }
         return &items[items.len - 1]
@@ -392,6 +425,8 @@ namespace desk {
             show_project_settings{ &ui, &app, &mailbox, &mem }
             show_start_dialog{ &ui, &app, &mailbox }
             show_devices_dialog{ &ui, &app, &mailbox, &mem }
+            show_add_agent{ &ui, &app, &mailbox, &mem }
+            show_model_dialog{ &ui, &app, &mailbox, &mem }
             show_question{ &ui, &app, &mailbox, &mem }
         }
     }

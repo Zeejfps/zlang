@@ -266,7 +266,7 @@ namespace ui {
         if show and not open { open_popup_on{ &ui, id = pname, anchor = id, side = PopupSide::beside } }
         if show { parent.f[2] = 2.0 }
         store_state{ &ui, id = slot.menu, values = parent }
-        add_menu_row{ &ui, id, label, check = false, icon = opts.icon, arrow = true, lit = opts.enabled and (mine or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = Shortcut{ .. } }
+        add_menu_row{ &ui, id, label, check = false, icon = opts.icon, arrow = true, lit = opts.enabled and (mine or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = Shortcut{ .. }, dot = null }
         let mut flags = get_widget_flags{ opts, it }
         if show { flags = flags | NODE_OPEN }
         if mine { flags = flags | NODE_SELECTED }
@@ -328,15 +328,22 @@ namespace ui {
     // false. True on the frame it is picked (a click, or Enter or Space while it is lit), when
     // every menu closes.
     fn add_menu_item { mut ui: Ui, label: []u8, opts: Opts } -> bool {
-        return add_menu_entry{ &ui, label, check = false, checkable = false, opts }
+        return add_menu_entry{ &ui, label, check = false, checkable = false, dot = null, opts }
     }
 
     // An item with a check mark that shows `value`; picking it flips `value`, closes the menus and
     // is true once.
     fn add_menu_check { mut ui: Ui, label: []u8, mut value: bool, opts: Opts } -> bool {
-        let picked = add_menu_entry{ &ui, label, check = value, checkable = true, opts }
+        let picked = add_menu_entry{ &ui, label, check = value, checkable = true, dot = null, opts }
         if picked { value = not value }
         return picked
+    }
+
+    // An item marked by a dot of `dot` in its mark column (what it stands for told apart by
+    // colour: zultree's agents), with a check mark at its end where `check` (the one chosen). True
+    // once, on the frame it is picked.
+    fn add_menu_dot_item { mut ui: Ui, label: []u8, dot: Color, check: bool, opts: Opts } -> bool {
+        return add_menu_entry{ &ui, label, check, checkable = true, dot, opts }
     }
 
     // A rule between groups of items, half a padding above and below.
@@ -350,7 +357,7 @@ namespace ui {
         end{ &ui, scope = el }
     }
 
-    fn add_menu_entry { mut ui: Ui, label: []u8, check: bool, checkable: bool, opts: Opts } -> bool {
+    fn add_menu_entry { mut ui: Ui, label: []u8, check: bool, checkable: bool, dot: ?Color, opts: Opts } -> bool {
         // In a menu that is not shown only the shortcut is matched, and nothing is recorded.
         if is_menu_silent{ &ui } {
             let fired = opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut }
@@ -372,7 +379,7 @@ namespace ui {
         if slot.menu == NO_ID { lit = it.hovered }
         let keyed = opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut }
         let picked = opts.enabled and (it.clicked or slot.picked or keyed)
-        add_menu_row{ &ui, id, label, check, icon = opts.icon, arrow = false, lit = opts.enabled and (lit or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = opts.shortcut }
+        add_menu_row{ &ui, id, label, check, icon = opts.icon, arrow = false, lit = opts.enabled and (lit or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = opts.shortcut, dot }
         let mut flags = get_widget_flags{ opts, it }
         if checkable and check { flags = flags | NODE_CHECKED }
         if lit and opts.enabled { flags = flags | NODE_SELECTED }
@@ -383,14 +390,15 @@ namespace ui {
     }
 
     // An item's row: a column for a check mark or the item's icon (`opts.icon`), the label, the
-    // shortcut column, and an arrow for a submenu; the selection colour while it is lit.
+    // shortcut column, and an arrow for a submenu; the selection colour while it is lit. With a
+    // `dot`, the mark column holds a dot of that colour, and the check mark goes in the arrow's.
     //
     // The shortcut column is as wide as the widest shortcut of the menu's items, its text against
     // its right edge, a padding from the labels. The widest is known once every item is recorded,
     // so a row takes last frame's widest of its menu (`menu`'s count state: f[5]) or its own,
     // whichever is wider, and adds its own to this frame's (f[4]); a menu with no shortcut has no
     // column.
-    fn add_menu_row { mut ui: Ui, id: Id, label: []u8, check: bool, icon: ?Icon, arrow: bool, lit: bool, enabled: bool, menu: Id, shortcut: Shortcut } {
+    fn add_menu_row { mut ui: Ui, id: Id, label: []u8, check: bool, icon: ?Icon, arrow: bool, lit: bool, enabled: bool, menu: Id, shortcut: Shortcut, dot: ?Color } {
         let t = ui.theme
         let color = if enabled { t.text } else { t.text_disabled }
         let mut keys: []u8 = ""
@@ -419,7 +427,16 @@ namespace ui {
         } }
         // The mark column, a mark's size square: the check mark when `check` is set, else the
         // item's icon, else empty, so the labels line up.
-        add_icon{ &ui, icon = if check { lucide::check } else { icon }, size = get_mark_size{ theme = t }, color = if check or not enabled { color } else { t.text_muted } }
+        let mark = get_mark_size{ theme = t }
+        if let c = dot {
+            let column = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = mark }, height = fix{ size = mark }, align_x = Align::center, align_y = Align::center, .. } }
+            let side = mark * 0.5
+            let d = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = side }, height = fix{ size = side }, fill = c, radius = round{ radius = side * 0.5 }, .. } }
+            end{ &ui, scope = d }
+            end{ &ui, scope = column }
+        } else {
+            add_icon{ &ui, icon = if check { lucide::check } else { icon }, size = mark, color = if check or not enabled { color } else { t.text_muted } }
+        }
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if widest > 0 {
             let room = add_pixels{ a = widest, b = to_pixels{ ui, length = t.padding * 2.0 } }
@@ -427,8 +444,10 @@ namespace ui {
             if keys.len > 0 { add_text{ &ui, text = keys, style = TextStyle{ color = if enabled { t.text_muted } else { t.text_disabled }, .. }, box = Box{ .. } } }
             end{ &ui, scope = column }
         }
-        // Every item keeps the arrow's column, so the labels end short of the edge alike.
-        add_icon{ &ui, icon = if arrow { lucide::chevron_right } else { null }, size = get_mark_size{ theme = t }, color }
+        // Every item keeps the arrow's column, so the labels end short of the edge alike; a dot
+        // item's check mark is there.
+        let last: ?Icon = if arrow { lucide::chevron_right } else if dot != null and check { lucide::check } else { null }
+        add_icon{ &ui, icon = last, size = mark, color }
         end{ &ui, scope = el }
     }
 

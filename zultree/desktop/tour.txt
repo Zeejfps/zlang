@@ -1,7 +1,8 @@
 # A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script, on the demo's
 # data: the View menu, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
-# their tool blocks opened, a catch-up, the turns' lines of the files they changed), and a
-# thread's tab torn off into a window of its own by its menu. It drives the main window at its
+# their tool blocks opened, a catch-up, the turns' lines of the files they changed), the composer
+# (PLAN.md §6.3: the agent picker, the agent's model, Add agent with a saved role, the @ list, a
+# message's picture, what waits), and a thread's tab torn off into a window of its own by its menu. It drives the main window at its
 # default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
 # pixel), with the thread given by --thread open; the torn-off window is in --shots' pictures
 # (zultree-dock-float1.png).
@@ -86,6 +87,53 @@ expect "Turn 2 changed 1 file"
 click "Turn 2 changed 1 file"
 frames 4
 shot ui/out/zultree-transcript-changes.png
+
+# The composer: the agents to send to, by their dots and names (Claude 1 picked).
+click "Claude 1"
+frames 3
+expect "#1/agent item" checked
+shot ui/out/zultree-composer-agents.png
+key escape
+frames 2
+# The picked agent's model: Claude's aliases, the program's own, any other by its name.
+click model
+frames 3
+shot ui/out/zultree-composer-model.png
+key escape
+frames 2
+# Add agent: a saved role (Reviewer) fills in its program, model, effort and mode.
+click "Add an agent to the thread: of a saved role, of a new role, or plain"
+frames 3
+click "saved role"
+frames 3
+shot ui/out/zultree-add-agent.png
+key escape
+frames 2
+# `@` in the message: the slot's files that match.
+move 500 790
+frames 1
+down
+frames 1
+up
+frames 2
+type "see @json"
+frames 4
+expect "#0/ctxlang/std/json.ctx"
+shot ui/out/zultree-composer-at.png
+key escape
+frames 2
+# The first message's picture, at the transcript's top.
+move 600 400
+wheel 100
+frames 8
+shot ui/out/zultree-composer-picture.png
+# Thread 13: its last message waits for the agent's next turn.
+click "review: conn.ctx"
+frames 6
+expect "#8/remove queued"
+shot ui/out/zultree-composer-queued.png
+click "std: json reader"
+frames 4
 
 # The thread's tab (the first tab of the middle group) torn off: its menu's Open in a new window.
 move 300 46

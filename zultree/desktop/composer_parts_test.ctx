@@ -1,0 +1,666 @@
+// The full composer (composer.ctx, add_agent.ctx, drafts.ctx; PLAN.md §6.3): the agent picked
+// gets the message and is remembered per thread; what waits for an agent's turn shows, and is
+// removed; a message's pictures go with it; `@` completes a path of the slot's; the agent's model
+// and effort are changed (any model the server takes, by its name); Up recalls earlier prompts;
+// the drafts are kept on disk with their pictures; an agent is added with a saved role, the dialog
+// keeping its size; your message's pictures are fetched and shown in the transcript.
+
+use std::{Fs, Mem, Test, Threads, alloc, fs, heap, list, slice, sync, test, utf8}
+
+// A message as the connection's task delivers it.
+fn deliver { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, bytes: []u8 } -> ! {
+    let mut h = heap::new{ &mem }
+    let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len }
+    slice::copy(u8){ dst = copy, src = bytes }
+    try client::deliver{ &mailbox, bytes = copy, wake = no_wake{ _ } }
+}
+
+fn no_wake {} {}
+
+// The outbox's messages, one a line, emptied.
+fn take_lines { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
+    let mut h = heap::new{ &mem }
+    let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+    for m in list::items{ list = value.outbox } {
+        for c in m { try list::push{ list = &out, item = c } }
+        try list::push{ list = &out, item = '\n' }
+    }
+    list::clear{ list = &value.outbox }
+    return try list::take{ list = &out }
+}
+
+// The outbox's messages, copied, and emptied.
+fn copy_outbox { mut value: client::Mailbox, mut mem: Mem } -> ![][]mut u8 {
+    let mut h = heap::new{ &mem }
+    let mut out = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+    for m in list::items{ list = value.outbox } {
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.len }
+        slice::copy(u8){ dst = copy, src = m }
+        try list::push{ list = &out, item = copy }
+    }
+    list::clear{ list = &value.outbox }
+    return try list::take{ list = &out }
+}
+
+fn has_part { text: []u8, part: []u8 } -> bool {
+    if part.len > text.len { return false }
+    for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+    return false
+}
+
+// How many texts the last frame drew that hold `part`.
+fn count_text_with { ui: ui::Ui, part: []u8 } -> u32 {
+    let mut n: u32 = 0
+    for c in ui.draw.cmds[..ui.draw.count] {
+        let text{ text } = c else { continue }
+        let bytes: []u8 = ui.draw.text[text.start..text.start + text.len]
+        if has_part{ text = bytes, part } { n = n + 1 }
+    }
+    return n
+}
+
+// An agent of a thread as the thread list gives it.
+fn add_listed_agent { mut app: desk::App, thread: u64, number: u32, kind: proto::Agent, running: bool } -> ! {
+    try list::push{ list = &app.client.agents, item = client::Agent{
+        thread, number, agent = kind, model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = proto::Mode::auto_edit, name = client::new_text{ client = app.client },
+        running, approvals = 0, process = false, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+    } }
+}
+
+// Thread 9, listed in project 1, with Claude 1 and Codex 2 (working where `running`), and thread
+// 10 with Claude 1; thread 9's transcript of `events`, each of agent `agents`'s, followed.
+fn make_two { mut app: desk::App, running: bool, events: []proto::Event, agents: []u32 } -> ! {
+    try add_thread{ c = &app.client, id = 9, project = 1 }
+    try add_thread{ c = &app.client, id = 10, project = 1 }
+    app.client.listings = 1
+    try add_listed_agent{ &app, thread = 9, number = 1, kind = proto::Agent::claude, running = false }
+    try add_listed_agent{ &app, thread = 9, number = 2, kind = proto::Agent::codex, running }
+    try add_listed_agent{ &app, thread = 10, number = 1, kind = proto::Agent::claude, running = false }
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
+}
+
+fn show_all { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
+    desk::show_composer{ &ui, &app, &mailbox, &mem, thread }
+    desk::show_add_agent{ &ui, &app, &mailbox, &mem }
+    desk::show_model_dialog{ &ui, &app, &mailbox, &mem }
+    // As the host does after each frame: the textures of pictures let go.
+    desk::release_pictures{ &ui, &app }
+}
+
+struct Rig { ui: ui::Ui, d: ui_test::Driver }
+
+fn make_rig { heap: *mut heap::Heap } -> !Rig {
+    let mut ui = try make_transcript_ui{ heap }
+    ui::give_heap{ &ui, heap }
+    let d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 900, height = 520, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    return Rig{ ui, d }
+}
+
+fn step { mut r: Rig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, count: u32 } {
+    for _ in 0..count { ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_all{ &app, &mailbox, &mem, thread, _ } } }
+}
+
+fn click_on { mut r: Rig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, path: []u8 } -> bool {
+    return ui_test::click{ d = &r.d, ui = &r.ui, path, show = show_all{ &app, &mailbox, &mem, thread, _ } }
+}
+
+// The composer's editor given the focus by a press on its text.
+fn focus_editor { mut r: Rig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
+    step{ &r, &app, &mailbox, &mem, thread, count = 3 }
+    let n = ui::find_node{ ui = r.ui, path = "message" } ifnull { return }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = n.rect.x + 20, y = n.rect.y + n.rect.h / 2 }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    step{ &r, &app, &mailbox, &mem, thread, count = 1 }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    step{ &r, &app, &mailbox, &mem, thread, count = 1 }
+}
+
+fn find_rect { ui: ui::Ui, path: []u8 } -> ui::Rect {
+    let n = ui::find_node{ ui, path } ifnull { return ui::Rect{ .. } }
+    return n.rect
+}
+
+fn has_node_flag { ui: ui::Ui, path: []u8, flag: u8 } -> bool {
+    let n = ui::find_node{ ui, path } ifnull { return false }
+    return n.flags & flag != 0
+}
+
+fn is_clean { r: Rig } -> bool {
+    return r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0
+}
+
+// The agent picker shows each agent of the thread by its dot and name; the one picked gets the
+// message, and the thread remembers it; another thread's composer goes to its own first agent.
+#test
+fn sends_to_the_agent_picked_and_remembers_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    // Claude 1 at first, as the transcript names it.
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Claude 1" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, has_node_flag{ ui = r.ui, path = "#1/agent item", flag = ui::NODE_CHECKED })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#2/agent item" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, ui::find_node{ ui = r.ui, path = "Codex 2" } != null)
+    focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "review it" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":2,\"text\":\"review it\"}\n")
+    let nine = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, nine.agent == 2 and app.drafts_dirty)
+    // Thread 10's composer: its own first agent.
+    step{ &r, &app, &mailbox, &mem, thread = 10, count = 3 }
+    @expect(&t, ui::find_node{ ui = r.ui, path = "Claude" } != null)
+    @expect(&t, is_clean{ r })
+}
+
+// A message sent while its agent works waits for the agent's next turn: Send says Queue, and the
+// message shows above the text, who it waits for, with Remove, which takes it out.
+#test
+fn shows_and_removes_what_waits { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let events: [3]proto::Event = [
+        proto::Event::user_text{ text = "start", by = null, pictures = null },
+        proto::Event::turn_started{ turn = 1 },
+        proto::Event::user_text{ text = "and then this\nsecond line", by = null, pictures = null },
+    ]
+    let agents: [3]u32 = [2, 2, 2]
+    try make_two{ &app, running = true, events = events[..], agents = agents[..] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    draft.agent = 2
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    // Only the waiting one, keyed by its event's number, with its first line.
+    @expect(&t, ui::find_node{ ui = r.ui, path = "#3/remove queued" } != null and ui::find_node{ ui = r.ui, path = "#1/remove queued" } == null)
+    @expect(&t, count_text_with{ ui = r.ui, part = "Queued for Codex 2:" } == 1 and count_text_with{ ui = r.ui, part = "and then this" } == 1)
+    @expect(&t, count_text_with{ ui = r.ui, part = "second line" } == 0)
+    // Codex 2 works: Send says Queue.
+    @expect(&t, count_text_with{ ui = r.ui, part = "Queue" } == 2)
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#3/remove queued" })
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"remove_message\",\"request\":1,\"thread\":9,\"message\":3}\n")
+    @expect(&t, is_clean{ r })
+}
+
+// A picture pasted goes with the message, a binary message just before its send, and leaves the
+// draft with the text.
+#test
+fn sends_a_messages_pictures_with_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
+    let p = try make_blend{ heap = &h, width = 30, height = 20, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    ui_test::set_clipboard_image{ d = &r.d, bytes, dib = false }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @require(&t, draft.attachments.len == 1)
+    _ = ui_test::type_text{ ui = &r.ui, text = "what is this?" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    let items: [][]mut u8 = try sync::with{ guarded = &mailbox, run = copy_outbox{ &mem, _ } }
+    @require(&t, items.len == 2)
+    let head: []u8 = items[0]
+    @expect(&t, head[0] == 0 and has_part{ text = head, part = "{\"request\":1,\"index\":0,\"media\":\"png\"" })
+    @expect(&t, head[head.len - bytes.len..] == bytes)
+    let send: []u8 = items[1]
+    @expect(&t, send == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":1,\"text\":\"what is this?\",\"pictures\":1}")
+    // Out of the draft, kept until the server answers.
+    @expect(&t, draft.attachments.len == 0 and ui::get_edit_text{ edit = draft.edit }.len == 0 and app.sending.len == 1)
+    @expect(&t, is_clean{ r })
+}
+
+// `@` asks for the slot's files; the list offers those that match, file names that start with
+// what was typed first; Down and Enter put the path in place of the word, and send nothing;
+// Escape on a new word closes the list.
+#test
+fn completes_a_path_after_an_at { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "see @co" }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, asked == "{\"type\":\"list_files\",\"request\":1,\"thread\":9}\n")
+    // Until they come, the list says they are being listed.
+    @expect(&t, ui::is_popup_open{ ui = r.ui, id = "paths" } and ui::find_node{ ui = r.ui, path = "#0/Listing the slot's files…" } != null)
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"files\",\"request\":1,\"thread\":9,\"paths\":[\"README.md\",\"core/a.ctx\",\"core/b.ctx\",\"docs/cobra.md\",\"src/core.ctx\"],\"cut\":false}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    // The files whose names start with it, then the paths that start with it; not the rest.
+    @expect(&t, ui::find_node{ ui = r.ui, path = "#0/docs/cobra.md" } != null and ui::find_node{ ui = r.ui, path = "#1/src/core.ctx" } != null)
+    @expect(&t, ui::find_node{ ui = r.ui, path = "#2/core/a.ctx" } != null and ui::find_node{ ui = r.ui, path = "#3/core/b.ctx" } != null)
+    @expect(&t, ui::find_node{ ui = r.ui, path = "README.md" } == null)
+    for _ in 0..3 { _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 } }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, ui::get_edit_text{ edit = draft.edit } == "see @core/b.ctx ")
+    @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "paths" })
+    let after: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, after.len == 0)
+    _ = ui_test::type_text{ ui = &r.ui, text = "@" }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, ui::is_popup_open{ ui = r.ui, id = "paths" })
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::escape, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "paths" })
+    @expect(&t, is_clean{ r })
+}
+
+// The agent's model, from its program's (Claude's aliases), and its effort, each asked for as a
+// change of the agent; any other model by its name, refused unless the server would take it.
+#test
+fn changes_the_agents_model_and_effort { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, ui::find_node{ ui = r.ui, path = "#4/haiku" } != null)
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#1/opus" })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "effort" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#2/high" })
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"change_agent\",\"request\":1,\"thread\":9,\"agent\":1,\"model\":\"opus\"}\n{\"type\":\"change_agent\",\"request\":2,\"thread\":9,\"agent\":1,\"effort\":\"high\"}\n")
+    // Other model…: a name the server wouldn't take can't be set.
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Other model…" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, app.naming_model.open)
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model name" })
+    _ = ui_test::type_text{ ui = &r.ui, text = "a model!" }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, has_node_flag{ ui = r.ui, path = "Set", flag = ui::NODE_DISABLED })
+    for _ in 0..8 { _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::backspace, mods = 0 } }
+    _ = ui_test::type_text{ ui = &r.ui, text = "claude-x-1" }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Set" })
+    let named: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, named == "{\"type\":\"change_agent\",\"request\":3,\"thread\":9,\"agent\":1,\"model\":\"claude-x-1\"}\n" and not app.naming_model.open)
+    @expect(&t, desk::is_setting_text{ text = "gpt-6.2-sol" } and not desk::is_setting_text{ text = "a b" })
+    @expect(&t, is_clean{ r })
+}
+
+// Up on the first line recalls your prompts in this thread, newest first (not a message another
+// agent sent); Down goes back to the draft you had.
+#test
+fn recalls_earlier_prompts_with_up { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let events: [3]proto::Event = [
+        proto::Event::user_text{ text = "first", by = null, pictures = null },
+        proto::Event::user_text{ text = "second", by = null, pictures = null },
+        proto::Event::user_text{ text = "from an agent", by = proto::By::agent{ thread = 4, agent = 1 }, pictures = null },
+    ]
+    let agents: [3]u32 = [1, 1, 1]
+    try make_two{ &app, running = false, events = events[..], agents = agents[..] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "draft" }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let keys: [5]ui::Key = [ui::Key::up, ui::Key::up, ui::Key::up, ui::Key::down, ui::Key::down]
+    let mut texts = list::new(u8){ realloc = heap::alloc, heap = &h }
+    for key in keys {
+        _ = ui_test::tap_key{ ui = &r.ui, key, mods = 0 }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
+        for c in ui::get_edit_text{ edit = draft.edit } { try list::push{ list = &texts, item = c } }
+        try list::push{ list = &texts, item = '|' }
+    }
+    let all: []u8 = list::items{ list = texts }
+    @expect(&t, all == "second|first|first|second|draft|")
+    @expect(&t, is_clean{ r })
+}
+
+// A folder and what is in it, its drafts folder too.
+fn remove_folder { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+    let mut h = heap::new{ &mem }
+    for sub in ["/drafts", ""] {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        utf8::push_fmt{ &b, text = @fmt("{}{}", dir, sub) } iferr { continue }
+        let path = utf8::view{ b }.bytes
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path } iferr { continue }
+        for name in names {
+            let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ b = &fb, text = @fmt("{}/{}", path, name) } iferr { continue }
+            _ = fs::remove{ &fs, path = utf8::view{ b = fb }.bytes } iferr {}
+        }
+        _ = fs::remove_dir{ &fs, path } iferr {}
+    }
+}
+
+// The drafts written to a folder and read back into another app of the same server: the text,
+// the agent picked and the picture; another server's app reads none; a picture no draft names
+// any more is removed.
+#test
+fn keeps_drafts_on_disk { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ &b, text = @fmt("{}/drafts-test-app", test::dir{ &t }) }
+    let dir = utf8::view{ b }.bytes
+    remove_folder{ &fs, &mem, dir }
+    defer remove_folder{ &fs, &mem, dir }
+    let mut app = try make_test_app{ heap = &h }
+    let p = try make_blend{ heap = &h, width = 12, height = 10, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    try add_saved_draft{ &app, heap = &h, thread = 9, text = "unsent words", bytes }
+    // An empty draft isn't written.
+    _ = desk::find_draft{ &app, thread = 10 }
+    try desk::save_drafts{ &fs, &mem, &app, dir, tag = "a" }
+    let mut again = try make_test_app{ heap = &h }
+    @expect(&t, desk::load_drafts{ &fs, &mem, app = &again, dir }.count == 1)
+    let back = desk::find_draft{ app = &again, thread = 9 } ifnull { return }
+    @expect(&t, ui::get_edit_text{ edit = back.edit } == "unsent words" and back.agent == 2)
+    @require(&t, back.attachments.len == 1)
+    let a = list::items{ list = back.attachments }[0]
+    let name: []u8 = list::items{ list = a.name }
+    let sent: []u8 = list::items{ list = a.sent }
+    @expect(&t, sent == bytes and name == "shot.png")
+    // Another server's app reads none.
+    let mut other = make_server_app{ heap = &h, server = "10.0.0.5:7421" }
+    @expect(&t, desk::load_drafts{ &fs, &mem, app = &other, dir }.count == 0)
+    // The picture taken out: its file goes at the next write.
+    let path = try make_picture_path{ heap = &h, dir, bytes }
+    @expect(&t, fs::size{ &fs, path } is ok)
+    list::items{ list = app.drafts }[0].attachments.len = 0
+    try desk::save_drafts{ &fs, &mem, &app, dir, tag = "a" }
+    @expect(&t, fs::size{ &fs, path } is fs::not_found)
+}
+
+fn make_server_app { heap: *mut heap::Heap, server: []u8 } -> desk::App {
+    return desk::make_app{ client = client::new_client{ heap }, server, heap, layouts = desk::make_layouts{ heap } iferr { @panic("no memory") }, settings = desk::Settings{ .. } }
+}
+
+// Thread `thread`'s draft in `app`: `text`, agent 2, and a picture of `bytes` named shot.png.
+fn add_saved_draft { mut app: desk::App, heap: *mut heap::Heap, thread: u64, text: []u8, bytes: []u8 } -> ! {
+    let mut d = desk::make_draft{ thread, heap }
+    try ui::set_edit_text{ edit = &d.edit, text }
+    d.agent = 2
+    _ = desk::add_attachment{ draft = &d, heap, bytes, kind = image::Kind::unknown, name = "shot.png" }
+    try list::push{ list = &app.drafts, item = d }
+}
+
+// The drafts' folder's file of a picture of `bytes`.
+fn make_picture_path { heap: *mut heap::Heap, dir: []u8, bytes: []u8 } -> ![]u8 {
+    let mut nb: [48]u8
+    let file = proto::make_picture_name{ bytes, media = proto::Media::png, into = nb[..] }
+    let mut pb = utf8::builder{ realloc = heap::alloc, heap }
+    try utf8::push_fmt{ b = &pb, text = @fmt("{}/drafts/{}", dir, file) }
+    return try list::take{ list = &pb.bytes }
+}
+
+// Two runs of the app on two servers share one folder: each one's drafts and pictures stay
+// through the other's writes, and a picture's file of other bytes under its name is written over.
+#test
+fn keeps_another_servers_drafts { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ &b, text = @fmt("{}/drafts-test-two", test::dir{ &t }) }
+    let dir = utf8::view{ b }.bytes
+    remove_folder{ &fs, &mem, dir }
+    defer remove_folder{ &fs, &mem, dir }
+    let p = try make_blend{ heap = &h, width = 12, height = 10, alpha = false }
+    let first = try encode_png{ heap = &h, p }
+    let q = try make_blend{ heap = &h, width = 14, height = 10, alpha = false }
+    let second = try encode_png{ heap = &h, p = q }
+    let mut one = try make_test_app{ heap = &h }
+    try add_saved_draft{ app = &one, heap = &h, thread = 9, text = "on the first server", bytes = first }
+    let mut two = make_server_app{ heap = &h, server = "10.0.0.5:7421" }
+    try add_saved_draft{ app = &two, heap = &h, thread = 9, text = "on the second", bytes = second }
+    // A file of the first's name holding other bytes (a write cut short) is written over.
+    try fs::make_dir{ &fs, path = dir }
+    let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ b = &db, text = @fmt("{}/drafts", dir) }
+    try fs::make_dir{ &fs, path = utf8::view{ b = db }.bytes }
+    let one_path = try make_picture_path{ heap = &h, dir, bytes = first }
+    _ = try fs::write_all{ &fs, path = one_path, bytes = first[..first.len / 2] }
+    try desk::save_drafts{ &fs, &mem, app = &one, dir, tag = "a" }
+    let written: []u8 = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = one_path } iferr { "" }
+    @expect(&t, written == first)
+    try desk::save_drafts{ &fs, &mem, app = &two, dir, tag = "b" }
+    // The second's write and its picture going leave the first's.
+    list::items{ list = two.drafts }[0].attachments.len = 0
+    try desk::save_drafts{ &fs, &mem, app = &two, dir, tag = "b" }
+    @expect(&t, fs::size{ &fs, path = one_path } is ok and fs::size{ &fs, path = try make_picture_path{ heap = &h, dir, bytes = second } } is fs::not_found)
+    let mut back = try make_test_app{ heap = &h }
+    @expect(&t, desk::load_drafts{ &fs, &mem, app = &back, dir }.count == 1)
+    let d = desk::find_draft{ app = &back, thread = 9 } ifnull { return }
+    @expect(&t, ui::get_edit_text{ edit = d.edit } == "on the first server" and d.attachments.len == 1)
+    let mut other = make_server_app{ heap = &h, server = "10.0.0.5:7421" }
+    @expect(&t, desk::load_drafts{ &fs, &mem, app = &other, dir }.count == 1)
+}
+
+// A later version's drafts file is read as none, and never written over.
+#test
+fn leaves_a_later_versions_drafts_alone { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ &b, text = @fmt("{}/drafts-test-newer", test::dir{ &t }) }
+    let dir = utf8::view{ b }.bytes
+    remove_folder{ &fs, &mem, dir }
+    defer remove_folder{ &fs, &mem, dir }
+    try fs::make_dir{ &fs, path = dir }
+    let later: []u8 = "{\"version\":2,\"drafts\":[],\"more\":true}"
+    let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ b = &fb, text = @fmt("{}/drafts.json", dir) }
+    let path = utf8::view{ b = fb }.bytes
+    _ = try fs::write_all{ &fs, path, bytes = later }
+    let mut app = try make_test_app{ heap = &h }
+    let read = desk::load_drafts{ &fs, &mem, &app, dir }
+    @expect(&t, read.newer and app.drafts_frozen)
+    try add_saved_draft{ &app, heap = &h, thread = 9, text = "mine", bytes = "" }
+    @expect(&t, desk::save_drafts{ &fs, &mem, &app, dir, tag = "a" } is desk::newer_drafts)
+    let still: []u8 = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr { "" }
+    @expect(&t, still == later)
+}
+
+// A message's pictures and text stay the app's until the server takes it: refused, they come back
+// into the draft with why; taken, they go, their textures given back; a connection that drops
+// before the answer brings them back too.
+#test
+fn keeps_a_messages_pictures_until_the_server_takes_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    try sync::with{ guarded = &mailbox, run = welcome_link{ _ } }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    let mut r = try make_rig{ heap = &h }
+    focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
+    let p = try make_blend{ heap = &h, width = 30, height = 20, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    ui_test::set_clipboard_image{ d = &r.d, bytes, dib = false }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    // Refused: back, with why.
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "first" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, draft.attachments.len == 0 and app.sending.len == 1)
+    _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"picture 1 of the message didn't come\"}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    @expect(&t, draft.attachments.len == 1 and app.sending.len == 0 and ui::get_edit_text{ edit = draft.edit } == "first")
+    @expect(&t, count_text_with{ ui = r.ui, part = "Not sent: picture 1 of the message didn't come" } == 1)
+    // Sent again and taken: gone, its textures given back.
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":2}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    @expect(&t, draft.attachments.len == 0 and app.sending.len == 0 and r.d.images_freed == r.d.images_made)
+    // The connection drops after the send went out: back, with why.
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "third" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    try sync::with{ guarded = &mailbox, run = welcome_link{ _ } }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+    @expect(&t, draft.attachments.len == 1 and ui::get_edit_text{ edit = draft.edit } == "third")
+    @expect(&t, count_text_with{ ui = r.ui, part = "Not sent: the connection to the server dropped" } == 1)
+    @expect(&t, is_clean{ r })
+}
+
+fn welcome_link { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value } }
+
+// A path offered with a space goes in quotes, its quotes after a backslash; a path with a control
+// character or bytes that aren't UTF-8 isn't offered.
+#test
+fn quotes_a_path_with_a_space { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "@my" }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"files\",\"request\":1,\"thread\":9,\"paths\":[\"my\\nline.md\",\"my \\\"best\\\" file.md\",\"my\\uFFFDbad.md\"],\"cut\":false}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, ui::find_node{ ui = r.ui, path = "#1/my \"best\" file.md" } == null and ui::find_node{ ui = r.ui, path = "#0/my \"best\" file.md" } != null)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, ui::get_edit_text{ edit = draft.edit } == "@\"my \\\"best\\\" file.md\" ")
+    @expect(&t, is_clean{ r })
+}
+
+// Add, then Cancel while the server works, then the dialog opened again: the request still waits,
+// Add can't send it twice, and its agent is picked when it comes.
+#test
+fn keeps_an_agent_asked_for_through_a_reopen { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_rig{ heap = &h }
+    desk::open_add_agent{ &app, thread = 9 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent go" })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Cancel" })
+    desk::open_add_agent{ &app, thread = 9 }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @expect(&t, app.adding_agent.request == 1 and has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"thread\":9,\"agent\":3}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, draft.agent == 3 and not app.adding_agent.open)
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\"}\n")
+    @expect(&t, is_clean{ r })
+}
+
+// The Add agent dialog keeps its size whatever is picked; a saved role (not a deleted one) fills
+// in its program, model and mode; Add asks for the agent, and once it is added the dialog closes
+// and the composer picks it.
+#test
+fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try make_two{ &app, running = false, events = [], agents = [] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"roles\",\"project\":1,\"roles\":[{\"id\":4,\"versions\":2,\"latest\":{\"n\":2,\"time\":1,\"by\":{\"type\":\"you\"},\"name\":\"Gone\",\"model\":\"\",\"effort\":\"\",\"deleted\":true,\"restored\":0,\"size\":0}},{\"id\":3,\"versions\":1,\"latest\":{\"n\":1,\"time\":1,\"by\":{\"type\":\"you\"},\"name\":\"Reviewer\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"\",\"mode\":\"plan\",\"deleted\":false,\"restored\":0,\"size\":9}}]}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    let mut r = try make_rig{ heap = &h }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Add an agent to the thread: of a saved role, of a new role, or plain" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    @require(&t, app.adding_agent.open)
+    let plain = find_rect{ ui = r.ui, path = "Add an agent" }
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "new role" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let new_role = find_rect{ ui = r.ui, path = "Add an agent" }
+    // No sentence yet: Add can't go.
+    @expect(&t, has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "saved role" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let saved = find_rect{ ui = r.ui, path = "Add an agent" }
+    // The same size whatever is picked.
+    @expect(&t, plain.w > 0 and plain == new_role and new_role == saved)
+    // The saved role filled in Codex, its model and Plan.
+    let f = app.adding_agent
+    let model: []u8 = f.model[..f.model_len]
+    @expect(&t, f.program == 1 and model == "gpt-6.2-sol" and f.mode == 4)
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent go" })
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"codex\",\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"role\":3}\n")
+    try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"thread\":9,\"agent\":3}" }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    @expect(&t, not app.adding_agent.open and draft.agent == 3)
+    @expect(&t, is_clean{ r })
+}
+
+fn show_tab { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    desk::show_thread_panel{ &ui, &app, &mailbox, &mem, thread = 9 }
+}
+
+// Your message's pictures: a place for each while it is fetched (asked for once), then its
+// thumbnail; a click shows it whole.
+#test
+fn shows_your_messages_pictures { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let pictures: [1]proto::Picture = [proto::Picture{ name = "0123456789abcdef.png", media = proto::Media::png, size = 900 }]
+    let events: [1]proto::Event = [proto::Event::user_text{ text = "look", by = null, pictures = pictures[..] }]
+    let agents: [1]u32 = [1]
+    try make_two{ &app, running = false, events = events[..], agents = agents[..] }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    ui::give_heap{ &ui, heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 800, height = 500, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show_tab{ &app, &mailbox, &mem, _ } } }
+    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, asked == "{\"type\":\"picture\",\"request\":1,\"thread\":9,\"name\":\"0123456789abcdef.png\"}\n")
+    @expect(&t, ui::find_node{ ui, path = "#0/sent picture" } == null)
+    let p = try make_blend{ heap = &h, width = 16, height = 12, alpha = false }
+    let png = try encode_png{ heap = &h, p }
+    let mut b = list::new(u8){ realloc = heap::alloc, heap = &h }
+    for c in "\x00{\"request\":1,\"media\":\"png\",\"thread\":9,\"name\":\"0123456789abcdef.png\"}\n" { try list::push{ list = &b, item = c } }
+    for c in png { try list::push{ list = &b, item = c } }
+    try deliver{ &mailbox, &mem, bytes = list::items{ list = b } }
+    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show_tab{ &app, &mailbox, &mem, _ } } }
+    @expect(&t, app.shown.len == 1 and list::items{ list = app.shown }[0].have)
+    @require(&t, ui::find_node{ ui, path = "#0/sent picture" } != null)
+    // Asked once only.
+    let again: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+    @expect(&t, not has_part{ text = again, part = "\"type\":\"picture\"" })
+    @require(&t, ui_test::click{ &d, &ui, path = "#0/sent picture", show = show_tab{ &app, &mailbox, &mem, _ } })
+    @expect(&t, app.sent_view == 0)
+    @expect(&t, d.unclean == 0 and ui.stats.problems == 0 and ui.stats.dropped == 0)
+}

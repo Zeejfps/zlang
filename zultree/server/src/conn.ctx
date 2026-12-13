@@ -19,6 +19,10 @@
 //   projects it follows (whole first where it asked so, or can't go on from its version:
 //   todo.ctx). It waits for them in the hub (sync::when), and
 //   sends outside the lock.
+// - A binary message is a picture for the next `send` (picture.ctx), kept by the reading task
+//   until a text message comes; a `send` takes those of its request, written to the thread's
+//   folder before its event names them. `picture` answers with a binary message, `list_files`
+//   with the slot's files.
 // - A request to mcp::PATH is the zultree tools' (mcp.ctx), over plain HTTP.
 // - A device revoked (pair::revoke_device) has its connections marked: each one's sending task
 //   sends `refused` with the reason `revoked`, closes it and shuts its socket, which ends the
@@ -33,9 +37,11 @@ namespace conn {
     // How long a client has to take a message the server sends, and a revoke's message and close.
     const SEND_NS: u64 = 60 * SECOND
     const CLOSE_NS: u64 = 2 * SECOND
-    // The longest message a client may send, whose buffer each connection holds, and the most
-    // events text one message sends (a single longer event is sent alone).
-    const MESSAGE_MOST: usize = 4194304
+    // The longest message a client may send (a picture's binary message with its head; a text
+    // message is at most TEXT_MOST), whose buffer each connection holds, and the most events
+    // text one message sends (a single longer event is sent alone).
+    const MESSAGE_MOST: usize = 8388608
+    const TEXT_MOST: usize = proto::TEXT_MOST
     const EVENTS_MOST: usize = 1048576
     // Scratch memory a client's message is decoded into.
     const SCRATCH_MOST: usize = 268435456
@@ -206,6 +212,10 @@ namespace conn {
         try send{ &net, &threads, &mem, &sender, message = answer }
         let mut sending: task::Task(!)
         try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, tcp, conn = id, _ } }
+        // The pictures sent for the next `send` (picture.ctx).
+        let mut uh = heap::new{ &mem }
+        let mut uploads = picture::make_uploads{ heap = &uh }
+        defer picture::free_uploads{ &uploads, heap = &uh }
         while true {
             arena::reset{ heap = &scratch }
             let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
@@ -213,11 +223,26 @@ namespace conn {
                 text{ text } => {
                     // A device revoked meanwhile: its connection is out of the hub, and closing.
                     if not sync::with{ guarded = &hub, run = has_conn{ conn = id, _ } } { break }
+                    // Too long to read: its request, if it names one, is refused.
+                    if text.bytes.len > TEXT_MOST {
+                        picture::clear_uploads{ &uploads, heap = &uh }
+                        if let r = proto::find_request{ text = text.bytes } { try reply{ &net, &threads, &mem, &sender, request = r, error = "the message is longer than the server takes (4 MiB)", project = null, thread = null } }
+                        continue
+                    }
                     let mut r = json::Reader{ input = text.bytes, .. }
-                    let request = proto::read_to_server{ reader = &r, heap = &scratch, realloc = arena::alloc } iferr { continue }
-                    try handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, &sender, conn = id, device, request }
+                    let request = proto::read_to_server{ reader = &r, heap = &scratch, realloc = arena::alloc } iferr {
+                        picture::clear_uploads{ &uploads, heap = &uh }
+                        continue
+                    }
+                    let handled = handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, &sender, conn = id, device, request, uploads }
+                    // Pictures a text message didn't take are let go.
+                    picture::clear_uploads{ &uploads, heap = &uh }
+                    if handled is err{ error } { return error }
                 }
-                binary => {}
+                binary{ bytes } => {
+                    if not sync::with{ guarded = &hub, run = has_conn{ conn = id, _ } } { break }
+                    picture::keep_upload{ &uploads, heap = &uh, bytes } iferr {}
+                }
                 close => { break }
             }
         }
@@ -255,7 +280,8 @@ namespace conn {
 
     // One of the client's messages, after its hello.
     // `device`: the device the connection is (0: this machine's, the local token).
-    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, device: u32, request: proto::ToServer } -> ! {
+    // `uploads`: the pictures sent just before it, for a `send`.
+    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, device: u32, request: proto::ToServer, uploads: picture::Uploads } -> ! {
         let mut why: [4096]u8
         match request {
             add_project{ request, path } => {
@@ -287,13 +313,70 @@ namespace conn {
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
-            send{ request, thread, agent = number, text } => {
+            send{ request, thread, agent = number, text, pictures } => {
+                let count = pictures ifnull 0
+                let mut ph = heap::new{ &mem }
+                let names = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &ph, count = proto::PICTURE_NAME_MOST * @as(usize, @min(count, proto::PICTURES_MOST)) }
+                defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &ph, mem = names, count = 0 }
+                let mut stored: [20]proto::Picture
+                let mut listed: []proto::Picture = []
+                if count > 0 {
+                    // A message the hub would refuse keeps no pictures.
+                    sync::with{ guarded = &hub, run = hub::check_send{ thread, agent = number, size = text.len, _ } } iferr err{ error } {
+                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } }
+                        return
+                    }
+                    // Its pictures, into the thread's folder first (picture.ctx).
+                    let paths = sync::with{ guarded = &hub, run = copy_thread_paths{ thread, _ } }
+                    if paths.dir_len == 0 {
+                        try reply_failure{ &net, &threads, &mem, &sender, request, error = hub::no_thread{ id = thread }, why = "there is no such thread" }
+                        return
+                    }
+                    picture::store_pictures{ &fs, &mem, uploads, request, count, dir = paths.dir[..paths.dir_len], conn, into = stored[..], names } iferr err{ error } {
+                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_picture_failure{ error, into = why[..] } }
+                        return
+                    }
+                    listed = stored[..count]
+                }
                 let time = agent::read_time{ &clock }
-                let sent = sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, agent = number, time, text, _ } }
+                let sent = sync::with{ guarded = &hub, run = hub::send_pictures{ &fs, &mem, thread, agent = number, time, text, pictures = listed, _ } }
                 match sent {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
+            }
+            picture{ request, thread, name } => {
+                let paths = sync::with{ guarded = &hub, run = copy_thread_paths{ thread, _ } }
+                if paths.dir_len == 0 {
+                    try reply{ &net, &threads, &mem, &sender, request, error = "there is no such thread", project = null, thread = null }
+                    return
+                }
+                let mut h = heap::new{ &mem }
+                let read = picture::read_picture{ &fs, heap = &h, dir = paths.dir[..paths.dir_len], name } iferr {
+                    try reply{ &net, &threads, &mem, &sender, request, error = "the thread has no such picture", project = null, thread = null }
+                    return
+                }
+                defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = read.bytes, count = 0 }
+                let message = try picture::write_picture_message{ heap = &h, request, thread, name, read }
+                defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = message, count = 0 }
+                try websocket::send_binary{ &net, &threads, &sender, bytes = message }
+            }
+            list_files{ request, thread } => {
+                let paths = sync::with{ guarded = &hub, run = copy_thread_paths{ thread, _ } }
+                if paths.dir_len == 0 or paths.archived {
+                    try reply{ &net, &threads, &mem, &sender, request, error = if paths.archived { "the thread is archived: unarchive it first" } else { "there is no such thread" }, project = null, thread = null }
+                    return
+                }
+                let mut h = heap::new{ &mem }
+                let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+                defer list::free{ list = &text }
+                let mut listed = list::new([]u8){ realloc = heap::alloc, heap = &h }
+                defer list::free{ list = &listed }
+                let cut = picture::list_files{ &proc, &fs, cwd = paths.cwd[..paths.cwd_len], &text, paths = &listed } iferr err{ error } {
+                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] }
+                    return
+                }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::files{ request, thread, paths = list::items{ list = listed }, cut } }
             }
             add_agent{ request, thread, agent = kind, mode, model, effort, name, role, new_role } => {
                 let time = agent::read_time{ &clock }
@@ -508,6 +591,43 @@ namespace conn {
             pair => {}
             unknown => {}
         }
+    }
+
+    // A thread's folder and the folder its agents work in, copied out of the hub, and whether it
+    // is archived; `dir_len` 0 for no such thread.
+    struct ThreadPaths { dir: [4096]u8 = [0; 4096], dir_len: usize = 0, cwd: [4096]u8 = [0; 4096], cwd_len: usize = 0, archived: bool = false }
+
+    fn copy_thread_paths { value: hub::Hub, thread: u64 } -> ThreadPaths {
+        let mut p = ThreadPaths{ .. }
+        let t = hub::find{ value, id = thread } ifnull { return p }
+        if t.dir.len > p.dir.len or t.cwd.len > p.cwd.len { return p }
+        for c at i in t.dir { p.dir[i] = c }
+        for c at i in t.cwd { p.cwd[i] = c }
+        p.dir_len = t.dir.len
+        p.cwd_len = t.cwd.len
+        p.archived = t.archived
+        return p
+    }
+
+    // Why a message's pictures were refused, in words, into `into` (empty: the error's name).
+    fn write_picture_failure { error: error, into: []mut u8 } -> []u8 {
+        let mut fixed = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
+        if error is picture::missing{ index } {
+            utf8::push_fmt{ &b, text = @fmt("picture {} of the message didn't come: send it again, with at most {} pictures and {} bytes of them", index + 1, proto::PICTURES_MOST, proto::MESSAGE_PICTURES_MOST) } iferr {}
+        } else if error is picture::refused_picture{ index, why } {
+            let said: []u8 = match why {
+                too_large => "is over 5 MB",
+                not_picture => "isn't a PNG, JPEG, GIF or WebP picture",
+                else => "came without a head the server can read",
+            }
+            utf8::push_fmt{ &b, text = @fmt("picture {} of the message {}", index + 1, said) } iferr {}
+        } else if error is picture::too_many{ most } {
+            utf8::push_fmt{ &b, text = @fmt("a message has at most {} pictures", most) } iferr {}
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("the message's pictures couldn't be kept: {}", error) } iferr {}
+        }
+        return utf8::view{ b }.bytes
     }
 
     // Who a connection's change is by: you (the local token's) or its paired device.

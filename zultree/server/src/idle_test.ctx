@@ -364,10 +364,10 @@ namespace idle_tests {
         try list::push{ list = &u.link.mode_request, item = 'm' }
         @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         list::clear{ list = &u.link.mode_request }
-        try list::push{ list = &u.inbox, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 1 } }
+        try list::push{ list = &u.inbox, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 1, .. } }
         @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         hub::free_messages{ heap = value.heap, list = &u.inbox }
-        try list::push{ list = &u.link.sent, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 1 } }
+        try list::push{ list = &u.link.sent, item = hub::Message{ text = try hub::copy{ value, bytes = "hi" }, n = 1, .. } }
         @expect(&t, not agent::is_idle{ t = w.*, a = u.* })
         hub::free_messages{ heap = value.heap, list = &u.link.sent }
         try list::push{ list = &u.link.outbox, item = hub::Message{ text = try hub::copy{ value, bytes = "line" }, .. } }

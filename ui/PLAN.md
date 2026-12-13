@@ -4971,6 +4971,49 @@ of when to; what to say, and what a tag names, is the program's.
   what that click makes. The Activated handler's call (a banner's) is checked to register, not to
   be called. macOS and Linux are compile-checked only, as 12.1's and 12.16's; Focus Assist's quiet
   hours (Windows then keeps a toast in the notification centre, its own rule).
+
+### 12.18 The completion list, a menu item's dot, popups above
+
+zultree's composer (`zultree/PLAN.md` §6.3, M7 step 2) completes a file's path after `@` from a
+list over its editor, and picks the agent a message goes to from a menu that tells the agents apart
+by their colours. What ui gains is neutral, in `ui/widgets/complete.ctx`, `menu.ctx` and
+`ui/core/layers.ctx`:
+
+- **The completion list.** The program owns what is offered and which row is lit. While the list is
+  open and its field has the focus, the program takes the list's keys before the field records
+  (`take_completion_keys`, as 12.13 says a program does; `CompletionKey`): Up and Down move the lit
+  row, round from one end to the other; Page Up and Page Down by a page, held at the ends; Enter and
+  Tab accept it. Then it records the list (`add_completion_list`: its popup's name, its anchor, the
+  side, the items, the lit row, whether it moved, its width): a row an item, at most
+  `COMPLETION_ROWS` (8) shown and the rest scrolled to, the lit row brought into view when it moved;
+  a click on a row picks it (`Completion.picked`). The list takes no focus: a press on a row gives
+  it back to the anchor (`claim_focus`), so the caret stays in the field. Escape, and a press outside
+  it and its anchor, close it as every popup closes, and the list says so once (`Completion.closed`)
+  on the frame after, so the program stops offering until what is typed changes; a list the
+  program stops recording closes, and opens afresh when it is recorded again.
+- **Popups above.** `PopupSide::above` puts a popup above its anchor, lined up with its left edge
+  (its right one where the left would run off), and below it where there is no room above but room
+  below: a list over a field at a window's bottom, as the composer's.
+- **A menu item's dot.** `add_menu_dot_item{ label, dot, check, opts }`: an item whose mark column
+  holds a dot of `dot`'s colour (what it stands for told apart by colour), with a check mark in the
+  arrow's column where `check`. Its row is the other items' (`add_menu_row`'s `dot`).
+- **Excluded, with the reason.** Matching and ranking what is offered: the program's (zultree ranks
+  a path whose file name starts with what was typed first), as what is offered is. A list that
+  follows the caret's x: a popup goes by an element's rectangle, and the composer's list is as wide
+  as its own room under the editor's left edge.
+- **Files.** `ui/widgets/complete.ctx` (new), `ui/widgets/menu.ctx`, `ui/core/layers.ctx`; tests
+  `ui/tests/widgets/complete.ctx` (new), `ui/tests/layers/main.ctx`.
+- **Acceptance, as run.** `ui/tests/widgets/complete.ctx` (5 tests): Down and Up round the ends and
+  never move the caret, Page Down by eight, Enter accepts in place of the word and the editor
+  doesn't submit, the list closes and the editor keeps the focus; Tab accepts; a click on a row
+  picks it, the focus staying in the editor; Escape closes it, said once, not reopened by a key,
+  reopened when the text changes; eight rows of 24 shown, the twelfth brought into view by Down;
+  opened above an editor at the bottom, and below one at the top when asked for above; a menu's dot
+  items, the chosen one checked, each dot its colour, a click picking one. `ui/tests/layers`: a
+  popup above its anchor, and below it at the top edge, lined up with its right edge at the right.
+  zultree's composer tests (`zultree/desktop/composer_parts_test.ctx`) and its tour
+  (`ui/out/zultree-composer-at.png`, `-agents.png`).
+
 ---
 
 ## Appendix: the probes

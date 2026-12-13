@@ -299,15 +299,14 @@ fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
     }
 }
 
-// A Codex thread's composer and its agent's entries say Codex, a Claude thread's Claude.
+// A Codex thread's agent's entries say Codex, a Claude thread's Claude; the composer's hint names
+// the agent picked.
 #test
 fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     try add_thread{ c = &app.client, id = 8, project = 1 }
     list::items{ list = app.client.threads }[app.client.threads.len - 1].agent = proto::Agent::codex
-    @expect(&t, desk::get_agent_name{ app, thread = 8 } == "codex")
-    @expect(&t, desk::get_agent_name{ app, thread = 99 } == "claude")
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
     try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 1, whole = true, text = "hi" }
@@ -316,15 +315,15 @@ fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, desk::write_agent_label{ &ui, agents = [], thread = 8, number = 1, kind = proto::Agent::codex, several = false } == "Codex")
     @expect(&t, desk::write_agent_label{ &ui, agents = [], thread = 8, number = 2, kind = proto::Agent::claude, several = true } == "Claude 2")
     // A message: yours, or another thread's agent's or a device's, sent with the zultree tools.
-    try client::apply_event{ client = app.client, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "mine", by = null } }
-    try client::apply_event{ client = app.client, &entries, n = 3, agent = 1, event = proto::Event::user_text{ text = "review it", by = proto::By::agent{ thread = 4, agent = 2 } } }
-    try client::apply_event{ client = app.client, &entries, n = 4, agent = 1, event = proto::Event::user_text{ text = "and this", by = proto::By::device{ device = 3 } } }
+    try client::apply_event{ client = app.client, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "mine", by = null, pictures = null } }
+    try client::apply_event{ client = app.client, &entries, n = 3, agent = 1, event = proto::Event::user_text{ text = "review it", by = proto::By::agent{ thread = 4, agent = 2 }, pictures = null } }
+    try client::apply_event{ client = app.client, &entries, n = 4, agent = 1, event = proto::Event::user_text{ text = "and this", by = proto::By::device{ device = 3 }, pictures = null } }
     let es = list::items{ list = entries }
     @expect(&t, desk::get_entry_head{ &ui, e = es[1], who = "Claude", several = false } == "You")
     @expect(&t, desk::get_entry_head{ &ui, e = es[2], who = "Claude", several = false } == "Thread 4's agent 2")
     @expect(&t, desk::get_entry_head{ &ui, e = es[3], who = "Claude", several = false } == "Device 3")
     // In a thread of several agents, your message says which it went to.
     @expect(&t, desk::get_entry_head{ &ui, e = es[1], who = "Codex 2", several = true } == "You → Codex 2")
-    ui::write_fmt{ &ui, text = tr::composer_hint{ lang = ui.lang, agent = "codex", _ } }
-    @expect(&t, ui::take_text{ &ui } == "Message Codex")
+    ui::write_fmt{ &ui, text = tr::composer_hint{ lang = ui.lang, who = "Codex 2", _ } }
+    @expect(&t, ui::take_text{ &ui } == "Message Codex 2")
 }

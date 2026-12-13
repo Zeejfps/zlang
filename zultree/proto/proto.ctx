@@ -9,7 +9,7 @@
 // a clear answer: refused, with the reason and the server's version, or the server goes on to
 // read the message and check its token or code.
 
-use std::{alloc, json, slice}
+use std::{alloc, json, sha1, slice}
 
 namespace proto {
     // The protocol's version. A client and a server talk only when theirs are the same. 2: a
@@ -22,8 +22,42 @@ namespace proto {
     // changing an agent's model or program (§4.2). 9: todo lists (§4.4). 10: the zultree tools
     // (§4.5): a thread's parent and the thread whose slot it shares, and who sent a message. 11:
     // roles (§4.3): saved, read, restored, deleted and copied, listed live, and an agent added with
-    // one or with a new one to research. 12: an approval names the call it asks about.
-    const VERSION: u32 = 12
+    // one or with a new one to research. 12: an approval names the call it asks about. 13:
+    // pictures sent with a message (binary messages), kept and fetched; a thread's slot's files
+    // listed (PLAN.md §6.3).
+    const VERSION: u32 = 13
+
+    // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
+    // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
+    const PICTURES_MOST: u32 = 20
+    const PICTURE_MOST: usize = 5242880
+    const MESSAGE_PICTURES_MOST: usize = 20971520
+    // The most bytes of paths a `files` answer holds (the paths past it are left out: `cut`).
+    const FILES_LIST_MOST: usize = 4194304
+    // The longest text message a client may send (a binary one, a picture's, is at most
+    // PICTURE_MOST and its head).
+    const TEXT_MOST: usize = 4194304
+
+    // The request number of a client's message, read from its `"request":` alone (every request
+    // has one), without reading the rest: what a message too long to read is answered by. Null
+    // where it has none.
+    fn find_request { text: []u8 } -> ?u32 {
+        let key: []u8 = "\"request\":"
+        if text.len < key.len { return null }
+        for i in 0..text.len - key.len + 1 {
+            if text[i..i + key.len] != key { continue }
+            let mut n: u64 = 0
+            let mut at = i + key.len
+            let start = at
+            while at < text.len and text[at] >= '0' and text[at] <= '9' and at - start < 10 {
+                n = n * 10 + @as(u64, text[at] - '0')
+                at = at + 1
+            }
+            if at == start or n > 4294967295 { return null }
+            return @as(u32, n)
+        }
+        return null
+    }
 
     // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
     // file's diff a `file_diff` answer holds.
@@ -67,8 +101,16 @@ namespace proto {
         // the answer yes to a reply's discard question, its `changes` (0: none may go); its
         // changes are thrown away only while they are still those.
         remove_slot{ request: u32, project: u32, slot: u32, discard: u64 },
-        // Your message to the thread's agent `agent` (its number in the thread).
-        send{ request: u32, thread: u64, agent: u32, text: []u8 },
+        // Your message to the thread's agent `agent` (its number in the thread), with `pictures`
+        // pictures (null: none): the binary messages of this request sent just before it, numbered
+        // from 0 (PictureHead). Pictures sent and not taken by the send after them are dropped.
+        send{ request: u32, thread: u64, agent: u32, text: []u8, pictures: ?u32 },
+        // Asks for the thread's picture `name` (a `user_text` event's Picture): answered by a
+        // binary message whose head names it, or a reply with an error.
+        picture{ request: u32, thread: u64, name: []u8 },
+        // Asks for the files of the thread's slot (git's tracked files and the untracked ones it
+        // doesn't ignore): answered `files`, or a reply with an error.
+        list_files{ request: u32, thread: u64 },
         // Adds an agent to the thread (PLAN.md §4.2), of `agent`, its mode, model, effort, name,
         // role and new role as new_thread's: answered with its number (the reply's `agent`).
         add_agent{ request: u32, thread: u64, agent: ?Agent, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 },
@@ -210,7 +252,87 @@ namespace proto {
         // The answer to read_role: the role's version `version` and its brief, and the details of
         // all its versions, oldest first.
         role{ request: u32, project: u32, role: u64, version: u64, brief: []u8, versions: []RoleVersion },
+        // The answer to list_files: the slot's files, by their paths from its top folder with `/`
+        // between folders, sorted by their bytes, at most FILES_LIST_MOST bytes of them
+        // (`cut`: more were left out).
+        files{ request: u32, thread: u64, paths: [][]u8, cut: bool },
         unknown,
+    }
+
+    // ---- pictures (PLAN.md §6.3)
+
+    // A picture's kind.
+    #json_gen::codec
+    enum Media: u8 { png, jpeg, gif, webp, unknown }
+
+    // A picture of your message (a `user_text` event's): its file's name in the thread's folder
+    // (`pictures/NAME`: the SHA-1 of its bytes in 40 hex digits and its kind's extension), its kind
+    // and its size in bytes.
+    #json_gen::codec
+    struct Picture { name: []u8, media: Media, size: u64 }
+
+    // A binary message is a picture: this head as JSON on its first line, a line feed, then the
+    // picture's bytes. A client's is picture `index` (from 0) of the send numbered `request`; the
+    // server's answers `picture` request `request`, naming the thread's picture `name`.
+    #json_gen::codec
+    struct PictureHead { request: u32, index: u32 = 0, media: Media, thread: u64 = 0, name: []u8 = "" }
+
+    // A binary message split at its first line feed: its head's JSON and the picture's bytes.
+    struct PictureSplit { head: []u8, body: []u8 }
+
+    fn split_picture { bytes: []u8 } -> ?PictureSplit from bytes {
+        for c at i in bytes { if c == '\n' { return PictureSplit{ head = bytes[..i], body = bytes[i + 1..] } } }
+        return null
+    }
+
+    // A picture's kind by its first bytes (PNG's, JPEG's, GIF's and WebP's signatures); unknown
+    // for anything else.
+    fn find_media { bytes: []u8 } -> Media {
+        if bytes.len >= 8 and bytes[..8] == "\x89PNG\r\n\x1a\n" { return Media::png }
+        if bytes.len >= 3 and bytes[0] == 0xFF and bytes[1] == 0xD8 and bytes[2] == 0xFF { return Media::jpeg }
+        if bytes.len >= 6 and (bytes[..6] == "GIF87a" or bytes[..6] == "GIF89a") { return Media::gif }
+        if bytes.len >= 12 and bytes[..4] == "RIFF" and bytes[8..12] == "WEBP" { return Media::webp }
+        return Media::unknown
+    }
+
+    // A kind's MIME type, as Claude's image blocks name it.
+    fn get_media_type { media: Media } -> []u8 {
+        return match media { png => "image/png", jpeg => "image/jpeg", gif => "image/gif", webp => "image/webp", unknown => "application/octet-stream" }
+    }
+
+    // A kind's file extension.
+    fn get_media_ext { media: Media } -> []u8 {
+        return match media { png => "png", jpeg => "jpg", gif => "gif", webp => "webp", unknown => "bin" }
+    }
+
+    // A picture's name's hex digits, and the most bytes a name takes.
+    const PICTURE_HEX: usize = 40
+    const PICTURE_NAME_MOST: usize = 48
+
+    // The kind a picture's name says (its extension); unknown where the name isn't one a server
+    // gives: PICTURE_HEX lower-case hex digits, a dot and an extension of get_media_ext's.
+    fn read_picture_name { name: []u8 } -> Media {
+        if name.len < PICTURE_HEX + 2 or name[PICTURE_HEX] != '.' { return Media::unknown }
+        for c in name[..PICTURE_HEX] { if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')) { return Media::unknown } }
+        let ext = name[PICTURE_HEX + 1..]
+        for m in [Media::png, Media::jpeg, Media::gif, Media::webp] { if ext == get_media_ext{ media = m } { return m } }
+        return Media::unknown
+    }
+
+    // A picture's name: the SHA-1 of its bytes in PICTURE_HEX hex digits (two pictures of one
+    // name are the same bytes), a dot and its kind's extension, into `into` (at least
+    // PICTURE_NAME_MOST bytes).
+    fn make_picture_name { bytes: []u8, media: Media, into: []mut u8 } -> []u8 from into {
+        let h = sha1::hash{ bytes }
+        let digits: []u8 = "0123456789abcdef"
+        for b at k in h {
+            into[2 * k] = digits[@as(usize, b >> 4)]
+            into[2 * k + 1] = digits[@as(usize, b & 15)]
+        }
+        into[PICTURE_HEX] = '.'
+        let ext = get_media_ext{ media }
+        for c at i in ext { into[PICTURE_HEX + 1 + i] = c }
+        return into[..PICTURE_HEX + 1 + ext.len]
     }
 
     // ---- roles (PLAN.md §4.3)
@@ -419,7 +541,8 @@ namespace proto {
         turn_ended{ turn: u32, end: TurnEnd, usage: Usage },
         // A message to an agent: yours, from a client (`by` null), or one sent with the zultree
         // tools (PLAN.md §4.5), `by` who sent it: an agent, a device, or you with the local token.
-        user_text{ text: []u8, by: ?By },
+        // `pictures`: the pictures sent with it (null: none), kept in the thread's folder.
+        user_text{ text: []u8, by: ?By, pictures: ?[]Picture },
         // A piece of an agent's text, as it is written. Its item is numbered in the thread.
         text_delta{ item: u32, text: []u8 },
         // An agent's whole text, after its pieces.

@@ -812,8 +812,11 @@ namespace agent {
     // the agent's mode before your next message, or write your message.
     enum Next: u8 { nothing, quit, outbox, stop, mode, message }
 
-    // What the writing task writes next: its line, from std's heap (the caller frees it).
-    struct Taken { next: Next, line: []mut u8 }
+    // What the writing task writes next: its line, from std's heap (the caller frees it). Your
+    // message with pictures to Claude has no line yet: its text and its pictures' paths (each
+    // ending with a line feed), from std's heap, which the writing task reads and makes the line
+    // of outside the hub's lock (write_pictured).
+    struct Taken { next: Next, line: []mut u8, text: ?[]mut u8 = null, pictures: ?[]mut u8 = null }
 
     // Writes what opens the agent, then its lines as `next_of` says, until its output ends or it
     // is to end. If the input can't be written, the link says so, and the process is ended. Then
@@ -845,10 +848,57 @@ namespace agent {
         while true {
             let taken = try sync::when{ &threads, guarded = &hub, ready = has_next{ thread, agent, _ }, run = take_next{ &fs, &mem, &clock, &count, thread, agent, _ } }
             defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = taken.line, count = 0 }
+            defer if let x = taken.text { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = x, count = 0 } }
+            defer if let x = taken.pictures { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = x, count = 0 } }
             if taken.next == Next::quit { return }
-            _ = try proc::write{ &proc, pipe = stdin, bytes = taken.line }
+            if let text = taken.text {
+                try write_pictured{ &proc, &fs, &mem, stdin, text, paths = taken.pictures ifnull "" }
+            } else {
+                _ = try proc::write{ &proc, pipe = stdin, bytes = taken.line }
+            }
             sync::with{ guarded = &hub, run = mark_written{ thread, agent, _ } }
         }
+    }
+
+    // Your message with pictures, as a line of Claude's input (claude::write_user_pictures):
+    // each picture's file read from `paths` (each ending with a line feed), its kind by its
+    // name. A picture whose file can't be read goes without it, and the text says so.
+    fn write_pictured { mut proc: Proc, mut fs: Fs, mut mem: Mem, stdin: proc::Pipe, text: []u8, paths: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut pictures = list::new(claude::PictureBytes){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &pictures }
+        let mut read = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+        defer {
+            for bytes in list::items{ list = read } { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 } }
+            list::free{ list = &read }
+        }
+        let mut said = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &said }
+        for c in text { try list::push{ list = &said, item = c } }
+        let mut from: usize = 0
+        for c at i in paths {
+            if c != '\n' { continue }
+            let path = paths[from..i]
+            from = i + 1
+            let media = proto::read_picture_name{ name = get_base_name{ path } }
+            let bytes = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr {
+                for b in "\n\n(A picture sent with this message couldn't be read: it is left out.)" { try list::push{ list = &said, item = b } }
+                continue
+            }
+            try list::push{ list = &read, item = bytes }
+            try list::push{ list = &pictures, item = claude::PictureBytes{ media, bytes } }
+        }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try claude::write_user_pictures(heap::Heap){ &writer, heap = &h, realloc = heap::alloc, text = list::items{ list = said }, pictures = list::items{ list = pictures } }
+        _ = try proc::write{ &proc, pipe = stdin, bytes = json::view{ writer } }
+    }
+
+    // A path's last part, after its last slash or backslash.
+    fn get_base_name { path: []u8 } -> []u8 from path {
+        let mut start: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { start = i + 1 } }
+        return path[start..]
     }
 
     // A line taken for the agent's input is written: it counts as work until then.
@@ -921,8 +971,8 @@ namespace agent {
     // catch-up, where it has one, is its `caught_up` event.
     fn take_next { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut count: u32, thread: u64, agent: u32 } -> !Taken {
         let mut h = heap::new{ &mem }
-        let t = hub::find{ value, id = thread } ifnull { return Taken{ next = Next::quit, line = try copy{ heap = &h, bytes = "" } } }
-        let a = hub::get_agent{ t, agent } ifnull { return Taken{ next = Next::quit, line = try copy{ heap = &h, bytes = "" } } }
+        let t = hub::find{ value, id = thread } ifnull { return Taken{ next = Next::quit, line = try copy{ heap = &h, bytes = "" }, .. } }
+        let a = hub::get_agent{ t, agent } ifnull { return Taken{ next = Next::quit, line = try copy{ heap = &h, bytes = "" }, .. } }
         let next = next_of{ t = t.*, a = a.*, ending = value.ending, held = hub::is_held{ value, t = t.* } }
         if next != Next::quit and next != Next::nothing {
             a.link.writing = true
@@ -937,7 +987,7 @@ namespace agent {
                 let text = hub::take_first{ list = &a.link.outbox }
                 let line = try copy{ heap = &h, bytes = text }
                 _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = text, count = 0 }
-                return Taken{ next, line }
+                return Taken{ next, line, .. }
             }
             stop => {
                 count = count +% 1
@@ -992,14 +1042,47 @@ namespace agent {
                 let block_to = said.len
                 for c in first.text { try list::push{ list = &said, item = c } }
                 let text: []u8 = list::items{ list = said }
+                // Its pictures, by their files' paths in the thread's folder.
+                let mut paths = list::new(u8){ realloc = heap::alloc, heap = &h }
+                defer list::free{ list = &paths }
+                let mut ends = list::new(usize){ realloc = heap::alloc, heap = &h }
+                defer list::free{ list = &ends }
+                if let names = first.pictures {
+                    let mut from: usize = 0
+                    for c at i in names {
+                        if c != '\n' { continue }
+                        for b in t.dir { try list::push{ list = &paths, item = b } }
+                        for b in "/pictures/" { try list::push{ list = &paths, item = b } }
+                        for b in names[from..i] { try list::push{ list = &paths, item = b } }
+                        try list::push{ list = &ends, item = paths.len }
+                        try list::push{ list = &paths, item = '\n' }
+                        from = i + 1
+                    }
+                }
                 count = count +% 1
+                let mut pictured: ?Taken = null
                 if codex {
                     let id = try codex::write_id{ into = ib[..], method = "turn/start", n = count }
                     let model = list::items{ list = a.model }
                     let effort = list::items{ list = a.effort }
-                    try codex::write_user_text{ &writer, thread = list::items{ list = a.session }, text, id, mode = a.mode, model, effort }
+                    let all: []u8 = list::items{ list = paths }
+                    let mut each = list::new([]u8){ realloc = heap::alloc, heap = &h }
+                    defer list::free{ list = &each }
+                    let mut from: usize = 0
+                    for end in list::items{ list = ends } {
+                        try list::push{ list = &each, item = all[from..end] }
+                        from = end + 1
+                    }
+                    try codex::write_user_text{ &writer, thread = list::items{ list = a.session }, text, pictures = list::items{ list = each }, id, mode = a.mode, model, effort }
                     let text = try hub::copy{ value, bytes = id }
                     try list::push{ list = &a.link.requests, item = hub::Message{ text, .. } }
+                    a.link.asked = true
+                } else if paths.len > 0 {
+                    // Read and written by the writing task, outside the lock.
+                    let empty = try copy{ heap = &h, bytes = "" }
+                    let said_copy = try copy{ heap = &h, bytes = text }
+                    let paths_copy = try copy{ heap = &h, bytes = list::items{ list = paths } }
+                    pictured = Taken{ next, line = empty, text = said_copy, pictures = paths_copy }
                     a.link.asked = true
                 } else {
                     try claude::write_user_text{ &writer, text }
@@ -1007,17 +1090,18 @@ namespace agent {
                 }
                 // Kept until its turn starts (record_event).
                 try list::reserve{ list = &a.link.sent, extra = 1 }
-                let taken = hub::take_first{ list = &a.inbox }
-                try list::push{ list = &a.link.sent, item = hub::Message{ text = taken, n = first.n } }
+                let taken = hub::take_first_message{ list = &a.inbox }
+                try list::push{ list = &a.link.sent, item = hub::Message{ text = taken.text, n = first.n, pictures = taken.pictures } }
                 // What it was caught up on, for clients: written last, as the agent's pointer
                 // isn't needed after.
                 if let c = caught {
                     _ = try hub::record{ &value, &fs, &mem, thread, agent, time = read_time{ &clock }, event = proto::Event::caught_up{ after = c.after, through = c.through, fresh = c.fresh, turns = c.turns, messages = c.messages, tools = c.tools, left = c.left, text = text[from..block_to] } }
                 }
+                if let p = pictured { return p }
             }
             else => {}
         }
-        return Taken{ next, line = try copy{ heap = &h, bytes = json::view{ writer } } }
+        return Taken{ next, line = try copy{ heap = &h, bytes = json::view{ writer } }, .. }
     }
 
     // Agent `a`'s catch-up (transcript.ctx), written to `out`, at its project's size: what it
@@ -1190,8 +1274,8 @@ namespace agent {
         if not (event is turn_started) { return }
         let a = hub::find_agent{ value, thread, agent } ifnull { return }
         if a.link.sent.len == 0 { return }
-        let gone = hub::take_first{ list = &a.link.sent }
-        hub::free_bytes{ heap = value.heap, bytes = gone }
+        let gone = hub::take_first_message{ list = &a.link.sent }
+        hub::free_message{ heap = value.heap, message = gone }
     }
 
     // What a line's conversion told, kept until it is put in the hub (apply_told): each Said's

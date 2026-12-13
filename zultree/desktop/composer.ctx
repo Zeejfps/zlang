@@ -1,0 +1,723 @@
+// A thread's composer (PLAN.md §6.3), at the bottom of its tab:
+//
+//  - What waits: each of your messages queued for an agent's next turn (its turn hasn't started),
+//    with who it waits for and Remove, which takes it out before the agent has it.
+//  - Its pictures (attach.ctx) above the text.
+//  - A multi-line editor of the thread's own draft (ui/PLAN.md §12.13), two to twelve lines high:
+//    Enter sends it (its pictures with it), Shift+Enter starts a new line. Up on its first line
+//    recalls your earlier prompts in this thread, newest first, and Down on its last goes back
+//    toward the draft you had. `@` and what follows it completes a file's path from the thread's
+//    slot (the server lists the slot's files: git's tracked ones and those it doesn't ignore): a
+//    list above the text, Up and Down to pick, Enter or Tab or a click to put `@PATH ` in place
+//    of what was typed, Escape to close it until the text changes.
+//  - Under it: the agent the message goes to (its dot and name as the transcript shows them; a
+//    menu of the thread's agents not taken out, and Add agent…), a button that adds an agent
+//    (add_agent.ctx), the picked agent's model, effort and mode (each a menu; a model may be one of
+//    the program's, PLAN.md §10, or any other the server takes: Other model…), and Send, which
+//    says Queue while the picked agent's turn runs (the message then waits for its next turn).
+//    A change of model, effort or mode applies from the agent's next turn.
+//
+// The agent picked is the draft's, kept with it (drafts.ctx); with none picked, or one taken out
+// since, the message goes to the thread's first agent not taken out.
+//
+// Your messages' pictures in the transcript (show_sent_pictures): each fetched from the server
+// once (client::ask_picture), decoded, and shown as a thumbnail under the message; a click shows
+// it whole.
+
+use std::{Mem, heap, list, sync}
+
+namespace desk {
+    // The models and efforts the pickers offer Claude (PLAN.md §10: its `initialize` lists these
+    // aliases, each with these efforts); Codex's are its own list (client.models), which the
+    // server sends once a Codex process has started, and CODEX_EFFORTS before it.
+    const CLAUDE_MODELS: [5][]u8 = ["default", "opus", "fable", "sonnet", "haiku"]
+    const CLAUDE_EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+    const CODEX_EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+    // The most paths the `@` list offers, and the most bytes of a model's name (the server's).
+    const OFFERED_MOST: usize = 50
+    const SETTING_MOST: usize = 100
+
+    // The Other model dialog: whether it is open, the thread and agent it changes, its field.
+    struct ModelDialog { open: bool = false, thread: u64 = 0, agent: u32 = 0, text: [100]u8 = [0; 100], len: usize = 0 }
+
+    // A picture of one of your messages, as the transcript shows it: its thread and name, and
+    // once fetched its decoded picture (`have`), or that it can't be shown (`failed`).
+    struct SentPicture { thread: u64, name: [48]u8, name_len: usize, pic: ui_pic::Picture, have: bool = false, failed: bool = false }
+
+    // A message on its way: its thread, its send's request, and the draft's pictures and text it
+    // took, kept until the server answers: taken, they go; refused (or the connection dropped
+    // before the answer), they come back into the draft, with why (follow_sends).
+    struct Sending { thread: u64, request: u32, attachments: list::List(Attachment, heap::Heap), text: list::List(u8, heap::Heap) }
+
+    // How long the slot's files the `@` list offers are taken as they are before a new `@` asks
+    // for them again, in milliseconds.
+    const FILES_FRESH_MS: u64 = 30000
+
+    // ---- the composer
+
+    fn show_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        // Files over the window: the composer shows it takes them (where the host can tell).
+        let edge = if ui::is_dragging_files{ ui } { t.accent } else { t.border }
+        let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
+            border = ui::color_sides{ color = edge }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+        follow_sends{ &app }
+        let draft = find_draft{ &app, thread } ifnull {
+            ui::end{ &ui, scope = foot }
+            return
+        }
+        let agents = list::items{ list = app.client.agents }
+        let several = has_several_agents{ agents, thread }
+        let kind = if let th = find_thread{ client = app.client, id = thread } { th.agent } else { proto::Agent::claude }
+        let number = get_picked_agent{ app, draft = draft.*, thread }
+        let picked = find_agent{ agents, thread, number }
+        let who = write_agent_label{ &ui, agents, thread, number, kind, several }
+        show_queued{ &ui, &app, &mailbox, &mem, thread, kind, several }
+        show_attachments{ &ui, &app, draft }
+        // The `@` completion takes its keys before the editor (ui/PLAN.md §12.18).
+        let editor = ui::make_id{ ui, name = "message" }
+        let text_now: []u8 = ui::get_edit_text{ edit = draft.edit }
+        let word = find_at_word{ text = text_now, caret = draft.edit.caret }
+        let offering = word != null and draft.offer_closed != draft.edit.version
+        let mut real = false
+        if let w = word {
+            if offering { real = list_offered{ app, draft, thread, query = text_now[w + 1..draft.edit.caret], lang } }
+        }
+        if offering and real and ui::is_focused{ ui, id = editor } {
+            let key = ui::take_completion_keys{ &ui, count = @as(i32, draft.offered.len), lit = &draft.lit }
+            if key == ui::CompletionKey::moved { draft.moved = true }
+            if key == ui::CompletionKey::accepted {
+                if let w = word { put_path{ draft, from = w, path = list::items{ list = draft.offered }[@as(usize, draft.lit)] } }
+            }
+        }
+        ui::write_fmt{ &ui, text = tr::composer_hint{ lang, who, _ } }
+        let hint = ui::take_text{ &ui }
+        let rules = ui::EditorRules{ hint, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, images = true, .. }
+        let before = draft.edit.version
+        let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
+        if draft.edit.version != before { app.drafts_dirty = true }
+        // A picture pasted (Ctrl+V with a picture on the clipboard; Ctrl+Shift+V pastes text).
+        if e.image {
+            if let p = ui::take_paste_image{ &ui } {
+                let note = add_attachment{ draft, heap = app.heap, bytes = p.bytes, kind = if p.dib { image::Kind::dib } else { image::Kind::unknown }, name = tr::attach_pasted{ lang } }
+                draft.notes.len = 0
+                add_draft_note{ draft, note, name = tr::attach_pasted{ lang } }
+                app.drafts_dirty = true
+            }
+        }
+        // The `@` list: while the text has an `@` word at the caret, until Escape closes it.
+        let text_after: []u8 = ui::get_edit_text{ edit = draft.edit }
+        let word_after = find_at_word{ text = text_after, caret = draft.edit.caret }
+        if word_after != null and draft.offer_closed != draft.edit.version and not e.submitted {
+            if not draft.offering {
+                // A new `@`: the first row lit, and the slot's files asked for again where those
+                // the client has are another thread's or older than FILES_FRESH_MS.
+                draft.offering = true
+                draft.lit = 0
+                let f = app.client.files
+                if f.thread != thread or (not f.have and not f.failed and f.request == 0) or app.now >= app.files_at + FILES_FRESH_MS {
+                    client::ask_list_files{ client = &app.client, &mailbox, &mem, thread } iferr {}
+                    app.files_at = app.now
+                }
+            }
+            let w = word_after
+            real = list_offered{ app, draft, thread, query = text_after[w + 1..draft.edit.caret], lang }
+            if draft.lit >= @as(i32, draft.offered.len) { draft.lit = 0 }
+            let shown = ui::add_completion_list{ &ui, id = "paths", anchor = editor, side = ui::PopupSide::above, items = list::items{ list = draft.offered }, lit = if real { draft.lit } else { -1 }, moved = draft.moved, width = 420.0 }
+            draft.moved = false
+            if shown.closed { draft.offer_closed = draft.edit.version }
+            if shown.picked >= 0 and real { put_path{ draft, from = w, path = list::items{ list = draft.offered }[@as(usize, shown.picked)] } }
+        } else {
+            draft.offering = false
+        }
+        // Up on the first line, Down on the last: your earlier prompts.
+        if draft.recall > 0 and draft.edit.version != draft.recall_version { draft.recall = 0 }
+        if e.up_at_top { recall_prompt{ &app, draft, thread, older = true } }
+        if e.down_at_end and draft.recall > 0 { recall_prompt{ &app, draft, thread, older = false } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            show_agent_picker{ &ui, &app, draft, thread, number, kind, several, who }
+            if add_row_button{ &ui, name = "add agent", icon = ui::lucide::user_plus, tip = tr::composer_add_agent_tooltip{ lang }, enabled = is_thread_listed{ app, thread } } { open_add_agent{ &app, thread } }
+            if let a = picked {
+                show_model_picker{ &ui, &app, &mailbox, &mem, thread, a }
+                show_effort_picker{ &ui, &app, &mailbox, &mem, thread, a }
+            }
+            // The agent's mode as the thread list gives it; a thread listed without its agents
+            // (from before several agents) has its first agent's.
+            let th = find_thread{ client = app.client, id = thread }
+            let mode = if let a = picked { a.mode } else if let x = th { x.mode } else { proto::Mode::unknown }
+            show_mode_picker{ &ui, &app, &mailbox, &mem, thread, number, mode, known = picked != null or th != null }
+            ui::add_spacer{ &ui }
+            let empty = trim{ text = ui::get_edit_text{ edit = draft.edit } }.len == 0 and draft.attachments.len == 0
+            let running = if let a = picked { a.running } else { false }
+            ui::write_fmt{ &ui, text = tr::composer_queue_tooltip{ lang, who, _ } }
+            let queue_tip = ui::take_text{ &ui }
+            let label = if running { tr::composer_queue{ lang } } else { tr::composer_send{ lang } }
+            let send = ui::add_button{ &ui, label, opts = ui::Opts{ id = "send", icon = if running { ui::lucide::list_plus } else { ui::lucide::send_horizontal }, enabled = not empty, tip = if running { queue_tip } else { "" }, .. } }
+            ui::end{ &ui, scope = row }
+            if (e.submitted or send) and not empty and is_thread_listed{ app, thread } { send_draft{ &ui, &app, &mailbox, &mem, draft, thread, agent = number } }
+        }
+        ui::end{ &ui, scope = foot }
+    }
+
+    // The agent a message of the thread goes to: the draft's pick while that agent is listed and
+    // not taken out, else the thread's first not taken out.
+    fn get_picked_agent { app: App, draft: Draft, thread: u64 } -> u32 {
+        if draft.agent != 0 {
+            if let a = find_agent{ agents = list::items{ list = app.client.agents }, thread, number = draft.agent } { if not a.removed { return a.number } }
+        }
+        return client::get_first_agent{ client = app.client, thread }
+    }
+
+    // The draft sent to agent `agent`: its text, and its pictures as they are sent (attach.ctx).
+    // Once on its way the text and the pictures leave the draft (Ctrl+Z brings the text back),
+    // kept until the server answers (Sending, follow_sends). One that can't be asked (too long)
+    // stays, and says why.
+    fn send_draft { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut draft: Draft, thread: u64, agent: u32 } {
+        let lang = ui.lang
+        let mut pictures = list::new(client::SendPicture){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &pictures }
+        for a in list::items{ list = draft.attachments } {
+            list::push{ list = &pictures, item = client::SendPicture{ media = to_media{ kind = a.media }, bytes = list::items{ list = a.sent } } } iferr { return }
+        }
+        let text = trim{ text = ui::get_edit_text{ edit = draft.edit } }
+        let mut held = Sending{ thread, request = 0, attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }, text = list::new(u8){ realloc = heap::alloc, heap = app.heap } }
+        push_bytes{ list = &held.text, bytes = text }
+        if held.text.len != text.len or list::reserve{ list = &app.sending, extra = 1 } is err {
+            list::free{ list = &held.text }
+            return
+        }
+        let request = client::ask_send_pictures{ client = &app.client, &mailbox, &mem, thread, agent, text, pictures = list::items{ list = pictures } } iferr err{ error } {
+            list::free{ list = &held.text }
+            draft.notes.len = 0
+            add_draft_note{ &draft, note = AttachNote::not_sent, name = if error is client::too_long { client::SEND_TOO_LONG } else { tr::composer_not_sent_memory{ lang } } }
+            return
+        }
+        held.request = request
+        // The pictures go with it, out of the draft.
+        held.attachments = draft.attachments
+        draft.attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+        draft.viewing = NO_VIEW
+        list::push{ list = &app.sending, item = held } iferr {}
+        ui::set_edit_text{ edit = &draft.edit, text = "" } iferr {}
+        draft.notes.len = 0
+        draft.recall = 0
+        app.drafts_dirty = true
+    }
+
+    // Each message on its way the server answered: taken, its pictures go; refused, its pictures
+    // come back into its thread's draft (after any added since) and its text where the draft has
+    // none, with a note of why.
+    fn follow_sends { mut app: App } {
+        let mut i: usize = 0
+        while i < app.sending.len {
+            let s = list::items{ list = app.sending }[i]
+            let result = client::take_send_result{ client = &app.client, request = s.request } ifnull {
+                i = i + 1
+                continue
+            }
+            let items = list::items{ list = app.sending }
+            let mut gone = items[i]
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            app.sending.len = app.sending.len - 1
+            if result.ok {
+                for &a in list::items{ list = gone.attachments } { release_attachment{ &app, &a } }
+            } else if let draft = find_draft{ &app, thread = gone.thread } {
+                for &a in list::items{ list = gone.attachments } { list::push{ list = &draft.attachments, item = a } iferr { release_attachment{ &app, &a } } }
+                if ui::get_edit_text{ edit = draft.edit }.len == 0 { ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = gone.text } } iferr {} }
+                draft.notes.len = 0
+                add_draft_note{ draft, note = AttachNote::not_sent, name = result.why[..result.why_len] }
+                app.drafts_dirty = true
+            } else {
+                for &a in list::items{ list = gone.attachments } { release_attachment{ &app, &a } }
+            }
+            list::free{ list = &gone.attachments }
+            list::free{ list = &gone.text }
+        }
+    }
+
+    // A picture's kind as the protocol names it.
+    fn to_media { kind: image::Kind } -> proto::Media {
+        return match kind { png => proto::Media::png, jpeg => proto::Media::jpeg, gif => proto::Media::gif, webp => proto::Media::webp, else => proto::Media::unknown }
+    }
+
+    // ---- what waits
+
+    // Each of your messages waiting for its agent's next turn: who it waits for, its first line,
+    // and Remove.
+    fn show_queued { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, kind: proto::Agent, several: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let tr = client::find_transcript{ client = app.client, thread } ifnull { return }
+        let agents = list::items{ list = app.client.agents }
+        let mut removed: ?u64 = null
+        for e in list::items{ list = tr.entries } {
+            if e.kind != client::Kind::you or not e.waiting or e.removed { continue }
+            let scope = ui::push_key{ &ui, key = e.message }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            add_dot{ &ui, color = get_agent_mark{ theme = t, number = e.agent }.color }
+            let who = write_agent_label{ &ui, agents, thread, number = e.agent, kind, several }
+            ui::write_fmt{ &ui, text = tr::composer_queued{ lang, who, _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = hub_first_line{ text = list::items{ list = e.text } }, style = ui::TextStyle{ size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if ui::add_button{ &ui, label = tr::composer_queued_remove{ lang }, opts = ui::Opts{ id = "remove queued", icon = ui::lucide::x, tip = tr::composer_queued_remove_tooltip{ lang }, .. } } { removed = e.message }
+            ui::end{ &ui, scope = row }
+            ui::end{ &ui, scope }
+        }
+        if let m = removed { client::ask_remove_message{ client = &app.client, &mailbox, &mem, thread, message = m } iferr {} }
+    }
+
+    // A text's first line.
+    fn hub_first_line { text: []u8 } -> []u8 from text {
+        for c at i in text { if c == '\n' or c == '\r' { return text[..i] } }
+        return text
+    }
+
+    // ---- the agent, its model, its effort and its mode
+
+    // The agent picked: its dot and name in its colour; a click opens the menu of the thread's
+    // agents not taken out (the one picked checked) and Add agent….
+    fn show_agent_picker { mut ui: ui::Ui, mut app: App, mut draft: Draft, thread: u64, number: u32, kind: proto::Agent, several: bool, who: []u8 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "agent" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = t.padding, right = t.padding * 0.5, .. }, gap = t.gap * 0.75, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        add_dot{ &ui, color = get_agent_mark{ theme = t, number }.color }
+        ui::add_text{ &ui, text = who, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = ui::get_mark_size{ theme = t }, color = t.text_muted }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::combo, label = who, value = @as(f32, number), flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::composer_agent_tooltip{ lang } }
+        let open = it.clicked or ui::take_activation{ &ui, it }
+        ui::write_fmt{ &ui, text = @fmt("agents {}", thread) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = id, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            let agents = list::items{ list = app.client.agents }
+            for a in agents {
+                if a.thread != thread or a.removed { continue }
+                let scope = ui::push_key{ &ui, key = @as(u64, a.number) }
+                let label = write_agent_label{ &ui, agents, thread, number = a.number, kind, several }
+                if ui::add_menu_dot_item{ &ui, label, dot = get_agent_mark{ theme = t, number = a.number }.color, check = a.number == number, opts = ui::Opts{ id = "agent item", .. } } {
+                    draft.agent = a.number
+                    app.drafts_dirty = true
+                }
+                ui::end{ &ui, scope }
+            }
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::composer_add_agent{ lang }, opts = ui::Opts{ icon = ui::lucide::user_plus, .. } } { open_add_agent{ &app, thread } }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The models a program's picker offers: Claude's aliases, Codex's list.
+    fn list_models { app: App, program: proto::Agent, mut into: list::List([]u8, heap::Heap) } -> ! {
+        if program == proto::Agent::claude {
+            for m in CLAUDE_MODELS { try list::push{ list = &into, item = m } }
+            return
+        }
+        for m in list::items{ list = app.client.models } { if m.agent == program { try list::push{ list = &into, item = list::items{ list = m.id } } } }
+    }
+
+    // The efforts a program's picker offers for `model` (empty: the program's own): Claude's;
+    // Codex's model's own, else its default model's, else CODEX_EFFORTS.
+    fn list_efforts { app: App, program: proto::Agent, model: []u8, mut into: list::List([]u8, heap::Heap) } -> ! {
+        if program == proto::Agent::claude {
+            for e in CLAUDE_EFFORTS { try list::push{ list = &into, item = e } }
+            return
+        }
+        let mut found: ?client::Model = null
+        for m in list::items{ list = app.client.models } {
+            if m.agent != program { continue }
+            let id: []u8 = list::items{ list = m.id }
+            if (model.len > 0 and id == model) or (model.len == 0 and m.default and found == null) { found = m }
+        }
+        let m = found ifnull {
+            for e in CODEX_EFFORTS { try list::push{ list = &into, item = e } }
+            return
+        }
+        let all: []u8 = list::items{ list = m.efforts }
+        let mut from: usize = 0
+        for end in list::items{ list = m.ends } {
+            try list::push{ list = &into, item = all[from..end] }
+            from = end
+        }
+    }
+
+    // The picked agent's model: a menu of its program's (the one it has checked), the program's
+    // own, and Other model…. A change applies from its next turn.
+    fn show_model_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, a: client::Agent } {
+        let lang = ui.lang
+        let model: []u8 = list::items{ list = a.model }
+        let label = if model.len > 0 { model } else { tr::composer_model_own{ lang } }
+        let open = ui::add_button{ &ui, label, opts = ui::Opts{ id = "model", icon = ui::lucide::cpu, tip = tr::composer_model_tooltip{ lang }, .. } }
+        ui::write_fmt{ &ui, text = @fmt("model {} {}", thread, a.number) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "model" }, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            let mut models = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &models }
+            list_models{ app, program = a.agent, into = &models } iferr {}
+            let mut chosen: ?[]u8 = null
+            if ui::add_menu_item{ &ui, label = tr::composer_model_own{ lang }, opts = ui::Opts{ id = "own model", icon = if model.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
+            for m at i in list::items{ list = models } {
+                let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                if ui::add_menu_item{ &ui, label = m, opts = ui::Opts{ icon = if m == model { ui::lucide::check } else { null }, .. } } { chosen = m }
+                ui::end{ &ui, scope }
+            }
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::composer_model_other{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, thread, agent = a.number, model } }
+            if let m = chosen { if m != model { client::ask_change_agent{ client = &app.client, &mailbox, &mem, thread, agent = a.number, kind = null, model = m, effort = null, name = null } iferr {} } }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The picked agent's effort: the program's own, then those its model takes. A change applies
+    // from its next turn.
+    fn show_effort_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, a: client::Agent } {
+        let lang = ui.lang
+        let effort: []u8 = list::items{ list = a.effort }
+        let label = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }
+        let open = ui::add_button{ &ui, label, opts = ui::Opts{ id = "effort", icon = ui::lucide::gauge, tip = tr::composer_effort_tooltip{ lang }, .. } }
+        ui::write_fmt{ &ui, text = @fmt("effort {} {}", thread, a.number) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "effort" }, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &efforts }
+            list_efforts{ app, program = a.agent, model = list::items{ list = a.model }, into = &efforts } iferr {}
+            let mut chosen: ?[]u8 = null
+            if ui::add_menu_item{ &ui, label = tr::composer_effort_own{ lang }, opts = ui::Opts{ id = "own effort", icon = if effort.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
+            for e at i in list::items{ list = efforts } {
+                let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                if ui::add_menu_item{ &ui, label = e, opts = ui::Opts{ icon = if e == effort { ui::lucide::check } else { null }, .. } } { chosen = e }
+                ui::end{ &ui, scope }
+            }
+            if let x = chosen { if x != effort { client::ask_change_agent{ client = &app.client, &mailbox, &mem, thread, agent = a.number, kind = null, model = null, effort = x, name = null } iferr {} } }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The picker of the picked agent's mode (PLAN.md §4.9): the mode as the server lists it; one
+    // picked is asked for, and applies from the agent's next turn.
+    fn show_mode_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, number: u32, mode: proto::Mode, known: bool } {
+        let lang = ui.lang
+        let open = ui::add_button{ &ui, label = get_mode_name{ &ui, mode }, opts = ui::Opts{ id = "mode", icon = ui::lucide::shield, tip = tr::composer_mode_tooltip{ lang }, enabled = known, .. } }
+        ui::write_fmt{ &ui, text = @fmt("mode {}", thread) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            if let m = add_mode_items{ &ui, now = mode } { if m != mode { client::ask_set_mode{ client = &app.client, &mailbox, &mem, thread, agent = number, mode = m } iferr {} } }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // ---- Other model…
+
+    fn open_model_dialog { mut app: App, thread: u64, agent: u32, model: []u8 } {
+        let d = &app.naming_model
+        d.open = true
+        d.thread = thread
+        d.agent = agent
+        let n = @min(model.len, d.text.len)
+        for c at i in model[..n] { d.text[i] = c }
+        d.len = n
+    }
+
+    // Whether the server takes `text` as a model or an effort (PLAN.md §4.5): at most 100
+    // letters, digits and `. _ : / [ ] -`.
+    fn is_setting_text { text: []u8 } -> bool {
+        if text.len > SETTING_MOST { return false }
+        for c in text {
+            let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '.' or c == '_' or c == ':' or c == '/' or c == '[' or c == ']' or c == '-'
+            if not ok { return false }
+        }
+        return true
+    }
+
+    // A model by its name, any the server takes: a field, a fixed line that says what is wrong
+    // with it, Cancel and Set (an empty name is the program's own).
+    fn show_model_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::model_title{ lang }, open = &app.naming_model.open, opts = ui::Opts{ box = get_dialog_box{ width = 420.0 }, .. } }
+        if d.open {
+            let m = &app.naming_model
+            ui::add_text{ &ui, text = tr::model_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let mut field = ui::TextBuf{ bytes = m.text[..], len = m.len }
+            let entered = ui::add_text_field{ &ui, label = "model name", text = &field, rules = ui::TextRules{ hint = tr::model_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            m.len = field.len
+            let name = trim{ text = m.text[..m.len] }
+            let good = is_setting_text{ text = name }
+            // The line is there, empty or not, so the dialog keeps its size.
+            ui::add_text{ &ui, text = if good { "" } else { tr::model_bad{ lang } }, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
+            let buttons = begin_buttons{ &ui }
+            if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { m.open = false }
+            let set = ui::add_button{ &ui, label = tr::button_set{ lang }, opts = ui::Opts{ enabled = good, .. } }
+            ui::end{ &ui, scope = buttons }
+            if (set or entered) and good {
+                client::ask_change_agent{ client = &app.client, &mailbox, &mem, thread = m.thread, agent = m.agent, kind = null, model = name, effort = null, name = null } iferr {}
+                m.open = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // ---- Up recalls
+
+    // Your prompts in the thread (messages you sent, not the zultree tools'), newest first: the
+    // `k`th (from 1); null past the oldest.
+    fn find_prompt { app: App, thread: u64, k: usize } -> ?[]u8 from app {
+        let tr = client::find_transcript{ client = app.client, thread } ifnull { return null }
+        let entries = list::items{ list = tr.entries }
+        let mut seen: usize = 0
+        let mut i = entries.len
+        while i > 0 {
+            i = i - 1
+            let e = entries[i]
+            if e.kind != client::Kind::you or e.by != null { continue }
+            seen = seen + 1
+            if seen == k { return list::items{ list = entries[i].text } }
+        }
+        return null
+    }
+
+    // The draft's text an earlier prompt (`older`) or a later one, back to what the draft had
+    // before the first recall.
+    fn recall_prompt { mut app: App, mut draft: Draft, thread: u64, older: bool } {
+        let k = if older { draft.recall + 1 } else { draft.recall - 1 }
+        if k == 0 {
+            ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = draft.kept } } iferr { return }
+            draft.recall = 0
+            app.drafts_dirty = true
+            return
+        }
+        let text = find_prompt{ app, thread, k } ifnull { return }
+        if draft.recall == 0 {
+            list::clear{ list = &draft.kept }
+            for c in ui::get_edit_text{ edit = draft.edit } { list::push{ list = &draft.kept, item = c } iferr { return } }
+        }
+        ui::set_edit_text{ edit = &draft.edit, text } iferr { return }
+        draft.recall = k
+        draft.recall_version = draft.edit.version
+        app.drafts_dirty = true
+    }
+
+    // ---- the `@` completion
+
+    // Where the `@` word the caret is at the end of starts (an `@` at the text's start or after a
+    // space or a line break, and what follows it up to the caret, with no space); null for none.
+    fn find_at_word { text: []u8, caret: usize } -> ?usize {
+        if caret > text.len { return null }
+        let mut i = caret
+        while i > 0 and text[i - 1] != ' ' and text[i - 1] != '\n' and text[i - 1] != '\t' { i = i - 1 }
+        if i < caret and text[i] == '@' { return i }
+        return null
+    }
+
+    // What the `@` list offers for `query`, in `draft.offered`: the slot's paths that hold it
+    // (letters of either case alike), those whose file name starts with it first, then those
+    // whose path does, then the rest, each in the server's order, at most OFFERED_MOST; or a line
+    // that says they are being listed, can't be, or none matches. Whether the rows are paths. A
+    // path with a control character or one that isn't UTF-8 (the server's U+FFFD) names no file
+    // a message can say, and is left out. Paths are worked out again only when the query or the
+    // files change (`draft.offered_key`).
+    fn list_offered { app: App, mut draft: Draft, thread: u64, query: []u8, lang: l10n::Lang } -> bool {
+        let f = app.client.files
+        let into = &draft.offered
+        if f.thread != thread or (not f.have and not f.failed) or f.failed {
+            list::clear{ list = into }
+            draft.offered_key = 0
+            list::push{ list = into, item = if f.failed and f.thread == thread { tr::composer_files_failed{ lang } } else { tr::composer_files_listing{ lang } } } iferr {}
+            return false
+        }
+        let key = (@hash(query) ^ (@as(u64, f.version) << 32) ^ thread) | 1
+        if key == draft.offered_key { return true }
+        list::clear{ list = into }
+        let text: []u8 = list::items{ list = f.text }
+        for rank in 0..3 {
+            let mut from: usize = 0
+            for c at i in text {
+                if c != 0 { continue }
+                let path = text[from..i]
+                from = i + 1
+                if into.len >= OFFERED_MOST { break }
+                if not is_offerable{ path } or get_match_rank{ path, query } != rank { continue }
+                list::push{ list = into, item = path } iferr { break }
+            }
+        }
+        if into.len == 0 {
+            draft.offered_key = 0
+            list::push{ list = into, item = tr::composer_files_none{ lang } } iferr {}
+            return false
+        }
+        draft.offered_key = key
+        return true
+    }
+
+    // Whether a path can be put in a message: no control character, and all of it UTF-8 (no
+    // U+FFFD, the server's stand-in for bytes that aren't).
+    fn is_offerable { path: []u8 } -> bool {
+        for c at i in path {
+            if c < 32 or c == 127 { return false }
+            if c == 0xEF and i + 2 < path.len and path[i + 1] == 0xBF and path[i + 2] == 0xBD { return false }
+        }
+        return true
+    }
+
+    // How `path` matches `query`: 0, its file name starts with it; 1, the path does; 2, it holds
+    // it; 3, not at all. An empty query matches every path at 1.
+    fn get_match_rank { path: []u8, query: []u8 } -> usize {
+        if query.len == 0 { return 1 }
+        let name = get_file_name{ path }
+        if has_prefix{ text = name, part = query } { return 0 }
+        if has_prefix{ text = path, part = query } { return 1 }
+        if has_text{ text = path, part = query } { return 2 }
+        return 3
+    }
+
+    // Whether `text` starts with `part`, letters of either case alike.
+    fn has_prefix { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        return has_text{ text = text[..part.len], part }
+    }
+
+    // `@PATH ` in place of the `@` word from `from` to the caret; a path with a space or a quote
+    // in quotes, its quotes and backslashes after a backslash (`@"my file.md" `), so where it
+    // ends is plain.
+    fn put_path { mut draft: Draft, from: usize, path: []u8 } {
+        let caret = draft.edit.caret
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = draft.kept.heap }
+        defer list::free{ list = &out }
+        let mut quoted = false
+        for c in path { if c == ' ' or c == '"' { quoted = true } }
+        list::push{ list = &out, item = '@' } iferr { return }
+        if quoted { list::push{ list = &out, item = '"' } iferr { return } }
+        for c in path {
+            if quoted and (c == '"' or c == '\\') { list::push{ list = &out, item = '\\' } iferr { return } }
+            list::push{ list = &out, item = c } iferr { return }
+        }
+        if quoted { list::push{ list = &out, item = '"' } iferr { return } }
+        list::push{ list = &out, item = ' ' } iferr { return }
+        ui::select_edit_text{ edit = &draft.edit, anchor = from, caret }
+        ui::insert_edit_text{ edit = &draft.edit, text = list::items{ list = out } } iferr { return }
+        draft.offering = false
+        draft.moved = false
+        draft.lit = 0
+    }
+
+    // ---- your messages' pictures in the transcript
+
+    // Under your message: its pictures, each a thumbnail once fetched and read (a place of the
+    // same size until then, or a mark that it can't be shown); a click shows one whole. The
+    // pictures to fetch are asked for after the frame (`app.client`, ask_sent_pictures).
+    fn show_sent_pictures { mut ui: ui::Ui, mut app: App, thread: u64, refs: []client::PictureRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
+        for r at i in refs {
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            let name: []u8 = r.name[..r.name_len]
+            let at = find_sent{ &app, thread, name }
+            let ready = if let k = at { list::items{ list = app.shown }[k].have } else { false }
+            if ready {
+                let k = at ifnull 0
+                let items = list::items{ list = app.shown }
+                ui::write_fmt{ &ui, text = tr::sent_picture_info{ lang, kind = get_media_word{ media = r.media }, kilobytes = @as(i64, (r.size + 1023) / 1024), _ } }
+                let tip = ui::take_text{ &ui }
+                if ui_pic::add_thumbnail{ &ui, heap = app.heap, pic = &items[k].pic, label = "sent picture", side = ATTACH_SIDE, opts = ui::Opts{ tip, .. } } { app.sent_view = k }
+            } else {
+                let failed = if let k = at { list::items{ list = app.shown }[k].failed } else { false }
+                let id = ui::make_id{ ui, name = "sent picture" }
+                let cell = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ATTACH_SIDE }, height = ui::fix{ size = ATTACH_SIDE }, align_x = ui::Align::center, align_y = ui::Align::center,
+                    fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
+                ui::add_icon{ &ui, icon = if failed { ui::lucide::image_off } else { ui::lucide::image }, size = t.font_size * 1.2, color = t.text_muted }
+                ui::end{ &ui, scope = cell }
+                _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+                ui::add_tooltip{ &ui, anchor = id, text = if failed { tr::sent_picture_failed{ lang } } else { tr::sent_picture_loading{ lang } } }
+            }
+            ui::end{ &ui, scope }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn get_media_word { media: proto::Media } -> []u8 {
+        return match media { png => "PNG", jpeg => "JPEG", gif => "GIF", webp => "WebP", unknown => "" }
+    }
+
+    // The place in `app.shown` of the thread's picture `name`, made the first time (to fetch);
+    // its bytes read into a picture once the client has them, or marked failed.
+    fn find_sent { mut app: App, thread: u64, name: []u8 } -> ?usize {
+        let mut at: ?usize = null
+        for s at i in list::items{ list = app.shown } { if s.thread == thread and s.name[..s.name_len] == name { at = i } }
+        if at == null {
+            let mut s = SentPicture{ thread, name = [0; 48], name_len = @min(name.len, 48), pic = ui_pic::Picture{ .. }, .. }
+            for c at i in name[..s.name_len] { s.name[i] = c }
+            list::push{ list = &app.shown, item = s } iferr { return null }
+            at = app.shown.len - 1
+        }
+        let k = at ifnull 0
+        let s = &list::items{ list = app.shown }[k]
+        if s.have or s.failed { return k }
+        let f = client::find_fetched{ client = app.client, thread, name } ifnull { return k }
+        if f.state == client::Fetch::failed { s.failed = true }
+        if f.state == client::Fetch::have {
+            if let pic = ui_pic::read_picture{ heap = app.heap, bytes = list::items{ list = f.bytes }, kind = image::Kind::unknown, limits = image::Limits{ .. } } iferr { null } {
+                s.pic = pic
+                s.have = true
+            } else {
+                s.failed = true
+            }
+        }
+        return k
+    }
+
+    // The pictures `show_sent_pictures` showed that the client hasn't asked the server for:
+    // asked for, once each.
+    fn ask_sent_pictures { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        for s in list::items{ list = app.shown } {
+            if s.have or s.failed { continue }
+            let name: []u8 = s.name[..s.name_len]
+            if client::find_fetched{ client = app.client, thread = s.thread, name } != null { continue }
+            client::ask_picture{ client = &app.client, &mailbox, &mem, thread = s.thread, name } iferr {}
+        }
+    }
+
+    // The pictures of threads the server no longer lists, freed: their textures kept in
+    // `app.released` for the next frame to give back (attach.ctx's release_pictures).
+    fn drop_unlisted_pictures { mut app: App } {
+        let mut i: usize = 0
+        while i < app.shown.len {
+            let items = list::items{ list = app.shown }
+            if find_thread{ client = app.client, id = items[i].thread } != null {
+                i = i + 1
+                continue
+            }
+            let mut gone = items[i]
+            for image in [gone.pic.thumb.image, gone.pic.view.image] { if image.id != 0 { list::push{ list = &app.released, item = image } iferr {} } }
+            image::free_pixels(heap::Heap){ realloc = heap::alloc, heap = app.heap, pixels = &gone.pic.pixels }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            app.shown.len = app.shown.len - 1
+            if app.sent_view == i { app.sent_view = NO_VIEW } else if app.sent_view != NO_VIEW and app.sent_view > i { app.sent_view = app.sent_view - 1 }
+        }
+    }
+
+    // The picture of your message shown whole, while one is.
+    fn show_sent_view { mut ui: ui::Ui, mut app: App } {
+        if app.sent_view == NO_VIEW or app.sent_view >= app.shown.len { return }
+        let items = list::items{ list = app.shown }
+        if not items[app.sent_view].have {
+            app.sent_view = NO_VIEW
+            return
+        }
+        if ui_pic::add_picture_view{ &ui, heap = app.heap, pic = &items[app.sent_view].pic, label = "sent picture view" } { app.sent_view = NO_VIEW }
+    }
+}

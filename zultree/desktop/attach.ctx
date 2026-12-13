@@ -1,11 +1,14 @@
 // The composer's pictures (PLAN.md §6.3 "Paste or drop images", ui/PLAN.md §12.16): pictures
-// pasted into a thread's composer or dropped on its tab, kept with the thread's draft while the
-// app runs, each shown as a thumbnail above the text and kept in the form it is sent in (M7 step 2
-// sends them, as binary WebSocket messages, §5.3).
+// pasted into a thread's composer or dropped on its tab, kept with the thread's draft (on disk
+// too: drafts.ctx), each shown as a thumbnail above the text and kept in the form it is sent in;
+// sending the message sends them with it, as binary messages just before it (composer.ctx,
+// client::ask_send_pictures, PLAN.md §5.3).
 //
 // The form sent is what Claude takes (§10 has nothing on pictures: M0 sent none; these are the
 // Messages API's limits): PNG, JPEG, GIF or WebP, at most MOST_SENT_BYTES (5 MB) a picture, at most
-// MOST_PICTURES (20) a message, and no larger than Claude looks at: it scales a picture down to at
+// MOST_PICTURES (20) a message and proto::MESSAGE_PICTURES_MOST (20 MiB) of them in all (a request
+// to the API is at most 32 MB, and base64 makes them a third larger), and no larger than Claude
+// looks at: it scales a picture down to at
 // most MOST_EDGE (2576) pixels on its long side and MOST_TILES (4784) tiles of 28 by 28 pixels,
 // so a larger one costs bytes and time and shows Claude nothing more. A picture already within all
 // of that goes as its own file's bytes; any other (a BMP, a clipboard's DIB, one too large) is
@@ -17,7 +20,7 @@
 //
 // Removing a picture is its button, or Delete or Backspace on its focused thumbnail; Backspace at
 // the start of the text does not remove one (the text's key, which would take a picture away
-// unseen). Sending the text leaves the pictures in the draft until M7 sends them with it.
+// unseen). Sending the message takes them out of the draft.
 
 use std::{Fs, alloc, fs, heap, list}
 
@@ -33,15 +36,18 @@ namespace desk {
     const ATTACH_SIDE: f32 = 56.0
 
     // A picture of a draft: shown from its decoded pixels, sent as `sent` (`media`: png, jpeg, gif
-    // or webp), `width` by `height`; `name` its file's (or "Pasted picture").
+    // or webp), `width` by `height`; `name` its file's (or "Pasted picture"); `file` the name its
+    // sent bytes are kept under on disk (proto::make_picture_name, made once: drafts.ctx).
     struct Attachment {
         pic: ui_pic::Picture,
         sent: list::List(u8, heap::Heap), media: image::Kind, width: u32, height: u32,
         name: list::List(u8, heap::Heap),
+        file: [48]u8 = [0; 48], file_len: usize = 0,
     }
 
     // Why a picture was not added (the composer says it under the pictures).
-    enum AttachNote: u8 { none, too_many, not_picture, too_large, unreadable }
+    // `not_sent`: the message didn't go (its name the why), and its pictures came back.
+    enum AttachNote: u8 { none, too_many, not_picture, too_large, unreadable, too_much, not_sent }
 
     // How many 28 by 28 tiles Claude counts a picture of this size as.
     fn count_tiles { width: u32, height: u32 } -> u64 {
@@ -78,14 +84,23 @@ namespace desk {
         }
         let mut a = Attachment{
             pic, sent = list::new(u8){ realloc = heap::alloc, heap }, media = pic.kind, width = pic.pixels.width, height = pic.pixels.height,
-            name = list::new(u8){ realloc = heap::alloc, heap },
+            name = list::new(u8){ realloc = heap::alloc, heap }, ..
         }
         let note = make_sent_form{ &a, heap, bytes }
         if note != AttachNote::none {
             free_attachment_memory{ &a, heap }
             return note
         }
+        // The message's pictures in all, within what a message takes.
+        let mut total = a.sent.len
+        for b in list::items{ list = draft.attachments } { total = total + b.sent.len }
+        if total > proto::MESSAGE_PICTURES_MOST {
+            free_attachment_memory{ &a, heap }
+            return AttachNote::too_much
+        }
         push_bytes{ list = &a.name, bytes = name }
+        let file = proto::make_picture_name{ bytes = list::items{ list = a.sent }, media = to_media{ kind = a.media }, into = a.file[..] }
+        a.file_len = file.len
         list::push{ list = &draft.attachments, item = a } iferr {
             free_attachment_memory{ &a, heap }
             return AttachNote::unreadable
@@ -136,6 +151,13 @@ namespace desk {
     fn push_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } {
         list::reserve{ list = &list, extra = bytes.len } iferr { return }
         for b in bytes { list::push{ list = &list, item = b } iferr { return } }
+    }
+
+    // An attachment's memory and its textures, the textures kept in `app.released` for the next
+    // frame to give back (where no Ui is at hand).
+    fn release_attachment { mut app: App, mut a: Attachment } {
+        for image in [a.pic.thumb.image, a.pic.view.image] { if image.id != 0 { list::push{ list = &app.released, item = image } iferr {} } }
+        free_attachment_memory{ &a, heap = app.heap }
     }
 
     // An attachment's memory but its textures (an attachment never shown has none).
@@ -195,6 +217,7 @@ namespace desk {
             let path = paths[at..end]
             let name = get_file_name{ path }
             add_draft_note{ draft, note = read_dropped_file{ &fs, draft, heap = app.heap, path, name }, name }
+            app.drafts_dirty = true
             at = end + 1
         }
         app.dropped.len = 0
@@ -236,7 +259,7 @@ namespace desk {
         if at >= bytes.len { return null }
         let mut end = at + 1
         while end < bytes.len and bytes[end] != 0 { end = end + 1 }
-        let note: AttachNote = match bytes[at] { 1 => AttachNote::too_many, 2 => AttachNote::not_picture, 3 => AttachNote::too_large, else => AttachNote::unreadable }
+        let note: AttachNote = match bytes[at] { 1 => AttachNote::too_many, 2 => AttachNote::not_picture, 3 => AttachNote::too_large, 5 => AttachNote::too_much, 6 => AttachNote::not_sent, else => AttachNote::unreadable }
         return NoteAt{ note, name = bytes[at + 1..end], next = end + 1 }
     }
 
@@ -293,7 +316,10 @@ namespace desk {
             }
             ui::end{ &ui, scope = row }
             ui::end{ &ui, scope = col }
-            if let r = removed { remove_attachment{ &ui, &draft, heap = app.heap, index = r } }
+            if let r = removed {
+                remove_attachment{ &ui, &draft, heap = app.heap, index = r }
+                app.drafts_dirty = true
+            }
         }
         let mut at: usize = 0
         while true {
@@ -305,6 +331,8 @@ namespace desk {
                 not_picture => { ui::write_fmt{ &ui, text = tr::attach_not_picture{ lang, name, _ } } }
                 too_large => { ui::write_fmt{ &ui, text = tr::attach_too_large{ lang, name, _ } } }
                 unreadable => { ui::write_fmt{ &ui, text = tr::attach_unreadable{ lang, name, _ } } }
+                too_much => { ui::write_fmt{ &ui, text = tr::attach_too_much{ lang, megabytes = @as(i64, proto::MESSAGE_PICTURES_MOST / 1048576), _ } } }
+                not_sent => { ui::write_fmt{ &ui, text = tr::composer_not_sent{ lang, why = name, _ } } }
                 none => {}
             }
             let text = ui::take_text{ &ui }

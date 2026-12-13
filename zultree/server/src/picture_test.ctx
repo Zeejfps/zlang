@@ -1,0 +1,243 @@
+// Your message's pictures and a slot's files (picture.ctx, PLAN.md §6.3): the pictures a
+// connection keeps for a send, checked and written to the thread's folder; the files Claude and
+// Codex are given (fakeagent's echo, in the thread's stderr logs); a picture read back by its
+// name only; a repo's files as git lists them.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, fs, heap, list, sync, task, test, utf8}
+
+namespace picture_tests {
+    const SECOND: u64 = 1000000000
+    // Bytes that start as a PNG's: the server checks a picture's kind by its signature only.
+    const PNG: []u8 = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0DIHDR fake png"
+    const JPEG: []u8 = "\xFF\xD8\xFF\xE0 fake jpeg"
+
+    // A client's binary message: its head, a line feed, its bytes; from `heap`.
+    fn make_message { mut heap: heap::Heap, head: []u8, bytes: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}\n", head) }
+        for c in bytes { try list::push{ list = &b.bytes, item = c } }
+        return try list::take{ list = &b.bytes }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool { return agent_tests::contains{ text, part } }
+
+    // Pictures kept for a send: one whose head can't be read, one that isn't the kind its head
+    // names and one over the most are refused, and the send that names them is; one that never
+    // came is missing; past the most kept, the oldest go.
+    #test
+    fn a_sends_pictures_are_checked { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut uploads = picture::make_uploads{ heap = &h }
+        defer picture::free_uploads{ &uploads, heap = &h }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":3,\"index\":0,\"media\":\"png\"}", bytes = PNG } }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":3,\"index\":1,\"media\":\"png\"}", bytes = JPEG } }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = "no head at all" }
+        let big = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = proto::PICTURE_MOST + 1 }
+        for c at i in PNG { big[i] = c }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":4,\"index\":0,\"media\":\"png\"}", bytes = big } }
+        @expect(&t, uploads.list.len == 4)
+        let items = list::items{ list = uploads.list }
+        @expect(&t, items[0].refused == picture::Refused::none and items[0].bytes == PNG)
+        @expect(&t, items[1].refused == picture::Refused::not_picture)
+        @expect(&t, items[2].refused == picture::Refused::head)
+        @expect(&t, items[3].refused == picture::Refused::too_large and items[3].bytes.len == 0)
+
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let dir = try slot_tests::path_in{ &t, b = &db, name = "checked_pictures" }
+        slot_tests::remove_tree{ &fs, &mem, dir }
+        try fs::make_dir{ &fs, path = dir }
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        let names = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = proto::PICTURE_NAME_MOST * 20 }
+        let mut stored: [20]proto::Picture
+        // The first alone is fine; the second isn't a PNG; the fourth's is too large; a third
+        // of request 3 never came; 21 is more than a message has.
+        try picture::store_pictures{ &fs, &mem, uploads, request = 3, count = 1, dir, conn = 1, into = stored[..], names }
+        @expect(&t, stored[0].media == proto::Media::png and stored[0].size == @as(u64, PNG.len) and stored[0].name.len == 44)
+        @expect(&t, picture::store_pictures{ &fs, &mem, uploads, request = 3, count = 2, dir, conn = 1, into = stored[..], names } is picture::refused_picture{ index == 1 })
+        @expect(&t, picture::store_pictures{ &fs, &mem, uploads, request = 4, count = 1, dir, conn = 1, into = stored[..], names } is picture::refused_picture{ index == 0 })
+        @expect(&t, picture::store_pictures{ &fs, &mem, uploads, request = 5, count = 1, dir, conn = 1, into = stored[..], names } is picture::missing{ index == 0 })
+        @expect(&t, picture::store_pictures{ &fs, &mem, uploads, request = 3, count = 21, dir, conn = 1, into = stored[..], names } is picture::too_many)
+
+        // The picture read back by its name; a name the server doesn't give is refused.
+        let read = try picture::read_picture{ &fs, heap = &h, dir, name = stored[0].name }
+        @expect(&t, read.media == proto::Media::png and read.bytes == PNG)
+        @expect(&t, picture::read_picture{ &fs, heap = &h, dir, name = "../events.jsonl" } is picture::bad_name)
+        @expect(&t, picture::read_picture{ &fs, heap = &h, dir, name = "0000000000000000000000000000000000000000.png" } is fs::not_found)
+
+        // Past the most kept (20 pictures), the oldest go.
+        picture::clear_uploads{ &uploads, heap = &h }
+        for k in 0..22 {
+            let mut hb: [64]u8
+            let head = try slot::write_fmt{ into = hb[..], text = @fmt("{{\"request\":9,\"index\":{},\"media\":\"jpeg\"}}", k) }
+            try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head, bytes = JPEG } }
+        }
+        @expect(&t, uploads.list.len == 20 and list::items{ list = uploads.list }[0].index == 2)
+        @expect(&t, uploads.size == 20 * JPEG.len)
+    }
+
+    // A message's pictures reach each agent: Claude's as image blocks of its message, their
+    // bytes in base64; Codex's as `localImage` items of turn/start, by their files' paths. The
+    // log's message names them; a third message with none has none.
+    #test
+    fn pictures_reach_claude_and_codex { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let claude = try idle_tests::write_recording{ &t, &fs, b = &cb, &mem, name = "pictured_claude", parts = [agents_tests::TALK_CLAUDE] }
+        defer _ = fs::remove{ &fs, path = claude } iferr {}
+        let mut xb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let codex = try idle_tests::write_recording{ &t, &fs, b = &xb, &mem, name = "pictured_codex", parts = [idle_tests::CODEX_OPENING, idle_tests::CODEX_STARTED, agents_tests::CODEX_TALK] }
+        defer _ = fs::remove{ &fs, path = codex } iferr {}
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "pictured", kind = proto::Agent::claude }
+        let dir = utf8::view{ b = db }.bytes
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        _ = try agents_tests::add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+
+        // Two pictures for Claude, one for Codex, as a connection keeps them.
+        let mut uploads = picture::make_uploads{ heap = &h }
+        defer picture::free_uploads{ &uploads, heap = &h }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":1,\"index\":0,\"media\":\"png\"}", bytes = PNG } }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":1,\"index\":1,\"media\":\"jpeg\"}", bytes = JPEG } }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":2,\"index\":0,\"media\":\"jpeg\"}", bytes = JPEG } }
+        let names = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = proto::PICTURE_NAME_MOST * 20 }
+        let mut first: [20]proto::Picture
+        try picture::store_pictures{ &fs, &mem, uploads, request = 1, count = 2, dir, conn = 1, into = first[..], names }
+        let more = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = proto::PICTURE_NAME_MOST * 20 }
+        let mut second: [20]proto::Picture
+        try picture::store_pictures{ &fs, &mem, uploads, request = 2, count = 1, dir, conn = 1, into = second[..], names = more }
+
+        let claude_command: [2][]u8 = [program, claude]
+        let codex_command: [2][]u8 = [program, codex]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agents_tests::make_programs{ claude = claude_command[..], codex = codex_command[..], idle_ns = 60 * SECOND }, _ } }
+        try sync::with{ guarded = &hub, run = hub::send_pictures{ &fs, &mem, thread = id, agent = 1, time = 0, text = "What is in these?", pictures = first[..2], _ } }
+        try agents_tests::wait_turns{ &threads, &hub, thread = id, n = 1 }
+        try sync::with{ guarded = &hub, run = hub::send_pictures{ &fs, &mem, thread = id, agent = 2, time = 0, text = "And this?", pictures = second[..1], _ } }
+        try agents_tests::wait_turns{ &threads, &hub, thread = id, n = 2 }
+        try agents_tests::send_to{ &hub, &fs, &mem, thread = id, agent = 1, text = "Thanks." }
+        try agents_tests::wait_turns{ &threads, &hub, thread = id, n = 3 }
+        _ = task::cancel{ &threads, task = &agents }
+
+        // Claude: its message's text, then an image block a picture, in base64.
+        let err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr.log" }
+        let line = agents_tests::line_of{ text = err, part = "< {\"type\":\"user\"", k = 0 }
+        @expect(&t, contains{ text = line, part = "\"content\":[{\"type\":\"text\",\"text\":\"What is in these?\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUiBmYWtlIHBuZw==\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"/9j/4CBmYWtlIGpwZWc=\"}}]" })
+        let thanks = agents_tests::line_of{ text = err, part = "< {\"type\":\"user\"", k = 1 }
+        @expect(&t, not contains{ text = thanks, part = "\"type\":\"image\"" })
+        // Codex: the picture's file, in the thread's folder.
+        let codex_err: []u8 = try idle_tests::read_file{ &fs, &mem, dir, name = "stderr-2.log" }
+        let start = agents_tests::line_of{ text = codex_err, part = "\"method\":\"turn/start\"", k = 0 }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{{\"type\":\"localImage\",\"path\":\"{}/pictures/{}\"}}", dir, second[0].name) }
+        @expect(&t, contains{ text = start, part = "And this?\"}," })
+        @expect(&t, contains{ text = start, part = utf8::view{ b = pb }.bytes })
+        @expect(&t, not contains{ text = err, part = "fakeagent:" })
+        @expect(&t, not contains{ text = codex_err, part = "fakeagent:" })
+        // The log names the pictures; Codex is told of Claude's in its catch-up, without them.
+        let text: []u8 = try sync::with{ guarded = &hub, run = agent_tests::read_log{ &mem, thread = id, _ } }
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &lb, text = @fmt("\"text\":\"What is in these?\",\"pictures\":[{{\"name\":\"{}\",\"media\":\"png\",\"size\":{}}},{{\"name\":\"{}\",\"media\":\"jpeg\",\"size\":{}}}]", first[0].name, PNG.len, first[1].name, JPEG.len) }
+        @expect(&t, contains{ text, part = utf8::view{ b = lb }.bytes })
+        @expect(&t, contains{ text = start, part = "(pictures sent with it, not shown here: 2)" })
+        @expect(&t, contains{ text, part = "\"text\":\"Thanks.\"}" })
+    }
+
+    // A slot's files: git's tracked ones and the untracked ones it doesn't ignore, sorted, `/`
+    // between folders; an ignored file and git's own are left out.
+    #test
+    fn a_slots_files_are_gits { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try slot_tests::path_in{ &t, b = &sb, name = "listed_repo" }
+        slot_tests::remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = repo }
+        let mut said: slot::Said
+        slot::git{ &proc, &fs, dir = repo, args = ["init", "-q"], &said } iferr {
+            test::skip{ &t, why = "git isn't on PATH" }
+            return
+        }
+        @require(&t, said.code == 0)
+        try fs::make_dir{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "src" } }
+        _ = try fs::write_all{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "src/main.ctx" }, bytes = "fn main {} {}\n" }
+        _ = try fs::write_all{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = ".gitignore" }, bytes = "build/\n*.log\n" }
+        _ = try fs::write_all{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "README.md" }, bytes = "hi\n" }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["add", "src/main.ctx", ".gitignore"] }
+        try slot_tests::run{ &t, &proc, &fs, dir = repo, args = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one"] }
+        _ = try fs::write_all{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "notes.log" }, bytes = "ignored\n" }
+        try fs::make_dir{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "build" } }
+        _ = try fs::write_all{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "build/out.bin" }, bytes = "x" }
+        _ = try fs::write_all{ &fs, path = try slot_tests::join{ heap = &h, a = repo, b = "src/new file.ctx" }, bytes = "x" }
+
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        let cut = try picture::list_files{ &proc, &fs, cwd = repo, &text, &paths }
+        @expect(&t, not cut)
+        let listed = list::items{ list = paths }
+        @require(&t, listed.len == 4)
+        // The tracked ones and the untracked ones git doesn't ignore, sorted by their bytes.
+        @expect(&t, listed[0] == ".gitignore" and listed[1] == "README.md")
+        @expect(&t, listed[2] == "src/main.ctx" and listed[3] == "src/new file.ctx")
+    }
+
+    // A file of the picture's name holding other bytes is written over, not trusted for its
+    // size; the file in writing (its connection's own) is gone after.
+    #test
+    fn a_file_of_another_pictures_bytes_is_written_over { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let dir = try slot_tests::path_in{ &t, b = &db, name = "overwritten_pictures" }
+        slot_tests::remove_tree{ &fs, &mem, dir }
+        try fs::make_dir{ &fs, path = dir }
+        defer slot_tests::remove_tree{ &fs, &mem, dir }
+        let mut uploads = picture::make_uploads{ heap = &h }
+        defer picture::free_uploads{ &uploads, heap = &h }
+        try picture::keep_upload{ &uploads, heap = &h, bytes = try make_message{ heap = &h, head = "{\"request\":1,\"index\":0,\"media\":\"png\"}", bytes = PNG } }
+        let mut nb: [48]u8
+        let name = proto::make_picture_name{ bytes = PNG, media = proto::Media::png, into = nb[..] }
+        // Another picture's bytes, of the same size, under its name.
+        let mut other = list::new(u8){ realloc = heap::alloc, heap = &h }
+        for c in PNG { try list::push{ list = &other, item = c } }
+        list::items{ list = other }[PNG.len - 1] = 'X'
+        try fs::make_dir{ &fs, path = try slot_tests::join{ heap = &h, a = dir, b = "pictures" } }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/pictures/{}", dir, name) }
+        let path = utf8::view{ b = pb }.bytes
+        _ = try fs::write_all{ &fs, path, bytes = list::items{ list = other } }
+        let names = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = proto::PICTURE_NAME_MOST }
+        let mut stored: [1]proto::Picture
+        try picture::store_pictures{ &fs, &mem, uploads, request = 1, count = 1, dir, conn = 7, into = stored[..], names }
+        let back: []u8 = slot_tests::read{ &fs, heap = &h, path }
+        @expect(&t, back == PNG)
+        let listed = try fs::list{ &fs, heap = &h, realloc = heap::alloc, path = try slot_tests::join{ heap = &h, a = dir, b = "pictures" } }
+        @expect(&t, listed.len == 1)
+    }
+
+    // A message the hub would refuse (to an archived thread, to an agent taken out or not there,
+    // too long) is refused before its pictures are kept.
+    #test
+    fn a_refused_send_keeps_no_pictures { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "refused_send", kind = proto::Agent::claude }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &hub, run = hub::check_send{ thread = id, agent = 1, size = 10, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = hub::check_send{ thread = id, agent = 2, size = 10, _ } } is hub::no_agent)
+        @expect(&t, sync::with{ guarded = &hub, run = hub::check_send{ thread = id, agent = 1, size = proto::TEXT_MOST + 1, _ } } is hub::too_long)
+        @expect(&t, sync::with{ guarded = &hub, run = hub::check_send{ thread = id + 1, agent = 1, size = 10, _ } } is hub::no_thread)
+        sync::with{ guarded = &hub, run = archive_it{ thread = id, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = hub::check_send{ thread = id, agent = 1, size = 10, _ } } is hub::archived_thread)
+    }
+
+    fn archive_it { mut value: hub::Hub, thread: u64 } {
+        if let th = hub::find{ value, id = thread } { th.archived = true }
+    }
+}

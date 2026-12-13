@@ -1,0 +1,255 @@
+// The completion list (plan section 12.18) under an editor that keeps the keyboard, as zultree's
+// composer uses it: the program offers paths while the text has an `@`, takes the list's keys
+// before the editor, and puts the path picked in place of what was typed. And the menu item
+// marked by a dot of a colour (zultree's agent picker).
+
+use std::{Mem, Test, arena, heap}
+
+const PATHS: [12][]u8 = [
+    "README.md", "build.ctx", "core/a.ctx", "core/b.ctx", "core/c.ctx", "core/d.ctx",
+    "core/e.ctx", "core/f.ctx", "core/g.ctx", "core/h.ctx", "core/i.ctx", "docs/plan.md",
+]
+
+// The program's side: the editor's text, what it offers (while the text ends with an `@` word),
+// the lit row, whether the list was closed (until the text changes), and what was picked.
+struct Offer { edit: ui::TextEdit, lit: i32 = 0, moved: bool = false, closed: bool = false, version: u32 = 0, picked: i32 = -1, submitted: u32 = 0, at_bottom: bool = false, above: bool = false }
+
+// Whether the text ends with an `@` word: where it starts.
+fn find_word { text: []u8 } -> ?usize {
+    let mut i = text.len
+    while i > 0 and text[i - 1] != ' ' and text[i - 1] != '\n' { i = i - 1 }
+    if i < text.len and text[i] == '@' { return i }
+    return null
+}
+
+fn show_offer { mut ui: ui::Ui, mut s: Offer } {
+    let room = if s.at_bottom { ui::Rect{ x = 10, y = 330, w = 300, h = 60 } } else { ui::Rect{ x = 10, y = 10, w = 300, h = 60 } }
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::place_pixels{ rect = room } }
+    if s.edit.version != s.version {
+        s.version = s.edit.version
+        s.closed = false
+        s.lit = 0
+    }
+    let text = ui::get_edit_text{ edit = s.edit }
+    let word = find_word{ text }
+    let offering = word != null and not s.closed
+    let editor = ui::make_id{ ui, name = "message" }
+    if offering and ui::is_focused{ ui, id = editor } {
+        let key = ui::take_completion_keys{ &ui, count = @as(i32, PATHS.len), lit = &s.lit }
+        if key == ui::CompletionKey::moved { s.moved = true }
+        if key == ui::CompletionKey::accepted { s.picked = s.lit }
+    }
+    let e = ui::add_text_editor{ &ui, label = "message", edit = &s.edit, rules = ui::EditorRules{ min_lines = 2, max_lines = 2, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+    if e.submitted { s.submitted = s.submitted + 1 }
+    ui::end{ &ui, scope = col }
+    if offering and s.picked < 0 {
+        let done = ui::add_completion_list{ &ui, id = "paths", anchor = editor, side = if s.above { ui::PopupSide::above } else { ui::PopupSide::below }, items = PATHS[..], lit = s.lit, moved = s.moved, width = 200.0 }
+        s.moved = false
+        if done.closed { s.closed = true }
+        if done.picked >= 0 { s.picked = done.picked }
+    }
+    if s.picked >= 0 {
+        let at = word ifnull 0
+        let mut b: [64]u8
+        b[0] = '@'
+        let path = PATHS[s.picked]
+        for c at i in path { b[1 + i] = c }
+        b[1 + path.len] = ' '
+        ui::select_edit_text{ edit = &s.edit, anchor = at, caret = text.len }
+        ui::insert_edit_text{ edit = &s.edit, text = b[..path.len + 2] } iferr {}
+        s.picked = -1
+        s.closed = true
+        s.version = s.edit.version
+    }
+}
+
+struct OfferRig { ui: ui::Ui, d: ui_test::Driver, s: Offer }
+
+fn make_offer { mut heap: arena::Arena, h: *mut heap::Heap } -> !OfferRig {
+    let ui = try make_ui{ &heap, dark = true }
+    let d = try make_driver{ &heap, width = 320, height = 400, scale = 1.0 }
+    return OfferRig{ ui, d, s = Offer{ edit = ui::make_text_edit{ heap = h }, .. } }
+}
+
+fn step_offer { mut r: OfferRig, count: u32 } {
+    for _ in 0..count { ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_offer{ s = &r.s, _ } } }
+}
+
+// The editor focused by a click, then `text` typed.
+fn type_into { mut r: OfferRig, text: []u8 } {
+    step_offer{ &r, count = 2 }
+    // A press on the editor's text (its node's centre is its text's region, not its own).
+    if let n = ui::find_node{ ui = r.ui, path = "message" } {
+        _ = ui_test::move_pointer{ ui = &r.ui, x = n.rect.x + 20, y = n.rect.y + n.rect.h / 2 }
+        _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+        step_offer{ &r, count = 1 }
+        _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+        step_offer{ &r, count = 1 }
+    }
+    _ = ui_test::type_text{ ui = &r.ui, text }
+    step_offer{ &r, count = 2 }
+}
+
+fn get_text { r: OfferRig } -> []u8 from r { return ui::get_edit_text{ edit = r.s.edit } }
+
+// Down and Up move the lit row, round from one end to the other, and never the caret; Enter
+// accepts it in place of the word, and the editor doesn't submit; the list closes, the editor
+// keeping the focus.
+#test
+fn takes_its_keys_before_the_editor { mut t: Test, mut mem: Mem } -> ! {
+    let mut a = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_offer{ heap = &a, h = &h }
+    type_into{ &r, text = "see @co" }
+    @require(&t, ui::is_popup_open{ ui = r.ui, id = "paths" })
+    // The list's first row lit; its rows are the items.
+    @expect(&t, has_node_flag{ ui = r.ui, path = "#0/README.md", flag = ui::NODE_SELECTED })
+    let caret = r.s.edit.caret
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+    step_offer{ &r, count = 1 }
+    @expect(&t, r.s.lit == 2 and r.s.edit.caret == caret)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::up, mods = 0 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::up, mods = 0 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::up, mods = 0 }
+    step_offer{ &r, count = 1 }
+    // From the first row, Up goes round to the last.
+    @expect(&t, r.s.lit == 11 and r.s.edit.caret == caret)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+    step_offer{ &r, count = 1 }
+    @expect(&t, r.s.lit == 0)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::page_down, mods = 0 }
+    step_offer{ &r, count = 1 }
+    @expect(&t, r.s.lit == 8)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    step_offer{ &r, count = 2 }
+    @expect(&t, get_text{ r } == "see @core/g.ctx " and r.s.submitted == 0)
+    @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "paths" })
+    @expect(&t, ui::is_focused{ ui = r.ui, id = ui::make_id{ ui = r.ui, name = "message" } })
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Tab accepts as Enter does; a click on a row picks it, the editor keeping the focus.
+#test
+fn picks_by_tab_and_by_click { mut t: Test, mut mem: Mem } -> ! {
+    let mut a = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_offer{ heap = &a, h = &h }
+    type_into{ &r, text = "@" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::tab, mods = 0 }
+    step_offer{ &r, count = 2 }
+    @expect(&t, get_text{ r } == "@build.ctx ")
+    _ = ui_test::type_text{ ui = &r.ui, text = "and @" }
+    step_offer{ &r, count = 2 }
+    @require(&t, ui::is_popup_open{ ui = r.ui, id = "paths" })
+    @require(&t, ui_test::click{ d = &r.d, ui = &r.ui, path = "#3/core/b.ctx", show = show_offer{ s = &r.s, _ } })
+    step_offer{ &r, count = 1 }
+    @expect(&t, get_text{ r } == "@build.ctx and @core/b.ctx ")
+    @expect(&t, ui::is_focused{ ui = r.ui, id = ui::make_id{ ui = r.ui, name = "message" } })
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Escape closes the list, which says so once, and it isn't offered again until the text
+// changes; the editor still has the focus and its text.
+#test
+fn escape_closes_it_until_the_text_changes { mut t: Test, mut mem: Mem } -> ! {
+    let mut a = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_offer{ heap = &a, h = &h }
+    type_into{ &r, text = "@d" }
+    @require(&t, ui::is_popup_open{ ui = r.ui, id = "paths" })
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::escape, mods = 0 }
+    step_offer{ &r, count = 2 }
+    @expect(&t, r.s.closed and not ui::is_popup_open{ ui = r.ui, id = "paths" })
+    @expect(&t, get_text{ r } == "@d")
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+    step_offer{ &r, count = 2 }
+    @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "paths" })
+    _ = ui_test::type_text{ ui = &r.ui, text = "o" }
+    step_offer{ &r, count = 2 }
+    @expect(&t, ui::is_popup_open{ ui = r.ui, id = "paths" } and not r.s.closed)
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Eight rows show and the rest scroll: the lit row moved past them comes into view. Below an
+// editor at the surface's bottom, the list opens above it; asked to go above an editor at the
+// top, it opens below it.
+#test
+fn scrolls_to_the_lit_row_and_opens_above_at_the_bottom { mut t: Test, mut mem: Mem } -> ! {
+    let mut a = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_offer{ heap = &a, h = &h }
+    r.s.at_bottom = true
+    type_into{ &r, text = "@" }
+    let list = ui::find_node{ ui = r.ui, path = "paths" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let editor = ui::find_node{ ui = r.ui, path = "message" } ifnull { return }
+    // Above the editor, which is at the bottom; eight rows of 24 and its border.
+    @expect(&t, list.rect.y + list.rect.h <= editor.rect.y)
+    @expect(&t, list.rect.h == 8 * 24 + 2)
+    @expect(&t, ui_test::find_center{ ui = r.ui, path = "#11/docs/plan.md" } == null)
+    for _ in 0..11 { _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 } }
+    step_offer{ &r, count = 3 }
+    @expect(&t, r.s.lit == 11)
+    @expect(&t, ui_test::find_center{ ui = r.ui, path = "#11/docs/plan.md" } != null)
+    @expect(&t, ui_test::find_center{ ui = r.ui, path = "#0/README.md" } == null)
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+    let mut h2 = heap::new{ &mem }
+    let mut top = try make_offer{ heap = &a, h = &h2 }
+    top.s.above = true
+    type_into{ r = &top, text = "@" }
+    let list2 = ui::find_node{ ui = top.ui, path = "paths" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let editor2 = ui::find_node{ ui = top.ui, path = "message" } ifnull { return }
+    @expect(&t, list2.rect.y >= editor2.rect.y + editor2.rect.h)
+}
+
+// A menu's dot items: each a dot of its colour in the mark column, the chosen one checked; a
+// click picks one.
+struct Dots { open: bool = false, chosen: u32 = 1, picked: u32 = 0 }
+
+fn show_dots { mut ui: ui::Ui, mut s: Dots } {
+    let t = ui.theme
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::place_pixels{ rect = ui::Rect{ x = 10, y = 10, w = 200, h = 40 } } }
+    let asked = ui::add_button{ &ui, label = "agent", opts = ui::Opts{ .. } }
+    let menu = ui::begin_button_menu{ &ui, id = "agents", anchor = ui::make_id{ ui, name = "agent" }, open = asked, opts = ui::Opts{ .. } }
+    if menu.open {
+        for n in 1..4 {
+            let scope = ui::push_key{ &ui, key = @as(u64, n) }
+            let label: []u8 = match n { 1 => "Claude 1", 2 => "Codex 2", else => "Claude 3" }
+            if ui::add_menu_dot_item{ &ui, label, dot = t.marks[n - 1].color, check = n == s.chosen, opts = ui::Opts{ id = "agent item", .. } } { s.picked = n }
+            ui::end{ &ui, scope }
+        }
+    }
+    ui::end{ &ui, scope = menu }
+    ui::end{ &ui, scope = col }
+}
+
+#test
+fn marks_menu_items_by_a_dot { mut t: Test, mut mem: Mem } -> ! {
+    let mut a = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ heap = &a, dark = true }
+    let mut d = try make_driver{ heap = &a, width = 320, height = 240, scale = 1.0 }
+    let mut s = Dots{ .. }
+    ui_test::step_frames{ &d, &ui, show = show_dots{ &s, _ }, count = 2 }
+    @require(&t, ui_test::click{ &d, &ui, path = "agent", show = show_dots{ &s, _ } })
+    ui_test::step_frames{ &d, &ui, show = show_dots{ &s, _ }, count = 2 }
+    @expect(&t, has_node_flag{ ui, path = "#1/agent item", flag = ui::NODE_CHECKED })
+    @expect(&t, not has_node_flag{ ui, path = "#2/agent item", flag = ui::NODE_CHECKED })
+    // Each row's dot: a fill of its mark's colour, half a mark across.
+    let row = ui::find_node{ ui, path = "#2/agent item" } ifnull { return }
+    let mut dots: u32 = 0
+    for c in ui.draw.cmds[..ui.draw.count] {
+        let rect{ rect, style } = c else { continue }
+        if rect.y >= row.rect.y and rect.y + rect.h <= row.rect.y + row.rect.h and style.fill == ui.theme.marks[1].color { dots = dots + 1 }
+    }
+    @expect(&t, dots == 1)
+    @require(&t, ui_test::click{ &d, &ui, path = "#2/agent item", show = show_dots{ &s, _ } })
+    @expect(&t, s.picked == 2)
+    @expect(&t, d.unclean == 0 and ui.stats.problems == 0 and ui.stats.dropped == 0)
+}
