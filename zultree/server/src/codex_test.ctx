@@ -1,0 +1,365 @@
+// The conversion of Codex's output, over the sessions recorded in zultree/fixtures: each
+// session's events and what the conversion tells the writing task, summed up one a line
+// (summary_test.ctx), are what it should give; and the lines the server writes to Codex.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, heap, io, json, utf8}
+
+namespace codex_tests {
+    const MAIN: []u8 =
+        \\told answered 1
+        \\told answered 2
+        \\told models 10 gpt-6.2-sol
+        \\other answer
+        \\told answered 3
+        \\session 01a23267-e943-7302-b547-10a819b8f229
+        \\told answered 4
+        \\told open
+        \\told answered 5
+        \\other mcpServer/startupStatus/updated
+        \\turn_started 1
+        \\told turn 1 01a23267-ef3a-7393-a65f-fcec328f5bf6
+        \\text_delta 1 x26
+        \\text 1 My codename is OSPREY. I’ll call the z
+        \\other account/rateLimits/updated
+        \\tool_started 2 mcp__zultree__todo_add proto::ToolKind::zultree
+        \\other mcpServer/elicitation/request
+        \\told write {"jsonrpc":"2.0","id":0,"result":{"action":"accept","content":{}}}
+        \\tool_ended 2 failed=true
+        \\other account/rateLimits/updated
+        \\text_delta 3 x38
+        \\text 3 My codename is **OSPREY**.
+        \\other account/rateLimits/updated
+        \\turn_ended 1 proto::TurnEnd::done in=61460 out=151 cost=false
+        \\told answered 6
+        \\turn_started 2
+        \\told turn 2 01a23268-19a7-7d40-8491-fce2b94860dc
+        \\text_delta 4 x14
+        \\text 4 I’ll create `c.txt` containing the sin
+        \\tool_started 5 fileChange proto::ToolKind::file_edit
+        \\other item/fileChange/requestApproval
+        \\told write {"jsonrpc":"2.0","id":1,"result":{"decision":"accept"}}
+        \\tool_ended 5 failed=false
+        \\other account/rateLimits/updated
+        \\text_delta 6 x15
+        \\text 6 Created [c.txt](c.txt) containing the si
+        \\other account/rateLimits/updated
+        \\turn_diff 2 diff --git a/c.txt b/c.txt
+        \\turn_ended 2 proto::TurnEnd::done in=41391 out=72 cost=false
+        \\told answered 7
+        \\turn_started 3
+        \\told turn 3 01a23268-352f-7092-8972-9e268dc5c7dc
+        \\text_delta 7 x9
+        \\text 7 I’ll run `git add c.txt`.
+        \\tool_started 8 commandExecution proto::ToolKind::command
+        \\other item/commandExecution/requestApproval
+        \\told write {"jsonrpc":"2.0","id":2,"result":{"decision":"accept"}}
+        \\tool_ended 8 failed=true
+        \\other account/rateLimits/updated
+        \\text_delta 9 x20
+        \\text 9 `git add c.txt` was refused: “rejected
+        \\other account/rateLimits/updated
+        \\turn_ended 3 proto::TurnEnd::done in=41649 out=70 cost=false
+        \\told answered 8
+        \\turn_started 4
+        \\told turn 4 01a23268-5102-7192-afc9-ea48511c94c4
+        \\text_delta 10 x46
+        \\other account/rateLimits/updated
+        \\told answered 9
+        \\text 10 1
+        \\turn_ended 4 proto::TurnEnd::interrupted in=0 out=0 cost=false
+        \\other warning
+        \\told answered 10
+        \\turn_started 5
+        \\told turn 5 01a23268-5e45-7be1-bbd2-8fa293308723
+        \\error The 'no-such-model-xyz' model is not sup
+        \\turn_ended 5 proto::TurnEnd::failed in=0 out=0 cost=false
+
+    const RESUME: []u8 =
+        \\told answered 1
+        \\other warning
+        \\other mcpServer/startupStatus/updated
+        \\session 01a23267-e943-7302-b547-10a819b8f229
+        \\told answered 2
+        \\told open
+        \\other thread/goal/cleared
+        \\told answered 3
+        \\turn_started 1
+        \\told turn 1 01a23269-2d61-7762-85f6-40ab319bd593
+        \\other mcpServer/startupStatus/updated
+        \\text_delta 1 x88
+        \\text 1 I created `c.txt`, my codename is OSPREY
+        \\other account/rateLimits/updated
+        \\turn_ended 1 proto::TurnEnd::done in=42011 out=92 cost=false
+
+    const MCP: []u8 =
+        \\told answered 1
+        \\session 01a23268-c9fe-79e3-a3d1-9bcbc5186e82
+        \\told answered 2
+        \\told open
+        \\told answered 3
+        \\other mcpServer/startupStatus/updated
+        \\turn_started 1
+        \\told turn 1 01a23268-cf9c-73b2-b4da-aff8a0970a27
+        \\text_delta 1 x11
+        \\text 1 I’ll call `todo_add` with that text.
+        \\other account/rateLimits/updated
+        \\tool_started 2 mcp__zultree__todo_add proto::ToolKind::zultree
+        \\tool_ended 2 failed=false
+        \\other account/rateLimits/updated
+        \\text_delta 3 x8
+        \\text 3 added item 7: paint the boat
+        \\other account/rateLimits/updated
+        \\turn_ended 1 proto::TurnEnd::done in=61364 out=101 cost=false
+        \\session 01a23268-f7c5-7a01-93f2-799f0c028a2e
+        \\told answered 4
+        \\told open
+        \\told answered 5
+        \\turn_started 2
+        \\told turn 2 01a23268-f857-71d0-a49e-f89875514ea0
+        \\other mcpServer/startupStatus/updated
+        \\text_delta 4 x18
+        \\text 4 I’ll call `todo_add` with “paint the
+        \\other account/rateLimits/updated
+        \\tool_started 5 mcp__zultree__todo_add proto::ToolKind::zultree
+        \\other mcpServer/elicitation/request
+        \\told write {"jsonrpc":"2.0","id":0,"result":{"action":"accept","content":{}}}
+        \\tool_ended 5 failed=false
+        \\other account/rateLimits/updated
+        \\text_delta 6 x8
+        \\text 6 added item 7: paint the boat
+        \\other account/rateLimits/updated
+        \\turn_ended 2 proto::TurnEnd::done in=61382 out=108 cost=false
+
+    // What a conversion tells, a line each in `told`.
+    fn keep_told { mut told: utf8::Builder(heap::Heap), said: agent::Said } -> error(alloc::out_of_memory, json::not_finite, json::too_deep)! {
+        match said {
+            write{ line, request } => {
+                let mut n = line.len
+                if n > 0 and line[n - 1] == '\n' { n = n - 1 }
+                try utf8::push_fmt{ b = &told, text = @fmt("told write {}\n", line[..n]) }
+                if let id = request { try utf8::push_fmt{ b = &told, text = @fmt("told request {}\n", id) } }
+            }
+            open => { try utf8::push_fmt{ b = &told, text = @fmt("told open\n") } }
+            close => { try utf8::push_fmt{ b = &told, text = @fmt("told close\n") } }
+            turn{ id, number } => { try utf8::push_fmt{ b = &told, text = @fmt("told turn {} {}\n", number, id) } }
+            answered{ id } => { try utf8::push_fmt{ b = &told, text = @fmt("told answered {}\n", id) } }
+            models{ models } => {
+                let first = if models.len > 0 { models[0].id } else { "" }
+                try utf8::push_fmt{ b = &told, text = @fmt("told models {} {}\n", models.len, first) }
+            }
+        }
+    }
+
+    // Codex's line, converted into the summary, with what the conversion told after its events.
+    // A request written to Codex, and one the conversion asks to write, is awaited (`awaited`:
+    // their ids, each ending with a line feed) until the conversion says it is answered.
+    fn convert_codex { mut state: codex::State, mut told: utf8::Builder(heap::Heap), mut awaited: utf8::Builder(heap::Heap), input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: summary_tests::Summary } -> ! {
+        if input {
+            let mut reader = json::Reader{ input = line, .. }
+            let m = try codex::read_message{ &reader, heap = &scratch, realloc = arena::alloc }
+            if m.method != null {
+                if let id = m.id { try utf8::push_fmt{ b = &awaited, text = @fmt("{}\n", codex::id_key{ id }) } }
+            }
+            return
+        }
+        utf8::clear{ b = &told }
+        let requests = try agent::split_lines{ text = utf8::view{ b = awaited }.bytes, &scratch }
+        try codex::convert{ &state, line, requests, &scratch, emit = summary_tests::add{ &summary, line = &lines, _ }, tell = keep_told{ &told, _ } }
+        let text = utf8::view{ b = told }.bytes
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            let one = text[from..i]
+            from = i + 1
+            try summary_tests::add_text{ &summary, text = one }
+            let answered: []u8 = "told answered "
+            let request: []u8 = "told request "
+            if one.len > answered.len and one[..answered.len] == answered { try drop_awaited{ &awaited, key = one[answered.len..], &scratch } }
+            if one.len > request.len and one[..request.len] == request { try utf8::push_fmt{ b = &awaited, text = @fmt("{}\n", one[request.len..]) } }
+        }
+    }
+
+    // `awaited` without the line `key`.
+    fn drop_awaited { mut awaited: utf8::Builder(heap::Heap), key: []u8, mut scratch: arena::Arena } -> ! {
+        let all = utf8::view{ b = awaited }.bytes
+        let copy = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = all.len }
+        for c at i in all { copy[i] = c }
+        utf8::clear{ b = &awaited }
+        for k in try agent::split_lines{ text = copy, &scratch } {
+            if k != key { try utf8::push_fmt{ b = &awaited, text = @fmt("{}\n", k) } }
+        }
+    }
+
+    fn new_start { session: []mut u8, mode: agent::Mode } -> agent::Start {
+        return agent::Start{ kind = proto::Agent::codex, mode, dir = session[..0], cwd = session[..0], session, item = 0, turn = 0, .. }
+    }
+
+    // Checks that session `name`'s summary is `want`.
+    fn check { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut none: [0]u8
+        let mut state = try codex::new_state{ heap = &h, start = new_start{ session = none[..], mode = agent::Mode::full } }
+        defer codex::free_state{ &state }
+        let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &told }
+        let mut awaited = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &awaited }
+        try summary_tests::check{ &t, &io, &fs, &mem, name, want, convert = convert_codex{ &state, &told, &awaited, _ } }
+    }
+
+    #test
+    fn session_main { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "codex_main.jsonl", want = MAIN }
+    }
+
+    #test
+    fn session_resume { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "codex_resume.jsonl", want = RESUME }
+    }
+
+    #test
+    fn session_mcp { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "codex_mcp.jsonl", want = MCP }
+    }
+
+    // What the server writes as Codex starts: initialize, initialized, the models and rate limits
+    // asked for, then the thread, started in the agent's folder with its mode's policy and sandbox,
+    // or resumed.
+    #test
+    fn the_opening_starts_or_resumes_the_thread { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut cwd: [9]u8 = "C:/work/1"
+        let mut none: [0]u8
+        let mut fresh = new_start{ session = none[..], mode = agent::Mode::full }
+        fresh.cwd = cwd[..]
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try codex::write_opening{ &writer, start = fresh }
+        let want: []u8 =
+            \\{"jsonrpc":"2.0","id":"initialize","method":"initialize","params":{"clientInfo":{"name":"zultree","version":"0.1.0"}}}
+            \\{"jsonrpc":"2.0","method":"initialized","params":{}}
+            \\{"jsonrpc":"2.0","id":"model/list","method":"model/list","params":{}}
+            \\{"jsonrpc":"2.0","id":"account/rateLimits/read","method":"account/rateLimits/read","params":{}}
+            \\{"jsonrpc":"2.0","id":"thread/start","method":"thread/start","params":{"cwd":"C:/work/1","approvalPolicy":"never","sandbox":"danger-full-access"}}
+            \\
+        @expect(&t, json::view{ writer } == want)
+
+        let mut session: [4]u8 = "0a1b"
+        let mut resumed = new_start{ session = session[..], mode = agent::Mode::ask }
+        resumed.cwd = cwd[..]
+        resumed.tools = agent::Tools{ url = "http://127.0.0.1:7421/mcp", token = "k" }
+        json::clear{ &writer }
+        try codex::write_thread{ &writer, start = resumed, resume = true }
+        @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"thread/resume\",\"method\":\"thread/resume\",\"params\":{\"threadId\":\"0a1b\",\"cwd\":\"C:/work/1\",\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer k\"},\"default_tools_approval_mode\":\"approve\"}}},\"excludeTurns\":true}}\n")
+        json::clear{ &writer }
+        let mut ib: [40]u8
+        try codex::write_user_text{ &writer, thread = "0a1b", text = "hi", id = try codex::write_id{ into = ib[..], method = "turn/start", n = 3 } }
+        try codex::write_stop{ &writer, thread = "0a1b", turn = "t9", id = try codex::write_id{ into = ib[..], method = "turn/interrupt", n = 4 } }
+        @expect(&t, json::view{ writer } == "{\"jsonrpc\":\"2.0\",\"id\":\"turn/start:3\",\"method\":\"turn/start\",\"params\":{\"threadId\":\"0a1b\",\"input\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n{\"jsonrpc\":\"2.0\",\"id\":\"turn/interrupt:4\",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"0a1b\",\"turnId\":\"t9\"}}\n")
+        // The modes, as PLAN.md §4.9 says.
+        @expect(&t, codex::approval_policy{ mode = agent::Mode::auto_edit } == "on-request")
+        @expect(&t, codex::sandbox{ mode = agent::Mode::plan } == "read-only")
+    }
+
+    // Runs `lines` through a Codex conversion that starts from `start`: its summary.
+    fn summarize_codex { mut mem: Mem, mut heap: arena::Arena, start: agent::Start, lines: []summary_tests::Line } -> ![]u8 {
+        let mut h = heap::new{ &mem }
+        let mut state = try codex::new_state{ heap = &h, start }
+        defer codex::free_state{ &state }
+        let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &told }
+        let mut awaited = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &awaited }
+        return try summary_tests::summarize_lines{ &mem, &heap, lines, convert = convert_codex{ &state, &told, &awaited, _ } }
+    }
+
+    fn line_in { text: []u8 } -> summary_tests::Line from text { return summary_tests::Line{ input = true, text } }
+    fn line_out { text: []u8 } -> summary_tests::Line from text { return summary_tests::Line{ input = false, text } }
+
+    fn expect_summary { mut t: Test, mut io: Io, got: []u8, want: []u8 } {
+        if got != want { io::eprint_fmt{ &io, text = @fmt("{}\n", got) } }
+        @expect(&t, got == want)
+    }
+
+    // Answers that failed: a resume starts a new thread, and when that fails too the process is
+    // to end; a turn that can't start fails, and the same answer again, or one to no request, is
+    // dropped. An approval outside full mode is refused, a request the server doesn't take is
+    // answered with an error, and a line that is JSON followed by more isn't JSON.
+    #test
+    fn failures_and_requests { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut session: [4]u8 = "0a1b"
+        let lines: [_]summary_tests::Line = [
+            line_in{ text = "{\"id\":\"thread/resume\",\"method\":\"thread/resume\"}" },
+            line_out{ text = "{\"id\":\"thread/resume\",\"error\":{\"code\":-32600,\"message\":\"no rollout found for thread id 0a1b\"}}" },
+            line_out{ text = "{\"id\":\"thread/start\",\"error\":{\"code\":-32600,\"message\":\"no such folder\"}}" },
+            line_out{ text = "{\"id\":\"thread/start\",\"result\":{\"thread\":{\"id\":\"9f9f\"}}}" },
+            line_in{ text = "{\"id\":\"turn/start:1\",\"method\":\"turn/start\"}" },
+            line_out{ text = "{\"id\":\"turn/start:1\",\"error\":{\"code\":-32600,\"message\":\"bad input\"}}" },
+            line_out{ text = "{\"id\":\"turn/start:1\",\"error\":{\"code\":-32600,\"message\":\"bad input\"}}" },
+            line_out{ text = "{\"id\":7,\"method\":\"item/fileChange/requestApproval\",\"params\":{}}" },
+            line_out{ text = "{\"id\":\"x\",\"method\":\"item/tool/requestUserInput\",\"params\":{}}" },
+            line_out{ text = "not json" },
+            line_out{ text = "{\"method\":\"warning\",\"params\":{}} trailing" },
+        ]
+        let mut heap = try summary_tests::new_arena{ &mem }
+        defer std::mem::release{ &mem, pages = heap.buf }
+        let got = try summarize_codex{ &mem, &heap, start = new_start{ session = session[..], mode = agent::Mode::ask }, lines = lines[..] }
+        let want: []u8 =
+            \\error Codex can't resume its thread (no rollou
+            \\told answered thread/resume
+            \\told write {"jsonrpc":"2.0","id":"thread/start","method":"thread/start","params":{"cwd":"","approvalPolicy":"untrusted","sandbox":"workspace-write"}}
+            \\told request thread/start
+            \\error Codex can't start its thread: no such fo
+            \\told answered thread/start
+            \\told close
+            \\turn_started 1
+            \\error bad input
+            \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
+            \\told answered turn/start:1
+            \\other item/fileChange/requestApproval
+            \\told write {"jsonrpc":"2.0","id":7,"result":{"decision":"decline"}}
+            \\other item/tool/requestUserInput
+            \\told write {"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"zultree doesn't answer this request"}}
+            \\error codex wrote a line that isn't JSON
+            \\error codex wrote a line that isn't JSON
+        expect_summary{ &t, &io, got, want }
+    }
+
+    // In full mode an MCP server's form that asks for nothing (a tool's approval) is accepted,
+    // and one that needs input is declined with an `error`. A sub-agent's thread's notifications
+    // don't touch this thread's turn. An error Codex doesn't retry ends the turn, and the
+    // turn/completed after it changes nothing. Numbers stay at the largest instead of overflowing.
+    #test
+    fn full_mode_forms_sub_agents_and_terminal_errors { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut session: [2]u8 = "p1"
+        let mut start = new_start{ session = session[..], mode = agent::Mode::full }
+        start.item = 4294967295
+        let lines: [_]summary_tests::Line = [
+            line_out{ text = "{\"id\":0,\"method\":\"mcpServer/elicitation/request\",\"params\":{\"threadId\":\"p1\",\"mode\":\"form\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{}}}}" },
+            line_out{ text = "{\"id\":1,\"method\":\"mcpServer/elicitation/request\",\"params\":{\"threadId\":\"p1\",\"mode\":\"form\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}}" },
+            line_out{ text = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"p1\",\"turn\":{\"id\":\"u1\"}}}" },
+            line_out{ text = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"child\",\"turn\":{\"id\":\"c1\"}}}" },
+            line_out{ text = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"child\",\"itemId\":\"m9\",\"delta\":\"sub\"}}" },
+            line_out{ text = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"child\",\"turn\":{\"id\":\"c1\",\"status\":\"completed\"}}}" },
+            line_out{ text = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"p1\",\"itemId\":\"m1\",\"delta\":\"hi\"}}" },
+            line_out{ text = "{\"method\":\"error\",\"params\":{\"threadId\":\"p1\",\"turnId\":\"u1\",\"willRetry\":false,\"error\":{\"message\":\"stream lost\"}}}" },
+            line_out{ text = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"p1\",\"turn\":{\"id\":\"u1\",\"status\":\"failed\"}}}" },
+        ]
+        let mut heap = try summary_tests::new_arena{ &mem }
+        defer std::mem::release{ &mem, pages = heap.buf }
+        let got = try summarize_codex{ &mem, &heap, start, lines = lines[..] }
+        let want: []u8 =
+            \\other mcpServer/elicitation/request
+            \\told write {"jsonrpc":"2.0","id":0,"result":{"action":"accept","content":{}}}
+            \\other mcpServer/elicitation/request
+            \\error an MCP server asked for input zultree ca
+            \\told write {"jsonrpc":"2.0","id":1,"result":{"action":"decline"}}
+            \\turn_started 1
+            \\told turn 1 u1
+            \\text_delta 4294967295
+            \\error stream lost
+            \\text 4294967295 hi
+            \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
+        expect_summary{ &t, &io, got, want }
+    }
+}

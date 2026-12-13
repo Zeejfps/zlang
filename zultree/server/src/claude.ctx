@@ -1,8 +1,10 @@
-// Claude's output, turned into the thread's events (PLAN.md §4.6, §10). Claude Code writes one
-// JSON message a line on its standard output (`--output-format stream-json --verbose
-// --include-partial-messages`); `convert` reads one line and gives the events it stands for,
-// in order, through `emit`. What it needs to remember between lines (the open item, the tools
-// still running, the session) is a State.
+// Claude Code (PLAN.md §4.1, §10), for agent.ctx: its command line (`push_args`), your message
+// and its stop as it reads them on its standard input (`write_user_text`, `write_stop`), and its
+// output turned into the thread's events (§4.6). Claude Code writes one JSON message a line on
+// its standard output (`--output-format stream-json --verbose --include-partial-messages`);
+// `convert` reads one line and gives the events it stands for, in order, through `emit`. What it
+// needs to remember between lines (the open item, the tools still running, the session) is a
+// State.
 //
 // What becomes what:
 // - system/init, at the start of every turn: `session` if the session is new or changed, then
@@ -23,7 +25,7 @@
 //   control_request and rate_limit_event among them: `other`, with the line.
 // - A line that isn't JSON: `error`. raw.jsonl keeps every line as it came.
 
-use std::{arena, heap, json, list, slice}
+use std::{arena, heap, json, list, slice, utf8}
 
 namespace claude {
     // ---- Claude's messages: the fields the conversion reads. json_gen skips the rest.
@@ -91,9 +93,13 @@ namespace claude {
         cache_read_input_tokens: u64 = 0,
     }
 
-    // What Claude reads on its standard input (`--input-format stream-json`): your messages.
+    // What Claude reads on its standard input (`--input-format stream-json`): your messages, and
+    // requests such as a stop (`interrupt`).
     #json_gen::codec
-    union Input { user{ message: InputMessage }, unknown }
+    union Input { user{ message: InputMessage }, control_request{ request_id: []u8, request: ControlRequest }, unknown }
+
+    #json_gen::codec
+    struct ControlRequest { subtype: []u8 }
 
     #json_gen::codec
     struct InputMessage { role: []u8, content: []InputBlock }
@@ -101,16 +107,59 @@ namespace claude {
     #json_gen::codec
     union InputBlock { text{ text: []u8 }, unknown }
 
+    // ---- the command line and the input
+
+    // Claude Code's settings for a mode (PLAN.md §4.9).
+    fn mode_name { mode: agent::Mode } -> []u8 {
+        return match mode { ask => "manual", auto_edit => "acceptEdits", full => "bypassPermissions", plan => "plan" }
+    }
+
+    // The arguments after Claude's program: stream-json in and out, the mode, and the session it
+    // resumes, if it has one. They point into `start`.
+    fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start } -> ! {
+        let fixed: [_][]u8 = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode"]
+        for a in fixed { try list::push{ list = &argv, item = a } }
+        try list::push{ list = &argv, item = mode_name{ mode = start.mode } }
+        if let model = start.model {
+            try list::push{ list = &argv, item = "--model" }
+            try list::push{ list = &argv, item = model }
+        }
+        if let brief = start.brief {
+            try list::push{ list = &argv, item = "--append-system-prompt" }
+            try list::push{ list = &argv, item = brief }
+        }
+        if start.session.len > 0 {
+            try list::push{ list = &argv, item = "--resume" }
+            try list::push{ list = &argv, item = start.session }
+        }
+    }
+
+    // Your message, as a line of Claude's input.
+    fn write_user_text(S) { mut writer: json::Writer(S), text: []u8 } -> ! {
+        let content: [1]InputBlock = [InputBlock::text{ text }]
+        try write_input{ &writer, value = Input::user{ message = InputMessage{ role = "user", content = content[..] } } }
+        try json::end_line{ &writer }
+    }
+
+    // A stop of the running turn, as a line of Claude's input: request `stop-N`.
+    fn write_stop(S) { mut writer: json::Writer(S), n: u32 } -> ! {
+        let mut buf: [32]u8
+        let mut fixed = std::fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        try utf8::push_fmt{ &b, text = @fmt("stop-{}", n) }
+        try write_input{ &writer, value = Input::control_request{ request_id = utf8::view{ b }.bytes, request = ControlRequest{ subtype = "interrupt" } } }
+        try json::end_line{ &writer }
+    }
+
     // ---- the conversion
 
-    // What gets each event.
-    type Emit = &fn{ event: proto::Event } -> !
+    type Emit = agent::Emit
 
     enum Kind: u8 { text, thinking, tool_use }
 
     // The block whose pieces are streaming: its item, 0 until its first piece, and what kind of
     // block it is. A block gets an item only when it gives an event, so an empty one takes no
-    // number.
+    // number. Its pieces so far are the State's `text`.
     struct Open { item: u32, kind: Kind }
 
     // A tool that has started and not ended: Claude's id for the call, and its item. An id past
@@ -127,6 +176,7 @@ namespace claude {
         open: ?Open,
         tools: list::List(Tool, heap::Heap),
         session: list::List(u8, heap::Heap),
+        text: list::List(u8, heap::Heap),       // the open block's pieces so far
     }
 
     fn new_state { heap: *mut heap::Heap, item: u32, turn: u32 } -> State {
@@ -134,12 +184,14 @@ namespace claude {
             item, turn, in_turn = false, open = null,
             tools = list::new(Tool){ realloc = heap::alloc, heap },
             session = list::new(u8){ realloc = heap::alloc, heap },
+            text = list::new(u8){ realloc = heap::alloc, heap },
         }
     }
 
     fn free_state { mut state: State } {
         list::free{ list = &state.tools }
         list::free{ list = &state.session }
+        list::free{ list = &state.text }
     }
 
     // The session Claude said it is in, empty before its first turn: what `--resume` takes.
@@ -157,12 +209,13 @@ namespace claude {
     // decoded into `scratch`, which the events point into, as they point into `line`: emit
     // copies what it keeps.
     fn convert { mut state: State, line: []u8, mut scratch: arena::Arena, emit: Emit } -> ! {
+        // The whole line is checked, so that `other` keeps only JSON.
+        _ = json::from{ text = line } iferr {
+            return emit{ event = proto::Event::error{ text = "claude wrote a line that isn't JSON" } }
+        }
         let mut reader = json::Reader{ input = line, .. }
         let read = read_line{ &reader, heap = &scratch, realloc = arena::alloc } iferr {
-            let raw = json::from{ text = line } iferr {
-                return emit{ event = proto::Event::error{ text = "claude wrote a line that isn't JSON" } }
-            }
-            return emit{ event = proto::Event::other{ raw } }
+            return emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
         }
         match read {
             system{ subtype, session_id } => {
@@ -203,7 +256,7 @@ namespace claude {
                 let mut cost: ?f64 = null
                 if let raw = model_usage_since_last_result { cost = sum_cost{ raw } iferr { null } }
                 state.in_turn = false
-                state.open = null
+                try open_block{ &state, open = null }
                 try emit{ event = proto::Event::turn_ended{
                     turn = state.turn,
                     end,
@@ -220,15 +273,41 @@ namespace claude {
     }
 
     fn start_turn { mut state: State, emit: Emit } -> ! {
-        state.turn = state.turn + 1
+        state.turn = hub::next_number{ n = state.turn }
         state.in_turn = true
-        state.open = null
+        try open_block{ &state, open = null }
         try emit{ event = proto::Event::turn_started{ turn = state.turn } }
     }
 
     fn new_item { mut state: State } -> u32 {
-        state.item = state.item + 1
+        state.item = hub::next_number{ n = state.item }
         return state.item
+    }
+
+    // The open block is now `open`: its pieces so far are none.
+    fn open_block { mut state: State, open: ?Open } -> ! {
+        state.open = open
+        list::clear{ list = &state.text }
+    }
+
+    // As Claude's output ends: a turn still open ends as `end`, after the open block's pieces as
+    // its whole, every running tool ended failed, and an `error` saying `why` if there is one.
+    // No tokens: Claude says them only at a turn's end.
+    fn finish { mut state: State, end: proto::TurnEnd, why: ?[]u8, emit: Emit } -> ! {
+        if not state.in_turn { return }
+        if let open = state.open {
+            let text = list::items{ list = state.text }
+            if open.item != 0 and open.kind == Kind::text { try emit{ event = proto::Event::text{ item = open.item, text } } }
+            if open.item != 0 and open.kind == Kind::thinking { try emit{ event = proto::Event::reasoning{ item = open.item, text } } }
+        }
+        for tool in list::items{ list = state.tools } {
+            try emit{ event = proto::Event::tool_ended{ item = tool.item, output = json::Raw{ text = "null" }, failed = true, exit_code = null } }
+        }
+        list::clear{ list = &state.tools }
+        if let text = why { try emit{ event = proto::Event::error{ text } } }
+        state.in_turn = false
+        try open_block{ &state, open = null }
+        try emit{ event = proto::Event::turn_ended{ turn = state.turn, end, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
     }
 
     fn convert_stream { mut state: State, event: StreamEvent, emit: Emit } -> ! {
@@ -240,19 +319,23 @@ namespace claude {
                     tool_use => Kind::tool_use,
                     unknown => { return }
                 }
-                state.open = Open{ item = 0, kind }
+                try open_block{ &state, open = Open{ item = 0, kind } }
             }
             content_block_delta{ delta } => {
                 let open = state.open ifnull { return }
                 match delta {
                     text_delta{ text } => {
                         if open.kind == Kind::text and text.len > 0 {
-                            try emit{ event = proto::Event::text_delta{ item = take_open_item{ &state }, text } }
+                            let item = take_open_item{ &state }
+                            try add_piece{ &state, text }
+                            try emit{ event = proto::Event::text_delta{ item, text } }
                         }
                     }
                     thinking_delta{ thinking } => {
                         if open.kind == Kind::thinking and thinking.len > 0 {
-                            try emit{ event = proto::Event::reasoning_delta{ item = take_open_item{ &state }, text = thinking } }
+                            let item = take_open_item{ &state }
+                            try add_piece{ &state, text = thinking }
+                            try emit{ event = proto::Event::reasoning_delta{ item, text = thinking } }
                         }
                     }
                     unknown => {}
@@ -260,6 +343,11 @@ namespace claude {
             }
             unknown => {}
         }
+    }
+
+    fn add_piece { mut state: State, text: []u8 } -> ! {
+        try list::reserve{ list = &state.text, extra = text.len }
+        for c in text { try list::push{ list = &state.text, item = c } }
     }
 
     // The open block's item, numbered at its first piece. There is an open block.
@@ -276,6 +364,7 @@ namespace claude {
     fn take_item { mut state: State, kind: Kind } -> u32 {
         let open = state.open ifnull { return new_item{ &state } }
         state.open = null
+        list::clear{ list = &state.text }
         if open.kind != kind or open.item == 0 { return new_item{ &state } }
         return open.item
     }
@@ -288,7 +377,7 @@ namespace claude {
             }
             thinking{ thinking } => {
                 if thinking.len == 0 {
-                    state.open = null
+                    try open_block{ &state, open = null }
                     return
                 }
                 let item = take_item{ &state, kind = Kind::thinking }
@@ -316,7 +405,7 @@ namespace claude {
             let tool_result{ tool_use_id, content, is_error } = block else { continue }
             let item = end_tool{ &state, id = tool_use_id } ifnull new_item{ &state }
             let output = content ifnull json::Raw{ text = "null" }
-            try emit{ event = proto::Event::tool_ended{ item, output, failed = is_error ifnull false } }
+            try emit{ event = proto::Event::tool_ended{ item, output, failed = is_error ifnull false, exit_code = null } }
         }
     }
 

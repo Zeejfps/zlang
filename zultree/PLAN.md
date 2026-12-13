@@ -116,9 +116,16 @@ Everything is built on `main`. Nothing is committed until the owner says so.
     --include-partial-messages --permission-prompt-tool stdio --permission-mode <mode>`, plus
     `--model`, `--effort`, `--resume <session>`, `--append-system-prompt <role brief>`,
     `--mcp-config <zultree tools>` and `--allowedTools mcp__zultree`.
-  - Codex: `codex app-server`. Each thread is started with `thread/start` (or `thread/resume`)
-    with `cwd`, `model`, `approvalPolicy`, `sandbox`, `developerInstructions` (the role brief) and
+  - Codex: `codex app-server`. Each process first sends `initialize`, `initialized`,
+    `model/list` and `account/rateLimits/read`. The thread is started with `thread/start` (or
+    `thread/resume` of the saved Codex thread, with `excludeTurns`) with `cwd`, `model`,
+    `approvalPolicy`, `sandbox`, `developerInstructions` (the role brief) and
     `config.mcp_servers.zultree` (`url`, `http_headers`, `default_tools_approval_mode = "approve"`).
+    Each message is a `turn/start`, sent once no turn runs. A request's id is its method, with a
+    number after a colon for those sent more than once (`turn/start:3`); an answer to an id that
+    isn't awaited is dropped. If the resume fails, the thread says so and a new Codex thread
+    starts; if that fails, the process ends. Notifications of another Codex thread (a sub-agent's)
+    are dropped.
 - The permission mode is always passed. Without it Claude uses the user's own default, which may
   be `auto`.
 - They use your own logins, so your subscriptions pay for them.
@@ -131,6 +138,18 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   and resumes the session.
 - **Stop:** ask the agent to stop. If the turn has not ended after 5 seconds, kill the agent and
   everything it started, and mark the turn as interrupted.
+- Stop's 5 seconds start when the Stop comes, whatever the agent is doing, and only the turn it
+  was asked for is killed. Codex's stop is sent once Codex's id of that turn is known.
+- A process that ends during a turn ends it: what streamed is kept whole, a running tool ends
+  failed, and the turn ends failed (interrupted after a Stop). Messages it took that never started
+  a turn, and an exit code other than 0, get an error. A process that ends before any turn starts
+  while messages wait is started again after 1 second, then 2; after the third such end the
+  messages are dropped with an error. A process whose output has ended is killed 5 seconds later.
+- A thread whose agent is neither Claude nor Codex is refused when it is made.
+- As the server stops nothing is written; loading a log whose turn was left open ends it
+  interrupted, and says which messages didn't run. A log line that can't be read is kept in
+  `events.jsonl.bad` and replaced by an error event, so the log always loads.
+- On Linux and macOS the server ignores SIGPIPE (std can't yet: `src/posix/sigpipe.ctx`).
 
 ### 4.2 Several agents in a thread
 
@@ -187,6 +206,7 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   - **Tools:** tool started, tool output (streamed), tool ended. The kinds are command, file edit,
     file read, search, web, MCP, sub-agent, zultree tool, other. A file edit carries its diff; a
     command carries its exit code.
+  - **Diff:** the turn's diff, once at its end (Codex only).
   - **Approvals:** approval asked, approval answered.
   - **Plan:** an agent's to-do list changed.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
@@ -240,7 +260,7 @@ Every agent has a mode, and the mode can change between turns:
 | **Ask** | every edit and command | `manual` | `untrusted` + `workspace-write` |
 | **Auto-edit** | commands only | `acceptEdits` | `on-request` + `workspace-write` |
 | **Full** | nothing | `bypassPermissions` | `never` + `danger-full-access` |
-| **Plan** | read only, writes a plan | `plan` | `read-only` |
+| **Plan** | read only, writes a plan | `plan` | `never` + `read-only` |
 
 - Answers: **allow once**, **allow for this agent** (same tool and command start, or same path
   pattern), **deny** (with an optional message). The server answers repeat requests itself.
@@ -252,6 +272,9 @@ Every agent has a mode, and the mode can change between turns:
   and the others are told it was already answered.
 - If the server restarts while an approval waits, the approval is cancelled and the turn is marked
   interrupted. Continuing resumes the session and the agent asks again.
+- Until approvals are built (M4 step 4) every agent runs in Full mode. A Codex request that still
+  comes is answered by the mode: allowed in Full, refused in the others. Other Codex requests get
+  an error answer.
 
 ### 4.10 Inside the server
 
@@ -297,7 +320,8 @@ Every agent has a mode, and the mode can change between turns:
 - To read older history: `history{thread, before_turn, count}`, which sends whole turns, with
   finished items only (no streamed pieces).
 - On connect, the client gets the thread list with title, status, agents, last activity and any
-  waiting approval, and the project's todo lists.
+  waiting approval, the project's todo lists, and the models each agent offers (Codex's come once
+  a Codex process has started).
 - Messages that change things (new thread, add agent, send message, answer approval, stop, archive,
   revert, change mode, edit todo item) get a reply saying whether they worked.
 - Images go as binary WebSocket messages.
@@ -561,7 +585,7 @@ test passes.
 
 ### M4: Full server
 
-- [ ] 1. Codex.
+- [x] 1. Codex.
 - [ ] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
 - [ ] 3. Checkpoints and revert.
 - [ ] 4. Approvals and modes.
@@ -569,6 +593,9 @@ test passes.
 - [ ] 6. `service install`, starting a detached server, devices and revoking.
 
 **Done when:** each item has fakeagent tests that pass, and both real agents work through it.
+
+The live tests: `kotor/tools/ctxc test zultree/server live_claude -- claude` and
+`kotor/tools/ctxc test zultree/server live_codex -- codex`.
 
 ### M5: Building blocks
 
@@ -683,6 +710,11 @@ in `zultree/fixtures/`.
 - **Models:** `model/list` returns the models with the effort levels each supports.
 - **Usage:** `account/rateLimits/read` and `account/rateLimits/updated` give percent used and reset
   time. `thread/tokenUsage/updated` gives tokens. There is no cost (subscription).
+- **Tokens:** `thread/tokenUsage/updated` gives the thread's totals; a resumed process sends them
+  first, so a turn's tokens are the totals at its end less those before it.
+- **Interrupted:** the turn's unfinished `agentMessage` gets no `item/completed`.
+- **Checked again** on 2026-12-12 with codex-cli 0.177.1 (M4 step 1's live test): string request
+  ids are accepted, and `thread/resume` in a new process keeps the conversation.
 
 ### Both
 

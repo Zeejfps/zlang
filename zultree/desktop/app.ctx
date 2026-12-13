@@ -231,13 +231,13 @@ namespace desk {
             open_add_project{ &app }
             return
         }
-        ask_thread_in{ &app, &mailbox, &mem, project }
+        ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude }
     }
 
-    // A new thread in `project` of the app's server, its tab opened and its row shown in Threads
-    // when it comes (take_made_thread).
-    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32 } {
-        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project } iferr {}
+    // A new thread in `project` of the app's server, with an agent of `agent`, its tab opened and
+    // its row shown in Threads when it comes (take_made_thread).
+    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, agent: proto::Agent } {
+        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project, agent } iferr {}
     }
 
     // Add project's dialog, opened on the app's own server.

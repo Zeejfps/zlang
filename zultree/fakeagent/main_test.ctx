@@ -2,7 +2,7 @@
 // its number; the fields it compares and the exit code it ends with. Its replay runs through
 // the server's tests (zultree/server/src/agent_test.ctx).
 
-use std::{Io, Mem, Test, alloc, arena, mem}
+use std::{Io, Mem, Proc, Test, Threads, alloc, arena, list, mem}
 
 namespace fakeagent_tests {
     const RECORDING: []u8 = "{\"t\": 1, \"dir\": \"meta\", \"line\": \"{\\\"argv\\\": [\\\"claude\\\"]}\"}\n{\"t\": 2, \"dir\": \"in\", \"line\": \"{\\\"type\\\": \\\"user\\\"}\"}\n\n{\"t\": 3, \"dir\": \"out\", \"line\": \"{\\\"type\\\":\\\"result\\\",\\\"text\\\":\\\"a\\\\nb\\\"}\"}\r\n{\"dir\": \"meta\", \"line\": \"{\\\"exit\\\": 3}\", \"t\": 4}\n"
@@ -36,12 +36,41 @@ namespace fakeagent_tests {
 
     // A test's standard input is empty: the input ends where the recording waits for a message.
     #test
-    fn input_that_ends_early_fails { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    fn input_that_ends_early_fails { mut t: Test, mut io: Io, mut threads: Threads, mut proc: Proc, mut mem: Mem } -> ! {
         let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         let mut heap = arena::new{ buf = pages }
         let rows = try fakeagent::read_rows{ text = RECORDING, &heap }
         let mut into: [256]u8
-        @expect(&t, fakeagent::replay{ &io, rows, into = into[..] } == 1)
-        @expect(&t, fakeagent::replay{ &io, rows = rows[2..], into = into[..] } == 3)
+        @expect(&t, fakeagent::replay{ &io, &threads, &proc, &heap, rows, into = into[..] } == 1)
+        @expect(&t, fakeagent::replay{ &io, &threads, &proc, &heap, rows = rows[2..], into = into[..] } == 3)
+    }
+
+    // Codex's messages: a request, a notification and an answer are told apart by their method,
+    // and a request's id is found as it is written, so its answer can take the id it was sent with.
+    #test
+    fn json_rpc_messages_and_their_ids { mut t: Test, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let request: []u8 = "{\"jsonrpc\": \"2.0\", \"id\": 4, \"method\": \"thread/start\", \"params\": {}}"
+        let sent: []u8 = "{\"jsonrpc\":\"2.0\",\"id\":\"thread/start\",\"method\":\"thread/start\",\"params\":{\"cwd\":\"x\"}}"
+        @expect(&t, fakeagent::kind_of{ text = request } == "thread/start")
+        @expect(&t, fakeagent::kind_of{ text = "{\"id\":4,\"result\":{}}" } == "answer")
+        @expect(&t, fakeagent::kind_of{ text = "{\"type\":\"user\"}" } == "user")
+        @expect(&t, fakeagent::kind_of{ text = "[1]" } == "?")
+        let at = fakeagent::find_value{ text = sent, name = "id" } ifnull fakeagent::Span{ from = 0, to = 0 }
+        @expect(&t, sent[at.from..at.to] == "\"thread/start\"")
+        let mut ids = list::new(fakeagent::IdPair){ realloc = arena::alloc, &heap }
+        @expect(&t, fakeagent::keep_id{ &heap, &ids, recorded = request, sent })
+        @require(&t, ids.len == 1)
+        let pair = list::items{ list = ids }[0]
+        @expect(&t, pair.recorded == "4")
+        @expect(&t, pair.sent == "\"thread/start\"")
+        // An answer must have the recorded answer's id.
+        @expect(&t, fakeagent::is_same_answer{ recorded = "{\"id\": 7, \"result\": {}}", got = "{\"id\":7,\"result\":{\"decision\":\"accept\"}}" })
+        @expect(&t, not fakeagent::is_same_answer{ recorded = "{\"id\": 7, \"result\": {}}", got = "{\"id\":99,\"result\":{}}" })
+        @expect(&t, fakeagent::is_same_answer{ recorded = request, got = sent })
+        // An answer the server sends keeps no id.
+        @expect(&t, fakeagent::keep_id{ &heap, &ids, recorded = "{\"id\":0,\"result\":{}}", sent = "{\"id\":0,\"result\":{}}" })
+        @expect(&t, ids.len == 1)
     }
 }

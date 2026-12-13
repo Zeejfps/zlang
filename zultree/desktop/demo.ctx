@@ -103,7 +103,7 @@ namespace desk {
         try client::add_text{ text = &title, bytes = d.title }
         let last_time = if d.ago > 0 and now > d.ago { now - d.ago } else { now }
         try list::push{ list = &c.threads, item = client::Thread{
-            id = d.id, project = d.project, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent,
+            id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent,
         } }
     }
 }

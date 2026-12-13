@@ -1,0 +1,170 @@
+// Recorded sessions (zultree/fixtures) summed up, one event a line, for the tests of Claude's and
+// Codex's conversions (claude_test.ctx, codex_test.ctx): a test gives the summary a session
+// should give.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, fs, io, json, list, mem, test, utf8}
+
+namespace summary_tests {
+    // A recorded session's row (zultree/fixtures/README.md).
+    #json_gen::codec
+    struct Row { dir: []u8, line: []u8 }
+
+    // An event's line in a summary: its type and what tells it apart, with a run of pieces of
+    // one item as one line.
+    fn write_event { mut b: utf8::Builder(arena::Arena), event: proto::Event } -> ! {
+        match event {
+            turn_started{ turn } => { try utf8::push_fmt{ &b, text = @fmt("turn_started {}", turn) } }
+            turn_ended{ turn, end, usage } => {
+                try utf8::push_fmt{ &b, text = @fmt("turn_ended {} {:?} in={} out={} cost={}", turn, end, usage.input_tokens, usage.output_tokens, usage.cost_usd != null) }
+            }
+            user_text => { try utf8::push_fmt{ &b, text = @fmt("user_text") } }
+            text_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("text_delta {}", item) } }
+            text{ item, text } => { try utf8::push_fmt{ &b, text = @fmt("text {} {}", item, first_line{ text }) } }
+            reasoning_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("reasoning_delta {}", item) } }
+            reasoning{ item } => { try utf8::push_fmt{ &b, text = @fmt("reasoning {}", item) } }
+            tool_started{ item, name, kind } => { try utf8::push_fmt{ &b, text = @fmt("tool_started {} {} {:?}", item, name, kind) } }
+            tool_output_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("tool_output_delta {}", item) } }
+            tool_ended{ item, failed, exit_code } => {
+                if let code = exit_code {
+                    try utf8::push_fmt{ &b, text = @fmt("tool_ended {} failed={} exit={}", item, failed, code) }
+                } else {
+                    try utf8::push_fmt{ &b, text = @fmt("tool_ended {} failed={}", item, failed) }
+                }
+            }
+            turn_diff{ turn, diff } => { try utf8::push_fmt{ &b, text = @fmt("turn_diff {} {}", turn, first_line{ text = diff }) } }
+            session{ id } => { try utf8::push_fmt{ &b, text = @fmt("session {}", id) } }
+            error{ text } => { try utf8::push_fmt{ &b, text = @fmt("error {}", first_line{ text }) } }
+            other{ raw } => { try utf8::push_fmt{ &b, text = @fmt("other {}", type_of{ raw }) } }
+            unknown => { try utf8::push_fmt{ &b, text = @fmt("unknown") } }
+        }
+    }
+
+    // text up to its first line feed, and at most 40 bytes of it.
+    fn first_line { text: []u8 } -> []u8 from text {
+        let mut n: usize = 0
+        while n < text.len and n < 40 and text[n] != '\n' { n = n + 1 }
+        return text[..n]
+    }
+
+    // A message's "type" (Claude's) or "method" (Codex's), for an `other`; "answer" for an
+    // answer to a request of the server's (Codex's).
+    fn type_of { raw: json::Raw } -> []u8 from raw {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        _ = json::read_token{ &reader } iferr { return "?" }
+        while true {
+            let k = json::read_token{ &reader } iferr { return "?" }
+            let key{ text } = k else { return "answer" }
+            if json::match_string{ text, s = "type" } or json::match_string{ text, s = "method" } {
+                let string{ text } = json::read_token{ &reader } iferr { return "?" } else { return "?" }
+                return text
+            }
+            json::skip_value{ &reader } iferr { return "?" }
+        }
+        return "?"
+    }
+
+    // What collects the summary: the lines so far, and the last line and how many times it came.
+    struct Summary { b: utf8::Builder(arena::Arena), last: [256]u8, last_len: usize, times: u32 }
+
+    fn add { mut summary: Summary, mut line: arena::Arena, event: proto::Event } -> ! {
+        let mut one = utf8::builder{ realloc = arena::alloc, heap = &line }
+        try write_event{ b = &one, event }
+        let text = utf8::view{ b = one }.bytes
+        let n = @min(text.len, 256)
+        if summary.times > 0 and summary.last[..summary.last_len] == text[..n] and is_piece{ event } {
+            summary.times = summary.times + 1
+            return
+        }
+        try flush{ &summary }
+        for c at i in text[..n] { summary.last[i] = c }
+        summary.last_len = n
+        summary.times = 1
+    }
+
+    // A line of the summary that isn't an event's: what a conversion tells.
+    fn add_text { mut summary: Summary, text: []u8 } -> ! {
+        try flush{ &summary }
+        let n = @min(text.len, 256)
+        for c at i in text[..n] { summary.last[i] = c }
+        summary.last_len = n
+        summary.times = 1
+    }
+
+    fn is_piece { event: proto::Event } -> bool {
+        return event is text_delta or event is reasoning_delta
+    }
+
+    fn flush { mut summary: Summary } -> ! {
+        if summary.times == 0 { return }
+        try utf8::push_fmt{ b = &summary.b, text = @fmt("{}", summary.last[..summary.last_len]) }
+        if summary.times > 1 { try utf8::push_fmt{ b = &summary.b, text = @fmt(" x{}", summary.times) } }
+        try utf8::push_fmt{ b = &summary.b, text = @fmt("\n") }
+        summary.times = 0
+    }
+
+    // A line of a session: written to the agent (`input`), or by it.
+    struct Line { input: bool, text: []u8 }
+
+    // What converts one of the session's lines into the summary: the agent's lines, and those
+    // written to it, which a conversion may need to know of (Codex's requests).
+    type Convert = &fn{ input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: Summary } -> ! from lines and &lines and summary and &summary
+
+    // A session's summary: the conversion of every line the agent wrote in fixtures/NAME, with
+    // those written to it.
+    fn summarize { mut t: Test, mut fs: Fs, mut mem: Mem, mut heap: arena::Arena, name: []u8, convert: Convert } -> ![]u8 {
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/../../fixtures/{}", test::dir{ &t }, name) }
+        let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+        let mut out = list::new(Line){ realloc = arena::alloc, &heap }
+        let mut start: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            let line = text[start..i]
+            start = i + 1
+            let mut reader = json::Reader{ input = line, .. }
+            let row = try read_row{ &reader, &heap, realloc = arena::alloc }
+            if row.dir == "out" or row.dir == "in" { try list::push{ list = &out, item = Line{ input = row.dir == "in", text = row.line } } }
+        }
+        return try summarize_lines{ &mem, &heap, lines = list::items{ list = out }, convert }
+    }
+
+    // The summary of `lines`.
+    fn summarize_lines { mut mem: Mem, mut heap: arena::Arena, lines: []Line, convert: Convert } -> ![]u8 {
+        let pages = mem::pages{ &mem, size = 4 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..2 << 20] }
+        let mut one = arena::new{ buf = pages[2 << 20..] }
+        let mut summary = Summary{ b = utf8::builder{ realloc = arena::alloc, &heap }, last = [0; 256], last_len = 0, times = 0 }
+        for line in lines {
+            arena::reset{ heap = &scratch }
+            arena::reset{ heap = &one }
+            // A line the conversion fails on is a line of the summary, which the test then shows.
+            let r = convert{ input = line.input, line = line.text, &scratch, lines = &one, &summary }
+            if r is err{ error } {
+                let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+                try utf8::push_fmt{ &b, text = @fmt("convert failed: {}", error) }
+                try add_text{ &summary, text = utf8::view{ b }.bytes }
+            }
+        }
+        try flush{ &summary }
+        let all = utf8::view{ b = summary.b }.bytes
+        return if all.len > 0 { all[..all.len - 1] } else { all }
+    }
+
+    fn new_arena { mut mem: Mem } -> !arena::Arena {
+        let pages = mem::pages{ &mem, size = 16 << 20 } ifnull { return alloc::out_of_memory }
+        return arena::new{ buf = pages }
+    }
+
+    // Checks that session `name`'s summary is `want`.
+    fn check { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8, convert: Convert } -> ! {
+        let mut heap = try new_arena{ &mem }
+        defer mem::release{ &mem, pages = heap.buf }
+        let got = summarize{ &t, &fs, &mem, &heap, name, convert } iferr err{ error } {
+            io::eprint_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, got == want)
+    }
+}

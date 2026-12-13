@@ -1,13 +1,9 @@
 // The conversion of Claude's output, over the sessions recorded in zultree/fixtures: each
-// session's events, summed up one a line, are what the conversion should give.
+// session's events, summed up one a line (summary_test.ctx), are what the conversion should give.
 
-use std::{Fs, Io, Mem, Test, alloc, arena, fs, heap, io, json, mem, test, utf8}
+use std::{Fs, Io, Mem, Test, arena, heap}
 
 namespace claude_tests {
-    // A recorded session's row (zultree/fixtures/README.md).
-    #json_gen::codec
-    struct Row { dir: []u8, line: []u8 }
-
     // What each recorded session gives, summed up.
     const SLOT_PLAIN: []u8 =
         \\session 9e51980b-4ba8-4709-9317-7cccc0536217
@@ -107,126 +103,18 @@ namespace claude_tests {
 
     const INITIALIZE: []u8 = ""
 
-    // An event's line in a summary: its type and what tells it apart, with a run of pieces of
-    // one item as one line.
-    fn write_event { mut b: utf8::Builder(arena::Arena), event: proto::Event } -> ! {
-        match event {
-            turn_started{ turn } => { try utf8::push_fmt{ &b, text = @fmt("turn_started {}", turn) } }
-            turn_ended{ turn, end, usage } => {
-                try utf8::push_fmt{ &b, text = @fmt("turn_ended {} {:?} in={} out={} cost={}", turn, end, usage.input_tokens, usage.output_tokens, usage.cost_usd != null) }
-            }
-            user_text => { try utf8::push_fmt{ &b, text = @fmt("user_text") } }
-            text_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("text_delta {}", item) } }
-            text{ item, text } => { try utf8::push_fmt{ &b, text = @fmt("text {} {}", item, first_line{ text }) } }
-            reasoning_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("reasoning_delta {}", item) } }
-            reasoning{ item } => { try utf8::push_fmt{ &b, text = @fmt("reasoning {}", item) } }
-            tool_started{ item, name, kind } => { try utf8::push_fmt{ &b, text = @fmt("tool_started {} {} {:?}", item, name, kind) } }
-            tool_ended{ item, failed } => { try utf8::push_fmt{ &b, text = @fmt("tool_ended {} failed={}", item, failed) } }
-            session{ id } => { try utf8::push_fmt{ &b, text = @fmt("session {}", id) } }
-            error{ text } => { try utf8::push_fmt{ &b, text = @fmt("error {}", first_line{ text }) } }
-            other{ raw } => { try utf8::push_fmt{ &b, text = @fmt("other {}", type_of{ raw }) } }
-            unknown => { try utf8::push_fmt{ &b, text = @fmt("unknown") } }
-        }
-    }
-
-    // text up to its first line feed, and at most 40 bytes of it.
-    fn first_line { text: []u8 } -> []u8 from text {
-        let mut n: usize = 0
-        while n < text.len and n < 40 and text[n] != '\n' { n = n + 1 }
-        return text[..n]
-    }
-
-    // A message's "type", for an `other`.
-    fn type_of { raw: json::Raw } -> []u8 from raw {
-        let mut reader = json::Reader{ input = raw.text, .. }
-        _ = json::read_token{ &reader } iferr { return "?" }
-        while true {
-            let k = json::read_token{ &reader } iferr { return "?" }
-            let key{ text } = k else { return "?" }
-            if json::match_string{ text, s = "type" } {
-                let string{ text } = json::read_token{ &reader } iferr { return "?" } else { return "?" }
-                return text
-            }
-            json::skip_value{ &reader } iferr { return "?" }
-        }
-        return "?"
-    }
-
-    // What collects the summary: the lines so far, and the last line and how many times it came.
-    struct Summary { b: utf8::Builder(arena::Arena), last: [256]u8, last_len: usize, times: u32 }
-
-    fn add { mut summary: Summary, mut line: arena::Arena, event: proto::Event } -> ! {
-        let mut one = utf8::builder{ realloc = arena::alloc, heap = &line }
-        try write_event{ b = &one, event }
-        let text = utf8::view{ b = one }.bytes
-        let n = @min(text.len, 256)
-        if summary.times > 0 and summary.last[..summary.last_len] == text[..n] and is_piece{ event } {
-            summary.times = summary.times + 1
-            return
-        }
-        try flush{ &summary }
-        for c at i in text[..n] { summary.last[i] = c }
-        summary.last_len = n
-        summary.times = 1
-    }
-
-    fn is_piece { event: proto::Event } -> bool {
-        return event is text_delta or event is reasoning_delta
-    }
-
-    fn flush { mut summary: Summary } -> ! {
-        if summary.times == 0 { return }
-        try utf8::push_fmt{ b = &summary.b, text = @fmt("{}", summary.last[..summary.last_len]) }
-        if summary.times > 1 { try utf8::push_fmt{ b = &summary.b, text = @fmt(" x{}", summary.times) } }
-        try utf8::push_fmt{ b = &summary.b, text = @fmt("\n") }
-        summary.times = 0
-    }
-
-    // A session's summary: the conversion of every line Claude wrote in fixtures/NAME.
-    fn summarize { mut t: Test, mut fs: Fs, mut mem: Mem, mut heap: arena::Arena, name: []u8 } -> ![]u8 {
-        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-        try utf8::push_fmt{ b = &path, text = @fmt("{}/../../fixtures/{}", test::dir{ &t }, name) }
-        let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
-        let mut h = heap::new{ &mem }
-        let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
-        defer claude::free_state{ &state }
-        let pages = mem::pages{ &mem, size = 4 << 20 } ifnull { return alloc::out_of_memory }
-        defer mem::release{ &mem, pages }
-        let mut scratch = arena::new{ buf = pages[..2 << 20] }
-        let mut lines = arena::new{ buf = pages[2 << 20..] }
-        let mut summary = Summary{ b = utf8::builder{ realloc = arena::alloc, &heap }, last = [0; 256], last_len = 0, times = 0 }
-        let mut start: usize = 0
-        for c at i in text {
-            if c != '\n' { continue }
-            let line = text[start..i]
-            start = i + 1
-            arena::reset{ heap = &scratch }
-            let mut reader = json::Reader{ input = line, .. }
-            let row = try read_row{ &reader, heap = &scratch, realloc = arena::alloc }
-            if row.dir != "out" { continue }
-            arena::reset{ heap = &lines }
-            try claude::convert{ &state, line = row.line, &scratch, emit = add{ &summary, line = &lines, _ } }
-        }
-        try flush{ &summary }
-        let all = utf8::view{ b = summary.b }.bytes
-        return if all.len > 0 { all[..all.len - 1] } else { all }
-    }
-
-    fn new_arena { mut mem: Mem } -> !arena::Arena {
-        let pages = mem::pages{ &mem, size = 16 << 20 } ifnull { return alloc::out_of_memory }
-        return arena::new{ buf = pages }
+    // Claude's line, converted into the summary.
+    fn convert_claude { mut state: claude::State, input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: summary_tests::Summary } -> ! {
+        if input { return }
+        try claude::convert{ &state, line, &scratch, emit = summary_tests::add{ &summary, line = &lines, _ } }
     }
 
     // Checks that session `name`'s summary is `want`.
     fn check { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8 } -> ! {
-        let mut heap = try new_arena{ &mem }
-        defer mem::release{ &mem, pages = heap.buf }
-        let got = summarize{ &t, &fs, &mem, &heap, name } iferr err{ error } {
-            io::eprint_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
-            @expect(&t, false)
-            return
-        }
-        @expect(&t, got == want)
+        let mut h = heap::new{ &mem }
+        let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
+        defer claude::free_state{ &state }
+        try summary_tests::check{ &t, &io, &fs, &mem, name, want, convert = convert_claude{ &state, _ } }
     }
 
     #test

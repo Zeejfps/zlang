@@ -12,8 +12,9 @@
 use std::{alloc, json}
 
 namespace proto {
-    // The protocol's version. A client and a server talk only when theirs are the same.
-    const VERSION: u32 = 1
+    // The protocol's version. A client and a server talk only when theirs are the same. 2: a
+    // thread has an agent, Claude or Codex.
+    const VERSION: u32 = 2
 
     // ---- client to server
 
@@ -28,12 +29,14 @@ namespace proto {
         new_pair_code{ request: u32 },
         // Adds the git repo at `path`, a path on the server's machine, as a project.
         add_project{ request: u32, path: []u8 },
-        // Starts a thread in the project, in its slot.
-        new_thread{ request: u32, project: u32 },
+        // Starts a thread in the project, in its slot, with an agent of `agent`.
+        new_thread{ request: u32, project: u32, agent: Agent },
         // Your message to the thread's agent.
         send{ request: u32, thread: u64, text: []u8 },
         // Follows a thread: every event after number `after`, then each new one.
         subscribe{ thread: u64, after: u64 },
+        // Stops the thread's running turn (PLAN.md §4.1).
+        stop{ request: u32, thread: u64 },
         unknown,
     }
 
@@ -65,16 +68,28 @@ namespace proto {
         projects{ projects: []Project },
         // Every thread, on connecting and when one is added or changes.
         threads{ threads: []Thread },
+        // The models an agent offers, on connecting and when they change. Codex's come when its
+        // first process starts.
+        models{ agent: Agent, models: []Model },
         unknown,
     }
 
     #json_gen::codec
     struct Project { id: u32, path: []u8 }
 
-    // A thread: its project, its title (the first line of its first message, empty before one),
-    // whether its agent is working, and its last event's number and time.
+    // A thread: its project, its agent, its title (the first line of its first message, empty
+    // before one), whether its agent is working, and its last event's number and time.
     #json_gen::codec
-    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64 }
+    struct Thread { id: u64, project: u32, agent: Agent = Agent::claude, title: []u8, status: Status, last_event: u64, last_time: u64 }
+
+    // Which program an agent is.
+    #json_gen::codec
+    enum Agent: u8 { claude, codex, unknown }
+
+    // A model an agent offers: its id, its name for people, the reasoning efforts it takes, the
+    // one it uses unless told, and whether the agent uses it unless told.
+    #json_gen::codec
+    struct Model { id: []u8, name: []u8, efforts: [][]u8, effort: []u8, default: bool }
 
     #json_gen::codec
     enum Status: u8 { idle, running, unknown }
@@ -114,9 +129,13 @@ namespace proto {
         // An agent started a tool: the agent's id for the call, the tool's name, what kind of
         // tool it is, and its input.
         tool_started{ item: u32, id: []u8, name: []u8, kind: ToolKind, input: json::Raw },
-        // A tool ended: what it gave back, as the agent sent it, and whether it failed or was
-        // refused.
-        tool_ended{ item: u32, output: json::Raw, failed: bool },
+        // A piece of a running tool's output, as it comes (Codex's commands).
+        tool_output_delta{ item: u32, text: []u8 },
+        // A tool ended: what it gave back, as the agent sent it, whether it failed or was
+        // refused, and a command's exit code.
+        tool_ended{ item: u32, output: json::Raw, failed: bool, exit_code: ?i64 },
+        // The changes a turn made, as a unified diff, once at its end (Codex's).
+        turn_diff{ turn: u32, diff: []u8 },
         // The agent's session, which resuming it needs: at its first turn, and when it changes.
         session{ id: []u8 },
         // Something went wrong in a turn, in the agent's words.

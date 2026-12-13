@@ -1,14 +1,15 @@
 // What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects, in
 // state.json in the data folder, the paired devices in devices.json (pair.ctx), and each
-// thread's meta.json in its folder (its project and where its agent works), written when the
-// thread is made. Each is written whole to a new file,
+// thread's meta.json in its folder (its project, its agent, Claude or Codex, and where it
+// works), written when the thread is made. Each is written whole to a new file,
 // then renamed over the old.
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
-// rest: its title, its agent's session, its last item and turn. A project's slot is its newest
+// rest: its title, its agent's session (Claude's session or Codex's thread, which a new process
+// resumes), its last item and turn. A project's slot is its newest
 // thread's.
 
-use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem, slice, utf8}
+use std::{Fs, Mem, alloc, arena, fixed, fs, heap, json, list, mem, slice, utf8}
 
 namespace store {
     #json_gen::codec
@@ -18,7 +19,7 @@ namespace store {
     struct SavedProject { id: u32, repo: []u8, slot: []u8 }
 
     #json_gen::codec
-    struct ThreadMeta { id: u64, project: u32, cwd: []u8 }
+    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8 }
 
     #json_gen::codec
     struct SavedDevices { devices: []SavedDevice }
@@ -73,11 +74,11 @@ namespace store {
     }
 
     // Writes thread `id`'s meta.json into its folder `dir`.
-    fn write_meta { mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, cwd: []u8 } -> ! {
+    fn write_meta { mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, cwd } }
+        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
         try replace{ &fs, path = try data::join{ into = buf[..], dir, name = "meta.json" }, bytes = json::view{ writer } }
@@ -160,7 +161,7 @@ namespace store {
         }
         let mut reader = json::Reader{ input = text, .. }
         let meta = read_thread_meta{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "meta.json" } }
-        try hub::add_thread{ &value, &fs, id, project = meta.project, dir, cwd = meta.cwd }
+        try hub::add_thread{ &value, &fs, id, project = meta.project, kind = meta.agent, dir, cwd = meta.cwd }
         value.next_id = @max(value.next_id, id + 1)
         let t = hub::find{ value, id } ifnull { return }
         let mut eb: [4096]u8
@@ -173,9 +174,25 @@ namespace store {
             _ = try hub::note{ t, time = record.time, event = record.event }
             arena::restore{ heap = &scratch, to = m }
         }
-        // A turn running when the server stopped ended then.
-        t.busy = false
-        t.pending = 0
+        // A turn running when the server stopped ended then, and messages its agent hadn't run
+        // won't run: the log says so.
+        let time = t.last_time
+        let turn = t.turn
+        let busy = t.busy
+        let pending = t.pending
+        if busy {
+            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        }
+        if pending > 0 {
+            let mut buf: [128]u8
+            let mut f = fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+            try utf8::push_fmt{ &b, text = @fmt("{} of your messages didn't run: the server stopped", pending) }
+            _ = try hub::record{ &value, &fs, &mem, thread = id, agent = 1, time, event = proto::Event::error{ text = utf8::view{ b }.bytes } }
+        }
+        let u = hub::find{ value, id } ifnull { return }
+        u.busy = false
+        u.pending = 0
         if meta.project != 0 {
             if let p = hub::find_project{ value, id = meta.project } { p.holder = @max(p.holder, id) }
         }

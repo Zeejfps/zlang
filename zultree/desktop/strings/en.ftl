@@ -1,8 +1,6 @@
 ### zultree's words (the desktop app): the build makes strings.ctx of this file and its
 ### translations (l10n/build/generate.ctx says how).
 
--agent = Claude
-
 # The main window's title: the program's name.
 window-title = zultree
 # The main window's title while a thread is followed: its title and its project's folder.
@@ -54,8 +52,10 @@ server-tip-why = { $state }: { $why }
 threads-no-projects = No projects yet. Add a git repo with Add project… below.
 threads-no-threads = No threads.
 threads-no-match = No thread matches.
-# A project's button that starts a thread in it.
+# A project's button that starts a thread in it, and its menu's items: which agent.
 threads-new-in = New thread in { $project }
+threads-new-with-claude = New thread with Claude
+threads-new-with-codex = New thread with Codex
 threads-add-project = Add project…
     .tooltip = Add a git repo on a server's machine
 # What a folded project's threads are doing.
@@ -86,7 +86,11 @@ age-hours = { $n }h
 age-days = { $n }d
 
 ## A thread's tab: its transcript and the composer.
-composer-hint = Message { -agent }
+# The composer's hint: the thread's agent ($agent: claude or codex).
+composer-hint = Message { $agent ->
+    [codex] Codex
+   *[claude] Claude
+}
 composer-tooltip = Enter sends it, Shift+Enter starts a new line
 composer-send = Send
 ## The composer's pictures (attach.ctx): a picture's tooltip (what is sent: its name, its kind,
@@ -112,7 +116,11 @@ transcript-empty = Nothing yet.
 
 ## A transcript entry's heading: who wrote it.
 entry-you = You
-entry-agent = { -agent }
+# An agent's text: the thread's agent ($agent: claude or codex).
+entry-agent = { $agent ->
+    [codex] Codex
+   *[claude] Claude
+}
 entry-thinking = Thinking
 entry-tool = Tool
 entry-tool-failed = Tool (failed)

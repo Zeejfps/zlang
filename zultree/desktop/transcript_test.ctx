@@ -293,3 +293,22 @@ fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
         if word == "report" { @expect(&t, opened.len == 0) } else { @expect(&t, opened == "https://x.org") }
     }
 }
+
+// A Codex thread's composer and its agent's entries say Codex, a Claude thread's Claude.
+#test
+fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try add_thread{ c = &app.client, id = 8, project = 1 }
+    list::items{ list = app.client.threads }[app.client.threads.len - 1].agent = proto::Agent::codex
+    @expect(&t, desk::get_agent_name{ app, thread = 8 } == "codex")
+    @expect(&t, desk::get_agent_name{ app, thread = 99 } == "claude")
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 1, whole = true, text = "hi" }
+    let e = list::items{ list = entries }[0]
+    @expect(&t, desk::get_entry_head{ &ui, e, agent = "codex" } == "Codex")
+    @expect(&t, desk::get_entry_head{ &ui, e, agent = "claude" } == "Claude")
+    ui::write_fmt{ &ui, text = tr::composer_hint{ lang = ui.lang, agent = "codex", _ } }
+    @expect(&t, ui::take_text{ &ui } == "Message Codex")
+}

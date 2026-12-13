@@ -1,16 +1,18 @@
 // The server's state that its tasks share (PLAN.md §4.10): the threads, each with its log in
-// memory, its open events.jsonl, the messages waiting for its agent, and whether its agent
-// runs. It is one value under a lock, a sync::Guarded(Hub): every task reaches it through
-// sync::with and sync::when, with callbacks that are short and never wait.
+// memory, its open events.jsonl, the messages waiting for its agent, whether its agent runs, and
+// what its agent's tasks pass each other (Link, agent.ctx). It is one value under a lock, a
+// sync::Guarded(Hub): every task reaches it through sync::with and sync::when, with callbacks
+// that are short and never wait.
 //
 // Every event of a thread goes through `record`, under the lock, which numbers it, writes its
 // line to events.jsonl and then adds it to the log in memory, so the numbers follow the file,
 // and nobody is sent an event that isn't on disk. Its write is a short one, to the system's
 // file cache.
 //
-// What clients are sent comes from here too (conn.ctx): `projects_version` and
-// `threads_version` count the changes to the project and thread lists, and each connection says
-// which version of each it was sent, which threads it follows, and how far it was sent each.
+// What clients are sent comes from here too (conn.ctx): `projects_version`, `threads_version`
+// and `models_version` count the changes to the project and thread lists and to Codex's models,
+// and each connection says which version of each it was sent, which threads it follows, and how
+// far it was sent each.
 
 use std::{Fs, Mem, fs, heap, json, list, slice, utf8}
 
@@ -25,6 +27,30 @@ namespace hub {
     // A message waiting for its thread's agent: its text, from the hub's heap.
     struct Message { text: []mut u8 }
 
+    // Where a Stop of the thread's turn is (PLAN.md §4.1): asked by a client, then sent to the
+    // agent by its writing task, until the turn ends.
+    enum Stop: u8 { none, asked, sent }
+
+    // What an agent's process needs passed between its tasks (agent.ctx): lines for its input
+    // that go ahead of your messages (answers to its requests); the ids of the server's requests
+    // whose answers haven't come (Codex's, each as codex::id_key gives it); whether it takes your
+    // messages now; whether one was written whose turn hasn't started; the agent's own id of the
+    // running turn and the thread's turn it is (Codex's, which its stop names); the Stop and the
+    // turn it was asked for; and whether the process is to end: it can't go on (`close`), or its
+    // input can't be written (`broken`).
+    struct Link {
+        outbox: list::List(Message, heap::Heap),
+        requests: list::List(Message, heap::Heap),
+        open: bool,
+        asked: bool,
+        turn: list::List(u8, heap::Heap),
+        turn_number: u32,
+        stop: Stop,
+        stop_turn: u32,
+        close: bool,
+        broken: bool,
+    }
+
     // A git repo whose threads work in its slot (slot.ctx): `holder` is the thread that has the
     // slot, 0 while it is free.
     struct Project { id: u32, repo: []mut u8, slot: []mut u8, holder: u64 }
@@ -34,15 +60,18 @@ namespace hub {
         project: u32,                           // its project's id; 0 for none
         dir: []mut u8,                          // its folder in the data folder
         cwd: []mut u8,                          // where its agent works
+        kind: proto::Agent,                     // its agent's program
         events: fs::File,                       // its events.jsonl, open to append
         lines: log::Lines,                      // its log
         inbox: list::List(Message, heap::Heap), // messages for its agent, oldest first
         agent: Agent,
+        link: Link,                             // its agent's process, while one runs
         session: list::List(u8, heap::Heap),    // its agent's session, as its last `session` event said
         item: u32,                              // its last item's number
         turn: u32,                              // its last turn's number
         ended: u32,                             // how many turns have ended
-        exited: bool,                           // its agent's process has ended, and its task hasn't seen it yet
+        exited: bool,                           // its agent's output has ended, and its tasks haven't seen it yet
+        failures: u32,                          // its agent's processes in a row that ended before a turn started, with messages waiting
         busy: bool,                             // a turn has started and not ended
         pending: u32,                           // your messages whose turns haven't started
         title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
@@ -55,8 +84,9 @@ namespace hub {
     // A thread a connection follows, and the number of the last of its events it was sent.
     struct Sub { thread: u64, sent: u64 }
 
-    // A client's connection: the versions of the lists it was sent, and the threads it follows.
-    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, subs: list::List(Sub, heap::Heap) }
+    // A client's connection: the versions of the lists and of the models it was sent, and the
+    // threads it follows.
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap) }
 
     // A paired device (pair.ctx): its name, its token, and when it paired (milliseconds since
     // 1970).
@@ -80,11 +110,14 @@ namespace hub {
         devices: list::List(Device, heap::Heap),
         next_device: u32,
         codes: list::List(PairCode, heap::Heap),
+        models: list::List(u8, heap::Heap),     // the `models` message of Codex's models, as clients are sent it; empty before one
+        models_version: u64,                    // counts its changes
     }
 
     error no_thread{ id: u64 }
     error no_project{ id: u32 }
     error slot_busy{ thread: u64 }          // the project's slot is another thread's (one slot until the full pool, M4)
+    error not_running{ thread: u64 }        // Stop of a thread whose agent runs no turn
 
     fn new { heap: *mut heap::Heap } -> Hub {
         return Hub{
@@ -100,6 +133,8 @@ namespace hub {
             devices = list::new(Device){ realloc = heap::alloc, heap },
             next_device = 1,
             codes = list::new(PairCode){ realloc = heap::alloc, heap },
+            models = list::new(u8){ realloc = heap::alloc, heap },
+            models_version = 0,
         }
     }
 
@@ -165,8 +200,8 @@ namespace hub {
     }
 
     // Adds thread `id` (take_id, claim_slot) of `project`, whose folder `dir` is made and whose
-    // agent works in `cwd`. Its events.jsonl is opened to append.
-    fn add_thread { mut value: Hub, mut fs: Fs, id: u64, project: u32, dir: []u8, cwd: []u8 } -> ! {
+    // agent, a `kind`, works in `cwd`. Its events.jsonl is opened to append.
+    fn add_thread { mut value: Hub, mut fs: Fs, id: u64, project: u32, kind: proto::Agent, dir: []u8, cwd: []u8 } -> ! {
         fs::make_dir{ &fs, path = dir } iferr err{ error } { if not (error is fs::exists) { return error } }
         let mut path: [4096]u8
         let events = try fs::open{ &fs, path = try data::join{ into = path[..], dir, name = "events.jsonl" }, mode = fs::Mode::append }
@@ -175,15 +210,29 @@ namespace hub {
             project,
             dir = try copy{ value, bytes = dir },
             cwd = try copy{ value, bytes = cwd },
+            kind,
             events,
             lines = log::new_lines{ heap = value.heap },
             inbox = list::new(Message){ realloc = heap::alloc, heap = value.heap },
             agent = Agent::idle,
+            link = Link{
+                outbox = list::new(Message){ realloc = heap::alloc, heap = value.heap },
+                requests = list::new(Message){ realloc = heap::alloc, heap = value.heap },
+                open = false,
+                asked = false,
+                turn = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+                turn_number = 0,
+                stop = Stop::none,
+                stop_turn = 0,
+                close = false,
+                broken = false,
+            },
             session = list::new(u8){ realloc = heap::alloc, heap = value.heap },
             item = 0,
             turn = 0,
             ended = 0,
             exited = false,
+            failures = 0,
             busy = false,
             pending = 0,
             title = list::new(u8){ realloc = heap::alloc, heap = value.heap },
@@ -233,12 +282,15 @@ namespace hub {
             turn_started{ turn } => {
                 t.turn = turn
                 t.busy = true
+                t.link.asked = false
                 if t.pending > 0 { t.pending = t.pending - 1 }
                 return true
             }
             turn_ended => {
                 t.ended = t.ended + 1
                 t.busy = false
+                t.link.asked = false
+                t.link.stop = Stop::none
                 return true
             }
             text_delta{ item } => { t.item = @max(t.item, item) }
@@ -246,6 +298,7 @@ namespace hub {
             reasoning_delta{ item } => { t.item = @max(t.item, item) }
             reasoning{ item } => { t.item = @max(t.item, item) }
             tool_started{ item } => { t.item = @max(t.item, item) }
+            tool_output_delta{ item } => { t.item = @max(t.item, item) }
             tool_ended{ item } => { t.item = @max(t.item, item) }
             else => {}
         }
@@ -273,5 +326,44 @@ namespace hub {
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         try list::push{ list = &t.inbox, item = message }
         if t.agent == Agent::idle { t.agent = Agent::wanted }
+    }
+
+    // Asks the agent of thread `thread` to stop its running turn: its writing task sends the
+    // agent's stop, and the process is killed if that turn hasn't ended soon after (agent.ctx).
+    fn ask_stop { mut value: Hub, thread: u64 } -> ! {
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        if not t.busy or t.agent != Agent::running { return not_running{ thread } }
+        if t.link.stop == Stop::none {
+            t.link.stop = Stop::asked
+            t.link.stop_turn = t.turn
+        }
+    }
+
+    // Drops the messages waiting for the thread's agent.
+    fn drop_inbox { mut value: Hub, thread: u64 } {
+        let t = find{ value, id = thread } ifnull { return }
+        free_messages{ heap = value.heap, list = &t.inbox }
+    }
+
+    // Frees each message's text and empties the list.
+    fn free_messages { heap: *mut heap::Heap, mut list: list::List(Message, heap::Heap) } {
+        for m in list::items{ list } { _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = m.text, count = 0 } }
+        list::clear{ &list }
+    }
+
+    // Takes the first message out of `list`: its text, the caller's to free from the hub's heap.
+    fn take_first { mut list: list::List(Message, heap::Heap) } -> []mut u8 {
+        let items = list::items{ list }
+        let first = items[0]
+        for i in 1..items.len { items[i - 1] = items[i] }
+        _ = list::pop{ &list }
+        return first.text
+    }
+
+    // The number after `n`, which stays at the largest a number can be rather than overflow: a
+    // thread's item and turn numbers.
+    fn next_number { n: u32 } -> u32 {
+        if n == 4294967295 { return n }
+        return n + 1
     }
 }

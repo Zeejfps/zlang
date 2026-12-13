@@ -3,14 +3,13 @@
 // which is what clients are sent, and appended to on disk before anyone is sent a new line.
 //
 // A line is written whole, with its line feed, in one write. A server that stops in the middle
-// of one leaves a last line without its line feed: load cuts it off.
+// of one leaves a last line without its line feed: load cuts it off. A whole line that isn't a
+// record is kept in events.jsonl.bad and its place taken by an `error` record that says so; a
+// record numbered wrong is numbered again: the log always loads.
 
 use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem}
 
 namespace log {
-    // A complete line of events.jsonl that isn't a record, or isn't numbered next.
-    error bad_line{ n: u64 }
-
     // Scratch memory for checking one line while loading: what a record's strings decode to.
     const CHECK_MOST: usize = 1073741824
 
@@ -60,9 +59,10 @@ namespace log {
         try list::push{ list = &lines.ends, item = lines.text.len }
     }
 
-    // Reads the log at `path` into `lines`, which are empty, checking that each line is a record
-    // numbered next. A file that isn't there is an empty log. A last line without its line feed
-    // is cut off, in the file too: the file is rewritten without it and renamed over the old.
+    // Reads the log at `path` into `lines`, which are empty. A file that isn't there is an empty
+    // log. A last line without its line feed is cut off; a whole line that isn't a record goes to
+    // `path`.bad and is replaced by an `error` record; a record numbered wrong is numbered again.
+    // If anything was cut or replaced, the file is rewritten so, to a new file renamed over it.
     fn load { mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, mut lines: Lines, path: []u8 } -> ! {
         let size = fs::size{ &fs, path } iferr err{ error } {
             if error is fs::not_found { return }
@@ -74,26 +74,51 @@ namespace log {
         let check = mem::reserve{ &mem, size = CHECK_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = check }
         let mut arena = arena::new{ buf = check }
+        let mut changed = false
         let mut start: usize = 0
         for c at i in bytes {
             if c != '\n' { continue }
             let line = bytes[start..i + 1]
+            start = i + 1
             let n = count{ lines } + 1
             let m = arena::mark{ heap = arena }
             let mut reader = json::Reader{ input = line, .. }
-            let record = proto::read_record{ &reader, heap = &arena, realloc = arena::alloc } iferr { return bad_line{ n } }
-            _ = json::read_token{ &reader } iferr { return bad_line{ n } }
-            if record.n != n { return bad_line{ n } }
+            let read = proto::read_record{ &reader, heap = &arena, realloc = arena::alloc }
+            let whole = read is ok and json::read_token{ &reader } is ok
+            if read is ok{ value } and whole and value.n == n {
+                try push{ &lines, line }
+            } else {
+                changed = true
+                let mut record = proto::Record{ n, time = 0, agent = null, event = proto::Event::error{ text = "an event of this log couldn't be read: it is kept in events.jsonl.bad" } }
+                if read is ok{ value } and whole {
+                    record = value
+                    record.n = n
+                } else {
+                    try keep_bad{ &fs, &heap, path, line }
+                }
+                let mut writer = json::new_writer{ realloc = heap::alloc, &heap }
+                defer json::free{ &writer }
+                try proto::write_record{ &writer, value = record }
+                try json::end_line{ &writer }
+                try push{ &lines, line = json::view{ writer } }
+            }
             arena::restore{ heap = &arena, to = m }
-            try push{ &lines, line }
-            start = i + 1
         }
-        if start < bytes.len {
+        if start < bytes.len or changed {
             let kept = try make_path{ &heap, path, suffix = ".new" }
             defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = kept, count = 0 }
-            _ = try fs::write_all{ &fs, path = kept, bytes = bytes[..start] }
+            _ = try fs::write_all{ &fs, path = kept, bytes = list::items{ list = lines.text } }
             try fs::rename{ &fs, from = kept, to = path }
         }
+    }
+
+    // A line that isn't a record, added to `path`.bad.
+    fn keep_bad { mut fs: Fs, mut heap: heap::Heap, path: []u8, line: []u8 } -> ! {
+        let bad = try make_path{ &heap, path, suffix = ".bad" }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bad, count = 0 }
+        let file = try fs::open{ &fs, path = bad, mode = fs::Mode::append }
+        defer _ = fs::close{ &fs, file } iferr {}
+        try append{ &fs, file, line }
     }
 
     // Writes a line, which ends with its line feed, at the end of the open log, whole.

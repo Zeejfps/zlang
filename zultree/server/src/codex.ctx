@@ -1,0 +1,810 @@
+// Codex (PLAN.md §4.1, §10), for agent.ctx: `codex app-server`, which speaks JSON-RPC on its
+// standard input and output, one message a line.
+//
+// What the server writes:
+// - First (`write_opening`): initialize, the initialized notification, model/list,
+//   account/rateLimits/read, then thread/start, or thread/resume of the thread's saved Codex
+//   thread (its session). They give the folder the agent works in, the model, the approval policy
+//   and sandbox of its mode (§4.9), and when the agent has them the role brief
+//   (developerInstructions) and the zultree tools (config.mcp_servers.zultree).
+// - turn/start for each of your messages (`write_user_text`), turn/interrupt for a Stop
+//   (`write_stop`), and answers to Codex's requests (from `convert`, through agent::Tell).
+//
+// A request's id is its method, with a number after a colon for those sent more than once
+// (`turn/start:3`): an error's answer says which request failed. The server keeps the ids whose
+// answers haven't come (hub::Link's `requests`); an answer to any other id is dropped.
+//
+// What Codex writes becomes the thread's events in `convert`:
+// - A result with a thread (thread/start, thread/resume): `session` if it is new or changed, and
+//   the thread is open: Codex takes your messages now. One with the models (model/list): the
+//   models, for clients. One with the rate limits (account/rateLimits/read): `other`, with the
+//   line. Other results: nothing.
+// - An error answer to thread/resume: `error`, and a new thread is started. To thread/start:
+//   `error`, and the process is ended, so the next start tries again. To turn/start: a turn that
+//   failed (`turn_started` if none is open, `error`, `turn_ended`). To
+//   model/list, account/rateLimits/read or turn/interrupt: `other`. To anything else: `error`.
+// - turn/started: `turn_started`. turn/completed: what is still open ends (an agent's text and
+//   reasoning whole, with the pieces that came; a tool failed), then the turn's diff
+//   (`turn_diff`, from the last turn/diff/updated), an `error` with the turn's error where it
+//   failed and none came, and `turn_ended`, done, interrupted or failed, with the tokens it used:
+//   the thread's totals in thread/tokenUsage/updated less those before the turn. No cost.
+// - item/started and item/completed of an agentMessage: `text`, after item/agentMessage/delta's
+//   `text_delta`; of reasoning: `reasoning`, its summary, after
+//   item/reasoning/summaryTextDelta's `reasoning_delta`; of a commandExecution, fileChange,
+//   mcpToolCall or webSearch: `tool_started` and `tool_ended`, with
+//   item/commandExecution/outputDelta's `tool_output_delta` between. Of a userMessage: nothing
+//   (your message is the thread's `user_text`). Of anything else: `other`, when it completes.
+// - error: `error`, which ends the turn as failed (a turn/completed after it changes nothing),
+//   or `other` when Codex retries.
+// - A notification of another Codex thread than this one's (a sub-agent's): nothing.
+// - Codex's requests: item/commandExecution/requestApproval, item/fileChange/requestApproval and
+//   mcpServer/elicitation/request are `other`, answered as the agent's mode says (an MCP form
+//   that needs input is declined, with an `error`); any other request is `other`, answered with
+//   an error.
+// - When the output ends (`finish`), a turn still open ends as agent.ctx says.
+// - Status changes, MCP servers starting, the account, a request resolved: nothing.
+//   account/rateLimits/updated, warnings and anything else: `other`, with the line.
+// - A line that isn't JSON: `error`. raw.jsonl keeps every line as it came.
+
+use std::{alloc, arena, fixed, heap, json, list, slice, utf8}
+
+namespace codex {
+    // ---- Codex's messages: the fields the conversion reads. json_gen skips the rest.
+
+    // Any JSON-RPC message: a request (id and method), a notification (method), or an answer (id
+    // and result or error).
+    #json_gen::codec
+    struct Message { id: ?json::Raw, method: ?[]u8, params: ?json::Raw, result: ?json::Raw, error: ?RpcError }
+
+    #json_gen::codec
+    struct RpcError { message: []u8 }
+
+    // The results the conversion reads: thread/start's and thread/resume's, model/list's, and
+    // account/rateLimits/read's.
+    #json_gen::codec
+    struct Result { thread: ?ThreadId, data: ?[]ModelInfo, rateLimits: ?json::Raw }
+
+    #json_gen::codec
+    struct ThreadId { id: []u8 }
+
+    #json_gen::codec
+    struct ModelInfo { id: []u8, displayName: []u8, hidden: bool = false, isDefault: bool = false, supportedReasoningEfforts: ?[]EffortInfo, defaultReasoningEffort: ?[]u8 }
+
+    #json_gen::codec
+    struct EffortInfo { reasoningEffort: []u8 }
+
+    // turn/started's and turn/completed's.
+    #json_gen::codec
+    struct TurnParams { turn: Turn }
+
+    #json_gen::codec
+    struct Turn { id: []u8, status: ?[]u8, error: ?TurnError }
+
+    #json_gen::codec
+    struct TurnError { message: []u8 }
+
+    // item/started's and item/completed's.
+    #json_gen::codec
+    struct ItemParams { item: Item }
+
+    #json_gen::codec
+    union Item {
+        userMessage,
+        agentMessage{ id: []u8, text: []u8 },
+        reasoning{ id: []u8, summary: ?[][]u8 },
+        commandExecution{ id: []u8, command: []u8, cwd: ?[]u8, status: []u8, aggregatedOutput: ?[]u8, exitCode: ?i64 },
+        fileChange{ id: []u8, changes: json::Raw, status: []u8 },
+        mcpToolCall{ id: []u8, server: []u8, tool: []u8, status: []u8, arguments: ?json::Raw, result: ?json::Raw, error: ?json::Raw },
+        webSearch{ id: []u8, query: []u8 },
+        unknown,
+    }
+
+    // The deltas': item/agentMessage/delta, item/reasoning/summaryTextDelta,
+    // item/commandExecution/outputDelta.
+    #json_gen::codec
+    struct DeltaParams { itemId: []u8, delta: []u8 }
+
+    #json_gen::codec
+    struct DiffParams { diff: []u8 }
+
+    #json_gen::codec
+    struct UsageParams { turnId: ?[]u8, tokenUsage: TokenUsage }
+
+    #json_gen::codec
+    struct TokenUsage { total: Tokens }
+
+    #json_gen::codec
+    struct Tokens { inputTokens: u64 = 0, outputTokens: u64 = 0 }
+
+    #json_gen::codec
+    struct ErrorParams { error: TurnError, willRetry: bool = false }
+
+    #json_gen::codec
+    struct StartupParams { status: ?[]u8 }
+
+    // The thread a notification is about, where it says.
+    #json_gen::codec
+    struct ScopeParams { threadId: ?[]u8 }
+
+    // mcpServer/elicitation/request's: a form, and the fields it requires.
+    #json_gen::codec
+    struct ElicitationParams { mode: ?[]u8, requestedSchema: ?FormSchema }
+
+    #json_gen::codec
+    struct FormSchema { required: ?[][]u8 }
+
+    // ---- what the server writes
+
+    #json_gen::codec
+    struct ClientInfo { name: []u8, version: []u8 }
+
+    #json_gen::codec
+    struct InitializeParams { clientInfo: ClientInfo }
+
+    // thread/start's and thread/resume's (with the thread, and without its turns).
+    #json_gen::codec
+    struct ThreadParams { threadId: ?[]u8, cwd: []u8, model: ?[]u8, approvalPolicy: []u8, sandbox: []u8, developerInstructions: ?[]u8, config: ?Config, excludeTurns: ?bool }
+
+    #json_gen::codec
+    struct Config { mcp_servers: McpServers }
+
+    #json_gen::codec
+    struct McpServers { zultree: McpServer }
+
+    #json_gen::codec
+    struct McpServer { url: []u8, http_headers: Headers, default_tools_approval_mode: []u8 }
+
+    #json_gen::codec
+    struct Headers { Authorization: []u8 }
+
+    #json_gen::codec
+    struct TurnStartParams { threadId: []u8, input: []InputItem }
+
+    #json_gen::codec
+    union InputItem { text{ text: []u8 }, unknown }
+
+    #json_gen::codec
+    struct TurnInterruptParams { threadId: []u8, turnId: []u8 }
+
+    #json_gen::codec
+    struct Decision { decision: []u8 }
+
+    #json_gen::codec
+    struct Elicitation { action: []u8, content: ?json::Raw }
+
+    #json_gen::codec
+    struct AnswerError { code: i64, message: []u8 }
+
+    // ---- the command line and the input
+
+    // Codex's approval policy and sandbox for a mode (PLAN.md §4.9).
+    fn approval_policy { mode: agent::Mode } -> []u8 {
+        return match mode { ask => "untrusted", auto_edit => "on-request", full => "never", plan => "never" }
+    }
+
+    fn sandbox { mode: agent::Mode } -> []u8 {
+        return match mode { ask => "workspace-write", auto_edit => "workspace-write", full => "danger-full-access", plan => "read-only" }
+    }
+
+    // The arguments after Codex's program.
+    fn push_args { mut argv: list::List([]u8, heap::Heap), start: agent::Start } -> ! {
+        try list::push{ list = &argv, item = "app-server" }
+    }
+
+    // `{"jsonrpc":"2.0","id":ID,"method":METHOD,"params":` (without an id for a notification),
+    // which the params' value and end_message finish.
+    fn begin_message(S) { mut writer: json::Writer(S), id: ?[]u8, method: []u8 } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "jsonrpc" }
+        try json::write_string{ &writer, s = "2.0" }
+        if let i = id {
+            try json::write_key{ &writer, key = "id" }
+            try json::write_string{ &writer, s = i }
+        }
+        try json::write_key{ &writer, key = "method" }
+        try json::write_string{ &writer, s = method }
+        try json::write_key{ &writer, key = "params" }
+    }
+
+    fn end_message(S) { mut writer: json::Writer(S) } -> ! {
+        try json::end_object{ &writer }
+        try json::end_line{ &writer }
+    }
+
+    // A request or notification whose params are `{}`.
+    fn write_bare(S) { mut writer: json::Writer(S), id: ?[]u8, method: []u8 } -> ! {
+        try begin_message{ &writer, id, method }
+        try json::begin_object{ &writer }
+        try json::end_object{ &writer }
+        try end_message{ &writer }
+    }
+
+    // `method:n`, written into `into`.
+    fn write_id { into: []mut u8, method: []u8, n: u32 } -> ![]u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("{}:{}", method, n) }
+        return utf8::view{ b }.bytes
+    }
+
+    // What the server writes when Codex starts: the lines of the header.
+    fn write_opening(S) { mut writer: json::Writer(S), start: agent::Start } -> ! {
+        let ids = get_opening_ids{ resume = start.session.len > 0 }
+        try begin_message{ &writer, id = ids[0], method = ids[0] }
+        try write_initialize_params{ &writer, value = InitializeParams{ clientInfo = ClientInfo{ name = "zultree", version = "0.1.0" } } }
+        try end_message{ &writer }
+        try write_bare{ &writer, id = null, method = "initialized" }
+        try write_bare{ &writer, id = ids[1], method = ids[1] }
+        try write_bare{ &writer, id = ids[2], method = ids[2] }
+        try write_thread{ &writer, start, resume = start.session.len > 0 }
+    }
+
+    // The ids of the opening's requests, in order: each its method.
+    fn get_opening_ids { resume: bool } -> [4][]u8 {
+        return ["initialize", "model/list", "account/rateLimits/read", if resume { "thread/resume" } else { "thread/start" }]
+    }
+
+    // thread/resume of the start's session, or thread/start of a new thread.
+    fn write_thread(S) { mut writer: json::Writer(S), start: agent::Start, resume: bool } -> ! {
+        let method: []u8 = if resume { "thread/resume" } else { "thread/start" }
+        let mut config: ?Config = null
+        let mut buf: [256]u8
+        if let tools = start.tools {
+            let auth = try write_bearer{ into = buf[..], token = tools.token }
+            config = Config{ mcp_servers = McpServers{ zultree = McpServer{ url = tools.url, http_headers = Headers{ Authorization = auth }, default_tools_approval_mode = "approve" } } }
+        }
+        try begin_message{ &writer, id = method, method }
+        try write_thread_params{ &writer, value = make_thread_params{ start, resume, config } }
+        try end_message{ &writer }
+    }
+
+    // `Bearer TOKEN`, written into `into`.
+    fn write_bearer { into: []mut u8, token: []u8 } -> ![]u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("Bearer {}", token) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn make_thread_params { start: agent::Start, resume: bool, config: ?Config } -> ThreadParams from start and config {
+        return ThreadParams{
+            threadId = if resume { start.session } else { null },
+            cwd = start.cwd,
+            model = start.model,
+            approvalPolicy = approval_policy{ mode = start.mode },
+            sandbox = sandbox{ mode = start.mode },
+            developerInstructions = start.brief,
+            config,
+            excludeTurns = if resume { true } else { null },
+        }
+    }
+
+    // Your message: turn/start in Codex's thread `thread`, request `id` (write_id).
+    fn write_user_text(S) { mut writer: json::Writer(S), thread: []u8, text: []u8, id: []u8 } -> ! {
+        let input: [1]InputItem = [InputItem::text{ text }]
+        try begin_message{ &writer, id, method = "turn/start" }
+        try write_turn_start_params{ &writer, value = TurnStartParams{ threadId = thread, input = input[..] } }
+        try end_message{ &writer }
+    }
+
+    // A stop: turn/interrupt of Codex's turn `turn` in its thread `thread`, request `id`
+    // (write_id).
+    fn write_stop(S) { mut writer: json::Writer(S), thread: []u8, turn: []u8, id: []u8 } -> ! {
+        try begin_message{ &writer, id, method = "turn/interrupt" }
+        try write_turn_interrupt_params{ &writer, value = TurnInterruptParams{ threadId = thread, turnId = turn } }
+        try end_message{ &writer }
+    }
+
+    // The answer to Codex's request `id` whose `result` the caller writes, then end_message.
+    fn begin_answer(S) { mut writer: json::Writer(S), id: json::Raw } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "jsonrpc" }
+        try json::write_string{ &writer, s = "2.0" }
+        try json::write_key{ &writer, key = "id" }
+        try json::write_raw{ &writer, raw = id }
+    }
+
+    // ---- the conversion
+
+    enum Kind: u8 { text, reasoning, tool }
+
+    // An item of Codex's that has started and not completed: its id, its item in the thread (0
+    // until it gives an event), what kind it is, and its text so far (an agent's text or
+    // reasoning).
+    struct Open { id: list::List(u8, heap::Heap), item: u32, kind: Kind, text: list::List(u8, heap::Heap) }
+
+    // What the conversion remembers between lines. `item` and `turn` are the thread's last item
+    // and turn numbers, which a new thread starts at 0 and a loaded one takes from its log;
+    // `start` is what thread/start takes again where a resume fails.
+    struct State {
+        heap: *mut heap::Heap,
+        start: agent::Start,
+        item: u32,
+        turn: u32,
+        in_turn: bool,
+        failed: bool,                           // an `error` came in this turn
+        open: list::List(Open, heap::Heap),
+        session: list::List(u8, heap::Heap),    // Codex's thread
+        turn_id: list::List(u8, heap::Heap),    // Codex's id of the running turn
+        last_turn: list::List(u8, heap::Heap),  // Codex's id of the turn that ended last
+        diff: list::List(u8, heap::Heap),       // the running turn's diff so far
+        before: Tokens,                         // the thread's tokens before the running turn
+        now: Tokens,                            // its tokens as the last thread/tokenUsage/updated said
+    }
+
+    fn new_state { heap: *mut heap::Heap, start: agent::Start } -> !State {
+        let mut state = State{
+            heap, start, item = start.item, turn = start.turn, in_turn = false, failed = false,
+            open = list::new(Open){ realloc = heap::alloc, heap },
+            session = list::new(u8){ realloc = heap::alloc, heap },
+            turn_id = list::new(u8){ realloc = heap::alloc, heap },
+            last_turn = list::new(u8){ realloc = heap::alloc, heap },
+            diff = list::new(u8){ realloc = heap::alloc, heap },
+            before = Tokens{ .. },
+            now = Tokens{ .. },
+        }
+        try set_bytes{ list = &state.session, bytes = start.session }
+        return state
+    }
+
+    fn free_state { mut state: State } {
+        for &o in list::items{ list = state.open } { free_open{ open = &o } }
+        list::free{ list = &state.open }
+        list::free{ list = &state.session }
+        list::free{ list = &state.turn_id }
+        list::free{ list = &state.last_turn }
+        list::free{ list = &state.diff }
+    }
+
+    fn free_open { mut open: Open } {
+        list::free{ list = &open.id }
+        list::free{ list = &open.text }
+    }
+
+    fn set_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        list::clear{ &list }
+        try list::reserve{ &list, extra = bytes.len }
+        for c in bytes { try list::push{ &list, item = c } }
+    }
+
+    // Turns one line of Codex's output, without its line feed, into events, and tells what the
+    // other tasks need. `requests` are the ids (id_key) of the server's requests whose answers
+    // haven't come: an answer to any other is dropped. A notification of another Codex thread
+    // than this one's (a sub-agent's) is dropped too. What it reads and writes is in `scratch`,
+    // which the events point into, as they point into `line`: emit and tell copy what they keep.
+    fn convert { mut state: State, line: []u8, requests: [][]u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
+        // The whole line is checked, so that `other` keeps only JSON.
+        let whole = json::from{ text = line } iferr {
+            return emit{ event = proto::Event::error{ text = "codex wrote a line that isn't JSON" } }
+        }
+        let other = proto::Event::other{ raw = whole }
+        let mut reader = json::Reader{ input = whole.text, .. }
+        let read = read_message{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return emit{ event = other } }
+        let params = read.params ifnull json::Raw{ text = "{}" }
+        let method = read.method ifnull {
+            // An answer to one of the server's requests.
+            let id = read.id ifnull { return emit{ event = other } }
+            let key = id_key{ id }
+            if not is_awaited{ requests, key } { return }
+            try tell{ said = agent::Said::answered{ id = key } }
+            if let e = read.error { return convert_failure{ &state, method = key, message = e.message, line = whole.text, &scratch, emit, tell } }
+            let result = read.result ifnull { return }
+            return convert_result{ &state, result, line = whole.text, &scratch, emit, tell }
+        }
+        if let id = read.id { return convert_request{ state, id, method, params, line = whole.text, &scratch, emit, tell } }
+        let scope = read_params{ params, &scratch, read = read_scope_params } iferr { return emit{ event = other } }
+        if let thread = scope.threadId {
+            if state.session.len > 0 and thread != list::items{ list = state.session } { return }
+        }
+        if method == "turn/started" {
+            let p = try read_params{ params, &scratch, read = read_turn_params }
+            if state.in_turn and p.turn.id == list::items{ list = state.turn_id } { return }
+            try start_turn{ &state, emit }
+            try set_bytes{ list = &state.turn_id, bytes = p.turn.id }
+            try tell{ said = agent::Said::turn{ id = p.turn.id, number = state.turn } }
+        } else if method == "turn/completed" {
+            let p = try read_params{ params, &scratch, read = read_turn_params }
+            if state.in_turn and p.turn.id != list::items{ list = state.turn_id } { return }
+            if not state.in_turn and p.turn.id == list::items{ list = state.last_turn } { return }
+            try end_turn{ &state, turn = p.turn, emit }
+        } else if method == "item/started" {
+            let p = try read_params{ params, &scratch, read = read_item_params }
+            try start_item{ &state, item = p.item, &scratch, emit }
+        } else if method == "item/completed" {
+            let p = try read_params{ params, &scratch, read = read_item_params }
+            try complete_item{ &state, item = p.item, line, &scratch, emit }
+        } else if method == "item/agentMessage/delta" {
+            let p = try read_params{ params, &scratch, read = read_delta_params }
+            try add_piece{ &state, id = p.itemId, kind = Kind::text, text = p.delta, emit }
+        } else if method == "item/reasoning/summaryTextDelta" {
+            let p = try read_params{ params, &scratch, read = read_delta_params }
+            try add_piece{ &state, id = p.itemId, kind = Kind::reasoning, text = p.delta, emit }
+        } else if method == "item/commandExecution/outputDelta" {
+            let p = try read_params{ params, &scratch, read = read_delta_params }
+            if p.delta.len == 0 { return }
+            let at = find_open{ state, id = p.itemId } ifnull { return }
+            let item = list::items{ list = state.open }[at].item
+            try emit{ event = proto::Event::tool_output_delta{ item, text = p.delta } }
+        } else if method == "turn/diff/updated" {
+            let p = try read_params{ params, &scratch, read = read_diff_params }
+            try set_bytes{ list = &state.diff, bytes = p.diff }
+        } else if method == "thread/tokenUsage/updated" {
+            let p = try read_params{ params, &scratch, read = read_usage_params }
+            let ours = state.in_turn and (p.turnId ifnull "") == list::items{ list = state.turn_id }
+            state.now = p.tokenUsage.total
+            if not ours { state.before = p.tokenUsage.total }
+        } else if method == "error" {
+            // An error Codex doesn't retry ends the turn: a turn/completed that may follow is
+            // the same turn's, and changes nothing.
+            let p = try read_params{ params, &scratch, read = read_error_params }
+            if p.willRetry { return emit{ event = other } }
+            state.failed = true
+            try emit{ event = proto::Event::error{ text = p.error.message } }
+            if state.in_turn { try end_turn{ &state, turn = Turn{ id = list::items{ list = state.turn_id }, status = "failed", error = null }, emit } }
+        } else if method == "mcpServer/startupStatus/updated" {
+            let p = try read_params{ params, &scratch, read = read_startup_params }
+            if (p.status ifnull "") == "failed" { try emit{ event = other } }
+        } else if is_quiet{ method } {
+        } else {
+            try emit{ event = other }
+        }
+    }
+
+    // Notifications that say nothing a person needs: the thread's status, a request resolved,
+    // the account and remote control.
+    fn is_quiet { method: []u8 } -> bool {
+        return method == "thread/started" or method == "thread/status/changed" or method == "serverRequest/resolved"
+            or method == "account/updated" or method == "remoteControl/status/changed" or method == "item/reasoning/summaryPartAdded"
+    }
+
+    type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T from heap and reader
+
+    // A message whose params or result aren't what its method gives.
+    error bad_message
+
+    fn read_params(T) { params: json::Raw, mut scratch: arena::Arena, read: Read(T) } -> !T from params and scratch {
+        let mut reader = json::Reader{ input = params.text, .. }
+        return read{ &reader, heap = &scratch, realloc = arena::alloc } iferr { bad_message }
+    }
+
+    // A request's id as the server keeps it: a string's text (the server's ids are their method,
+    // and a number after a colon), or a number as it is written.
+    fn id_key { id: json::Raw } -> []u8 from id {
+        if id.text.len >= 2 and id.text[0] == '"' { return id.text[1..id.text.len - 1] }
+        return id.text
+    }
+
+    fn is_awaited { requests: [][]u8, key: []u8 } -> bool {
+        for r in requests { if r == key { return true } }
+        return false
+    }
+
+    fn starts_with { s: []u8, prefix: []u8 } -> bool {
+        return s.len >= prefix.len and s[..prefix.len] == prefix
+    }
+
+    // An answer to one of the server's requests that failed, as the header says.
+    fn convert_failure { mut state: State, method: []u8, message: []u8, line: []u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
+        if method == "thread/resume" {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            try utf8::push_fmt{ &b, text = @fmt("Codex can't resume its thread ({}): a new thread starts", message) }
+            try emit{ event = proto::Event::error{ text = utf8::view{ b }.bytes } }
+            let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+            try write_thread{ &writer, start = state.start, resume = false }
+            try tell{ said = agent::Said::write{ line = json::view{ writer }, request = "thread/start" } }
+        } else if method == "thread/start" {
+            // Without a thread Codex takes no message: the process ends, and the next start
+            // tries again.
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            try utf8::push_fmt{ &b, text = @fmt("Codex can't start its thread: {}", message) }
+            try emit{ event = proto::Event::error{ text = utf8::view{ b }.bytes } }
+            try tell{ said = agent::Said::close }
+        } else if starts_with{ s = method, prefix = "turn/start:" } {
+            if not state.in_turn { try start_turn{ &state, emit } }
+            try emit{ event = proto::Event::error{ text = message } }
+            state.failed = true
+            try finish_turn{ &state, end = proto::TurnEnd::failed, emit }
+        } else if method == "model/list" or method == "account/rateLimits/read" or starts_with{ s = method, prefix = "turn/interrupt:" } {
+            try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
+        } else {
+            try emit{ event = proto::Event::error{ text = message } }
+        }
+    }
+
+    // A result of one of the server's requests, as the header says.
+    fn convert_result { mut state: State, result: json::Raw, line: []u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
+        let r = read_params{ params = result, &scratch, read = read_result } iferr { return emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
+        if let thread = r.thread {
+            if thread.id.len > 0 and thread.id != list::items{ list = state.session } {
+                // Another thread counts its tokens from 0.
+                state.before = Tokens{ .. }
+                state.now = Tokens{ .. }
+                try set_bytes{ list = &state.session, bytes = thread.id }
+                try emit{ event = proto::Event::session{ id = thread.id } }
+            }
+            try tell{ said = agent::Said::open }
+        }
+        if let data = r.data { try tell{ said = agent::Said::models{ models = try make_models{ data, &scratch } } } }
+        if r.rateLimits != null { try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
+    }
+
+    // The models Codex lists that it doesn't hide, as clients are sent them.
+    fn make_models { data: []ModelInfo, mut scratch: arena::Arena } -> ![]proto::Model from data and scratch {
+        let mut out = list::new(proto::Model){ realloc = arena::alloc, heap = &scratch }
+        for m in data {
+            if m.hidden { continue }
+            let options = m.supportedReasoningEfforts ifnull slice::empty(EffortInfo){}
+            let efforts = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = options.len }
+            for o at i in options { efforts[i] = o.reasoningEffort }
+            try list::push{ list = &out, item = proto::Model{ id = m.id, name = m.displayName, efforts, effort = m.defaultReasoningEffort ifnull "", default = m.isDefault } }
+        }
+        return try list::take{ list = &out }
+    }
+
+    // A request from Codex: `other`, then its answer. An MCP server's form that needs input
+    // zultree can't give is declined, and an `error` says so.
+    fn convert_request { state: State, id: json::Raw, method: []u8, params: json::Raw, line: []u8, mut scratch: arena::Arena, emit: agent::Emit, tell: agent::Tell } -> ! {
+        try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
+        let mut form = true
+        if method == "mcpServer/elicitation/request" {
+            form = is_approval_form{ params, &scratch }
+            if not form { try emit{ event = proto::Event::error{ text = "an MCP server asked for input zultree can't give yet: it was declined" } } }
+        }
+        let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+        try write_answer{ &writer, id, method, mode = state.start.mode, form }
+        try tell{ said = agent::Said::write{ line = json::view{ writer }, request = null } }
+    }
+
+    // Whether an MCP server's elicitation is a form that asks for nothing (no field is
+    // required): a tool's approval, which an `accept` with no content answers.
+    fn is_approval_form { params: json::Raw, mut scratch: arena::Arena } -> bool {
+        let p = read_params{ params, &scratch, read = read_elicitation_params } iferr { return false }
+        if (p.mode ifnull "") != "form" { return false }
+        let schema = p.requestedSchema ifnull { return true }
+        let required = schema.required ifnull { return true }
+        return required.len == 0
+    }
+
+    // The answer to Codex's request `method` with `id`, as `mode` says (M4 step 4 asks a person
+    // where the mode does): every approval is given in full mode, refused in the others; an MCP
+    // server's form is accepted only if it asks for nothing (`form`). A request the server
+    // doesn't take is answered with an error.
+    fn write_answer(S) { mut writer: json::Writer(S), id: json::Raw, method: []u8, mode: agent::Mode, form: bool } -> ! {
+        let allow = mode == agent::Mode::full
+        try begin_answer{ &writer, id }
+        if method == "item/commandExecution/requestApproval" or method == "item/fileChange/requestApproval" {
+            try json::write_key{ &writer, key = "result" }
+            try write_decision{ &writer, value = Decision{ decision = if allow { "accept" } else { "decline" } } }
+        } else if method == "mcpServer/elicitation/request" {
+            let accept = allow and form
+            try json::write_key{ &writer, key = "result" }
+            try write_elicitation{ &writer, value = Elicitation{ action = if accept { "accept" } else { "decline" }, content = if accept { json::from_literal{ "{}" } } else { null } } }
+        } else {
+            try json::write_key{ &writer, key = "error" }
+            try write_answer_error{ &writer, value = AnswerError{ code = -32601, message = "zultree doesn't answer this request" } }
+        }
+        try end_message{ &writer }
+    }
+
+    fn start_turn { mut state: State, emit: agent::Emit } -> ! {
+        state.turn = hub::next_number{ n = state.turn }
+        state.in_turn = true
+        state.failed = false
+        list::clear{ list = &state.diff }
+        try emit{ event = proto::Event::turn_started{ turn = state.turn } }
+    }
+
+    // The end of the running turn, as Codex says it ended.
+    fn end_turn { mut state: State, turn: Turn, emit: agent::Emit } -> ! {
+        if not state.in_turn { try start_turn{ &state, emit } }
+        let status = turn.status ifnull "completed"
+        let end = if status == "interrupted" { proto::TurnEnd::interrupted } else if status == "failed" { proto::TurnEnd::failed } else { proto::TurnEnd::done }
+        try close_items{ &state, emit }
+        if state.diff.len > 0 { try emit{ event = proto::Event::turn_diff{ turn = state.turn, diff = list::items{ list = state.diff } } } }
+        if end == proto::TurnEnd::failed and not state.failed {
+            let e = turn.error ifnull TurnError{ message = "the turn failed" }
+            try emit{ event = proto::Event::error{ text = e.message } }
+        }
+        try finish_turn{ &state, end, emit }
+    }
+
+    // `turn_ended`, with the tokens the turn used.
+    fn finish_turn { mut state: State, end: proto::TurnEnd, emit: agent::Emit } -> ! {
+        let input = if state.now.inputTokens > state.before.inputTokens { state.now.inputTokens - state.before.inputTokens } else { 0 }
+        let output = if state.now.outputTokens > state.before.outputTokens { state.now.outputTokens - state.before.outputTokens } else { 0 }
+        state.before = state.now
+        state.in_turn = false
+        try set_bytes{ list = &state.last_turn, bytes = list::items{ list = state.turn_id } }
+        list::clear{ list = &state.turn_id }
+        list::clear{ list = &state.diff }
+        try emit{ event = proto::Event::turn_ended{ turn = state.turn, end, usage = proto::Usage{ input_tokens = input, output_tokens = output, cost_usd = null } } }
+    }
+
+    // What is still open as a turn ends: an agent's text and reasoning whole, with the pieces
+    // that came; a tool failed.
+    fn close_items { mut state: State, emit: agent::Emit } -> ! {
+        while state.open.len > 0 {
+            let mut o = list::pop{ list = &state.open } ifnull { return }
+            let text = list::items{ list = o.text }
+            match o.kind {
+                text => { if o.item != 0 { try emit{ event = proto::Event::text{ item = o.item, text } } } }
+                reasoning => { if o.item != 0 { try emit{ event = proto::Event::reasoning{ item = o.item, text } } } }
+                tool => { try emit{ event = proto::Event::tool_ended{ item = o.item, output = json::Raw{ text = "null" }, failed = true, exit_code = null } } }
+            }
+            free_open{ open = &o }
+        }
+    }
+
+    fn new_item { mut state: State } -> u32 {
+        state.item = hub::next_number{ n = state.item }
+        return state.item
+    }
+
+    // As Codex's output ends: what is still open ends, and a turn still open ends as `end`,
+    // after an `error` saying `why` if there is one, with the tokens it used so far.
+    fn finish { mut state: State, end: proto::TurnEnd, why: ?[]u8, emit: agent::Emit } -> ! {
+        if not state.in_turn { return }
+        try close_items{ &state, emit }
+        if state.diff.len > 0 { try emit{ event = proto::Event::turn_diff{ turn = state.turn, diff = list::items{ list = state.diff } } } }
+        if let text = why { try emit{ event = proto::Event::error{ text } } }
+        try finish_turn{ &state, end, emit }
+    }
+
+    fn find_open { state: State, id: []u8 } -> ?usize {
+        for o at i in list::items{ list = state.open } { if list::items{ list = o.id } == id { return i } }
+        return null
+    }
+
+    // Opens Codex's item `id`, of `kind`, numbered `item` (0: at its first event): where it is.
+    fn add_open { mut state: State, id: []u8, kind: Kind, item: u32 } -> !usize {
+        let mut o = Open{ id = list::new(u8){ realloc = heap::alloc, heap = state.heap }, item, kind, text = list::new(u8){ realloc = heap::alloc, heap = state.heap } }
+        try set_bytes{ list = &o.id, bytes = id }
+        try list::push{ list = &state.open, item = o }
+        return state.open.len - 1
+    }
+
+    // Closes the open item at `at`.
+    fn remove_open { mut state: State, at: usize } {
+        let items = list::items{ list = state.open }
+        let mut o = items[at]
+        for i in at + 1..items.len { items[i - 1] = items[i] }
+        _ = list::pop{ list = &state.open }
+        free_open{ open = &o }
+    }
+
+    // A piece of an agent's text or reasoning: `text_delta` or `reasoning_delta`, its item
+    // numbered at its first piece.
+    fn add_piece { mut state: State, id: []u8, kind: Kind, text: []u8, emit: agent::Emit } -> ! {
+        if text.len == 0 { return }
+        let at = find_open{ state, id } ifnull try add_open{ &state, id, kind, item = 0 }
+        let o = list::at{ list = state.open, i = at }
+        if o.item == 0 { o.item = new_item{ &state } }
+        let item = o.item
+        for c in text { try list::push{ list = &o.text, item = c } }
+        try emit{ event = if kind == Kind::text { proto::Event::text_delta{ item, text } } else { proto::Event::reasoning_delta{ item, text } } }
+    }
+
+    // A tool's name, kind and input, for its `tool_started`.
+    struct ToolStart { name: []u8, kind: proto::ToolKind, input: json::Raw }
+
+    fn make_tool_start { item: Item, mut scratch: arena::Arena } -> !?ToolStart from item and scratch {
+        match item {
+            commandExecution{ command, cwd } => {
+                let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+                try json::begin_object{ &writer }
+                try json::write_key{ &writer, key = "command" }
+                try json::write_string{ &writer, s = command }
+                if let c = cwd {
+                    try json::write_key{ &writer, key = "cwd" }
+                    try json::write_string{ &writer, s = c }
+                }
+                try json::end_object{ &writer }
+                return ToolStart{ name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = json::view{ writer } } }
+            }
+            fileChange{ changes } => { return ToolStart{ name = "fileChange", kind = proto::ToolKind::file_edit, input = changes } }
+            mcpToolCall{ server, tool, arguments } => {
+                let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+                try utf8::push_fmt{ &b, text = @fmt("mcp__{}__{}", server, tool) }
+                let kind = if server == "zultree" { proto::ToolKind::zultree } else { proto::ToolKind::mcp }
+                return ToolStart{ name = utf8::view{ b }.bytes, kind, input = arguments ifnull json::Raw{ text = "{}" } }
+            }
+            webSearch{ query } => {
+                let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+                try json::begin_object{ &writer }
+                try json::write_key{ &writer, key = "query" }
+                try json::write_string{ &writer, s = query }
+                try json::end_object{ &writer }
+                return ToolStart{ name = "webSearch", kind = proto::ToolKind::web, input = json::Raw{ text = json::view{ writer } } }
+            }
+            else => { return null }
+        }
+    }
+
+    fn id_of { item: Item } -> []u8 from item {
+        return match item {
+            agentMessage{ id } => id,
+            reasoning{ id } => id,
+            commandExecution{ id } => id,
+            fileChange{ id } => id,
+            mcpToolCall{ id } => id,
+            webSearch{ id } => id,
+            else => "",
+        }
+    }
+
+    // An item that started: a tool's `tool_started`; an agent's text or reasoning opens, its item
+    // numbered at its first event.
+    fn start_item { mut state: State, item: Item, mut scratch: arena::Arena, emit: agent::Emit } -> ! {
+        let id = id_of{ item }
+        if item is agentMessage { _ = try add_open{ &state, id, kind = Kind::text, item = 0 } }
+        if item is reasoning { _ = try add_open{ &state, id, kind = Kind::reasoning, item = 0 } }
+        let tool = try make_tool_start{ item, &scratch } ifnull { return }
+        let number = new_item{ &state }
+        _ = try add_open{ &state, id, kind = Kind::tool, item = number }
+        try emit{ event = proto::Event::tool_started{ item = number, id, name = tool.name, kind = tool.kind, input = tool.input } }
+    }
+
+    // An item that completed: its whole text or reasoning, or its tool's end.
+    fn complete_item { mut state: State, item: Item, line: []u8, mut scratch: arena::Arena, emit: agent::Emit } -> ! {
+        let id = id_of{ item }
+        let at = find_open{ state, id }
+        let mut number: u32 = 0
+        if let a = at {
+            number = list::items{ list = state.open }[a].item
+            remove_open{ &state, at = a }
+        }
+        match item {
+            userMessage => {}
+            agentMessage{ text } => {
+                if text.len == 0 and number == 0 { return }
+                if number == 0 { number = new_item{ &state } }
+                try emit{ event = proto::Event::text{ item = number, text } }
+            }
+            reasoning{ summary } => {
+                let parts = summary ifnull slice::empty([]u8){}
+                let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+                for p at i in parts {
+                    if i > 0 { try utf8::push_fmt{ &b, text = @fmt("\n\n") } }
+                    try utf8::push_fmt{ &b, text = @fmt("{}", p) }
+                }
+                let text = utf8::view{ b }.bytes
+                if text.len == 0 and number == 0 { return }
+                if number == 0 { number = new_item{ &state } }
+                try emit{ event = proto::Event::reasoning{ item = number, text } }
+            }
+            unknown => { try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
+            else => {
+                if number == 0 {
+                    // A tool that completed without starting: it starts now.
+                    let tool = try make_tool_start{ item, &scratch } ifnull { return }
+                    number = new_item{ &state }
+                    try emit{ event = proto::Event::tool_started{ item = number, id, name = tool.name, kind = tool.kind, input = tool.input } }
+                }
+                try emit{ event = try make_tool_end{ item, number, &scratch } }
+            }
+        }
+    }
+
+    // A tool's `tool_ended`: a command's output and exit code, a file change's status, an MCP
+    // tool's result or error; failed unless it completed (with exit code 0, for a command).
+    fn make_tool_end { item: Item, number: u32, mut scratch: arena::Arena } -> !proto::Event from item and scratch {
+        match item {
+            commandExecution{ status, aggregatedOutput, exitCode } => {
+                let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+                if let out = aggregatedOutput { try json::write_string{ &writer, s = out } } else { try json::write_null{ &writer } }
+                let failed = status != "completed" or (exitCode ifnull 0) != 0
+                return proto::Event::tool_ended{ item = number, output = json::Raw{ text = json::view{ writer } }, failed, exit_code = exitCode }
+            }
+            fileChange{ status } => {
+                let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }
+                try json::write_string{ &writer, s = status }
+                return proto::Event::tool_ended{ item = number, output = json::Raw{ text = json::view{ writer } }, failed = status != "completed", exit_code = null }
+            }
+            mcpToolCall{ status, result, error } => {
+                let output = result ifnull (error ifnull json::Raw{ text = "null" })
+                return proto::Event::tool_ended{ item = number, output, failed = status != "completed", exit_code = null }
+            }
+            else => { return proto::Event::tool_ended{ item = number, output = json::Raw{ text = "null" }, failed = false, exit_code = null } }
+        }
+    }
+}

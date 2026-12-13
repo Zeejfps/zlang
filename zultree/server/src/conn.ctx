@@ -7,8 +7,9 @@
 //   else is answered `refused`, a wrong token or code after WRONG_TOKEN_NS, and the connection
 //   closes.
 // - Then two tasks (§4.10): this one reads the client's messages and answers each request with
-//   a `reply`; the sending task sends the project and thread lists whenever they change, and the
-//   events of the threads the client follows, each after the last it was sent. It waits for
+//   a `reply`; the sending task sends the project and thread lists and Codex's models whenever
+//   they change, and the events of the threads the client follows, each after the last it was
+//   sent. It waits for
 //   either in the hub (sync::when), and sends outside the lock.
 
 use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, clock, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
@@ -154,9 +155,13 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..] } }
                 }
             }
-            new_thread{ request, project } => {
+            new_thread{ request, project, agent } => {
+                if agent != proto::Agent::claude and agent != proto::Agent::codex {
+                    try reply{ &net, &threads, &mem, &sender, request, error = "this server runs Claude and Codex only", project = null, thread = null }
+                    return
+                }
                 let mut said: slot::Said
-                let made = slot::start_thread{ &proc, &fs, &mem, &hub, data = server.data, project, &said }
+                let made = slot::start_thread{ &proc, &fs, &mem, &hub, data = server.data, project, agent, &said }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
                     err{ error } => {
@@ -174,6 +179,12 @@ namespace conn {
                 }
             }
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
+            stop{ request, thread } => {
+                match sync::with{ guarded = &hub, run = hub::ask_stop{ thread, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
+                }
+            }
             new_pair_code{ request } => {
                 let code = pair::make_code{ &random }
                 let expires = @as(u64, clock::read_wall{ &clock } / 1000000) + pair::CODE_MS
@@ -245,7 +256,7 @@ namespace conn {
     fn add_conn { mut value: hub::Hub } -> !u64 {
         let id = value.next_conn
         value.next_conn = id + 1
-        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap } } }
+        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, seen_models = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap } } }
         return id
     }
 
@@ -290,6 +301,7 @@ namespace conn {
         for c in list::items{ list = value.conns } {
             if c.id != conn { continue }
             if c.seen_projects < value.projects_version or c.seen_threads < value.threads_version { return true }
+            if c.seen_models < value.models_version { return true }
             for s in list::items{ list = c.subs } {
                 for t in list::items{ list = value.threads } {
                     if t.id == s.thread and log::count{ lines = t.lines } > s.sent { return true }
@@ -316,6 +328,10 @@ namespace conn {
             c.seen_threads = value.threads_version
             try write_threads{ value, &writer, &mem }
             return try copy{ &mem, bytes = json::view{ writer } }
+        }
+        if c.seen_models < value.models_version {
+            c.seen_models = value.models_version
+            return try copy{ &mem, bytes = list::items{ list = value.models } }
         }
         for &s in list::items{ list = c.subs } {
             let t = hub::find{ value, id = s.thread } ifnull { continue }
@@ -367,6 +383,7 @@ namespace conn {
             out[i] = proto::Thread{
                 id = t.id,
                 project = t.project,
+                agent = t.kind,
                 title = list::items{ list = t.title },
                 status = if t.busy or t.pending > 0 { proto::Status::running } else { proto::Status::idle },
                 last_event = log::count{ lines = t.lines },

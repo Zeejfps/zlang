@@ -12,7 +12,8 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../proto" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     build::add_sources{ &b, exe, dir = "../../qr" }
-    build::deny_unchecked{ &b, exe, except = [] }
+    build::add_sources{ &b, exe, dir = "src/posix" }
+    build::deny_unchecked{ &b, exe, except = ["src/posix"] }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
     let fake = build::exe{ &b, name = "fakeagent", root = "../fakeagent" }
     build::deny_unchecked{ &b, exe = fake, except = [] }

@@ -16,3 +16,34 @@ fn loads_thread_folders_in_the_order_of_their_ids { mut t: Test } {
     // and each keeps where its name is
     @expect(&t, ids[9].id == 10 and ids[9].at == 1 and ids[1].at == 2)
 }
+
+namespace store_tests {
+    // A thread whose turn was running when the server stopped, with a second message its agent
+    // hadn't run: loading it ends the turn interrupted and says the message didn't run, in the
+    // log on disk too, so the next load finds it closed.
+    #test
+    fn load_ends_a_turn_the_server_left_open { mut t: std::Test, mut threads: std::Threads, mut fs: std::Fs, mut mem: std::Mem } -> ! {
+        let mut h = std::heap::new{ &mem }
+        let mut db = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "store_open_turn" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut tb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
+        try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
+        let dir = std::utf8::view{ b = tb }.bytes
+        try data::make_dirs{ &fs, dir }
+        try store::write_meta{ &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir }
+        let mut eb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
+        try std::utf8::push_fmt{ b = &eb, text = @fmt("{}/events.jsonl", dir) }
+        let events = std::utf8::view{ b = eb }.bytes
+        let log: []u8 = "{\"n\":1,\"time\":5,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}}\n{\"n\":2,\"time\":6,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}}\n{\"n\":3,\"time\":7,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}}\n"
+        _ = try std::fs::write_all{ &fs, path = events, bytes = log }
+
+        let mut hub = std::sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer std::sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        try std::sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data, _ } }
+        let text = try std::fs::read_all{ &fs, heap = &h, realloc = std::heap::alloc, path = events }
+        @expect(&t, agent_tests::contains{ text, part = "{\"n\":4,\"time\":7,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        @expect(&t, agent_tests::contains{ text, part = "{\"n\":5,\"time\":7,\"agent\":1,\"event\":{\"type\":\"error\",\"text\":\"1 of your messages didn't run: the server stopped\"}}" })
+    }
+}

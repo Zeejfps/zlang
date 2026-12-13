@@ -624,7 +624,8 @@ namespace desk {
 
     // A project's row: its chevron, its icon, its name (cut with dots; its path in a tooltip), how
     // many threads it has, and folded, what they are doing ("1 running", "1 approval"); then its
-    // new-thread button. Whether its menu opened.
+    // new-thread button, whose menu picks the agent: Claude or Codex (M7 brings the full agent
+    // picker). Whether the row's menu opened.
     fn show_project_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, index: u32, top: f32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
@@ -657,11 +658,23 @@ namespace desk {
         ui::write_fmt{ &ui, text = tr::threads_new_in{ lang, project = name, _ } }
         let tip = ui::take_text{ &ui }
         let asked = add_row_button{ &ui, name = "new thread", icon = ui::lucide::message_square_plus, tip, enabled = has_link{ server = r.server } }
+        let button = ui::make_id{ ui, name = "new thread" }
         if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
         ui::end{ &ui, scope = row }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         ui::add_tooltip{ &ui, anchor = id, text = path }
-        if asked { ask_thread_in{ &app, &mailbox, &mem, project = r.project } }
+        ui::write_fmt{ &ui, text = @fmt("new thread {}", r.project) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = button, open = asked, opts = ui::Opts{ .. } }
+        if menu.open {
+            if ui::add_menu_item{ &ui, label = tr::threads_new_with_claude{ lang }, opts = ui::Opts{ icon = ui::lucide::message_square_plus, .. } } {
+                ask_thread_in{ &app, &mailbox, &mem, project = r.project, agent = proto::Agent::claude }
+            }
+            if ui::add_menu_item{ &ui, label = tr::threads_new_with_codex{ lang }, opts = ui::Opts{ icon = ui::lucide::message_square_plus, .. } } {
+                ask_thread_in{ &app, &mailbox, &mem, project = r.project, agent = proto::Agent::codex }
+            }
+        }
+        ui::end{ &ui, scope = menu }
         if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
         if touch.menu { app.tree_menu = r }
         move_tree_focus{ &app, index, key = touch.key }
@@ -841,7 +854,9 @@ namespace desk {
         if let draft = find_draft{ &app, thread } {
             show_attachments{ &ui, &app, draft }
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::end, .. }, .. } }
-            let rules = ui::EditorRules{ hint = tr::composer_hint{ lang }, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, images = true, .. }
+            ui::write_fmt{ &ui, text = tr::composer_hint{ lang, agent = get_agent_name{ app, thread }, _ } }
+            let hint = ui::take_text{ &ui }
+            let rules = ui::EditorRules{ hint, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, images = true, .. }
             let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
             // A picture pasted (Ctrl+V with a picture on the clipboard; Ctrl+Shift+V pastes text).
             if e.image {
@@ -869,6 +884,7 @@ namespace desk {
         let lang = ui.lang
         let entries: []client::Entry = if let tr = client::find_transcript{ client = app.client, thread } { list::items{ list = tr.entries } } else { [] }
         let heap = app.heap
+        let agent = get_agent_name{ app, thread }
         let view = find_view{ &app, thread } ifnull { return }
         if entries.len == 0 {
             let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, .. }, .. } }
@@ -891,14 +907,14 @@ namespace desk {
             let e = entries[k]
             let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ gap = t.gap * 0.25, padding = ui::Insets{ bottom = 12.0, .. }, .. } }
             let doc = if e.kind == client::Kind::agent and e.ended == null { find_entry_doc{ view, heap, at = k } } else { null }
-            show_entry{ &ui, e, key = @as(u64, k), lines = &texts[k], doc, opened = &app.opened }
+            show_entry{ &ui, e, agent, key = @as(u64, k), lines = &texts[k], doc, opened = &app.opened }
             ui::end{ &ui, scope = item.scope }
         }
         let asked = ui::end_selection{ &ui, select = &view.select }
         ui::end{ &ui, scope = rows.scope }
         // Copy and Select all, on a right click or the Menu key; Ctrl+C while it has the focus.
         let picked = ui::add_selection_menu{ &ui, select = &view.select, rows = keys, selecting, target = rows.id }
-        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, _ } } }
+        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agent, _ } } }
         // Older entries above, the view staying where it is.
         if rows.near_top and view.from > 0 {
             add_older_entries{ view } iferr {}
@@ -907,11 +923,23 @@ namespace desk {
         }
     }
 
-    // An entry's heading: who wrote it ("" for a turn's end, which has none).
-    fn get_entry_head { lang: l10n::Lang, e: client::Entry } -> []u8 {
+    // The thread's agent as the strings name it: "claude" or "codex" (Claude for a thread the
+    // client doesn't list).
+    fn get_agent_name { app: App, thread: u64 } -> []u8 {
+        let th = find_thread{ client = app.client, id = thread } ifnull { return "claude" }
+        return if th.agent == proto::Agent::codex { "codex" } else { "claude" }
+    }
+
+    // An entry's heading: who wrote it ("" for a turn's end, which has none); an agent's text is
+    // its thread's agent's (`agent`, as get_agent_name gives it).
+    fn get_entry_head { mut ui: ui::Ui, e: client::Entry, agent: []u8 } -> []u8 {
+        let lang = ui.lang
         return match e.kind {
             you => tr::entry_you{ lang },
-            agent => tr::entry_agent{ lang },
+            agent => {
+                ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent, _ } }
+                ui::take_text{ &ui }
+            }
             reasoning => tr::entry_thinking{ lang },
             tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
             turn => "",
@@ -921,10 +949,10 @@ namespace desk {
 
     // The text of an entry the transcript's selection copies, by its row's key (the entry's
     // index) and part: 0 its heading, 1 its text (a turn's end as it is drawn); null past them.
-    fn get_entry_text { entries: []client::Entry, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    fn get_entry_text { entries: []client::Entry, agent: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
         if key >= @as(u64, entries.len) { return null }
         let e = entries[key]
-        if part == 0 { return get_entry_head{ lang = ui.lang, e } }
+        if part == 0 { return get_entry_head{ &ui, e, agent } }
         if part != 1 { return null }
         if let ended = e.ended { return write_turn_ended{ &ui, ended } }
         return list::items{ list = e.text }
@@ -962,10 +990,10 @@ namespace desk {
     // An entry, row `key` of the transcript's selection: its heading (who wrote it, part 0) and
     // its text (part 1): an agent's as markdown in `doc` (a link clicked goes to `opened`, which
     // the host opens), a tool's in the monospace face, the rest plain, their line breaks in `lines`.
-    fn show_entry { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap) } {
+    fn show_entry { mut ui: ui::Ui, e: client::Entry, agent: []u8, key: u64, mut lines: ui::TextLines, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap) } {
         let t = ui.theme
         let lang = ui.lang
-        let head = get_entry_head{ lang, e }
+        let head = get_entry_head{ &ui, e, agent }
         let color = match e.kind {
             you => t.info,
             error => t.danger,

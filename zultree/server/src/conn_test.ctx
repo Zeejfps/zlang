@@ -35,6 +35,7 @@ namespace conn_tests {
             reply => kind == "reply",
             projects => kind == "projects",
             threads => kind == "threads",
+            models => kind == "models",
             unknown => false,
         }
     }
@@ -78,7 +79,13 @@ namespace conn_tests {
         @expect(&t, refused is reply{ request == 2 })
         @expect(&t, not (refused is reply{ error == null }))
 
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1 } }
+        // An agent the server doesn't run: refused, and no thread is made.
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown } }
+        let unknown = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, unknown is reply{ request == 9 })
+        @expect(&t, unknown is reply{ thread == null })
+        @expect(&t, not (unknown is reply{ error == null }))
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1, agent = proto::Agent::codex } }
         let made = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, made is reply{ thread == 1 })
 
@@ -100,6 +107,7 @@ namespace conn_tests {
             }
             if m is threads{ threads = ts } {
                 if ts.len == 1 and ts[0].title == "hello there" {
+                    @expect(&t, ts[0].agent == proto::Agent::codex)
                     @expect(&t, ts[0].status == proto::Status::running)
                     @expect(&t, ts[0].last_event == 1)
                     got_title = true

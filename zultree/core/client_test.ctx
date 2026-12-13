@@ -148,10 +148,10 @@ namespace client_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = "/no/such" }
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1 }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex }
         try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, text = "hi" }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"text\":\"hi\"}\n")
+        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\"}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"text\":\"hi\"}\n")
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"not a git repository\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let note: []u8 = list::items{ list = c.note }
@@ -162,6 +162,32 @@ namespace client_tests {
         @expect(&t, client::take_made_thread{ client = &c } == 7)
         @expect(&t, client::take_made_thread{ client = &c } == null)
         @expect(&t, c.pending.len == 1)
+    }
+
+    // An agent's models come in place of those it had; another agent's stay. A thread says its
+    // agent.
+    #test
+    fn models_and_agents_are_kept { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"a\",\"name\":\"A\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true},{\"id\":\"b\",\"name\":\"B\",\"efforts\":[],\"effort\":\"\",\"default\":false}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"claude\",\"models\":[{\"id\":\"opus\",\"name\":\"Opus\",\"efforts\":[],\"effort\":\"\",\"default\":true}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"c\",\"name\":\"C\",\"efforts\":[\"medium\"],\"effort\":\"medium\",\"default\":true}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"agent\":\"codex\",\"title\":\"hi\",\"status\":\"idle\",\"last_event\":0,\"last_time\":0}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let models = list::items{ list = c.models }
+        @require(&t, models.len == 2)
+        @expect(&t, models[0].agent == proto::Agent::claude)
+        @expect(&t, models[1].agent == proto::Agent::codex)
+        let id: []u8 = list::items{ list = models[1].id }
+        let efforts: []u8 = list::items{ list = models[1].efforts }
+        @expect(&t, id == "c")
+        @expect(&t, efforts == "medium")
+        @expect(&t, models[1].ends.len == 1)
+        @expect(&t, models[1].default)
+        @require(&t, c.threads.len == 1)
+        @expect(&t, list::items{ list = c.threads }[0].agent == proto::Agent::codex)
     }
 
     // The thread list counts as the server's once one came: before it the client knows no thread
@@ -239,7 +265,7 @@ namespace client_tests {
         list::items{ list = entries }[0].text.realloc = refuse_large
         let before = list::items{ list = entries }[0].version
         let long = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
-        let failed = client::apply_event{ client = c, &entries, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false } } is err
+        let failed = client::apply_event{ client = c, &entries, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
         @expect(&t, failed)
         @expect(&t, list::items{ list = entries }[0].version != before)
     }

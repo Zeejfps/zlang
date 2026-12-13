@@ -102,15 +102,16 @@ namespace slot {
 }
 
 namespace slot {
-    // Makes a new thread of `project`, in its slot (claim_slot, prepare, add_thread): its id. Its
+    // Makes a new thread of `project`, with an agent of `agent`, in its slot (claim_slot, prepare,
+    // add_thread): its id. Its
     // folder is `threads/<id>` in the data folder `data`, which holds `threads`. On git_failed,
     // `said` holds what git said, and the slot is free again.
-    fn start_thread { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, mut said: Said } -> !u64 {
+    fn start_thread { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, mut said: Said } -> !u64 {
         let claim = try sync::with{ guarded = &hub, run = hub::claim_slot{ &mem, project, _ } }
         let mut h = heap::new{ &mem }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = claim.repo, count = 0 }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = claim.slot, count = 0 }
-        let made = make_thread{ &proc, &fs, &mem, &hub, data, project, claim, &said }
+        let made = make_thread{ &proc, &fs, &mem, &hub, data, project, agent, claim, &said }
         if made is err{ error } {
             sync::with{ guarded = &hub, run = hub::release_slot{ project, thread = claim.id, _ } }
             return error
@@ -118,7 +119,7 @@ namespace slot {
         return claim.id
     }
 
-    fn make_thread { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, claim: hub::Claim, mut said: Said } -> ! {
+    fn make_thread { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, claim: hub::Claim, mut said: Said } -> ! {
         let mut branch: [64]u8
         let mut dir: [4096]u8
         let mut threads_dir: [4096]u8
@@ -128,8 +129,8 @@ namespace slot {
         let d = try write_fmt{ into = dir[..], text = @fmt("{}/{}", parent, claim.id) }
         try prepare{ &proc, &fs, repo = claim.repo, slot = claim.slot, branch = b, &said }
         try data::make_dirs{ &fs, dir = d }
-        try store::write_meta{ &fs, &mem, dir = d, id = claim.id, project, cwd = claim.slot }
-        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id = claim.id, project, dir = d, cwd = claim.slot, _ } }
+        try store::write_meta{ &fs, &mem, dir = d, id = claim.id, project, agent, cwd = claim.slot }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id = claim.id, project, kind = agent, dir = d, cwd = claim.slot, _ } }
     }
 
     // `text` written into `into`.

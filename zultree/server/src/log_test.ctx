@@ -1,5 +1,5 @@
 // The log: lines pushed come back whole and in order, load reads what append wrote, cuts off a
-// half-written last line in the file too, and refuses a line that isn't numbered next. Its
+// half-written last line in the file too, and replaces a line that isn't a record. Its
 // files are made beside this one, and removed.
 
 use std::{Fs, Mem, Test, alloc, arena, fs, heap, mem, test, utf8}
@@ -67,17 +67,30 @@ namespace log_tests {
         @expect(&t, log::count{ lines } == 0)
     }
 
+    // A line that isn't a record is kept aside and replaced by an `error` record; one numbered
+    // wrong is numbered again; the file is rewritten so, and the log loads.
     #test
-    fn load_refuses_a_line_out_of_order { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    fn load_replaces_a_bad_line_and_renumbers { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut scratch = try new_arena{ &mem }
-        let path = try path_of{ &t, heap = &scratch, name = "log_test_order.jsonl" }
+        let path = try path_of{ &t, heap = &scratch, name = "log_test_bad.jsonl" }
+        let bad = try path_of{ &t, heap = &scratch, name = "log_test_bad.jsonl.bad" }
+        _ = fs::remove{ &fs, path = bad } iferr {}
         defer _ = fs::remove{ &fs, path } iferr {}
+        defer _ = fs::remove{ &fs, path = bad } iferr {}
         let file = try fs::open{ &fs, path, mode = fs::Mode::write }
+        try log::append{ &fs, file, line = ONE }
+        try log::append{ &fs, file, line = "{\"n\":2,\"time\":1,\"event\":{\"type\":\"other\",\"raw\":{}}} trailing\n" }
         try log::append{ &fs, file, line = TWO }
         try fs::close{ &fs, file }
         let mut h = heap::new{ &mem }
         let mut lines = log::new_lines{ heap = &h }
         defer log::free_lines{ &lines }
-        @expect(&t, log::load{ &fs, &mem, heap = &h, &lines, path } is log::bad_line{ n == 1 })
+        try log::load{ &fs, &mem, heap = &h, &lines, path }
+        @require(&t, log::count{ lines } == 3)
+        @expect(&t, log::get{ lines, n = 1 } == ONE)
+        @expect(&t, log::get{ lines, n = 2 } == "{\"n\":2,\"time\":0,\"event\":{\"type\":\"error\",\"text\":\"an event of this log couldn't be read: it is kept in events.jsonl.bad\"}}\n")
+        @expect(&t, log::get{ lines, n = 3 } == "{\"n\":3,\"time\":6,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}}\n")
+        @expect(&t, try fs::size{ &fs, path } == log::get_from{ lines, from = 1 }.len)
+        @expect(&t, try fs::size{ &fs, path = bad } > 0)
     }
 }

@@ -113,7 +113,7 @@ namespace slot_tests {
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
         let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo, slot = slot_path, _ } }
-        let first = slot::start_thread{ &proc, &fs, &mem, &hub, data, project, &said } iferr {
+        let first = slot::start_thread{ &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, &said } iferr {
             @expect(&t, false)
             return
         }
@@ -125,7 +125,7 @@ namespace slot_tests {
         try slot::git{ &proc, dir = slot_path, args = ["symbolic-ref", "--short", "HEAD"], &said }
         let branch: []u8 = said.out[..slot::text_len{ said }]
         @expect(&t, branch == "agent/1")
-        @expect(&t, slot::start_thread{ &proc, &fs, &mem, &hub, data, project, &said } is hub::slot_busy{ thread == first })
+        @expect(&t, slot::start_thread{ &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, &said } is hub::slot_busy{ thread == first })
     }
 
     // A folder and everything in it.
