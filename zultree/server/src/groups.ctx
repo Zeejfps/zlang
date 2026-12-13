@@ -7,7 +7,8 @@
 // (proc::end_group). It is made once the group has started, and removed once the server has
 // waited for it, which ends what is left of the group. A server that dies leaves its files;
 // the next one, once it holds the data folder, ends each group they name that still runs, and
-// removes them. It only ever ends a group a file in its own data folder names.
+// removes them, but the file of one it couldn't end, which the next start tries again. It only
+// ever ends a group a file in its own data folder names.
 
 use std::{Fs, Mem, Proc, fs, heap, proc, utf8}
 
@@ -36,28 +37,46 @@ namespace groups {
         _ = fs::remove{ &fs, path } iferr {}
     }
 
+    // How end_left went: how many groups it ended, and how many it couldn't, whose files it
+    // keeps, for the next server to try again.
+    struct Left { ended: u32, failed: u32 }
+
+    // Ends a marked group (proc::end_group, or a test's stand-in): whether anything of it ran.
+    type End = &fn{ mark: proc::GroupMark } -> !bool
+
     // Ends each group a file in `data`'s groups folder names that still runs (an earlier server's,
-    // which died), and removes the files: how many groups it ended. A file whose name isn't a
-    // mark is removed too.
-    fn end_left { mut proc: Proc, mut fs: Fs, mut mem: Mem, data: []u8 } -> !u32 {
+    // which died), and removes the files. A group it can't end doesn't stop the others: its file
+    // is kept. A file whose name isn't a mark is removed.
+    fn end_left { mut proc: Proc, mut fs: Fs, mut mem: Mem, data: []u8 } -> !Left {
+        return try end_listed{ &fs, &mem, data, end = proc::end_group{ &proc, _ } }
+    }
+
+    // end_left's work, each group ended by `end`.
+    fn end_listed { mut fs: Fs, mut mem: Mem, data: []u8, end: End } -> !Left {
         let mut h = heap::new{ &mem }
         let mut db: [4100]u8
         let dir = try slot::write_fmt{ into = db[..], text = @fmt("{}/{}", data, FOLDER) }
+        let mut left = Left{ ended = 0, failed = 0 }
         let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr err{ error } {
-            if error is fs::not_found { return 0 }
+            if error is fs::not_found { return left }
             return error
         }
         defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
-        let mut ended: u32 = 0
         for name in names {
             if let mark = read_mark{ name } {
-                if try proc::end_group{ &proc, mark } { ended = ended + 1 }
+                let ran = end{ mark }
+                if ran is ok{ value } {
+                    if value { left.ended = left.ended + 1 }
+                } else {
+                    left.failed = left.failed + 1
+                    continue
+                }
             }
             let mut pb: [PATH_MOST]u8
-            let path = try slot::write_fmt{ into = pb[..], text = @fmt("{}/{}", dir, name) }
+            let path = slot::write_fmt{ into = pb[..], text = @fmt("{}/{}", dir, name) } iferr { continue }
             _ = fs::remove{ &fs, path } iferr {}
         }
-        return ended
+        return left
     }
 
     // The mark a group's file is named after, `GROUP-STARTED-BOOT`; null for another name.

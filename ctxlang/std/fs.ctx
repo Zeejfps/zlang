@@ -247,12 +247,18 @@ namespace std {
             let n = base.len
             let rest = path[base.skip..]
             let dir: []u8 = if big.len > 0 { big } else { small[..] }
-            let sep: usize = if n > 0 and rest.len > 0 and dir[n - 1] != '/' and dir[n - 1] != '\\' and rest[0] != '/' and rest[0] != '\\' { 1 } else { 0 }
+            let sep: usize = if n > 0 and rest.len > 0 and not is_separator{ c = dir[n - 1] } and not is_separator{ c = rest[0] } { 1 } else { 0 }
             let out = try alloc::make(u8, S){ realloc, &heap, count = n + sep + rest.len }
             slice::copy(u8){ dst = out[..n], src = dir[..n] }
             if sep == 1 { out[n] = '/' }
             slice::copy(u8){ dst = out[n + sep..], src = rest }
             return out
+        }
+
+        // Whether `c` separates a path's parts: `/`, and on Windows `\` too; elsewhere `\` is a
+        // name's byte as any other.
+        fn is_separator { c: u8 } -> bool {
+            return c == '/' or (os::OS == Os::windows and c == '\\')
         }
 
         // The longest path make_absolute and resolve read, in bytes: Windows' longest path, 32,767
@@ -270,7 +276,10 @@ namespace std {
             let mut buf = slice::empty(u8){}
             let mut n: usize = 0
             while true {
-                let name = os::dir_next{ &fs, &dir } ifnull { break }
+                let name = os::dir_next{ &fs, &dir } iferr err{ error } {
+                    _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+                    return error
+                } ifnull { break }
                 if slice::eq_bytes{ a = name, b = "." } or slice::eq_bytes{ a = name, b = ".." } { continue }
                 if n + name.len + 1 > buf.len {
                     let want = n + name.len + 1
@@ -348,7 +357,10 @@ namespace std {
                 if joined.len > 0 { _ = realloc{ &heap, mem = joined, new = 0, align = 1 } }
             }
             while true {
-                let name = os::dir_next{ &fs, &dir } ifnull { break }
+                let name = os::dir_next{ &fs, &dir } iferr err{ error } {
+                    _ = realloc{ &heap, mem = buf, new = 0, align = 1 }
+                    return error
+                } ifnull { break }
                 if slice::eq_bytes{ a = name, b = "." } or slice::eq_bytes{ a = name, b = ".." } { continue }
                 let mut kind = Kind::other
                 if let k = os::dir_kind{ &fs, dir } {

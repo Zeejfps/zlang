@@ -1,8 +1,10 @@
 // zultree-serverw (PLAN.md §5.1): zultree-server without a console window, for the Task Scheduler
 // task that starts it at each login on Windows (server/src/service.ctx). It is built as a
 // GUI-subsystem program (build::hide_console), to which Windows gives no console, and so shows no
-// window. It runs zultree-server from its own folder with the arguments it was given, the
-// server's output and errors going into the data folder's start.log (`--data`'s), and ends when
+// window. It runs the server's program `--server PATH` names, its first arguments, which the
+// task gives it (the program that installed the task, whatever its name), or else zultree-server
+// from its own folder, with the arguments that follow, the server's output and errors going into
+// the data folder's start.log (`--data`'s), and ends when
 // the server ends, with its exit code. The server ends with it (std's die_with_parent), as when
 // Task Scheduler ends the task. The server has a console of its own that shows no window, as std
 // gives every program a program without a console starts, and so has what it starts.
@@ -43,6 +45,15 @@ namespace serverw {
         }
     }
 
+    // The server's program and its arguments: `--server PATH`, where `args` starts with it, and
+    // the rest; else `beside` (find_server's) and all of `args`.
+    struct Command { server: []u8, rest: [][]u8 }
+
+    fn split_server { args: [][]u8, beside: []u8 } -> Command from args and beside {
+        if args.len >= 2 and args[0] == "--server" { return Command{ server = args[1], rest = args[2..] } }
+        return Command{ server = beside, rest = args }
+    }
+
     // The data folder `--data` gives among `args`, if it gives one.
     fn find_data { args: [][]u8 } -> ?[]u8 from args {
         for a at i in args { if a == "--data" and i + 1 < args.len { return args[i + 1] } }
@@ -52,15 +63,18 @@ namespace serverw {
 
 fn main { mut fs: Fs, mut proc: Proc, args: Args } -> i32 {
     let mut sb: [4200]u8
-    let server = serverw::find_server{ exe = proc::exe_path{ &proc }, windows = proc::os{ &proc } == std::Os::windows, into = sb[..] } ifnull { return 1 }
-    if args.len + 1 > serverw::ARGS_MOST { return 2 }
+    let beside = serverw::find_server{ exe = proc::exe_path{ &proc }, windows = proc::os{ &proc } == std::Os::windows, into = sb[..] } ifnull ""
+    let command = serverw::split_server{ args, beside }
+    if command.server.len == 0 { return 1 }
+    let rest = command.rest
+    if rest.len + 1 > serverw::ARGS_MOST { return 2 }
     let mut argv: [64][]u8
-    argv[0] = server
-    for a at i in args { argv[i + 1] = a }
+    argv[0] = command.server
+    for a at i in rest { argv[i + 1] = a }
     // The server's output into start.log, in the data folder (made if it isn't there), where
     // there is one.
     let mut log: ?fs::File = null
-    if let data = serverw::find_data{ args } {
+    if let data = serverw::find_data{ args = rest } {
         let mut pb: [4200]u8
         let n = data.len + 1 + serverw::START_LOG.len
         if n <= pb.len and serverw::make_dirs{ &fs, dir = data } is ok {
@@ -72,7 +86,7 @@ fn main { mut fs: Fs, mut proc: Proc, args: Args } -> i32 {
     }
     let output = if let f = log { proc::Stdio::file{ file = f } } else { proc::Stdio::ignore }
     let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = output, stderr = output, die_with_parent = true, .. }
-    let spawned = proc::spawn{ &proc, argv = argv[..args.len + 1], options }
+    let spawned = proc::spawn{ &proc, argv = argv[..rest.len + 1], options }
     if let f = log { _ = fs::close{ &fs, file = f } iferr {} }
     let mut child = spawned iferr { return 1 }
     return proc::wait{ &proc, &child } iferr { 1 }

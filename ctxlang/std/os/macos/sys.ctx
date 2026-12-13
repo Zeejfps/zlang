@@ -261,7 +261,9 @@ namespace std {
         extern fn proc_listpids { mut proc: os::Proc, kind: u32, info: u32, buffer: *mut [4096]i32, size: i32 } -> i32
         extern fn sysctlbyname { mut proc: os::Proc, name: cstr, old: *mut [64]u8, mut size: usize, new: ?*u8, new_size: usize } -> i32
 
-        // proc_pidinfo's flavor for a struct proc_bsdinfo, of 136 bytes, whose pbi_pgid is a u32
+        // proc_pidinfo's flavor for a struct proc_bsdinfo, of 136 bytes (with a nonzero `arg`, a
+        // process that has ended and isn't reaped yet too, so that a child that ends at once is
+        // still marked, and its group's members found), whose pbi_pgid is a u32
         // at 100 and whose start, pbi_start_tvsec and pbi_start_tvusec, are u64s at 120 and 128;
         // and proc_listpids' kind for a process group's processes.
         const PROC_PIDTBSDINFO: i32 = 3
@@ -275,7 +277,7 @@ namespace std {
 
         fn read_info { mut proc: os::Proc, pid: i32 } -> ?Info {
             let mut b: [136]u8
-            if proc_pidinfo{ &proc, pid, flavor = PROC_PIDTBSDINFO, arg = 0, buffer = &b, size = 136 } != 136 { return null }
+            if proc_pidinfo{ &proc, pid, flavor = PROC_PIDTBSDINFO, arg = 1, buffer = &b, size = 136 } != 136 { return null }
             let group = @as(u64, u32_at{ b = b[..], at = 100 })
             let seconds = @as(u64, u32_at{ b = b[..], at = 120 }) | (@as(u64, u32_at{ b = b[..], at = 124 }) << 32)
             let micros = @as(u64, u32_at{ b = b[..], at = 128 })

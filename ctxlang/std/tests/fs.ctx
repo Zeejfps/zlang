@@ -256,4 +256,40 @@ namespace fs_tests {
         try fs::close{ &fs, file }
         try fs::close{ &fs, file = held }
     }
+
+    // On Linux and macOS a `\` is a name's byte, not a separator: make_absolute joins a name that
+    // starts with one to the working directory with a `/`.
+    #test
+    fn a_backslash_is_a_name_byte_outside_windows { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } == std::Os::windows {
+            test::skip{ &t, why = "Windows takes `\\` for a separator" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let here: []u8 = try fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "." }
+        let working = here[..here.len - 2]
+        let joined: []u8 = try fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "\\file" }
+        @expect(&t, joined.len == working.len + 6 and joined[..working.len] == working and joined[working.len..] == "/\\file")
+    }
+
+    // On Windows a drive alone (`C:`) is that drive's working directory: listing it lists the
+    // working directory where that is on the drive, not the drive's root.
+    #test
+    fn lists_a_drive_as_its_working_directory { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } != std::Os::windows {
+            test::skip{ &t, why = "only Windows has drives" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let here: []u8 = try fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "." }
+        @require(&t, here.len >= 3 and here[1] == ':')
+        let drive = here[..2]
+        let a = try fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = drive }
+        let b = try fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = "." }
+        @require(&t, a.len == b.len)
+        for e at i in a { @expect(&t, e == b[i]) }
+    }
 }
+

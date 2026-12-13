@@ -44,11 +44,13 @@ namespace service {
 
     enum Action: u8 { install, uninstall, status }
 
-    // What a service runs and where it goes: the server's program, its data folder and port (its
-    // digits), the PATH it gets (Linux, macOS), the user whose logon starts it and its task's name
-    // (Windows: DOMAIN\USER, find_task_name), the user's home folder (macOS) and configuration
-    // folder (Linux: $XDG_CONFIG_HOME, else ~/.config).
-    struct Where { exe: []u8, data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "" }
+    // What a service runs and where it goes: the program it runs (on Windows zultree-serverw,
+    // find_windowless), the server's program that one runs (Windows: the one that installed the
+    // task, given it as `--server`; elsewhere the program it runs is the server), its data
+    // folder and port (its digits), the PATH it gets (Linux, macOS), the user whose logon starts
+    // it and its task's name (Windows: DOMAIN\USER, find_task_name), the user's home folder
+    // (macOS) and configuration folder (Linux: $XDG_CONFIG_HOME, else ~/.config).
+    struct Where { exe: []u8, server: []u8 = "", data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "" }
 
     // A step of a Plan: a command to run (its arguments; `may_fail`: its failure isn't the plan's,
     // as a stop of what doesn't run; `live`: it starts or stops the server now, and is left out
@@ -119,7 +121,7 @@ namespace service {
     // What `install` does on `os`.
     fn plan_install { os: std::Os, at: Where, mut heap: heap::Heap } -> !Plan {
         if os == std::Os::windows {
-            if has_percent{ text = at.exe } { return bad_path{ why = "the program's path has a %, which Task Scheduler would read as a variable: put the program in a folder without one" } }
+            if has_percent{ text = at.exe } or has_percent{ text = at.server } { return bad_path{ why = "the program's path has a %, which Task Scheduler would read as a variable: put the program in a folder without one" } }
             if has_percent{ text = at.data } { return bad_path{ why = "the data folder's path has a %, which Task Scheduler would read as a variable: give one without (--data)" } }
         }
         let mut plan = make_plan{}
@@ -183,6 +185,8 @@ namespace service {
         let mut b = utf8::builder{ realloc = heap::alloc, &heap }
         let mut args = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &args }
+        // zultree-serverw runs the server that installed the task, whatever its name.
+        if at.server.len > 0 { try utf8::push_fmt{ b = &args, text = @fmt("--server {} ", push_windows_arg{ arg = at.server, _ }) } }
         try utf8::push_fmt{ b = &args, text = @fmt("--data {} --port {}", push_windows_arg{ arg = at.data, _ }, at.port) }
         try utf8::push_fmt{ &b, text = @fmt(
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo>\n    <Description>zultree-server: runs Claude Code and Codex for zultree's clients. Made by zultree-server service install.</Description>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{}</UserId>\n    </LogonTrigger>\n  </Triggers>\n",

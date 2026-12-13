@@ -428,8 +428,15 @@ namespace std {
 
         // The next entry's name, "." and ".." included, or null at the end. It lives until the next
         // call.
-        fn dir_next { mut fs: Fs, mut dir: Dir } -> ?[]u8 {
-            let e = readdir{ &fs, dir = dir.handle } ifnull { return null }
+        // readdir gives null both at the end and on an error, which errno tells apart: it is set to
+        // 0 first, and an error sets it.
+        fn dir_next { mut fs: Fs, mut dir: Dir } -> fs::Error!?[]u8 {
+            sys::errno{ &fs }.* = 0
+            let e = readdir{ &fs, dir = dir.handle } ifnull {
+                let code = sys::errno{ &fs }.*
+                if code != 0 { return failed{ code } }
+                return null
+            }
             dir.kind = (e + sys::DIRENT_TYPE).*
             return c::bytes{ s = @cast(cstr, e + sys::DIRENT_NAME) }
         }
@@ -907,26 +914,35 @@ namespace std {
             }
         }
 
-        // Reaps each child let go of (release) that has ended. A slot is taken (set to 0) before
-        // its child is looked at, so that no two threads wait for one child, and put back while
-        // it runs on: a child that hasn't been reaped keeps its id, which no other process can
-        // take meanwhile.
+        // Reaps each child let go of (release) that has ended. A slot is taken (set to BUSY,
+        // which release never fills, as it fills only a free slot, 0) before its child is looked
+        // at, so that no two threads wait for one child, and put back while it runs on: a child
+        // that hasn't been reaped keeps its id, which no other process can take meanwhile.
         fn reap_released { mut proc: Proc } {
             if @atomic_load_acquire(&proc.released_count) == 0 { return }
             for i in 0..proc::RELEASED_MOST {
                 let pid = @atomic_load_acquire(&proc.released[i])
-                if pid == 0 { continue }
-                if @atomic_compare_exchange_acquire_release(&proc.released[i], pid, 0) != null { continue }
+                if pid == 0 or pid == BUSY { continue }
+                if @atomic_compare_exchange_acquire_release(&proc.released[i], pid, BUSY) != null { continue }
                 let r = reap{ &proc, pid = @as(i32, pid), options = WNOHANG }
                 let mut running = false
                 if r is ok{ value } { running = value == null }
                 if running {
                     @atomic_store_release(&proc.released[i], pid)
                 } else {
+                    @atomic_store_release(&proc.released[i], 0)
                     _ = @atomic_subtract(&proc.released_count, 1)
                 }
             }
         }
+
+        // How many released children are held (proc::count_released).
+        fn count_released { mut proc: Proc } -> u64 {
+            return @atomic_load_acquire(&proc.released_count)
+        }
+
+        // A released slot being looked at by reap_released: no process's id.
+        const BUSY: u64 = 18446744073709551615
 
         // A child's group's mark (proc::mark_group): its process group's id, and when the child,
         // its first process, started, as sys::started_at reads it, in this start of the system

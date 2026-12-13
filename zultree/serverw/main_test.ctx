@@ -1,4 +1,5 @@
-// zultree-serverw's own (main.ctx): the server beside it, and the data folder its arguments give.
+// zultree-serverw's own (main.ctx): the server the task names or the one beside it, and the data
+// folder its arguments give.
 
 use std::Test
 
@@ -11,5 +12,11 @@ namespace serverw_tests {
         @expect(&t, serverw::find_server{ exe = "zultree-serverw", windows = false, into = b[..] } == null)
         @expect(&t, serverw::find_data{ args = ["--data", "C:/d", "--port", "7421"] } == "C:/d")
         @expect(&t, serverw::find_data{ args = ["--port", "7421", "--data"] } == null)
+        // The server the task names, the one that installed it, whatever its name; else the one
+        // beside it.
+        let named = serverw::split_server{ args = ["--server", "C:/z/zultree-server-v2.exe", "--data", "D", "--port", "1"], beside = "C:/z/zultree-server.exe" }
+        @expect(&t, named.server == "C:/z/zultree-server-v2.exe" and named.rest.len == 4 and named.rest[0] == "--data")
+        let plain = serverw::split_server{ args = ["--data", "D"], beside = "C:/z/zultree-server.exe" }
+        @expect(&t, plain.server == "C:/z/zultree-server.exe" and plain.rest.len == 2)
     }
 }

@@ -231,7 +231,9 @@ namespace std {
         // so it can't wait for it or kill it after. Its pipes that are still open are closed, and
         // set to null. What its Options said stays: one that `die_with_parent` ends with this
         // program still does, and what its group leaves isn't ended (`leftovers` is `wait`'s); on
-        // Windows its Job Object is held until this program ends, for `end_group`.
+        // Windows its Job Object is held while anything runs in it, for `end_group`, and closed
+        // the next time this program spawns, waits for or releases a child, or ends a group, after
+        // that: RELEASED_MOST of them at once, past which a job is closed at once.
         //
         // A child that has ended is reaped as soon as it can be: on Linux and macOS, where it stays
         // until its parent waits for it, at once if it has ended already, and else the next time
@@ -243,8 +245,15 @@ namespace std {
             os::release{ &proc, child }
         }
 
-        // How many children let go of (`release`) and still running at once std keeps, to reap
-        // them on Linux and macOS.
+        // How many children let go of (`release`) std still holds: on Linux and macOS those not
+        // yet reaped, on Windows those whose Job Objects it holds. 0 once all have ended and
+        // been let go of whole, which the next spawn, wait or release does.
+        fn count_released { mut proc: Proc } -> u64 {
+            return os::count_released{ &proc }
+        }
+
+        // How many children let go of (`release`) and still running at once std keeps: to reap
+        // them on Linux and macOS, and to hold their Job Objects on Windows.
         const RELEASED_MOST: usize = 4096
 
         // The mark of a child's group, for `end_group`: a child started with `group` or `detached`,
@@ -267,9 +276,9 @@ namespace std {
         // the group. On Windows a group's Job Object has a name its mark gives,
         // `Local\ctx-group-ID-STARTED`, which it opens and ends (TerminateJobObject), while a
         // program holds the job: the one that started the group, until it has waited for the
-        // child or has ended, and a released group's until it ends. Windows forgets the name once
-        // nothing holds the job, and a
-        // process's parent once that has ended, so nothing finds what a group leaves after the
+        // child or has ended, and a released group's while anything runs in it, until it ends
+        // (`release`). Windows forgets the name once nothing holds the job, and a process's parent
+        // once that has ended, so nothing finds what a group leaves after the
         // program that started it has ended. A group with `leftovers = kill` or
         // `die_with_parent` leaves nothing then, as its job ends what is in it; one with
         // `leftovers = keep`, or released, runs on unfound, and end_group returns false.

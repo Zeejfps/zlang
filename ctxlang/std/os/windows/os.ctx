@@ -5,10 +5,14 @@
 
 namespace std {
     namespace os {
-        // What std's Proc holds on this platform: a counter for the names of pipes (make_pipe).
-        // Windows reaches the environment through functions.
+        // What std's Proc holds on this platform: a counter for the names of pipes (make_pipe);
+        // and the Job Objects of children let go of (proc::release), held while anything runs in
+        // them, 0 for a free slot, and how many there are (release_job). Windows reaches the
+        // environment through functions.
         capability Proc {
-            static pipes: u64
+            static pipes: u64,
+            static released: [4096]u64,
+            static released_count: u64,
         }
 
         // The operating system this layer is for, and whether its environment's keys are
@@ -447,21 +451,29 @@ namespace std {
             }
             let n = try working_dir{ &fs, into }
             if not rooted { return Base{ len = n, skip = 0 } }
-            // The working directory's root: `C:`, or `\\host\share` (`\\?\` and `\\.\` paths are
-            // the same: their root is past their fourth separator).
             let dir = into[..n]
             if n >= 2 and dir[1] == ':' { return Base{ len = 2, skip = 0 } }
-            let mut seps: usize = 0
-            let mut i: usize = 0
-            while i < n {
-                if dir[i] == '/' or dir[i] == '\\' {
-                    seps = seps + 1
-                    if seps == 4 { return Base{ len = i, skip = 0 } }
-                }
-                i = i + 1
-            }
-            return Base{ len = n, skip = 0 }
+            return Base{ len = find_root{ dir }, skip = 0 }
         }
+
+        // How much of `dir`, a working directory that isn't on a drive (`C:`), is its root: before
+        // its fourth separator, `\\host\share` and `\\?\C:`, or before its sixth, `\\?\UNC\host\share`
+        // (or `\\.\UNC\`, any case), a share's under the device prefix; all of it where it has fewer.
+        fn find_root { dir: []u8 } -> usize {
+            let unc = dir.len >= 8 and is_sep{ c = dir[0] } and is_sep{ c = dir[1] } and (dir[2] == '?' or dir[2] == '.') and is_sep{ c = dir[3] }
+                and ascii::to_lower{ c = dir[4] } == 'u' and ascii::to_lower{ c = dir[5] } == 'n' and ascii::to_lower{ c = dir[6] } == 'c' and is_sep{ c = dir[7] }
+            let most: usize = if unc { 6 } else { 4 }
+            let mut seps: usize = 0
+            for c at i in dir {
+                if is_sep{ c } {
+                    seps = seps + 1
+                    if seps == most { return i }
+                }
+            }
+            return dir.len
+        }
+
+        fn is_sep { c: u8 } -> bool { return c == '/' or c == '\\' }
 
         extern fn GetFullPathNameW { mut fs: Fs, name: *u16, size: u32, buf: *mut u16, part: ?*mut ?*u16 } -> u32
 
@@ -587,10 +599,11 @@ namespace std {
             let p = try wide_path{ &fs, path, small = small[..] }
             defer free_wide{ &fs, wide = p }
             // The path and `\*`, or `*` after a separator it ends in: a `\\?\` path takes neither `/`
-            // nor two separators in a row as one.
+            // nor two separators in a row as one. A drive alone (`C:`) is its working directory,
+            // whose entries `C:*` names: `C:\*` would be its root's.
             let mut n: usize = 0
             while p[n] != 0 { n = n + 1 }
-            if p[n - 1] != 47 and p[n - 1] != 92 {
+            if p[n - 1] != 47 and p[n - 1] != 92 and p[n - 1] != 58 {
                 p[n] = 92
                 n = n + 1
             }
@@ -607,17 +620,25 @@ namespace std {
             return d
         }
 
-        // The next entry's name, "." and ".." included, or null at the end. It lives until the next
-        // call.
-        fn dir_next { mut fs: Fs, mut dir: Dir } -> ?[]u8 {
+        // The next entry's name, "." and ".." included, or null at the end (ERROR_NO_MORE_FILES);
+        // any other failure is an error, so that a listing cut short isn't taken for a whole one.
+        // It lives until the next call.
+        fn dir_next { mut fs: Fs, mut dir: Dir } -> fs::Error!?[]u8 {
             if not dir.fresh {
-                if FindNextFileW{ &fs, find = dir.find, &dir.data } == 0 { return null }
+                if FindNextFileW{ &fs, find = dir.find, &dir.data } == 0 {
+                    let e = GetLastError{ &fs }
+                    if e == ERROR_NO_MORE_FILES { return null }
+                    return failed{ code = e }
+                }
             }
             dir.fresh = false
             let n = WideCharToMultiByte{ &fs, page = UTF8, flags = 0, text = dir.data.name[..].ptr, n = -1, out = dir.name[..].ptr, cap = @as(i32, NAME_MAX), fallback = null, used = null }
-            if n <= 0 { return null }
+            if n <= 0 { return failed{ code = GetLastError{ &fs } } }
             return dir.name[..@as(usize, n) - 1]
         }
+
+        // FindNextFileW's error at the end of a directory.
+        const ERROR_NO_MORE_FILES: u32 = 18
 
         // What the entry dir_next gave last is, from its attributes and its reparse tag
         // (WIN32_FIND_DATAW's dwReserved0), as file_kind tells it.
@@ -929,6 +950,7 @@ namespace std {
         // program hasn't, as GetStdHandle says, the child hasn't either. A group's child starts
         // suspended, until it is in its Job Object, so that whatever it starts is in it too.
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
+            close_released{ &proc }
             let env = options.env
             // The command line, as CommandLineToArgvW reads it back: each argument takes at most
             // twice its bytes and three more, a space and quotes.
@@ -1330,6 +1352,7 @@ namespace std {
         // wait in a task asked to stop, or past its deadline, fails with task::cancelled or
         // task::deadline_passed and leaves the child as it was.
         fn wait { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, interruptible: bool } -> proc::Error!i32 {
+            close_released{ &proc }
             if interruptible and task::can_stop{ &cancel } {
                 try task::check{ &cancel }
                 let r = await_handle{ &cancel, handle = child.id, nanoseconds = task::FOREVER }
@@ -1353,6 +1376,7 @@ namespace std {
         // if the child is still running, which then keeps its handles.
         fn wait_for { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, nanoseconds: u64 } -> proc::Error!?i32 {
             try task::check{ &cancel }
+            close_released{ &proc }
             let r = await_handle{ &cancel, handle = child.id, nanoseconds = if nanoseconds == task::FOREVER { nanoseconds - 1 } else { nanoseconds } }
             if r == AWAIT_STOPPED { return task::get_stop_error{ &cancel } }
             if r == AWAIT_FAILED { return proc_failed{ code = last_error{ &proc } } }
@@ -1396,13 +1420,55 @@ namespace std {
         // Lets go of a child (proc::release): its process handle is closed, which Windows reaps a
         // process once nothing holds. Its Job Object is spared, so that what is in it runs on,
         // unless it is to end the child with this program (`dies_with_parent`), and its handle is
-        // kept until this program ends: Windows forgets a job's name once nothing holds it, and a
-        // group's job is found by its name (end_group).
+        // held while anything runs in it (close_released): Windows forgets a job's name once
+        // nothing holds it, and a group's job is found by its name (end_group). Where
+        // RELEASED_MOST jobs are held already, a spared one is closed at once, and end_group won't
+        // find it; one that is to end the child with this program is held, as closing it would
+        // end the child now.
         fn release { mut proc: Proc, child: proc::Child } {
+            close_released{ &proc }
             _ = close_handle{ &proc, handle = child.id }
             let job = if child.cleanup != 0 { child.cleanup } else { child.group }
-            if job != 0 and not child.dies_with_parent { _ = spare{ &proc, job } }
+            if job == 0 { return }
+            if not child.dies_with_parent { _ = spare{ &proc, job } }
+            for i in 0..proc::RELEASED_MOST {
+                if @atomic_compare_exchange_acquire_release(&proc.released[i], 0, job) == null {
+                    _ = @atomic_add(&proc.released_count, 1)
+                    return
+                }
+            }
+            if not child.dies_with_parent { _ = close_handle{ &proc, handle = job } }
         }
+
+        // Closes each released job (release) that nothing runs in any more: nothing is left for
+        // end_group to end, nor for the job to end with this program. A slot is taken (set to
+        // BUSY, which release never fills) while its job is looked at, as POSIX's reap_released
+        // takes one.
+        fn close_released { mut proc: Proc } {
+            if @atomic_load_acquire(&proc.released_count) == 0 { return }
+            for i in 0..proc::RELEASED_MOST {
+                let job = @atomic_load_acquire(&proc.released[i])
+                if job == 0 or job == BUSY { continue }
+                if @atomic_compare_exchange_acquire_release(&proc.released[i], job, BUSY) != null { continue }
+                let mut info = JobAccounting{ times = [0; 4], counts = [0; 4] }
+                let asked = QueryInformationJobObject{ &proc, job, class = JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &info, size = @as(u32, @size_of(JobAccounting)), returned = null } != 0
+                if asked and info.counts[2] > 0 {
+                    @atomic_store_release(&proc.released[i], job)
+                } else {
+                    _ = close_handle{ &proc, handle = job }
+                    @atomic_store_release(&proc.released[i], 0)
+                    _ = @atomic_subtract(&proc.released_count, 1)
+                }
+            }
+        }
+
+        // How many released children are held (proc::count_released).
+        fn count_released { mut proc: Proc } -> u64 {
+            return @atomic_load_acquire(&proc.released_count)
+        }
+
+        // A released slot being looked at by close_released: no handle's value.
+        const BUSY: u64 = 18446744073709551615
 
         // A child's group's mark (proc::mark_group): its process id, and when it started, in
         // 100-nanosecond units since 1601, as GetProcessTimes says, which its group's job is
@@ -1426,6 +1492,7 @@ namespace std {
         // it is there, and whether anything ran in it. A job's name is there while a program
         // holds the job; its name, of its first process's id and start, is no other's.
         fn end_group { mut proc: Proc, mark: proc::GroupMark } -> proc::Error!bool {
+            close_released{ &proc }
             let mut name: [64]u16
             group_name{ name = name[..], group = mark.group, started = mark.started }
             let job = OpenJobObjectW{ &proc, access = JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, inherit = 0, name = &name[0] }

@@ -61,4 +61,22 @@ namespace proc_tests {
         }
         @expect(&t, try proc::wait_for{ &proc, &child, nanoseconds = 0 } == null)
     }
+
+    // Children let go of are let go of whole once they end: reaped on Linux and macOS, their Job
+    // Objects closed on Windows, the next time a child is spawned or waited for, so that a
+    // program that releases many keeps none of them.
+    #test
+    fn holds_nothing_of_released_children_that_ended { mut t: Test, mut proc: Proc, mut threads: Threads } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let argv: [3][]u8 = if windows { ["cmd", "/c", "exit 0"] } else { ["sh", "-c", "exit 0"] }
+        for _ in 0..20 {
+            let mut child = try proc::spawn{ &proc, argv = argv[..], options = quiet{ group = true, detached = false } }
+            proc::release{ &proc, &child }
+        }
+        thread::sleep{ &threads, nanoseconds = 1000000000 }
+        let mut last = try proc::spawn{ &proc, argv = argv[..], options = quiet{ group = false, detached = false } }
+        _ = try proc::wait{ &proc, child = &last }
+        @expect(&t, proc::count_released{ &proc } == 0)
+    }
 }
+

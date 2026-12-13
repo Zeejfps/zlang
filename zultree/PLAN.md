@@ -475,7 +475,8 @@ Every agent has a mode, and the mode can change between turns:
   and macOS it runs in a session of its own, apart from its starter's terminal.
 - On Windows `zultree-server` is a console program, so run by hand in a terminal it shows its
   output there. The login task runs `zultree-serverw` instead, which goes beside `zultree-server`:
-  a program without a console that runs the server with no console window, the server's output in
+  a program without a console that runs the server with no console window (the program that
+  installed the task, whatever its name, which the task names to it), the server's output in
   `start.log`, and ends the server when the task ends. Build it with `kotor/tools/ctxc exe
   zultree/server --exe zultree-serverw -o DIR/zultree-serverw.exe`; install refuses to make the
   task without it.

@@ -114,10 +114,7 @@ namespace std {
         fn rename { mut fs: Fs, from: []u8, to: []u8 } -> fs::Error! { _ = try no_files(bool){} }
         fn working_dir { mut fs: Fs, into: []mut u8 } -> fs::Error!usize { return try no_files(usize){} }
         fn dir_open { mut fs: Fs, path: []u8 } -> fs::Error!Dir { return try no_files(Dir){} }
-        fn dir_next { mut fs: Fs, mut dir: Dir } -> ?[]u8 {
-            _ = unsupported{ what = "files" }
-            return null
-        }
+        fn dir_next { mut fs: Fs, mut dir: Dir } -> fs::Error!?[]u8 { return try no_files(?[]u8){} }
         fn dir_kind { mut fs: Fs, dir: Dir } -> ?fs::Kind {
             _ = unsupported{ what = "files" }
             return null
@@ -213,6 +210,7 @@ namespace std {
         fn pipe_write { mut proc: Proc, mut cancel: task::Cancel, pipe: u64, bytes: []u8 } -> proc::Error!usize { return try no_programs(usize){} }
         fn pipe_close { mut proc: Proc, pipe: u64 } { _ = unsupported{ what = "other programs" } }
         fn release { mut proc: Proc, child: proc::Child } { _ = unsupported{ what = "other programs" } }
+        fn count_released { mut proc: Proc } -> u64 { return 0 }
         fn mark_group { mut proc: Proc, child: proc::Child } -> proc::Error!proc::GroupMark { return try no_programs(proc::GroupMark){} }
         fn end_group { mut proc: Proc, mark: proc::GroupMark } -> proc::Error!bool { return try no_programs(bool){} }
 
