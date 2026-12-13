@@ -153,7 +153,7 @@ namespace devices_tests {
         defer _ = task::cancel{ &threads, task = &serving }
         let room = cli::take_room{ &mem } ifnull { return std::alloc::out_of_memory }
         defer cli::give_room{ &mem, room }
-        let m = try cli::ask_server{ &net, &threads, &random, token = LOCAL, port = at.port, request = proto::ToServer::stop_server{ request = 1 }, room }
+        let m = try cli::ask_server{ &net, &threads, &random, token = LOCAL, address = at, request = proto::ToServer::stop_server{ request = 1 }, room }
         @expect(&t, m is reply{ request == 1 })
     }
 }

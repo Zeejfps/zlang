@@ -421,11 +421,13 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     Once the device is revoked, it stops working at once.
   - The local token: calls are by you.
   - Anything else gets 401, after a fixed delay. A request whose `Host` doesn't name the server
-    gets 403: the address it listens on (any port, as a tunnel's own may stand in front), and,
+    gets 403: an address it listens on (any port, as a tunnel's own may stand in front), and,
     where that is a loopback address, any loopback address and `localhost`. A server on a
     Tailscale address takes that address only: it can't know its MagicDNS name, so a device names
-    the address. An `Origin`, where a request has one (Claude Code and Codex send none), is held
-    to the same.
+    the address. A server on every address of a family (`0.0.0.0`, `::`, which it can't list)
+    takes any address of that family and `localhost`, and no other name. An `Origin`, where a
+    request has one (Claude Code and Codex send none), is held to the same, but of a server on
+    every address, only a loopback address of that family and `localhost`.
   - Tokens and session ids come from a generator the server seeds from the system's random source
     as it starts. A token is never written to a file, a log, an event or a command line: Claude
     gets it in its environment, `ZULTREE_TOOLS_TOKEN`, which its `--mcp-config` names
@@ -729,7 +731,8 @@ Every agent has a mode, and the mode can change between turns:
   - It runs the program that installed it, where it is (on Windows `zultree-serverw` beside it):
     nothing is copied. A new build in the same place is the one that runs; a program moved is
     installed again. It is given the data folder and
-    the port (`--data`, `--port`), and on Linux and macOS the `PATH` of the shell that installed it,
+    the port (`--data`, `--port`), the addresses it listens on and `--insecure-bind` where install
+    was given them, and on Linux and macOS the `PATH` of the shell that installed it,
     where `claude` and `codex` are found.
   - Install again replaces it, each file written to a new file and renamed; a step that fails puts
     back the files written before it. Install makes the data folder, and starts the server unless
@@ -768,11 +771,41 @@ Every agent has a mode, and the mode can change between turns:
   `start.log`, and ends the server when the task ends. Build it with `kotor/tools/ctxc exe
   zultree/server --exe zultree-serverw -o DIR/zultree-serverw.exe`; install refuses to make the
   task without it.
-- By default the server only listens on this machine (loopback) or on a Tailscale address.
-  Listening anywhere else needs `--insecure-bind`.
-  The zultree tools take a request only where its `Host` names the address the server listens on
-  (§4.5): a Tailscale address by its IP, not its MagicDNS name. (The server listens on
-  127.0.0.1 alone so far; a device reaches it through a tunnel, whose `localhost` it takes.)
+- The server listens on 127.0.0.1 unless it is given `--bind ADDR`: an IP address without a port,
+  an IPv6 one in brackets (`--bind 100.64.0.7`, `--bind [fd7a:115c:a1e0::7]`). `--bind` may be
+  given up to 8 times, such as loopback for the desktop app and the Tailscale address for
+  devices; the server listens on each, on the same port (with `--port 0`, the one the system
+  picks for the first). Its first line names every address it listens on.
+  - Loopback (127.0.0.0/8, `::1`) and Tailscale's ranges (100.64.0.0/10, fd7a:115c:a1e0::/48) are
+    allowed as they are. Any other address, `0.0.0.0` and `::` among them, needs
+    `--insecure-bind`, and the server warns of each such address as it starts.
+  - The check is by range, not by interface: the server can't tell which interface has an
+    address. 100.64.0.0/10 is carrier-grade NAT's range too, so the server warns of an address in
+    it as it starts.
+  - An address no interface of this machine has fails the listen, with the system's error, and
+    the server ends.
+  - The zultree tools take a request only where its `Host` names an address the server listens on
+    (§4.5): a Tailscale address by its IP, not its MagicDNS name. Agents are given the tools at a
+    loopback address the server listens on (the loopback address of `0.0.0.0` or `::`), else at
+    the first address.
+  - `start`, `stop`, `pair`, `devices` and `revoke` take the same `--bind`s, and reach the server
+    through the same address the agents do, with the local token, which the server takes at any
+    address it listens on. The local token is sent only to this machine: a loopback address, or
+    one the connection comes from; to any other, the command refuses before the hello.
+  - `start` finds the folder's server running only where it answers on every address asked;
+    where it answers on some only, `start` refuses, and says to stop it first.
+  - `pair`'s link names the first address that isn't loopback (or every address), else the
+    address the commands reach the server through, unless `--host` is given. A link on an address
+    that is neither loopback nor Tailscale's is warned of: the code and the device's token go
+    there unencrypted.
+  - `service install` gives the service's server the `--bind`s and `--insecure-bind` it was given.
+    It looks for the folder's server where the new service will listen and where the installed
+    one does, and leaves one it finds running. `service status` and `uninstall` reach the server
+    through the `--bind`s its definition gives.
+  - A connection that hasn't shown a token yet (a hello taken, or a zultree tools' request with a
+    caller's token) is counted: past 256 in all, or 16 of one peer that isn't loopback, the server
+    closes it at once. Its first message is read into a small buffer, and the buffers for a
+    client's messages are made only once its hello is taken.
 - For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption
   inside zultree (TLS) is milestone M8.
 
@@ -1286,6 +1319,7 @@ in `zultree/fixtures/`.
 - Stopping the server stops running turns and marks them interrupted, within 5 seconds (2 when the
   system asks) and the time to read what the agents wrote.
 - An agent's process with nothing to do is closed after 10 minutes.
+- The server listens on 127.0.0.1, port 7421 (§5.1: `--bind`, `--port`).
 - The server writes its own log file in the data folder.
 - Claude and Codex are found on `PATH` unless a project says otherwise.
 - A project's pool keeps 1 free slot ready and has at most 4 slots.

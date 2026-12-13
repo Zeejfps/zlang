@@ -22,9 +22,11 @@ namespace client {
     // How long a start waits for the server to answer, in steps of POLL_NS: 15 seconds.
     const START_NS: u64 = 15000000000
     const POLL_NS: u64 = 100000000
-    // The most arguments a start's command has: the program, `service install`, --data DIR,
-    // --port N, and a server's own options.
-    const START_ARGS_MOST: usize = 48
+    // The most arguments a start's command has: the program, --data DIR, --port N, and the most
+    // of the server's own options `zultree-server start` gives (its SERVER_ARGS_MOST: --claude
+    // and --codex, each with its program and 16 arguments, --idle, 8 --bind's and
+    // --insecure-bind, 2 × (2 + 2 × 16) + 2 + 2 × 8 + 1 = 87), which its tests hold to this.
+    const START_ARGS_MOST: usize = 92
 
     // Why a start failed, in words: the end of the server's output, or what went wrong.
     struct Why { text: [240]u8, len: usize }
@@ -55,8 +57,9 @@ namespace client {
 
     // The command that runs `verb` of the server's program `exe` (`start`, or `service install`,
     // or none: the server itself) on the data folder `data` and the port `port` (its digits), then
-    // `more` (the server's own options), into `into`: how many arguments.
-    fn write_start_argv { exe: []u8 into into, verb: [][]u8 into into, data: []u8 into into, port: []u8 into into, more: [][]u8 into into, mut into: [48][]u8 } -> !usize {
+    // `more` (the server's own options), into `into`: how many arguments. too_many_args where
+    // they don't fit.
+    fn write_start_argv { exe: []u8 into into, verb: [][]u8 into into, data: []u8 into into, port: []u8 into into, more: [][]u8 into into, mut into: [START_ARGS_MOST][]u8 } -> !usize {
         if 1 + verb.len + 4 + more.len > into.len { return too_many_args }
         let mut n: usize = 0
         into[n] = exe
@@ -85,6 +88,7 @@ namespace client {
     }
 
     error folder_in_use                     // another server holds the data folder (its lock)
+    error not_this_machine                  // the address isn't one of this machine's: the local token isn't sent there
     error port_taken                        // something that isn't the folder's server answers on the port
 
     // What answers on `address`, for the data folder `data`.
@@ -104,6 +108,8 @@ namespace client {
     fn greet_once { mut net: Net, mut threads: Threads, mut random: Random, address: net::Address, token: []u8 } -> !bool {
         let tcp = try net::connect{ &net, address }
         defer net::close{ &net, socket = tcp }
+        // The local token goes to this machine's server only.
+        if not is_own_address{ local = try net::local_address{ &net, socket = tcp }, address } { return not_this_machine }
         let mut buffer: [16384]u8
         let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
         let mut wb: [4096]u8
@@ -192,7 +198,7 @@ namespace client {
         why.len = 0
         let mut digits: [8]u8
         let port = utf8::fmt_u64{ n = @as(u64, address.port), into = digits[..] }.bytes
-        let mut argv: [48][]u8
+        let mut argv: [START_ARGS_MOST][]u8
         let verb: [][]u8 = if service { ["service", "install"] } else { ["start"] }
         let n = try write_start_argv{ exe, verb, data, port, more = [], into = &argv }
         let mut child = try proc::spawn{ &proc, argv = argv[..n], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::pipe, .. } }
@@ -225,10 +231,30 @@ namespace client {
         }
         return n
     }
-    // Whether a server started on this machine listens on `address`: the server listens on
-    // 127.0.0.1 only, so another loopback address (127.0.0.2, ::1) is no place to start one for.
+    // Whether a server started on this machine listens on `address`: the server a start without
+    // --bind starts (launch_server's) listens on 127.0.0.1 only, so another loopback address
+    // (127.0.0.2, ::1) is no place to start one for.
     fn can_start_at { address: net::Address } -> bool {
         return net::eq_ip{ a = address.ip, b = net::LOOPBACK_V4 }
+    }
+
+    // Whether a connection to `address`, whose own end is `local`, is to this machine, where the
+    // local token may go: a loopback address, or the address the connection comes from (a
+    // connection to one of this machine's own addresses comes from that address; one to another
+    // machine, from this one's). A v6 address's scope isn't compared.
+    fn is_own_address { local: net::Address, address: net::Address } -> bool {
+        if net::is_loopback{ ip = address.ip } { return true }
+        match address.ip {
+            v4{ octets } => {
+                let want = octets
+                if local.ip is v4{ octets } { return octets == want }
+            }
+            v6{ octets } => {
+                let want = octets
+                if local.ip is v6{ octets } { return octets == want }
+            }
+        }
+        return false
     }
 
     // Whether something takes a connection on `address`.

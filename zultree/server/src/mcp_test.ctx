@@ -269,29 +269,54 @@ namespace mcp_tests {
         _ = task::cancel{ &threads, task = &serving }
     }
 
-    // The Host a request names must be the server's: the address it listens on (any port, for a
+    // The Host a request names must be the server's: an address it listens on (any port, for a
     // tunnel's), and loopback and `localhost` where that is loopback; a Tailscale address's server
-    // takes that address, but not loopback, nor a name it can't know (MagicDNS). An Origin, where
-    // there is one, the same.
+    // takes that address, but not loopback, nor a name it can't know (MagicDNS). One on both takes
+    // either, and neither's neighbours. One on every address of a family (0.0.0.0, ::), which it
+    // can't list, takes any address of that family and `localhost`, but no other name. An Origin,
+    // where there is one, the same.
     #test
     fn the_host_must_name_the_server { mut t: Test } {
-        let loopback = net::LOOPBACK_V4
-        let tailnet = net::Ip::v4{ octets = [100, 64, 1, 2] }
+        let loopback: [1]net::Ip = [net::LOOPBACK_V4]
+        let tailnet: [1]net::Ip = [net::Ip::v4{ octets = [100, 64, 1, 2] }]
         for host in ["127.0.0.1", "127.0.0.1:7421", "localhost", "localhost:9000", "[::1]:7421", "127.0.0.2:1"] {
-            @expect(&t, mcp::is_server_host{ host, at = loopback })
+            @expect(&t, mcp::is_server_host{ host, at = loopback[..] })
         }
         for host in ["", "evil.example", "evil.example:7421", "100.64.1.2:7421", "127.0.0.1:x", "127.0.0.1:7421:1", "[::1", "localhost.evil.example"] {
-            @expect(&t, not mcp::is_server_host{ host, at = loopback })
+            @expect(&t, not mcp::is_server_host{ host, at = loopback[..] })
         }
-        for host in ["100.64.1.2", "100.64.1.2:7421"] { @expect(&t, mcp::is_server_host{ host, at = tailnet }) }
+        for host in ["100.64.1.2", "100.64.1.2:7421"] { @expect(&t, mcp::is_server_host{ host, at = tailnet[..] }) }
         for host in ["127.0.0.1:7421", "localhost:7421", "100.64.1.3:7421", "box.tailnet-1234.ts.net:7421"] {
-            @expect(&t, not mcp::is_server_host{ host, at = tailnet })
+            @expect(&t, not mcp::is_server_host{ host, at = tailnet[..] })
         }
-        @expect(&t, mcp::is_server_origin{ origin = "http://localhost:3000", at = loopback })
-        @expect(&t, mcp::is_server_origin{ origin = "https://100.64.1.2:7421", at = tailnet })
-        @expect(&t, not mcp::is_server_origin{ origin = "http://localhost:3000", at = tailnet })
-        @expect(&t, not mcp::is_server_origin{ origin = "https://evil.example", at = loopback })
-        @expect(&t, not mcp::is_server_origin{ origin = "null", at = loopback })
+        // Both: loopback and a Tailscale IPv6 address.
+        let both: [2]net::Ip = [net::LOOPBACK_V4, try! net::parse_ip{ text = "fd7a:115c:a1e0::5" }]
+        for host in ["127.0.0.1:7421", "localhost", "[::1]:7421", "[fd7a:115c:a1e0::5]:7421", "[FD7A:115C:A1E0:0::5]"] {
+            @expect(&t, mcp::is_server_host{ host, at = both[..] })
+        }
+        for host in ["[fd7a:115c:a1e0::6]:7421", "100.64.1.2:7421", "box.tailnet-1234.ts.net", "fd7a:115c:a1e0::5"] {
+            @expect(&t, not mcp::is_server_host{ host, at = both[..] })
+        }
+        // Every IPv4 address.
+        let every: [1]net::Ip = [net::ANY_V4]
+        for host in ["192.168.1.20:7421", "127.0.0.1", "localhost:7421", "0.0.0.0"] { @expect(&t, mcp::is_server_host{ host, at = every[..] }) }
+        for host in ["[::1]:7421", "[fe80::1]", "evil.example:7421", "box.local"] { @expect(&t, not mcp::is_server_host{ host, at = every[..] }) }
+        // Every IPv6 address.
+        let every6: [1]net::Ip = [net::ANY_V6]
+        for host in ["[2001:db8::7]:7421", "[::1]", "localhost"] { @expect(&t, mcp::is_server_host{ host, at = every6[..] }) }
+        for host in ["127.0.0.1:7421", "192.168.1.20", "evil.example"] { @expect(&t, not mcp::is_server_host{ host, at = every6[..] }) }
+        @expect(&t, mcp::is_server_origin{ origin = "http://localhost:3000", at = loopback[..] })
+        @expect(&t, mcp::is_server_origin{ origin = "https://100.64.1.2:7421", at = tailnet[..] })
+        @expect(&t, mcp::is_server_origin{ origin = "http://[fd7a:115c:a1e0::5]:7421", at = both[..] })
+        @expect(&t, not mcp::is_server_origin{ origin = "http://localhost:3000", at = tailnet[..] })
+        @expect(&t, not mcp::is_server_origin{ origin = "https://evil.example", at = loopback[..] })
+        @expect(&t, not mcp::is_server_origin{ origin = "null", at = loopback[..] })
+        // Every address: a page's Origin only of this machine's own, loopback or `localhost`, of
+        // the family.
+        for origin in ["http://127.0.0.1:3000", "http://localhost", "https://127.0.0.2"] { @expect(&t, mcp::is_server_origin{ origin, at = every[..] }) }
+        for origin in ["http://192.168.1.1", "http://192.168.1.20:7421", "http://[::1]:3000", "http://evil.example"] { @expect(&t, not mcp::is_server_origin{ origin, at = every[..] }) }
+        for origin in ["http://[::1]:3000", "http://localhost"] { @expect(&t, mcp::is_server_origin{ origin, at = every6[..] }) }
+        for origin in ["http://[2001:db8::7]", "http://127.0.0.1"] { @expect(&t, not mcp::is_server_origin{ origin, at = every6[..] }) }
     }
 
     // A server that says it listens on a Tailscale address takes a request that names it there,
@@ -310,8 +335,8 @@ namespace mcp_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        let tailnet = net::Ip::v4{ octets = [100, 64, 1, 2] }
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = LOCAL, listen = tailnet }, _ } }
+        let tailnet: [1]net::Ip = [net::Ip::v4{ octets = [100, 64, 1, 2] }]
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = LOCAL, listen = tailnet[..], .. }, _ } }
         let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         @expect(&t, (try ask{ &net, at, host = "100.64.1.2:7421", method = "POST", token = LOCAL, session = "", origin = "", version = "", body = INIT, into }).status == 200)

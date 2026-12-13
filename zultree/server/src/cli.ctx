@@ -27,15 +27,22 @@ namespace cli {
         mem::release{ &mem, pages = room.scratch }
     }
 
-    // Says hello to the server on this machine's `port` with the local `token`, sends `request`,
-    // and gives its answer: the first reply, devices or pair_code that comes, or a refusal of the
-    // hello (pair::refused), read into `room`, which it lives in. A message that can't be read
-    // fails it.
-    fn ask_server { mut net: Net, mut threads: Threads, mut random: Random, token: []u8, port: u16, request: proto::ToServer, room: Room } -> !proto::ToClient from room {
-        let tcp = try net::connect{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port } }
+    // Says hello to the server on this machine at `address` (main's find_local_address: one it
+    // listens on) with the local `token`, sends `request`, and gives its answer: the first reply,
+    // devices or pair_code that comes, or a refusal of the hello (pair::refused), read into
+    // `room`, which it lives in. A message that can't be read fails it, and an address that isn't
+    // this machine's fails it with client::not_this_machine before the token is sent.
+    fn ask_server { mut net: Net, mut threads: Threads, mut random: Random, token: []u8, address: net::Address, request: proto::ToServer, room: Room } -> !proto::ToClient from room {
+        let tcp = try net::connect{ &net, address }
         defer net::close{ &net, socket = tcp }
+        // The local token goes to this machine's server only (client::is_own_address).
+        if not client::is_own_address{ local = try net::local_address{ &net, socket = tcp }, address } { return client::not_this_machine }
+        let mut hb: [64]u8
+        let mut hf = fixed::new{ buf = hb[..] }
+        let mut host = utf8::builder{ realloc = fixed::alloc, heap = &hf }
+        try utf8::push_fmt{ b = &host, text = @fmt("{}", net::push_address{ address, _ }) }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = utf8::view{ b = host }.bytes, target = "/", protocols = [], headers = [] }
         try say{ &net, &threads, &socket, message = proto::ToServer::hello{ version = proto::VERSION, token } }
         try say{ &net, &threads, &socket, message = request }
         let mut scratch = arena::new{ buf = room.scratch }

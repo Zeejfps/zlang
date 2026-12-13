@@ -261,6 +261,7 @@ namespace hub {
         waits: list::List(Wait, heap::Heap),    // the zultree tools' waits under way (tools.ctx), a thread's for another's turn
         calls: list::List(Calls, heap::Heap),   // how many requests each zultree tools' caller has under way (mcp.ctx)
         roles_version: u64,                     // counts the changes to any project's roles (role.ctx)
+        unproven: conn::Unproven,               // the connections that haven't shown a token yet (conn.ctx)
     }
 
     // A zultree tools' caller's requests under way.
@@ -376,6 +377,7 @@ namespace hub {
             waits = list::new(Wait){ realloc = heap::alloc, heap },
             calls = list::new(Calls){ realloc = heap::alloc, heap },
             roles_version = 1,
+            unproven = conn::Unproven{ .. },
         }
     }
 

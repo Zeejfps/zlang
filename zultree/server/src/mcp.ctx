@@ -19,7 +19,7 @@
 //   that starts again has none.
 // - A caller has at most CALLS_MOST requests at once (429 past them). A body is read as it
 //   comes, within BODY_NS (408), into memory as long as it is.
-// - A request whose Host isn't the server's (is_server_host: the address it listens on, and
+// - A request whose Host isn't the server's (is_server_host: an address it listens on, and
 //   loopback and `localhost` where it listens on loopback; not a name only DNS knows, such as
 //   a Tailscale MagicDNS name), or whose Origin is another's, is answered 403.
 // - Methods: initialize, ping, tools/list (tools::LIST) and tools/call (tools::call: a failed
@@ -210,7 +210,9 @@ namespace mcp {
     // ---- HTTP
 
     // Answers a request to PATH, as the header says.
-    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange } -> ! {
+    // `socket`: the connection's, counted as one without a token shown (conn.ctx) until a request
+    // names its caller.
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange, socket: net::Socket } -> ! {
         let request = exchange.request
         // A Host this server isn't (DNS rebinding's), refused.
         let host = http::find_header{ headers = request.headers, name = "host" } ifnull ""
@@ -226,6 +228,7 @@ namespace mcp {
             thread::sleep{ &threads, nanoseconds = conn::WRONG_TOKEN_NS }
             return respond_error{ &net, exchange, status = 401, id = null, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
         }
+        sync::with{ guarded = &hub, run = conn::forget_unproven{ socket = socket.id, _ } }
         let session = http::find_header{ headers = request.headers, name = "mcp-session-id" }
         if request.method == "DELETE" {
             let id = session ifnull { return respond_error{ &net, exchange, status = 400, id = null, code = NO_SESSION, message = "no Mcp-Session-Id" } }
@@ -269,35 +272,40 @@ namespace mcp {
         return true
     }
 
-    // Whether a Host header names the server: the address it listens on, `at` (any port, as a
-    // tunnel's own port may stand in front of it), and where that is a loopback address, any
-    // loopback address and `localhost`. A name the server can't know is its own (a Tailscale
-    // MagicDNS name) isn't taken: such a client names the address.
-    fn is_server_host { host: []u8, at: net::Ip } -> bool {
-        if host.len == 0 { return false }
+    // Whether a Host header names the server: an address it listens on, of `at` (any port, as a
+    // tunnel's own port may stand in front of it), as bind::names takes it: where that is a
+    // loopback address, any loopback address and `localhost` too. A name the server can't know
+    // is its own (a Tailscale MagicDNS name) isn't taken: such a client names the address.
+    fn is_server_host { host: []u8, at: []net::Ip } -> bool {
+        let name = find_host_name{ host } ifnull { return false }
+        for ip in at { if bind::names{ name, at = ip } { return true } }
+        return false
+    }
+
+    // The name of a Host header, or an Origin's host, without its port: `[v6]`'s inside, or what
+    // comes before the one colon. Null where it isn't one.
+    fn find_host_name { host: []u8 } -> ?[]u8 from host {
+        if host.len == 0 { return null }
         // The name, without its port: `[v6]`, or what comes before the last colon.
         let mut name: []u8 = host
         if host[0] == '[' {
             let mut end: usize = 0
             for c at i in host { if c == ']' and end == 0 { end = i } }
-            if end == 0 { return false }
+            if end == 0 { return null }
             let rest = host[end + 1..]
-            if rest.len > 0 and (rest[0] != ':' or not is_port{ text = rest[1..] }) { return false }
+            if rest.len > 0 and (rest[0] != ':' or not is_port{ text = rest[1..] }) { return null }
             name = host[1..end]
         } else {
             let mut colons: usize = 0
             let mut last: usize = 0
             for c at i in host { if c == ':' { colons = colons + 1; last = i } }
-            if colons > 1 { return false }
+            if colons > 1 { return null }
             if colons == 1 {
-                if not is_port{ text = host[last + 1..] } { return false }
+                if not is_port{ text = host[last + 1..] } { return null }
                 name = host[..last]
             }
         }
-        if name == "localhost" { return net::is_loopback{ ip = at } }
-        let ip = net::parse_ip{ text = name } iferr { return false }
-        if ip == at { return true }
-        return net::is_loopback{ ip = at } and net::is_loopback{ ip }
+        return name
     }
 
     fn is_port { text: []u8 } -> bool {
@@ -343,13 +351,18 @@ namespace mcp {
         return true
     }
 
-    // Whether an Origin is a page of the server's own host (is_server_host): `http://` or
-    // `https://` and such a host. Claude Code and Codex send none; a browser's page elsewhere
+    // Whether an Origin is a page of the server's own host: `http://` or `https://` and a host
+    // bind::names_origin takes (is_server_host's, but of a server on every address, only
+    // loopback and `localhost`). Claude Code and Codex send none; a browser's page elsewhere
     // does, and is refused.
-    fn is_server_origin { origin: []u8, at: net::Ip } -> bool {
+    fn is_server_origin { origin: []u8, at: []net::Ip } -> bool {
         let schemes: [2][]u8 = ["http://", "https://"]
         for scheme in schemes {
-            if origin.len > scheme.len and origin[..scheme.len] == scheme { return is_server_host{ host = origin[scheme.len..], at } }
+            if origin.len > scheme.len and origin[..scheme.len] == scheme {
+                let name = find_host_name{ host = origin[scheme.len..] } ifnull { return false }
+                for ip in at { if bind::names_origin{ name, at = ip } { return true } }
+                return false
+            }
         }
         return false
     }

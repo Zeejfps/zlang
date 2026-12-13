@@ -685,7 +685,7 @@ namespace idle_tests {
         let stop_ns = SECOND
         let programs = agent::Programs{ claude = claude_command[..], codex = codex_command[..], stop_ns, retry_ns = SECOND / 20, idle_ns = agent::IDLE_NS, data = "", .. }
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data, token = "0123456789012345678901234567890123456789012345678901234567890123", .. }, programs, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = [listener], server = conn::Server{ data, token = "0123456789012345678901234567890123456789012345678901234567890123", .. }, programs, _ } }
         try agent_tests::send{ &hub, &fs, &mem, thread = busy, text = "work" }
         try agent_tests::send{ &hub, &fs, &mem, thread = idle, text = "hi" }
         try task::run_within{ cancel = &threads, nanoseconds = DEADLINE_NS, run = wait_until{ &threads, &hub, ready = has_approval{ thread = busy, _ }, _ } }

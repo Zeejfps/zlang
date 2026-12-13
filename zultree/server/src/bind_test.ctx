@@ -1,0 +1,458 @@
+// Where the server listens (bind.ctx, PLAN.md §5.1): --bind read and checked (loopback and
+// Tailscale's ranges as they are, any other only with --insecure-bind, IPv6 in brackets, several,
+// none twice), the address this machine's commands reach the server through and pair's link
+// host; what `start` gives the server it starts, at its most; the service's definitions with
+// the binds, read back; and a real server listening on 127.0.0.2 and 127.0.0.1 at once, reached
+// through each, its zultree tools taking either address as their Host, `start` refusing it where
+// it doesn't listen on every address asked, install finding it where the installed service has
+// it listen; and a listen that fails closing what it made.
+
+use std::{Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Test, Threads, alloc, fs, heap, http, mem, net, stop, sync, task, test, thread, utf8, websocket}
+
+namespace bind_tests {
+    const SECOND: u64 = 1000000000
+    const LOCAL: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    // parse_options of `args` gives `binds` (no --bind: 127.0.0.1), and the --bind's as given.
+    fn expect_binds { mut t: Test, args: [][]u8, binds: [][]u8 } {
+        let parsed = parse_options{ args }
+        @require(&t, parsed is ok)
+        let ok{ value = o } = parsed else { return }
+        @require(&t, o.binds_len == binds.len)
+        for text at i in binds {
+            let ip = bind::parse_bind{ text } ifnull net::ANY_V4
+            @expect(&t, o.binds[i] == ip)
+        }
+    }
+
+    #test
+    fn bind_takes_loopback_and_tailscale_addresses { mut t: Test } {
+        expect_binds{ &t, args = [], binds = ["127.0.0.1"] }
+        for text in ["127.0.0.1", "127.0.0.2", "127.255.255.254", "100.64.0.7", "100.64.0.0", "100.127.255.255", "[::1]", "[fd7a:115c:a1e0::1]", "[fd7a:115c:a1e0:ffff::9]", "[FD7A:115C:A1E0::1]"] {
+            expect_binds{ &t, args = ["--bind", text], binds = [text] }
+        }
+        let o = parse_options{ args = ["--bind", "100.64.0.7"] } iferr { return }
+        @expect(&t, o.bind_args_len == 1 and o.bind_args[0] == "100.64.0.7" and not o.insecure)
+        // None given: 127.0.0.1, and nothing for the service to write.
+        let bare = parse_options{ args = [] } iferr { return }
+        @expect(&t, bare.bind_args_len == 0 and bare.binds_len == 1)
+        // Several, kept in order; start gives them on to its server.
+        expect_binds{ &t, args = ["--bind", "127.0.0.1", "--bind", "100.64.0.7", "--bind", "[fd7a:115c:a1e0::1]"], binds = ["127.0.0.1", "100.64.0.7", "[fd7a:115c:a1e0::1]"] }
+        let started = parse_options{ args = ["start", "--port", "7500", "--bind", "100.64.0.7", "--bind", "127.0.0.1"] } iferr { return }
+        let mut more: [SERVER_ARGS_MOST][]u8
+        let n = write_server_args{ options = started, into = more[..] }
+        @expect(&t, n == 4 and more[0] == "--bind" and more[1] == "100.64.0.7" and more[3] == "127.0.0.1")
+        // The commands that reach a server take them too.
+        for verb in ["stop", "pair", "devices"] { expect_binds{ &t, args = [verb, "--bind", "100.64.0.7"], binds = ["100.64.0.7"] } }
+        expect_binds{ &t, args = ["revoke", "phone", "--bind", "[::1]"], binds = ["[::1]"] }
+        expect_binds{ &t, args = ["service", "install", "--bind", "100.64.0.7", "--dry-run"], binds = ["100.64.0.7"] }
+    }
+
+    #test
+    fn bind_refuses_what_isnt_an_address_or_is_given_twice { mut t: Test } {
+        for text in ["::1", "fd7a:115c:a1e0::1", "127.0.0.1:7421", "[::1]:7421", "[127.0.0.1]", "localhost", "box.tailnet-1234.ts.net", "", "[]", "[::1", "1.2.3", "127.0.0.01"] {
+            @expect(&t, parse_options{ args = ["--bind", text] } is bad_usage)
+        }
+        @expect(&t, parse_options{ args = ["--bind"] } is bad_usage)
+        @expect(&t, parse_options{ args = ["--bind", "127.0.0.1", "--bind", "127.0.0.1"] } is bad_usage)
+        @expect(&t, parse_options{ args = ["--bind", "[::1]", "--bind", "[0:0::1]"] } is bad_usage)
+        let nine: [18][]u8 = ["--bind", "127.0.0.1", "--bind", "127.0.0.2", "--bind", "127.0.0.3", "--bind", "127.0.0.4", "--bind", "127.0.0.5", "--bind", "127.0.0.6", "--bind", "127.0.0.7", "--bind", "127.0.0.8", "--bind", "127.0.0.9"]
+        @expect(&t, parse_options{ args = nine[..] } is bad_usage)
+        expect_binds{ &t, args = nine[..16], binds = ["127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5", "127.0.0.6", "127.0.0.7", "127.0.0.8"] }
+    }
+
+    #test
+    fn any_other_address_needs_insecure_bind { mut t: Test } {
+        for text in ["0.0.0.0", "[::]", "192.168.1.20", "10.0.0.5", "100.63.255.255", "100.128.0.1", "8.8.8.8", "[fd7a:115c:a1e1::1]", "[fe80::1%3]", "[2001:db8::7]", "[::ffff:127.0.0.1]"] {
+            @expect(&t, parse_options{ args = ["--bind", text] } is needs_insecure)
+            @expect(&t, parse_options{ args = ["start", "--bind", text] } is needs_insecure)
+            @expect(&t, parse_options{ args = ["service", "install", "--bind", text] } is needs_insecure)
+            let o = parse_options{ args = ["--bind", text, "--insecure-bind"] } iferr { return }
+            @expect(&t, o.insecure and o.binds_len == 1)
+        }
+        // One of several is enough to need it.
+        @expect(&t, parse_options{ args = ["--bind", "127.0.0.1", "--bind", "0.0.0.0"] } is needs_insecure)
+        let started = parse_options{ args = ["start", "--insecure-bind", "--bind", "0.0.0.0"] } iferr { return }
+        let mut more: [SERVER_ARGS_MOST][]u8
+        let n = write_server_args{ options = started, into = more[..] }
+        @expect(&t, n == 3 and more[0] == "--bind" and more[1] == "0.0.0.0" and more[2] == "--insecure-bind")
+        // A command that only reaches a server listens nowhere: it needs none, and takes none.
+        expect_binds{ &t, args = ["stop", "--bind", "192.168.1.20"], binds = ["192.168.1.20"] }
+        @expect(&t, parse_options{ args = ["stop", "--insecure-bind"] } is bad_usage)
+    }
+
+    fn parse_local { args: [][]u8 } -> !net::Address {
+        return find_local_address{ options = try parse_options{ args } }
+    }
+
+    // This machine's commands reach the server through a loopback address it listens on, the
+    // loopback address of every address it listens on, else the first; pair's link names the
+    // first that is neither.
+    #test
+    fn commands_reach_the_server_through_a_local_address { mut t: Test } -> ! {
+        @expect(&t, try parse_local{ args = ["stop"] } == net::Address{ ip = net::LOOPBACK_V4, port = 7421 })
+        @expect(&t, try parse_local{ args = ["stop", "--port", "7500", "--bind", "100.64.0.7", "--bind", "127.0.0.2"] } == net::Address{ ip = try net::parse_ip{ text = "127.0.0.2" }, port = 7500 })
+        @expect(&t, try parse_local{ args = ["stop", "--bind", "100.64.0.7"] } == net::Address{ ip = try net::parse_ip{ text = "100.64.0.7" }, port = 7421 })
+        @expect(&t, try parse_local{ args = ["stop", "--bind", "100.64.0.7", "--bind", "0.0.0.0"] } == net::Address{ ip = net::LOOPBACK_V4, port = 7421 })
+        @expect(&t, try parse_local{ args = ["stop", "--bind", "[::]"] } == net::Address{ ip = net::LOOPBACK_V6, port = 7421 })
+        let mut hb: [64]u8
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "127.0.0.1", "--bind", "100.64.0.7"] }, into = hb[..] } == "100.64.0.7")
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "[::1]", "--bind", "[fd7a:115c:a1e0::1]"] }, into = hb[..] } == "fd7a:115c:a1e0::1")
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair"] }, into = hb[..] } == "127.0.0.1")
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "0.0.0.0"] }, into = hb[..] } == "127.0.0.1")
+        // Loopback alone: the address it listens on, not 127.0.0.1 where it doesn't.
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "[::1]"] }, into = hb[..] } == "::1")
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "127.0.0.2"] }, into = hb[..] } == "127.0.0.2")
+        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "[::]"] }, into = hb[..] } == "::1")
+        let host = try parse_options{ args = ["pair", "--bind", "100.64.0.7", "--host", "relay.example"] }
+        @expect(&t, host.host == "relay.example")
+    }
+
+    // `start` gives the server it starts every option it may take, at their most, each once:
+    // 8 --bind's and 16 arguments for each agent fit the command, which client::START_ARGS_MOST
+    // holds exactly.
+    #test
+    fn start_gives_every_option_at_its_most { mut t: Test } -> ! {
+        let mut args: [96][]u8
+        let mut n: usize = 0
+        let first: [12][]u8 = ["start", "--claude", "c0", "--claude", "c1", "--codex", "x1", "--idle", "60", "--idle", "90", "--insecure-bind"]
+        for a in first {
+            args[n] = a
+            n = n + 1
+        }
+        let words: [16][]u8 = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"]
+        for w in words {
+            args[n] = "--claude-arg"
+            args[n + 1] = w
+            args[n + 2] = "--codex-arg"
+            args[n + 3] = w
+            n = n + 4
+        }
+        let binds: [8][]u8 = ["127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5", "100.64.0.7", "[::1]", "[fd7a:115c:a1e0::1]"]
+        for b in binds {
+            args[n] = "--bind"
+            args[n + 1] = b
+            n = n + 2
+        }
+        let options = try parse_options{ args = args[..n] }
+        let mut more: [SERVER_ARGS_MOST][]u8
+        let k = write_server_args{ options, into = more[..] }
+        @expect(&t, k == SERVER_ARGS_MOST)
+        @expect(&t, more[0] == "--claude" and more[1] == "c1" and more[2] == "--claude-arg" and more[3] == "a")
+        @expect(&t, more[34] == "--codex" and more[35] == "x1" and more[68] == "--idle" and more[69] == "90")
+        @expect(&t, more[70] == "--bind" and more[71] == "127.0.0.1" and more[85] == "[fd7a:115c:a1e0::1]" and more[86] == "--insecure-bind")
+        @expect(&t, START_COMMAND_MOST == client::START_ARGS_MOST)
+        let mut argv: [client::START_ARGS_MOST][]u8
+        let whole = try client::write_start_argv{ exe = "zultree-server", verb = [], data = "D", port = "7421", more = more[..k], into = &argv }
+        @expect(&t, whole == START_COMMAND_MOST and argv[whole - 1] == "--insecure-bind")
+        // Nothing given: nothing.
+        @expect(&t, write_server_args{ options = try parse_options{ args = ["start"] }, into = more[..] } == 0)
+    }
+
+    // ---- the service
+
+    // Install looks for the data folder's server where the new service has it listen and where
+    // the installed one does (its port; 127.0.0.1 where it gives no --bind), each once, every
+    // address at its family's loopback.
+    #test
+    fn install_looks_where_either_service_listens { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        service_tests::check{ &t, r = list_probes{ &t, &h } }
+    }
+
+    fn list_probes { mut t: Test, mut h: heap::Heap } -> ! {
+        let unit = try service::read_unit_args{ text = service_tests::UNIT_TEXT, heap = &h }
+        let installed = service::Found{ installed = true, args = unit, runs = "", state = "" }
+        let v6: [1]net::Ip = [net::LOOPBACK_V6]
+        let mut probes: [16]net::Address
+        let k = list_install_probes{ found = installed, address = net::Address{ ip = net::LOOPBACK_V6, port = 7500 }, ips = v6[..], port = 7500, into = probes[..] }
+        @require(&t, k == 2)
+        @expect(&t, probes[0] == net::Address{ ip = net::LOOPBACK_V6, port = 7500 })
+        @expect(&t, probes[1] == net::Address{ ip = net::LOOPBACK_V4, port = 7421 })
+        let tailnet: []u8 = "ExecStart=\"/z\" --data \"/d\" --port 7600 --bind \"100.64.0.7\" --bind \"0.0.0.0\"\n"
+        let bound = service::Found{ installed = true, args = try service::read_unit_args{ text = tailnet, heap = &h }, runs = "", state = "" }
+        let every: [2]net::Ip = [net::ANY_V6, net::LOOPBACK_V6]
+        let m = list_install_probes{ found = bound, address = net::Address{ ip = net::LOOPBACK_V6, port = 7421 }, ips = every[..], port = 7421, into = probes[..] }
+        @require(&t, m == 3)
+        @expect(&t, probes[1] == net::Address{ ip = try net::parse_ip{ text = "100.64.0.7" }, port = 7600 })
+        @expect(&t, probes[2] == net::Address{ ip = net::LOOPBACK_V4, port = 7600 })
+        // Not installed: the new service's only.
+        @expect(&t, list_install_probes{ found = service::make_none{}, address = probes[0], ips = v6[..], port = 7421, into = probes[..] } == 1)
+    }
+
+    #test
+    fn the_service_listens_where_install_was_told { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        service_tests::check{ &t, r = plan_binds{ &t, &h } }
+    }
+
+    fn plan_binds { mut t: Test, mut h: heap::Heap } -> ! {
+        let binds: [2][]u8 = ["100.64.0.7", "[fd7a:115c:a1e0::1]"]
+        let mut windows = service_tests::WINDOWS
+        windows.binds = binds[..]
+        let task_xml = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::windows, at = windows, heap = &h } }
+        @expect(&t, service_tests::contains{ text = task_xml, part = "--port 7421 --bind 100.64.0.7 --bind [fd7a:115c:a1e0::1]</Arguments>" })
+        let mut linux = service_tests::LINUX
+        linux.binds = binds[..]
+        let unit = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::linux, at = linux, heap = &h } }
+        @expect(&t, service_tests::contains{ text = unit, part = "--port 7421 --bind \"100.64.0.7\" --bind \"[fd7a:115c:a1e0::1]\"\nEnvironment=" })
+        let mut macos = service_tests::MACOS
+        macos.binds = binds[..]
+        let plist = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::macos, at = macos, heap = &h } }
+        @expect(&t, service_tests::contains{ text = plist, part = "<string>7500</string>\n    <string>--bind</string>\n    <string>100.64.0.7</string>\n    <string>--bind</string>\n    <string>[fd7a:115c:a1e0::1]</string>\n  </array>\n" })
+        // Read back as each service manager reads them: the server's address is the first, as
+        // neither is loopback; its port the definition's.
+        let tailnet = net::Address{ ip = try net::parse_ip{ text = "100.64.0.7" }, port = 7421 }
+        let task_args = try service::read_task_args{ xml = task_xml, heap = &h }
+        @expect(&t, find_target{ found = service::Found{ installed = true, args = task_args, runs = "", state = "" }, data = "", port = 1, ips = [net::LOOPBACK_V4] }.address == tailnet)
+        let unit_args = try service::read_unit_args{ text = unit, heap = &h }
+        @expect(&t, find_target{ found = service::Found{ installed = true, args = unit_args, runs = "", state = "" }, data = "", port = 1, ips = [net::LOOPBACK_V4] }.address == tailnet)
+        let plist_args = try service::read_plist_args{ text = plist, heap = &h }
+        @expect(&t, find_target{ found = service::Found{ installed = true, args = plist_args, runs = "", state = "" }, data = "", port = 1, ips = [net::LOOPBACK_V4] }.address == net::Address{ ip = tailnet.ip, port = 7500 })
+        // With loopback among them, loopback.
+        let local: [2][]u8 = ["100.64.0.7", "[::1]"]
+        linux.binds = local[..]
+        let both = try service::read_unit_args{ text = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::linux, at = linux, heap = &h } }, heap = &h }
+        @expect(&t, find_target{ found = service::Found{ installed = true, args = both, runs = "", state = "" }, data = "", port = 1, ips = [net::LOOPBACK_V4] }.address == net::Address{ ip = net::LOOPBACK_V6, port = 7421 })
+        // Installed without --bind: 127.0.0.1, whatever the command says; not installed: the
+        // command's.
+        let tailnet_ips: [1]net::Ip = [tailnet.ip]
+        let plain = try service::read_unit_args{ text = service_tests::UNIT_TEXT, heap = &h }
+        @expect(&t, find_target{ found = service::Found{ installed = true, args = plain, runs = "", state = "" }, data = "", port = 1, ips = tailnet_ips[..] }.address.ip == net::LOOPBACK_V4)
+        @expect(&t, find_target{ found = service::make_none{}, data = "", port = 7421, ips = tailnet_ips[..] }.address == tailnet)
+        // --insecure-bind goes with them, after.
+        let every: [1][]u8 = ["0.0.0.0"]
+        windows.binds = every[..]
+        windows.insecure = true
+        @expect(&t, service_tests::contains{ text = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::windows, at = windows, heap = &h } }, part = "--port 7421 --bind 0.0.0.0 --insecure-bind</Arguments>" })
+        linux.binds = every[..]
+        linux.insecure = true
+        @expect(&t, service_tests::contains{ text = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::linux, at = linux, heap = &h } }, part = "--bind \"0.0.0.0\" --insecure-bind\nEnvironment=" })
+        macos.binds = every[..]
+        macos.insecure = true
+        @expect(&t, service_tests::contains{ text = service_tests::find_text{ plan = try service::plan_install{ os = std::Os::macos, at = macos, heap = &h } }, part = "<string>0.0.0.0</string>\n    <string>--insecure-bind</string>\n  </array>\n" })
+        // Without binds the definitions are as they were.
+        @expect(&t, service_tests::find_text{ plan = try service::plan_install{ os = std::Os::linux, at = service_tests::LINUX, heap = &h } } == service_tests::UNIT_TEXT)
+    }
+
+    // ---- listening
+
+    const LISTEN_NOTE: []u8 = "this system has no 127.0.0.2 to listen on (macOS gives its loopback interface 127.0.0.1 alone)"
+
+    // A server on 127.0.0.2 and 127.0.0.1 at once, on the port the system picked for the first,
+    // as main's serve starts it: each address welcomes the data folder's token, a command reaches
+    // it through 127.0.0.2, and its zultree tools take a Host of either, or another loopback
+    // address, but not a Tailscale one; 127.0.0.3 has nothing. `start` with those addresses finds
+    // it running; with one it doesn't listen on, refuses. Install finds it on the installed
+    // service's address where the new one would listen elsewhere. Once it stops, neither answers.
+    #test
+    fn a_server_listens_on_each_address { mut t: Test, mut io: Io, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock, mut stop: Stop } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "bind_listen_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try client::make_dirs{ &fs, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut pb: [4096]u8
+        _ = try fs::write_all{ &fs, path = try data::join{ into = pb[..], dir = data, name = "token" }, bytes = LOCAL }
+
+        let second = try net::parse_ip{ text = "127.0.0.2" }
+        let ips: [2]net::Ip = [second, net::LOOPBACK_V4]
+        let mut listeners: [8]net::Listener
+        let mut failed = net::Address{ ip = second, port = 0 }
+        let port = listen_all{ &net, ips = ips[..], port = 0, &listeners, &failed } iferr err{ error } {
+            if error is net::address_unavailable {
+                test::skip{ &t, why = LISTEN_NOTE }
+                return
+            }
+            return error
+        }
+        @expect(&t, port != 0)
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        sync::with{ guarded = &hub, run = mcp_tests::set_keys{ _ } }
+        let nothing: [1][]u8 = ["zultree-no-such-agent"]
+        let programs = agent::Programs{ claude = nothing[..], codex = nothing[..], data, .. }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..2], server = conn::Server{ data, token = LOCAL, listen = ips[..], .. }, programs, _ } }
+
+        for ip in ips { @expect(&t, client::find_answering{ &net, &threads, &random, &fs, data, address = net::Address{ ip, port } } == client::Answering::ours) }
+        @expect(&t, not client::answers{ &net, address = net::Address{ ip = try net::parse_ip{ text = "127.0.0.3" }, port } })
+        let at = net::Address{ ip = second, port }
+        let room = cli::take_room{ &mem } ifnull { return alloc::out_of_memory }
+        defer cli::give_room{ &mem, room }
+        let m = try cli::ask_server{ &net, &threads, &random, token = LOCAL, address = at, request = proto::ToServer::devices{ request = 1 }, room }
+        @expect(&t, m is devices)
+
+        let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let mut hb: [64]u8
+        let own = try slot::write_fmt{ into = hb[..], text = @fmt("127.0.0.2:{}", port) }
+        @expect(&t, (try mcp_tests::ask{ &net, at, host = own, method = "POST", token = LOCAL, session = "", origin = "", version = "", body = mcp_tests::INIT, into }).status == 200)
+        for host in ["127.0.0.1:7421", "localhost", "127.0.0.9"] {
+            @expect(&t, (try mcp_tests::ask{ &net, at, host, method = "POST", token = LOCAL, session = "", origin = "", version = "", body = mcp_tests::INIT, into }).status == 200)
+        }
+        @expect(&t, (try mcp_tests::ask{ &net, at, host = "100.64.1.2:7421", method = "POST", token = LOCAL, session = "", origin = "", version = "", body = mcp_tests::INIT, into }).status == 403)
+        @expect(&t, (try mcp_tests::ask{ &net, at, host = own, method = "POST", token = LOCAL, session = "", origin = "http://evil.example", version = "", body = mcp_tests::INIT, into }).status == 403)
+
+        // start: running where asked, or refused where it isn't on each address (it starts
+        // nothing either way).
+        let mut pb2: [8]u8
+        let port_text = utf8::fmt_u64{ n = @as(u64, port), into = pb2[..] }.bytes
+        let both = try parse_options{ args = ["start", "--data", data, "--port", port_text, "--bind", "127.0.0.1", "--bind", "127.0.0.2"] }
+        @expect(&t, start_command{ &io, &fs, &proc, &net, &threads, &random, dir = data, options = both } == 0)
+        let more = try parse_options{ args = ["start", "--data", data, "--port", port_text, "--bind", "127.0.0.1", "--bind", "127.0.0.3"] }
+        @expect(&t, start_command{ &io, &fs, &proc, &net, &threads, &random, dir = data, options = more } == 1)
+
+        // install: the installed service has it on 127.0.0.2, the new one would be on 127.0.0.3.
+        let mut ib: [96]u8
+        let unit = try slot::write_fmt{ into = ib[..], text = @fmt("ExecStart=\"/z\" --port {} --bind \"127.0.0.2\"\n", port) }
+        let mut uh = heap::new{ &mem }
+        let installed = service::Found{ installed = true, args = try service::read_unit_args{ text = unit, heap = &uh }, runs = "", state = "" }
+        let elsewhere: [1]net::Ip = [try net::parse_ip{ text = "127.0.0.3" }]
+        let address = net::Address{ ip = elsewhere[0], port }
+        let mut probes: [16]net::Address
+        let k = list_install_probes{ found = installed, address, ips = elsewhere[..], port, into = probes[..] }
+        @expect(&t, find_install_answering{ &net, &threads, &random, &fs, data, probes = probes[..k] } == client::Answering::ours)
+        let j = list_install_probes{ found = service::make_none{}, address, ips = elsewhere[..], port, into = probes[..] }
+        @expect(&t, find_install_answering{ &net, &threads, &random, &fs, data, probes = probes[..j] } == client::Answering::none)
+
+        try stop::ask{ &stop, reason = stop::Reason::interrupt }
+        try task::wait{ &threads, task = &server }
+        for ip in ips { @expect(&t, not client::answers{ &net, address = net::Address{ ip, port } }) }
+    }
+
+    // A listen that fails says where, with the system's error, and closes those it made: the
+    // same address twice, and an address no interface of this machine has (TEST-NET-1).
+    #test
+    fn a_listen_that_fails_closes_what_it_made { mut t: Test, mut net: Net } -> ! {
+        let twice: [2]net::Ip = [net::LOOPBACK_V4, net::LOOPBACK_V4]
+        let mut listeners: [8]net::Listener
+        let mut failed = net::Address{ ip = net::ANY_V4, port = 0 }
+        let r = listen_all{ &net, ips = twice[..], port = 0, &listeners, &failed }
+        @expect(&t, r is net::address_in_use)
+        @expect(&t, failed.ip == net::LOOPBACK_V4 and failed.port != 0)
+        @expect(&t, not client::answers{ &net, address = failed })
+        let elsewhere: [2]net::Ip = [net::LOOPBACK_V4, try net::parse_ip{ text = "192.0.2.1" }]
+        let away = listen_all{ &net, ips = elsewhere[..], port = 0, &listeners, &failed }
+        @expect(&t, away is net::address_unavailable)
+        @expect(&t, failed.ip == elsewhere[1])
+        @expect(&t, not client::answers{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = failed.port } })
+    }
+
+    // ---- what the security review found
+
+    // The local token goes only to this machine: a loopback address, or one the connection comes
+    // from (a connection to another machine comes from this one's own address).
+    #test
+    fn the_local_token_goes_to_this_machine_only { mut t: Test } -> ! {
+        let lan = try net::parse_address{ text = "192.168.1.4:50000" }
+        @expect(&t, client::is_own_address{ local = lan, address = try net::parse_address{ text = "192.168.1.4:7421" } })
+        @expect(&t, not client::is_own_address{ local = lan, address = try net::parse_address{ text = "192.168.1.5:7421" } })
+        @expect(&t, not client::is_own_address{ local = lan, address = try net::parse_address{ text = "100.64.0.7:7421" } })
+        @expect(&t, client::is_own_address{ local = lan, address = try net::parse_address{ text = "127.0.0.2:7421" } })
+        @expect(&t, client::is_own_address{ local = try net::parse_address{ text = "[fe80::1%3]:5" }, address = try net::parse_address{ text = "[fe80::1]:7421" } })
+        @expect(&t, not client::is_own_address{ local = try net::parse_address{ text = "[fd7a:115c:a1e0::1]:5" }, address = try net::parse_address{ text = "[fd7a:115c:a1e0::2]:7421" } })
+        @expect(&t, client::is_own_address{ local = lan, address = try net::parse_address{ text = "[::1]:7421" } })
+        // A v4 address's connection never comes from a v6 one, nor the reverse.
+        @expect(&t, not client::is_own_address{ local = try net::parse_address{ text = "[::ffff:192.168.1.4]:5" }, address = try net::parse_address{ text = "192.168.1.4:7421" } })
+    }
+
+    // 100.64.0.0/10 is warned of as carrier-grade NAT's range too; Tailscale's IPv6 range and
+    // loopback aren't; every address and any other are --insecure-bind's. A pair link on an
+    // address past this machine and Tailscale is warned of; a name isn't judged.
+    #test
+    fn what_a_bind_risks_is_warned_of { mut t: Test } -> ! {
+        let none: [4][]u8 = ["127.0.0.1", "127.0.0.2", "::1", "fd7a:115c:a1e0::1"]
+        for text in none { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::none) }
+        for text in ["100.64.0.7", "100.127.255.255"] { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::shared_range) }
+        for text in ["0.0.0.0", "::"] { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::every) }
+        for text in ["192.168.1.20", "100.128.0.1", "2001:db8::7"] { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::other) }
+        for host in ["192.168.1.20", "8.8.8.8", "2001:db8::7", "0.0.0.0"] { @expect(&t, is_exposed_host{ host }) }
+        for host in ["127.0.0.1", "::1", "100.64.0.7", "fd7a:115c:a1e0::1", "relay.example", "localhost"] { @expect(&t, not is_exposed_host{ host }) }
+    }
+
+    // Connections without a token shown are counted: at most `most` in all, and `peer_most` of a
+    // peer that isn't loopback (loopback, this machine's programs, only in all); one forgotten
+    // makes room, and forgetting one not counted changes nothing.
+    #test
+    fn connections_without_a_token_are_capped { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut value = hub::new{ heap = &h }
+        let far = try net::parse_ip{ text = "100.64.0.9" }
+        let other = try net::parse_ip{ text = "100.64.0.10" }
+        for s in 1..4 { @expect(&t, conn::admit_unproven{ &value, socket = @as(u64, s), peer = far, most = 6, peer_most = 3 }) }
+        @expect(&t, not conn::admit_unproven{ &value, socket = 4, peer = far, most = 6, peer_most = 3 })
+        @expect(&t, conn::admit_unproven{ &value, socket = 5, peer = other, most = 6, peer_most = 3 })
+        @expect(&t, conn::admit_unproven{ &value, socket = 6, peer = net::LOOPBACK_V4, most = 6, peer_most = 1 })
+        @expect(&t, conn::admit_unproven{ &value, socket = 7, peer = net::LOOPBACK_V4, most = 6, peer_most = 1 })
+        @expect(&t, not conn::admit_unproven{ &value, socket = 8, peer = other, most = 6, peer_most = 3 })
+        @expect(&t, conn::count_unproven{ value } == 6)
+        conn::forget_unproven{ &value, socket = 2 }
+        conn::forget_unproven{ &value, socket = 2 }
+        conn::forget_unproven{ &value, socket = 99 }
+        @expect(&t, conn::count_unproven{ value } == 5)
+        @expect(&t, conn::admit_unproven{ &value, socket = 9, peer = far, most = 6, peer_most = 3 })
+        @expect(&t, not conn::admit_unproven{ &value, socket = 10, peer = far, most = 7, peer_most = 3 })
+        // Never past its table, whatever `most` says.
+        let mut full = hub::new{ heap = &h }
+        for s in 0..300 { _ = conn::admit_unproven{ value = &full, socket = @as(u64, s), peer = net::LOOPBACK_V4, most = 1000, peer_most = 1000 } }
+        @expect(&t, conn::count_unproven{ value = full } == 256)
+    }
+
+    // Many silent connections hold no more than the cap: those past it are closed at once, the
+    // count stays at the cap, and once they go there is room again. A client that shows its
+    // token isn't counted while it stays connected.
+    #test
+    fn silent_connections_past_the_cap_are_closed { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "bind_cap_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try client::make_dirs{ &fs, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = LOCAL, unproven_most = 4, .. }, _ } }
+
+        let mut silent: [4]net::Socket
+        for i in 0..4 { silent[i] = try net::connect{ &net, address = at } }
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, &hub, n = 4, _ } }
+        // Past the cap: closed by the server at once, before anything is sent.
+        for _ in 0..12 {
+            let extra = try net::connect{ &net, address = at }
+            let mut b: [16]u8
+            let got = task::run_within{ cancel = &threads, nanoseconds = 5 * SECOND, run = net::receive{ &net, socket = extra, into = b[..], _ } }
+            net::close{ &net, socket = extra }
+            @expect(&t, got is ok{ value == 0 } or got is net::reset or got is net::aborted)
+        }
+        @expect(&t, sync::with{ guarded = &hub, run = conn::count_unproven{ _ } } == 4)
+        for s in silent { net::close{ &net, socket = s } }
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, &hub, n = 0, _ } }
+
+        // A client that says hello with the token: welcomed, and not counted while it stays.
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let mut hb: [256]u8
+        let hello = try slot::write_fmt{ into = hb[..], text = @fmt("{{\"type\":\"hello\",\"version\":{},\"token\":\"{}\"}}", proto::VERSION, LOCAL) }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = hello } }
+        let mut into: [65536]u8
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let text{ text } = first else { return closed_early }
+        @expect(&t, service_tests::contains{ text = text.bytes, part = "\"welcome\"" })
+        @expect(&t, sync::with{ guarded = &hub, run = conn::count_unproven{ _ } } == 0)
+        _ = task::cancel{ &threads, task = &serving }
+    }
+
+    error closed_early
+
+    fn wait_count { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), n: u32 } -> ! {
+        while sync::with{ guarded = &hub, run = conn::count_unproven{ _ } } != n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    }
+}

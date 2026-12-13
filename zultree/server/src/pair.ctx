@@ -13,7 +13,7 @@
 // folder's devices.json, tokens and all: whoever reads the data folder has the local token
 // anyway.
 
-use std::{Io, Mem, Net, Random, Threads, alloc, fixed, heap, io, list, random, utf8}
+use std::{Io, Mem, Net, Random, Threads, alloc, fixed, heap, io, list, net, random, utf8}
 
 namespace pair {
     // How long a code works: 10 minutes.
@@ -186,12 +186,14 @@ namespace pair {
     error refused{ reason: proto::Refusal }
     error closed
 
-    // Asks the server on this machine's `port` for a code, with the local `token`, and shows it,
-    // its link for a device that reaches the server at `host`, and the link's QR code.
-    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, token: []u8, host: []u8, port: u16 } -> ! {
+    // Asks the server on this machine at `address` for a code, with the local `token`, and shows
+    // it, its link for a device that reaches the server at `host` on the same port, and the
+    // link's QR code.
+    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, token: []u8, address: net::Address, host: []u8 } -> ! {
         let room = cli::take_room{ &mem } ifnull { return alloc::out_of_memory }
         defer cli::give_room{ &mem, room }
-        let m = try cli::ask_server{ &net, &threads, &random, token, port, request = proto::ToServer::new_pair_code{ request = 1 }, room }
+        let port = address.port
+        let m = try cli::ask_server{ &net, &threads, &random, token, address, request = proto::ToServer::new_pair_code{ request = 1 }, room }
         if m is reply{ error } {
             if let why = error { io::eprint_fmt{ &io, text = @fmt("zultree-server: the server can't make a code: {}\n", why) } }
             return closed

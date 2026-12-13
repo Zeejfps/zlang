@@ -17,7 +17,8 @@
 //
 // The service runs the program that installed it, where it is (nothing is copied: build or
 // install a new one in its place and it runs that; move it and install again), with the data
-// folder (made first) and port given (`--data`, `--port`). On Linux and macOS it gets the PATH of
+// folder (made first) and port given (`--data`, `--port`), and where install was given them, the
+// addresses it listens on (`--bind`, each) and `--insecure-bind`. On Linux and macOS it gets the PATH of
 // the shell that installed it, where Claude and Codex are found. Install again to change any of
 // it: it replaces what was there, each file written whole to a new file, then renamed. While the
 // data folder's server answers on the port, install neither stops nor starts it (on macOS the
@@ -31,7 +32,7 @@
 // by run_plan with the commands run by the function it is given, so tests run none; with
 // --dry-run it is only written out (write_plan).
 
-use std::{Fs, Io, Mem, Proc, Threads, alloc, fs, heap, io, list, slice, utf8}
+use std::{Fs, Io, Mem, Proc, Threads, alloc, fs, heap, io, list, net, slice, utf8}
 
 namespace service {
     const UNIT: []u8 = "zultree.service"
@@ -49,8 +50,10 @@ namespace service {
     // task, given it as `--server`; elsewhere the program it runs is the server), its data
     // folder and port (its digits), the PATH it gets (Linux, macOS), the user whose logon starts
     // it and its task's name (Windows: DOMAIN\USER, find_task_name), the user's home folder
-    // (macOS) and configuration folder (Linux: $XDG_CONFIG_HOME, else ~/.config).
-    struct Where { exe: []u8, server: []u8 = "", data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "" }
+    // (macOS) and configuration folder (Linux: $XDG_CONFIG_HOME, else ~/.config); and the
+    // server's addresses (`--bind`'s, as given; none: 127.0.0.1) and whether it has
+    // --insecure-bind (bind.ctx).
+    struct Where { exe: []u8, server: []u8 = "", data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "", binds: [][]u8 = slice::empty([]u8){}, insecure: bool = false }
 
     // A step of a Plan: a command to run (its arguments; `may_fail`: its failure isn't the plan's,
     // as a stop of what doesn't run; `live`: it starts or stops the server now, and is left out
@@ -188,6 +191,8 @@ namespace service {
         // zultree-serverw runs the server that installed the task, whatever its name.
         if at.server.len > 0 { try utf8::push_fmt{ b = &args, text = @fmt("--server {} ", push_windows_arg{ arg = at.server, _ }) } }
         try utf8::push_fmt{ b = &args, text = @fmt("--data {} --port {}", push_windows_arg{ arg = at.data, _ }, at.port) }
+        for bind in at.binds { try utf8::push_fmt{ b = &args, text = @fmt(" --bind {}", push_windows_arg{ arg = bind, _ }) } }
+        if at.insecure { try utf8::push_fmt{ b = &args, text = @fmt(" --insecure-bind") } }
         try utf8::push_fmt{ &b, text = @fmt(
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo>\n    <Description>zultree-server: runs Claude Code and Codex for zultree's clients. Made by zultree-server service install.</Description>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{}</UserId>\n    </LogonTrigger>\n  </Triggers>\n",
             push_xml{ text = at.user, _ }) }
@@ -206,8 +211,13 @@ namespace service {
     fn write_unit { at: Where, mut heap: heap::Heap } -> ![]u8 {
         let mut b = utf8::builder{ realloc = heap::alloc, &heap }
         try utf8::push_fmt{ &b, text = @fmt(
-            "# Made by zultree-server service install.\n[Unit]\nDescription=zultree-server: runs Claude Code and Codex for zultree's clients\n\n[Service]\nExecStart={} --data {} --port {}\nEnvironment={}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={}\n\n[Install]\nWantedBy=default.target\n",
-            push_unit_word{ word = at.exe, prefix = "", dollars = true, _ }, push_unit_word{ word = at.data, prefix = "", dollars = true, _ }, at.port, push_unit_word{ word = at.path, prefix = "PATH=", dollars = false, _ }, LOCKED_EXIT) }
+            "# Made by zultree-server service install.\n[Unit]\nDescription=zultree-server: runs Claude Code and Codex for zultree's clients\n\n[Service]\nExecStart={} --data {} --port {}",
+            push_unit_word{ word = at.exe, prefix = "", dollars = true, _ }, push_unit_word{ word = at.data, prefix = "", dollars = true, _ }, at.port) }
+        for bind in at.binds { try utf8::push_fmt{ &b, text = @fmt(" --bind {}", push_unit_word{ word = bind, prefix = "", dollars = true, _ }) } }
+        if at.insecure { try utf8::push_fmt{ &b, text = @fmt(" --insecure-bind") } }
+        try utf8::push_fmt{ &b, text = @fmt(
+            "\nEnvironment={}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={}\n\n[Install]\nWantedBy=default.target\n",
+            push_unit_word{ word = at.path, prefix = "PATH=", dollars = false, _ }, LOCKED_EXIT) }
         return try list::take{ list = &b.bytes }
     }
 
@@ -215,10 +225,12 @@ namespace service {
     fn write_plist { at: Where, mut heap: heap::Heap } -> ![]u8 {
         let mut b = utf8::builder{ realloc = heap::alloc, &heap }
         try utf8::push_fmt{ &b, text = @fmt(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- Made by zultree-server service install. -->\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>{}</string>\n    <string>--data</string>\n    <string>{}</string>\n    <string>--port</string>\n    <string>{}</string>\n  </array>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- Made by zultree-server service install. -->\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>{}</string>\n    <string>--data</string>\n    <string>{}</string>\n    <string>--port</string>\n    <string>{}</string>\n",
             LABEL, push_xml{ text = at.exe, _ }, push_xml{ text = at.data, _ }, at.port) }
+        for bind in at.binds { try utf8::push_fmt{ &b, text = @fmt("    <string>--bind</string>\n    <string>{}</string>\n", push_xml{ text = bind, _ }) } }
+        if at.insecure { try utf8::push_fmt{ &b, text = @fmt("    <string>--insecure-bind</string>\n") } }
         try utf8::push_fmt{ &b, text = @fmt(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{}</string>\n  </dict>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>StandardOutPath</key>\n  <string>{}/{}</string>\n  <key>StandardErrorPath</key>\n  <string>{}/{}</string>\n</dict>\n</plist>\n",
+            "  </array>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{}</string>\n  </dict>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>StandardOutPath</key>\n  <string>{}/{}</string>\n  <key>StandardErrorPath</key>\n  <string>{}/{}</string>\n</dict>\n</plist>\n",
             push_xml{ text = at.path, _ }, push_xml{ text = at.data, _ }, client::START_LOG, push_xml{ text = at.data, _ }, client::START_LOG) }
         return try list::take{ list = &b.bytes }
     }
@@ -704,6 +716,20 @@ namespace service {
         return null
     }
 
+    // The addresses the arguments have their server listen on (`--bind ADDR`, each), into
+    // `into`: how many. An address that isn't one (bind::parse_bind), or past `into`'s room, is
+    // left out.
+    fn find_binds { args: [][]u8, into: []mut net::Ip } -> usize {
+        let mut n: usize = 0
+        for a at i in args {
+            if a != "--bind" or i + 1 >= args.len or n == into.len { continue }
+            let ip = bind::parse_bind{ text = args[i + 1] } ifnull { continue }
+            into[n] = ip
+            n = n + 1
+        }
+        return n
+    }
+
     // The port the arguments give their server (`--port N`), else `fallback`.
     fn find_port { args: [][]u8, fallback: u16 } -> u16 {
         let v = find_value{ args, name = "--port" } ifnull { return fallback }
@@ -713,8 +739,8 @@ namespace service {
     }
 
     // What status says: whether the service is installed, as what, what it runs; and what answers
-    // on `port`.
-    fn write_status { mut io: Io, os: std::Os, at: Where, found: Found, path: []u8, port: u16, answering: client::Answering } {
+    // on `address` (the server's, main's find_target).
+    fn write_status { mut io: Io, os: std::Os, at: Where, found: Found, path: []u8, address: net::Address, answering: client::Answering } {
         if found.installed {
             match os {
                 windows => { io::println_fmt{ &io, text = @fmt("service: installed, the Task Scheduler task {}, at each login", at.task) } }
@@ -726,9 +752,9 @@ namespace service {
             io::println_fmt{ &io, text = @fmt("service: not installed") }
         }
         match answering {
-            ours => { io::println_fmt{ &io, text = @fmt("server: running, answering on 127.0.0.1:{}", port) } }
-            other => { io::println_fmt{ &io, text = @fmt("server: not this data folder's: something else answers on 127.0.0.1:{}", port) } }
-            none => { io::println_fmt{ &io, text = @fmt("server: not running, nothing answers on 127.0.0.1:{}", port) } }
+            ours => { io::println_fmt{ &io, text = @fmt("server: running, answering on {}", net::push_address{ address, _ }) } }
+            other => { io::println_fmt{ &io, text = @fmt("server: not this data folder's: something else answers on {}", net::push_address{ address, _ }) } }
+            none => { io::println_fmt{ &io, text = @fmt("server: not running, nothing answers on {}", net::push_address{ address, _ }) } }
         }
     }
 }

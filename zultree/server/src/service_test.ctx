@@ -7,7 +7,7 @@
 // steps left out while the server answers, a definition kept where the service manager won't
 // let it go.
 
-use std::{Fs, Mem, Test, Threads, fs, heap, list, slice, test, utf8}
+use std::{Fs, Mem, Test, Threads, fs, heap, list, net, slice, test, utf8}
 
 namespace service_tests {
     const WINDOWS: service::Where = service::Where{ exe = "C:\\Program Files\\zultree\\zultree-serverw.exe", server = "C:\\Program Files\\zultree\\zultree-server-v2.exe", data = "C:\\Users\\Ann Lee\\AppData\\Local\\zultree", port = "7421", path = "C:\\Windows", user = "DESK\\ann", task = "zultree-server-DESK-ann", .. }
@@ -190,9 +190,9 @@ namespace service_tests {
         // Uninstall stops the service's own server: the folder and port its definition gives,
         // not the command's.
         let found = service::Found{ installed = true, args = unit, runs = "", state = "enabled" }
-        let target = find_target{ found, data = "/elsewhere", port = 7500 }
+        let target = find_target{ found, data = "/elsewhere", port = 7500, ips = [net::LOOPBACK_V4] }
         @expect(&t, target.data == "/home/ann/.local/share/zultree" and target.address.port == 7421)
-        let bare = find_target{ found = service::make_none{}, data = "/elsewhere", port = 7500 }
+        let bare = find_target{ found = service::make_none{}, data = "/elsewhere", port = 7500, ips = [net::LOOPBACK_V4] }
         @expect(&t, bare.data == "/elsewhere" and bare.address.port == 7500)
         // Task Scheduler's list: the task in the root folder, by its whole name.
         let csv: []u8 = "\"\\Other\",\"N/A\",\"Ready\"\r\n\"\\zultree-server-DESK-ann\",\"N/A\",\"Ready\"\r\n\"\\zultree-server-DESK-ann2\",\"N/A\",\"Ready\"\r\n"
@@ -234,7 +234,7 @@ namespace service_tests {
         try utf8::push_fmt{ b = &cb, text = @fmt("{}/config", home) }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &db, text = @fmt("{}/data", home) }
-        let at = service::Where{ exe = "/opt/zultree/zultree-server", data = utf8::view{ b = db }.bytes, port = "7421", path = "/usr/bin", user = "DESK\\ann", task = "zultree-server-DESK-ann", home, config = utf8::view{ b = cb }.bytes, server = "" }
+        let at = service::Where{ exe = "/opt/zultree/zultree-server", data = utf8::view{ b = db }.bytes, port = "7421", path = "/usr/bin", user = "DESK\\ann", task = "zultree-server-DESK-ann", home, config = utf8::view{ b = cb }.bytes, server = "", .. }
 
         // Linux, the data folder's server not answering: the unit written, systemd told; it
         // answering: not restarted.

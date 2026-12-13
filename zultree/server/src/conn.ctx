@@ -1,6 +1,12 @@
 // Clients' connections (PLAN.md §5.3): WebSocket over HTTP, JSON messages (proto). `serve`
 // accepts, and runs each connection in a task of its own:
 //
+// - A connection that hasn't shown a token yet (a WebSocket hello taken, or a zultree tools'
+//   request with a caller's token) is counted, and closed at once where the server has
+//   Server.unproven_most such connections, or its peer has Server.peer_unproven_most of them (a
+//   peer on a loopback address, this machine's own programs, has no count of its own). Its first
+//   message is read into a small buffer: the buffers for a client's messages are made only once
+//   its hello is taken.
 // - The handshake, then the client's first message within HELLO_NS: a hello of this protocol's
 //   version with the local token or a paired device's, answered `welcome`, or a pair with a
 //   code the server gave (pair.ctx), answered `paired` with the device's new token. Anything
@@ -33,10 +39,61 @@ namespace conn {
     const EVENTS_MOST: usize = 1048576
     // Scratch memory a client's message is decoded into.
     const SCRATCH_MOST: usize = 268435456
+    // The longest first message (a hello, or a pair with its code and the device's name), and the
+    // memory it is decoded into.
+    const FIRST_MOST: usize = 8192
+    const FIRST_SCRATCH: usize = 16384
+    // The most connections without a token shown yet: in all, and of one peer.
+    const UNPROVEN_MOST: u32 = 256
+    const PEER_UNPROVEN_MOST: u32 = 16
+
+    // The connections that haven't shown a token yet: each one's socket and peer's address.
+    struct Pending { socket: u64, peer: net::Ip, used: bool }
+    struct Unproven { pending: [256]Pending = [Pending{ socket = 0, peer = net::ANY_V4, used = false }; 256], count: u32 = 0 }
+
+    // Counts the connection `socket` from `peer` as one without a token shown: whether it may
+    // stay, with fewer than `most` such connections in all and, for a peer that isn't loopback,
+    // fewer than `peer_most` of its own.
+    fn admit_unproven { mut value: hub::Hub, socket: u64, peer: net::Ip, most: u32, peer_most: u32 } -> bool {
+        let u = &value.unproven
+        if u.count >= most or u.count >= @as(u32, u.pending.len) { return false }
+        let mut free: usize = 0
+        let mut found = false
+        let mut own: u32 = 0
+        for p at i in u.pending {
+            if not p.used {
+                if not found { free = i; found = true }
+                continue
+            }
+            if p.peer == peer { own = own + 1 }
+        }
+        if not found { return false }
+        if own >= peer_most and not net::is_loopback{ ip = peer } { return false }
+        u.pending[free] = Pending{ socket, peer, used = true }
+        u.count = u.count + 1
+        return true
+    }
+
+    // The connection `socket` is counted no more: it showed a token, or ended. Nothing where it
+    // isn't counted.
+    fn forget_unproven { mut value: hub::Hub, socket: u64 } {
+        let u = &value.unproven
+        for &p in u.pending {
+            if p.used and p.socket == socket {
+                p.used = false
+                u.count = u.count - 1
+                return
+            }
+        }
+    }
+
+    fn count_unproven { value: hub::Hub } -> u32 { return value.unproven.count }
 
     // What a connection needs to know of the server: its data folder, the local token, and the
-    // address it listens on (which the zultree tools' requests must name: mcp.ctx).
-    struct Server { data: []u8, token: []u8, listen: net::Ip = net::LOOPBACK_V4 }
+    // addresses it listens on (one of which the zultree tools' requests must name: mcp.ctx).
+    // And the most connections that haven't shown a token yet, in all and of a peer.
+    struct Server { data: []u8, token: []u8, listen: []net::Ip = LOOPBACK_ONLY, unproven_most: u32 = UNPROVEN_MOST, peer_unproven_most: u32 = PEER_UNPROVEN_MOST }
+    const LOOPBACK_ONLY: []net::Ip = [net::LOOPBACK_V4]
 
     // Accepts connections until cancelled, which cancels them.
     fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
@@ -50,7 +107,16 @@ namespace conn {
                 }
                 return error
             }
+            let peer = net::peer_address{ &net, socket } iferr {
+                net::close{ &net, socket }
+                continue
+            }
+            if not sync::with{ guarded = &hub, run = admit_unproven{ socket = socket.id, peer = peer.ip, most = server.unproven_most, peer_most = server.peer_unproven_most, _ } } {
+                net::close{ &net, socket }
+                continue
+            }
             task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, _ } } iferr {
+                sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
                 net::close{ &net, socket }
             }
         }
@@ -58,6 +124,8 @@ namespace conn {
 
     fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
         defer net::close{ &net, socket }
+        // Before the socket closes, and its number may be another's.
+        defer sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
         let mut buffer: [16384]u8
         let mut fields: [100]http::Header
         let mut headers = fields[..]
@@ -67,7 +135,7 @@ namespace conn {
 
     fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, mut net: Net, exchange: http::Exchange } -> ! {
         // The zultree tools, for agents (mcp.ctx).
-        if mcp::is_path{ target = exchange.request.target } { return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange } }
+        if mcp::is_path{ target = exchange.request.target } { return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange, socket } }
         if not websocket::is_handshake{ request = exchange.request } {
             return http::respond{ &net, exchange, status = 404, headers = [], body = "zultree-server: connect with WebSocket\n" }
         }
@@ -88,19 +156,17 @@ namespace conn {
     // A connection, from the client's first message.
     // `tcp`: its socket, which a revoke shuts.
     fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, tcp: net::Socket, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
-        let into = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
-        defer mem::release{ &mem, pages = into }
-        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
-        defer mem::release{ &mem, pages }
-        let mut scratch = arena::new{ buf = pages }
-
-        let first = task::run_within{ cancel = &threads, nanoseconds = HELLO_NS, run = websocket::receive{ &net, &threads, &receiver, &sender, into, _ } } iferr { return }
+        // The first message, in buffers of its own: the large ones are made once it is taken.
+        let mut first_buf: [FIRST_MOST]u8
+        let mut first_scratch: [FIRST_SCRATCH]u8
+        let mut little = arena::new{ buf = first_scratch[..] }
+        let first = task::run_within{ cancel = &threads, nanoseconds = HELLO_NS, run = websocket::receive{ &net, &threads, &receiver, &sender, into = first_buf[..], _ } } iferr { return }
         let text{ text } = first else { return }
-        if let reason = proto::check_first{ text = text.bytes, heap = &scratch, realloc = arena::alloc } {
+        if let reason = proto::check_first{ text = text.bytes, heap = &little, realloc = arena::alloc } {
             return refuse{ &net, &threads, &mem, &sender, reason }
         }
         let mut reader = json::Reader{ input = text.bytes, .. }
-        let first_message = try proto::read_to_server{ &reader, heap = &scratch, realloc = arena::alloc }
+        let first_message = try proto::read_to_server{ &reader, heap = &little, realloc = arena::alloc }
         // The connection, in the hub from the moment its token or code is taken, under the same
         // lock (a revoke after it finds it), and the device it is: 0 for the local token's.
         let mut joined: Joined
@@ -128,6 +194,12 @@ namespace conn {
         }
         let id = joined.conn
         let device = joined.device
+        sync::with{ guarded = &hub, run = forget_unproven{ socket = tcp.id, _ } }
+        let into = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
         // However this ends, the sending task ends with it: its connection is gone from the hub.
         defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
         let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
