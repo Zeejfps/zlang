@@ -109,6 +109,7 @@ namespace ui {
         success_surface: ?Color = null,
         warning_surface: ?Color = null,
         info_surface: ?Color = null,
+        danger_surface: ?Color = null,
         diff_added: ?Color = null,
         diff_removed: ?Color = null,
         diff_added_text: ?Color = null,

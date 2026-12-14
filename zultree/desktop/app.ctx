@@ -69,6 +69,17 @@ namespace desk {
         // the approval whose card the last frame and the one before drew with its buttons whole
         // in view (0: none), which a stroke answers.
         reveal: ?Reveal = null, focus_card: u32 = 0, seen: u32 = 0, plan_menu: u32 = 0, jump: bool = false,
+        // The Latest button's: the last event the transcript had taken when the view was last at
+        // its end.
+        seen_received: u64 = 0,
+        // What a frame would otherwise scan the whole transcript for, made again only when it
+        // changed (its Transcript.changes and length as `scanned` and `scanned_len`): the
+        // approvals waiting, and your messages waiting (`queued`, their entries). `queued_key`:
+        // the messages waiting when the queued menu opened, which closes once they change.
+        scanned: u64 = 0, scanned_len: usize = 0, scanned_ok: bool = false, waiting: Waiting = Waiting{ .. },
+        // The rows' versions looked at again (follow_entries) at these changes and length.
+        rows_changes: u64 = 0, rows_len: usize = 0, rows_ok: bool = false,
+        queued: list::List(u32, heap::Heap), queued_key: u64 = 0,
         // `guard_card`: the approval whose card was given the keys last frame, whose buttons take no
         // Enter or Space this frame (they went down before the focus showed).
         keyed: KeyedCard = KeyedCard{ .. }, seen_card: u32 = 0, seen_before: u32 = 0, guard_card: u32 = 0,
@@ -78,6 +89,18 @@ namespace desk {
     // `top` pixels below the view's top when it was clicked.
     struct Toggle { entry: usize, flag: u8, top: i32 }
     const NO_DOC: u32 = 4294967295
+
+    // A change of agent `agent`'s model, effort or mode asked in `thread` while its turn `turn`
+    // ran: it applies from its next turn (composer.ctx).
+    struct Applies { thread: u64 = 0, agent: u32 = 0, turn: u32 = 0 }
+
+    // The local time's offset from UTC (minutes east) in a quarter hour since 1970 (`quarter`):
+    // what ui_sdl::read_utc_offset said for that time (main.ctx asks it of the quarters a frame
+    // wanted, `App.zones_wanted`).
+    struct ZoneOffset { quarter: u64, minutes: i32 }
+    const QUARTER_MS: u64 = 900000
+    // The most quarters kept; past it they are asked again.
+    const ZONES_MOST: usize = 4096
 
     struct App {
         client: client::Client,
@@ -147,6 +170,15 @@ namespace desk {
         revoke_on: u64,                     // the connection (the client's count) its last Revoke was sent on
         next_asking: bool,                  // the status bar's approvals asked for the next thread waiting
         todos: TodoPanel,                   // the Todos panel (todo_panel.ctx)
+        // The transcript and the composer (M7 step 7): the local time's offset from UTC now, in
+        // minutes, and at the quarter hours the transcript's times were in (`zones`; those it
+        // wanted and hadn't, `zones_wanted`, main.ctx reads each turn); the thread whose composer
+        // opens its model menu at its next frame (a failed turn's Pick a model) and whose editor
+        // takes the focus (Reuse the message), 0 for none; and the changes of an agent's model,
+        // effort or mode asked while its turn ran, which the composer says apply next turn until
+        // that turn ends (one a thread's agent).
+        utc_offset: i32 = 0, zones: list::List(ZoneOffset, heap::Heap), zones_wanted: list::List(u64, heap::Heap),
+        model_menu: u64 = 0, composer_focus: u64 = 0, applies: list::List(Applies, heap::Heap),
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -180,6 +212,8 @@ namespace desk {
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
             draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
             todos = make_todo_panel{ heap },
+            zones = list::new(ZoneOffset){ realloc = heap::alloc, heap }, zones_wanted = list::new(u64){ realloc = heap::alloc, heap },
+            applies = list::new(Applies){ realloc = heap::alloc, heap }, ..
         }
     }
 
@@ -270,6 +304,7 @@ namespace desk {
             list::free{ list = &gone.texts }
             list::free{ list = &gone.outputs }
             list::free{ list = &gone.shown }
+            list::free{ list = &gone.queued }
             list::free{ list = &gone.keys }
             list::free{ list = &gone.docs }
             list::free{ list = &gone.doc_of }

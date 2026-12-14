@@ -2870,13 +2870,16 @@ version of most of them; each part below says what is taken from it and what is 
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
 12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
 selectable text, 12.13, the multi-line editor, 12.14, markdown, 12.15, coloured code, 12.16,
-pictures from the clipboard and dropped files, and 12.17, desktop notifications, came after them. Each follows the
+pictures from the clipboard and dropped files, 12.17, desktop notifications, 12.18, the completion
+list, and 12.19, the local time's offset from UTC, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
 
-- **Roles added to `ui::Theme`:** `success`, `warning`, `info` (each with a `_surface`: the
-  tinted fill a card or a row of that kind takes), `diff_added`, `diff_removed` (a line's fill) and
+- **Roles added to `ui::Theme`:** `success`, `warning`, `info` and `danger` (each with a
+  `_surface`: the tinted fill a card or a row of that kind takes; `danger_surface` added for
+  zultree's errors, M7 step 7, 2026-12-13, its text pair `danger on danger_surface` in
+  `list_contrast_pairs`), `diff_added`, `diff_removed` (a line's fill) and
   `diff_added_text`, `diff_removed_text` (a count's colour), and `marks: [8]Mark`, a small set of
   distinct colours a program gives to things it tells apart (zultree's agents), each `Mark` its
   `color` (the mark itself: a dot, an avatar) and a fill, a border and a text colour that read on
@@ -3876,6 +3879,19 @@ held every element and line drawn and the app showed only its last 200 KB.
   pinned list grown by 200 pixels in place, rows appended below it, `pin_rows`, and the row shrunk
   back at the end; `holds_a_row_where_it_is_while_rows_above_it_grow`: a row above it in view
   grown by 100 pixels in the same frame).
+- **A diff's lines** (added for zultree's edit blocks, `zultree/PLAN.md` M7 step 7, 2026-12-13).
+  `ui::add_selectable_diff_text{ &ui, key, part, text, style, box, &lines, version }` records a
+  text as `add_selectable_long_text` does (the same element, breaks, selection and copy:
+  `select::record_long` is both), and draws each line whose paragraph starts with `+` on the
+  theme's `diff_added` and with `-` on its `diff_removed`, the element's whole width, its padding
+  too, a wrapped line's later rows as well (`EditMarks.diff`, painted before the line's selection
+  and text by `draw_long`; the first drawn line's paragraph found by walking back its rows once a
+  frame, then carried from line to line). Only the lines in view are drawn, as any long text's. `ui/tests/select`
+  (`diff.ctx`, `fills_a_diffs_lines_at_scale_1` and `_1_5`): one fill for the removed line, at its
+  row and as wide as the element, every row of a wrapped added line filled, none for the header and
+  the context line, Ctrl+A and Ctrl+C copying the bytes as they are;
+  `fills_the_middle_rows_of_a_long_added_line`: a `+` line of 300 rows scrolled into its middle,
+  every row drawn filled.
 - **The fixed-height list stays.** `begin_list` (stage 12) is a list of rows of one height with a
   selection and a cursor the keys move: the data page's and the table's. It shares the region and
   its bars with the row list and is not made a case of it: its rows are found by arithmetic, and
@@ -5044,6 +5060,31 @@ by their colours. What ui gains is neutral, in `ui/widgets/complete.ctx`, `menu.
   popup above its anchor, and below it at the top edge, lined up with its right edge at the right.
   zultree's composer tests (`zultree/desktop/composer_parts_test.ctx`) and its tour
   (`ui/out/zultree-composer-at.png`, `-agents.png`).
+
+### 12.19 The local time's offset from UTC
+
+zultree's transcript shows when each turn started in the local time (`zultree/PLAN.md` §6.2, M7
+step 7). std's clock is UTC only.
+
+- **The call.** `ui_sdl::read_utc_offset{ &sdl, unix_ms }` (`ui/sdl/clock.ctx`) is the minutes east
+  of UTC of the local time at `unix_ms`, by the zone's rules at that time (daylight time then),
+  0 where the OS can't say, held to a zone's reach (UTC-14 to UTC+14, else 0), and 0 for a time
+  past 9999-12-31 (`TIME_MOST`), so no arithmetic of it overflows.
+  - Windows: `unix_ms` as a FILETIME, then a SYSTEMTIME (`FileTimeToSystemTime`), to local time
+    through the time zone in force at that time (`SystemTimeToTzSpecificLocalTime`), back to a
+    FILETIME (`SystemTimeToFileTime`): the difference, daylight time included.
+  - macOS and Linux: `localtime_r`'s `tm_gmtoff` (struct tm's eleventh field, at byte 40 on a
+    64-bit system), from `/usr/lib/libSystem.B.dylib` or `libc.so.6`.
+  - The library is opened by `SDL_LoadObject` for the call and closed after, as the theme's are
+    (12.1): a program links none of them.
+- **Who calls it.** The program, with the time it shows; zultree once a tick for now
+  (`App.utc_offset`) and once for each quarter hour the transcript shows a time in
+  (`App.zones`).
+- **Files.** `ui/sdl/clock.ctx` (new), `ui/tests/sdl/clock.ctx` (new).
+- **Acceptance, as run.** `ui/tests/sdl` (`reads_the_local_offset_from_utc`): the offsets at noon
+  UTC on 2026-01-15 and 2026-07-15 are whole quarter hours within a zone's reach, the same twice
+  for the same moment, and at most an hour apart; the largest u64 answers 0. On Windows in US Central time the transcript's
+  times were the clock's (`ui/out/zultree-uipass-*.png`). Not run here: macOS and Linux.
 
 ---
 

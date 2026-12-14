@@ -118,11 +118,42 @@ composer-effort-tooltip = How hard the agent thinks. A change applies from its n
 composer-model-own = Default model
 composer-effort-own = Default effort
 composer-model-other = Other model…
-# A message waiting for its agent's next turn ($who: the agent, as the transcript names it).
+# The composer's top row: before the agent picked, + Agent, the turn the agent runs, Stop.
+composer-to = To:
+composer-add-agent-short = Agent
+# @arg turn: i64
+composer-running = { $turn ->
+    [0] running
+    [one] running turn { $turn }
+   *[other] running turn { $turn }
+}
+composer-stop = Stop
 # @arg who: []u8
-composer-queued = Queued for { $who }:
-composer-queued-remove = Remove
+composer-stop-tip = Stop { $who }'s turn
+# The status row: your messages waiting for their agents' next turns, a menu of them, each by
+# its agent ($who, as the transcript names it) and its first line.
+# @arg count: i64
+composer-queued-count = { $count } queued
+composer-queued-tip = Your messages that wait for their agents' next turns
+# @arg who: []u8
+# @arg text: []u8
+composer-queued-item = { $who }: { $text }
 composer-queued-remove-tooltip = Take the message out before the agent has it
+# A model, effort or mode changed while the agent's turn runs.
+composer-applies = applies next turn
+# @arg who: []u8
+composer-applies-tip = { $who }'s new model, effort or mode applies from its next turn
+composer-queue-hint = Enter queues for the next turn
+# The connection's trouble ($state: connecting, down, refused, absent, starting, start_failed).
+composer-link = { $state ->
+    [connecting] Connecting · draft kept
+    [down] Connection lost · retrying every 2 s · draft kept
+    [refused] The server refused this app · draft kept
+    [absent] No server on this computer · draft kept
+    [starting] Starting the server…
+    [start_failed] The server didn't start · draft kept
+   *[other] Not connected · draft kept
+}
 # The @ list's lines that are no path.
 composer-files-listing = Listing the slot's files…
 composer-files-failed = The slot's files can't be listed.
@@ -174,6 +205,15 @@ add-agent-adding = Adding the agent…
 # @arg kilobytes: i64
 attach-info = { $name }: { $kind }, { $width } × { $height }, { $kilobytes } KB as sent
 attach-remove = Remove the picture
+# The status row's last chip, past the first pictures: a menu of the others, each removed by its
+# item.
+# @arg count: i64
+attach-more-tip = { $count ->
+    [one] { $count } more picture
+   *[other] { $count } more pictures
+}
+# @arg name: []u8
+attach-remove-named = Remove { $name }
 # The name a pasted picture is shown by.
 attach-pasted = Pasted picture
 # @arg most: i64
@@ -208,8 +248,8 @@ entry-agent-number = { $agent ->
     [codex] Codex { $number }
    *[claude] Claude { $number }
 }
-# An entry of one agent's in a thread of several (thinking, an error, a new session): what it is,
-# and whose ($who: the agent, as entry-agent or entry-agent-number names it, or its name).
+# An agent's mode in a thread of several: what it is, and whose ($who: the agent, as entry-agent or
+# entry-agent-number names it, or its name).
 # @arg what: []u8
 # @arg who: []u8
 entry-by = { $what } · { $who }
@@ -218,10 +258,7 @@ entry-by = { $what } · { $who }
 # @arg from: []u8
 # @arg who: []u8
 entry-to = { $from } → { $who }
-entry-thinking = Thinking
-entry-error = Error
-# A session the agent couldn't resume (the session gone, or the agent changed).
-entry-session-lost = New session
+# A session the agent couldn't resume (the session gone, or the agent changed), and why.
 # @arg why: []u8
 entry-session-lost-text = The agent's earlier session couldn't be resumed ({ $why }). It started a new one, and your next message to it says so, with what happened in this thread so far.
 # What an agent ($who) was told of other agents' turns before your message: its heading, which
@@ -386,13 +423,106 @@ entry-show-changes-tip = Show this turn's changes in Changes
 entry-revert = Revert to this turn…
 # The transcript's line of a revert: the turn the files went back to (0: the thread's start),
 # and the hidden ref what they were before is kept at.
-entry-reverted = Reverted
 # @arg turn: i64
 entry-reverted-text = { $turn ->
     [0] The files went back to how they were when the thread started.
     [one] The files went back to how they were after turn { $turn }.
    *[other] The files went back to how they were after turn { $turn }.
 } What they were before is kept at { $ref }.
+
+## The transcript's groups (PLAN.md §6.2): an agent's turn under one heading.
+# How the turn stands, right of the heading ($state: running, interrupted, failed).
+group-state = { $state ->
+    [running] Running
+    [interrupted] Interrupted
+   *[failed] Failed
+}
+# A turn's start: its number, small, over your message.
+# @arg turn: i64
+turn-label = Turn { $turn }
+# When a turn started, on another day than today: its month ($month: jan to dec), its day and its
+# time ($time: "10:42").
+# @arg day: i64
+# @arg time: []u8
+turn-date = { $month ->
+    [jan] Jan
+    [feb] Feb
+    [mar] Mar
+    [apr] Apr
+    [may] May
+    [jun] Jun
+    [jul] Jul
+    [aug] Aug
+    [sep] Sep
+    [oct] Oct
+    [nov] Nov
+   *[dec] Dec
+} { $day }, { $time }
+# A turn's divider before its checkpoint is in: its number and how it ended.
+# @arg turn: i64
+turn-line = Turn { $turn }{ $end ->
+    [done] {""}
+    [interrupted] {" "}interrupted
+    [failed] {" "}failed
+   *[other] {" "}ended
+}
+# How long a turn took, short ($seconds and $minutes after the first unit: two digits).
+# @arg seconds: i64
+duration-seconds = { $seconds }s
+# @arg minutes: i64
+# @arg seconds: []u8
+duration-minutes = { $minutes }m { $seconds }s
+# @arg hours: i64
+# @arg minutes: []u8
+duration-hours = { $hours }h { $minutes }m
+# A turn's tokens, short ("72k", "1.2k").
+# @arg input: []u8
+# @arg output: []u8
+turn-tokens = { $input } in, { $output } out
+# What a turn cost, in US dollars.
+# @arg cost: f64
+turn-cost = ${ NUMBER($cost, minimumFractionDigits: 2, maximumFractionDigits: 2) }
+# An interrupted turn's button: a message to its agent ($who) that it goes on.
+# @arg who: []u8
+turn-continue = Continue with { $who }
+turn-continue-tip = Send the agent a message to go on where it stopped
+# The message Continue sends.
+turn-continue-message = Continue where you stopped.
+turn-pick-model = Pick a model
+turn-pick-model-tip = Open the agent's model menu in the composer
+turn-reuse = Reuse the message
+turn-reuse-tip = Put the message that started this turn back in the composer
+# A thinking's row: its words once whole, and while they come.
+entry-reasoning = Reasoning summary
+entry-reasoning-running = Thinking…
+# The button over the transcript's bottom while it is scrolled up.
+transcript-latest = Latest
+transcript-latest-tip = Go to the end of the transcript and follow it again
+# How a tool call came out, on the right of its row ($state: as tool-state's).
+tool-outcome = { $state ->
+    [running] running
+    [done] done
+    [failed] failed
+    [denied] denied
+    [interrupted] interrupted
+    [asking] waiting for you
+   *[other] ended
+}
+# A command's exit code.
+# @arg code: i64
+tool-outcome-exit = exit { $code }
+# How many lines a read gave back.
+# @arg lines: i64
+tool-outcome-lines = { $lines ->
+    [one] { $lines } line
+   *[other] { $lines } lines
+}
+# How many lines a search found.
+# @arg hits: i64
+tool-outcome-hits = { $hits ->
+    [one] { $hits } hit
+   *[other] { $hits } hits
+}
 
 ## Changes and Todos: the thread they follow.
 follow-label = Follows the focused thread tab:
@@ -674,8 +804,6 @@ archived-box = Archived. The branch { $branch } and the transcript stay; uncommi
 unarchive-button = Unarchive
 unarchive-busy = Unarchiving: taking a slot, switching to the branch, putting the saved work back…
 # The transcript's lines of an archive and an unarchive.
-entry-archived = Archived
-entry-unarchived = Unarchived
 # @arg files: i64
 entry-archived-text = { $files ->
     [0] Its slot { $slot } went back to the pool. It had no uncommitted files.

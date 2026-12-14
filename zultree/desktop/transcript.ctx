@@ -1,20 +1,22 @@
-// A transcript's pieces beyond the plain entries (PLAN.md §6.2; panels.ctx draws the list, the
-// headings, the texts, the turns' ends and the approval cards):
+// A transcript's pieces beyond the plain entries (PLAN.md §6.2; panels.ctx draws the list, your
+// messages, the turns' ends and the entries, approvals.ctx the approval cards):
 //
 //  - Each agent by its name, else its program ("Claude", "Codex"), with its number in a thread of
 //    several agents ("Codex 2"); its colour the theme's mark of its number (agent 1 the first
 //    mark, orange; agent 2 the second, teal; on through the eight, then round again), in the
-//    dark palette and the light one: a dot before its headings, their text in the mark's text
-//    colour, and its tool blocks' left edge.
-//  - A tool call is a block: a heading (a chevron, how it stands as an icon, what kind of tool,
-//    what it acts on, how it stands in words) that opens and closes it, by a click or Enter and
-//    Space; closed at first. Open, its input and its output (in the monospace face, selectable).
+//    dark palette and the light one: its group's avatar and its quiet lines' icons.
+//  - An agent's turn is a group (below): one heading, its pieces in the text column.
+//  - A tool call is a row: a chevron, what kind of tool in the monospace face, what it acts on,
+//    and how it came out on the right (an edit's lines put in and taken out), that opens and
+//    closes it, by a click or Enter and Space; closed at first. Open, in a darker inset, an edit's
+//    lines on their diff fills or its input, and its output (in the monospace face, selectable).
 //    An output of more than OUTPUT_LINES lines or OUTPUT_BYTES bytes shows its start, with how
 //    many of its lines show and Show all; shown whole, Show less.
-//  - What an agent was caught up on is a heading that opens the same way: what it held, then the
-//    text the agent was given.
-//  - An agent added, changed, given its role or taken out is a line with an icon: who, then what
-//    it is now.
+//  - Thinking is a row that opens the same way to its text.
+//  - What an agent was caught up on, and an agent added, changed, given its role or taken out,
+//    are quiet lines that open the same way to what more they have.
+//  - A turn's start ("Turn 7", the local time) and a turn's divider (its words, how long it took,
+//    its tokens and cost).
 //
 // What is open, and what is shown whole, is the view's (`TranscriptView.shown`, a byte an entry),
 // kept while the app runs. A click asks for the change (`EntryAct::toggle`), which the next frame
@@ -23,7 +25,7 @@
 // itself again once the view is back at its end. A copy of the transcript takes a block's
 // heading, and its input and output while it is open, as they are shown.
 
-use std::list
+use std::{fmt, list, slice}
 
 namespace desk {
     // An entry's look (TranscriptView.shown): its block open; its output shown whole.
@@ -80,15 +82,6 @@ namespace desk {
             ui::write_fmt{ &ui, text = tr::entry_agent_number{ lang, agent = word, number = @as(i64, number), _ } }
         }
         return ui::take_text{ &ui }
-    }
-
-    // A heading's dot and text in agent `number`'s colour, as part 0 of row `key`.
-    fn add_agent_head { mut ui: ui::Ui, key: u64, number: u32, text: []u8 } {
-        let t = ui.theme
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-        add_dot{ &ui, color = get_agent_mark{ theme = t, number }.color }
-        ui::add_selectable_text{ &ui, key, part = 0, text, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = row }
     }
 
     // ---- a block's heading
@@ -173,14 +166,6 @@ namespace desk {
         return ui::take_text{ &ui }
     }
 
-    fn get_tool_state_color { theme: ui::Theme, state: client::ToolState } -> ui::Color {
-        return match state { running => theme.info, done => theme.success, failed => theme.danger, denied => theme.warning, interrupted => theme.text_muted }
-    }
-
-    fn get_tool_state_icon { state: client::ToolState } -> ui::Icon {
-        return match state { running => ui::lucide::loader_circle, done => ui::lucide::circle_check, failed => ui::lucide::circle_x, denied => ui::lucide::ban, interrupted => ui::lucide::circle_slash }
-    }
-
     // A tool's heading as one line: its title, what it acts on, how it stands.
     fn write_tool_head { mut ui: ui::Ui, tool: client::Tool } -> []u8 {
         let lang = ui.lang
@@ -250,37 +235,114 @@ namespace desk {
         return out[..count_shown_bytes{ text = out }]
     }
 
-    // A tool call's block, row `key`: its heading (part 0 to a copy, not selectable itself: a
-    // click on it opens and closes the block), with agent `number`'s colour down its left edge;
-    // open, its input (part 1, its line breaks in `lines`) and its output (part 2, in `output`),
-    // cut short as get_shown_output says, with Show all or Show less. While it waits for its
-    // approval (`asking`), its heading says so, in the warning colour. What of its look (`shown`)
-    // was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
-    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, number: u32, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool } -> u8 {
+    // How a tool came out, in a word or a count, for the right of its row: running, waiting for
+    // your approval (`asking`), failed (a command with its exit code), denied, interrupted; done,
+    // as a command's exit code, a read's lines, a search's hits (its output's lines that aren't
+    // empty), or "done". An edit's counts are its own (show_tool_block).
+    fn write_tool_outcome { mut ui: ui::Ui, tool: client::Tool, asking: bool } -> []u8 {
+        let lang = ui.lang
+        let mut state: []u8 = match tool.state { running => "running", done => "done", failed => "failed", denied => "denied", interrupted => "interrupted" }
+        if asking { state = "asking" }
+        if not asking and (tool.state == client::ToolState::failed or tool.state == client::ToolState::done) {
+            if let code = tool.exit_code {
+                ui::write_fmt{ &ui, text = tr::tool_outcome_exit{ lang, code, _ } }
+                return ui::take_text{ &ui }
+            }
+        }
+        if not asking and tool.state == client::ToolState::done {
+            let out: []u8 = list::items{ list = tool.output }
+            if tool.kind == proto::ToolKind::file_read and out.len > 0 {
+                ui::write_fmt{ &ui, text = tr::tool_outcome_lines{ lang, lines = @as(i64, count_lines{ text = out }), _ } }
+                return ui::take_text{ &ui }
+            }
+            if tool.kind == proto::ToolKind::search and out.len > 0 {
+                ui::write_fmt{ &ui, text = tr::tool_outcome_hits{ lang, hits = @as(i64, count_full_lines{ text = out }), _ } }
+                return ui::take_text{ &ui }
+            }
+        }
+        ui::write_fmt{ &ui, text = tr::tool_outcome{ lang, state, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // The colour of a tool's outcome: a command that exited 0 in the success colour, one done
+    // otherwise muted; running info, failed danger, denied and waiting warning, interrupted muted.
+    fn get_tool_outcome_color { theme: ui::Theme, tool: client::Tool, asking: bool } -> ui::Color {
+        if asking { return theme.warning }
+        return match tool.state {
+            running => theme.info,
+            done => if tool.exit_code == 0 { theme.success } else { theme.text_muted },
+            failed => theme.danger,
+            denied => theme.warning,
+            interrupted => theme.text_muted,
+        }
+    }
+
+    // A tool's row as one line, as it shows (a copy's): its title, what it acts on, and how it came
+    // out as its row says it (write_tool_outcome; an edit's "+12 −3").
+    fn write_tool_line { mut ui: ui::Ui, tool: client::Tool, asking: bool } -> []u8 {
+        let lang = ui.lang
+        let title = get_tool_title{ &ui, tool }
+        let summary: []u8 = list::items{ list = tool.summary }
+        let outcome = if not asking and tool.state == client::ToolState::done and tool.added + tool.removed > 0 {
+            ui::write_fmt{ &ui, text = @fmt("+{} \u{2212}{}", tool.added, tool.removed) }
+            ui::take_text{ &ui }
+        } else { write_tool_outcome{ &ui, tool, asking } }
+        ui::write_fmt{ &ui, text = tr::tool_head{ lang, title, summary, state = outcome, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // How many lines of a text hold more than spaces.
+    fn count_full_lines { text: []u8 } -> usize {
+        let mut n: usize = 0
+        let mut full = false
+        for c in text {
+            if c == '\n' {
+                if full { n = n + 1 }
+                full = false
+            } else if c != ' ' and c != '\r' and c != '\t' {
+                full = true
+            }
+        }
+        if full { n = n + 1 }
+        return n
+    }
+
+    // A tool call's row, row `key`: a line (part PART_HEAD to a copy, not selectable itself: a
+    // click on it opens and closes the block) of its chevron, what kind of tool it is in the
+    // monospace face, what it acts on, muted, and on the right how it came out (an edit's lines
+    // put in and taken out, in the diff's colours). Open, in a darker inset: an edit's lines on
+    // their diff fills (part PART_TEXT, from `lines`) where the client has them, else its input;
+    // then its output (part PART_MORE, in `output`), cut short as get_shown_output says, with Show
+    // all or Show less. While it waits for its approval (`asking`), its outcome says so. What of
+    // its look (`shown`) was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
+    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool } -> u8 {
         let t = ui.theme
         let lang = ui.lang
         let tool = e.tool ifnull { return 0 }
         let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
-        let mark = get_agent_mark{ theme = t, number }
+        let small = t.font_size * 0.85
         let bw = t.border_width
         let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, gap = 0.0, padding = ui::inset{ by = 2.0 },
-            border = ui::SideColors{ top = t.border, right = t.border, bottom = t.border, left = mark.color }, border_width = ui::Insets{ left = 3.0, top = bw, right = bw, bottom = bw },
-            radius = ui::round{ radius = 4.0 }, ..
+            width = ui::GROW, gap = 0.0, fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = bw }, radius = ui::round{ radius = 6.0 }, clip = true, ..
         }, .. } }
         let summary: []u8 = list::items{ list = tool.summary }
         let head_text = write_tool_head{ &ui, tool = tool.* }
         let head = begin_block_head{ &ui, label = head_text, shown }
         let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
-        let color = if asking { t.warning } else { get_tool_state_color{ theme = t, state = tool.state } }
-        ui::add_icon{ &ui, icon = if asking { ui::lucide::hand } else { get_tool_state_icon{ state = tool.state } }, size = t.font_size * 0.9, color }
-        ui::add_text{ &ui, text = get_tool_title{ &ui, tool = tool.* }, style = ui::TextStyle{ size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-        ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        let state = if asking {
-            ui::write_fmt{ &ui, text = tr::tool_state{ lang, state = "asking", _ } }
-            ui::take_text{ &ui }
-        } else { write_tool_state{ &ui, tool = tool.* } }
-        ui::add_text{ &ui, text = state, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = get_tool_title{ &ui, tool = tool.* }, style = ui::TextStyle{ font = mono, size = small, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = small, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let counted = not asking and tool.state == client::ToolState::done and tool.added + tool.removed > 0
+        if counted {
+            ui::write_fmt{ &ui, text = @fmt("+{}", tool.added) }
+            let plus = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("\u{2212}{}", tool.removed) }
+            let minus = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = plus, style = ui::TextStyle{ color = ui::get_diff_added_text{ theme = t }, size = small, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = minus, style = ui::TextStyle{ color = ui::get_diff_removed_text{ theme = t }, size = small, .. }, box = ui::Box{ .. } }
+        } else {
+            let outcome = write_tool_outcome{ &ui, tool = tool.*, asking }
+            ui::add_text{ &ui, text = outcome, style = ui::TextStyle{ color = get_tool_outcome_color{ theme = t, tool = tool.*, asking }, size = small, .. }, box = ui::Box{ .. } }
+        }
         end_block_head{ &ui, head }
         let name: []u8 = list::items{ list = tool.name }
         ui::write_fmt{ &ui, text = tr::tool_tip{ lang, name, _ } }
@@ -288,27 +350,34 @@ namespace desk {
         ui::add_tooltip{ &ui, anchor = head.id, text = tip }
         if head.open {
             let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-                width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 6.0, bottom = 6.0 }, gap = 4.0,
+                width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 8.0 }, gap = 4.0, fill = t.field,
                 border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = bw, .. }, ..
             }, .. } }
-            let code = ui::TextStyle{ font = mono, size = t.font_size * 0.85, .. }
-            add_part_label{ &ui, text = tr::tool_input{ lang } }
-            ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = tool.input }, style = code, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
-            add_part_label{ &ui, text = tr::tool_output{ lang } }
+            let code = ui::TextStyle{ font = mono, size = small, .. }
+            let diff: []u8 = list::items{ list = tool.diff }
+            if diff.len > 0 {
+                ui::add_selectable_diff_text{ &ui, key, part = PART_TEXT, text = diff, style = code, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            } else {
+                add_part_label{ &ui, text = tr::tool_input{ lang } }
+                ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = tool.input }, style = code, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            }
             let all: []u8 = list::items{ list = tool.output }
+            if diff.len == 0 or all.len > 0 { add_part_label{ &ui, text = tr::tool_output{ lang } } }
             if all.len == 0 {
-                let none = if tool.state == client::ToolState::running { tr::tool_no_output_yet{ lang } } else { tr::tool_no_output{ lang } }
-                ui::add_text{ &ui, text = none, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+                if diff.len == 0 {
+                    let none = if tool.state == client::ToolState::running { tr::tool_no_output_yet{ lang } } else { tr::tool_no_output{ lang } }
+                    ui::add_text{ &ui, text = none, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+                }
             } else {
                 let out = get_shown_output{ tool = tool.*, shown }
-                ui::add_selectable_long_text{ &ui, key, part = 2, text = out, style = code, box = ui::Box{ width = ui::GROW, .. }, lines = &output, version = e.version *% 2 +% @as(u32, shown & SHOWN_ALL) }
+                ui::add_selectable_long_text{ &ui, key, part = PART_MORE, text = out, style = code, box = ui::Box{ width = ui::GROW, .. }, lines = &output, version = e.version *% 2 +% @as(u32, shown & SHOWN_ALL) }
                 let whole = shown & SHOWN_ALL != 0
                 if whole or out.len < all.len {
                     let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
                     if not whole {
                         let clipped = write_clipped{ &ui, all, shown = out }
                         // It gives room up to the button when the row is short.
-                        ui::add_text{ &ui, text = clipped, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                        ui::add_text{ &ui, text = clipped, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
                     }
                     let label = if whole { tr::tool_show_less{ lang } } else { tr::tool_show_all{ lang } }
                     if ui::add_button{ &ui, label, opts = ui::Opts{ id = "show all", icon = if whole { ui::lucide::chevrons_down_up } else { ui::lucide::chevrons_up_down }, .. } } { asked = SHOWN_ALL }
@@ -319,6 +388,29 @@ namespace desk {
         }
         ui::end{ &ui, scope = card }
         return asked
+    }
+
+    // An agent's thinking, row `key`: a line that opens and closes it (part PART_HEAD to a copy;
+    // "Reasoning summary", or "Thinking…" while it comes), and open, its text, muted (part
+    // PART_TEXT). Whether it was asked to open or close.
+    fn show_reasoning { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, shown: u8 } -> bool {
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
+        let label = get_reasoning_head{ ui, e }
+        let head = begin_block_head{ &ui, label, shown }
+        ui::add_icon{ &ui, icon = ui::lucide::brain, size = t.font_size * 0.9, color = t.text_muted }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        end_block_head{ &ui, head }
+        if head.open {
+            ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. },
+                box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. }, &lines, version = e.version }
+        }
+        ui::end{ &ui, scope = col }
+        return head.toggled
+    }
+
+    fn get_reasoning_head { ui: ui::Ui, e: client::Entry } -> []u8 {
+        return if e.whole { tr::entry_reasoning{ lang = ui.lang } } else { tr::entry_reasoning_running{ lang = ui.lang } }
     }
 
     // ---- catch-ups
@@ -344,27 +436,26 @@ namespace desk {
         return ui::take_text{ &ui }
     }
 
-    // What an agent was caught up on, row `key`: its heading (part 0 to a copy; a click opens and
-    // closes it), its icon and words in agent `number`'s colour; open, what it held (part 1) and
-    // the text the agent was given (part 2, its line breaks in `lines`). Whether it was asked to
-    // open or close.
+    // What an agent was caught up on, row `key`: a quiet line (part PART_HEAD to a copy; a click
+    // opens and closes it), its icon in agent `number`'s colour; open, what it held (part
+    // PART_TEXT) and the text the agent was given (part PART_MORE, its line breaks in `lines`).
+    // Whether it was asked to open or close.
     fn show_catch_up { mut ui: ui::Ui, e: client::Entry, head_text: []u8, key: u64, number: u32, mut lines: ui::TextLines, shown: u8 } -> bool {
         let t = ui.theme
         let lang = ui.lang
-        let color = get_agent_color{ theme = t, number }
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
         let head = begin_block_head{ &ui, label = head_text, shown }
         ui::add_icon{ &ui, icon = ui::lucide::history, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
-        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         end_block_head{ &ui, head }
         ui::add_tooltip{ &ui, anchor = head.id, text = tr::entry_caught_up_tip{ lang } }
         if head.open {
             let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, gap = 4.0, .. }, .. } }
             if let caught = e.caught {
-                ui::add_selectable_text{ &ui, key, part = 1, text = write_caught_up_held{ &ui, caught }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_selectable_text{ &ui, key, part = PART_TEXT, text = write_caught_up_held{ &ui, caught }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             }
             let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
-            ui::add_selectable_long_text{ &ui, key, part = 2, text = list::items{ list = e.text }, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            ui::add_selectable_long_text{ &ui, key, part = PART_MORE, text = list::items{ list = e.text }, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
             ui::end{ &ui, scope = body }
         }
         ui::end{ &ui, scope = col }
@@ -440,20 +531,39 @@ namespace desk {
         return match kind { agent_added => ui::lucide::user_plus, agent_removed => ui::lucide::user_minus, role_taken => ui::lucide::id_card, else => ui::lucide::user_pen }
     }
 
-    // An agent added, changed, given its role or taken out, row `key`: an icon and who (part 0) in
-    // agent `number`'s colour, and what it is now (part 1).
-    fn show_agent_note { mut ui: ui::Ui, e: client::Entry, head_text: []u8, key: u64, number: u32 } {
+    // An agent added, changed, given its role or taken out, row `key`: a quiet line, its icon in
+    // agent `number`'s colour and who (part PART_HEAD), which opens (a click, Enter or Space) to
+    // what it is now (part PART_TEXT) where there is more to say. Whether it was asked to open or
+    // close.
+    fn show_agent_note { mut ui: ui::Ui, e: client::Entry, head_text: []u8, key: u64, number: u32, shown: u8 } -> bool {
         let t = ui.theme
-        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
-        {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-            ui::add_icon{ &ui, icon = get_agent_note_icon{ kind = e.kind }, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
-            ui::add_selectable_text{ &ui, key, part = 0, text = head_text, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-            ui::end{ &ui, scope = row }
-        }
         let text = write_agent_note{ &ui, e }
-        if text.len > 0 { ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. } } }
+        let icon = get_agent_note_icon{ kind = e.kind }
+        if text.len == 0 {
+            add_event_line{ &ui, key, icon, color = get_agent_mark{ theme = t, number }.color, text = head_text }
+            return false
+        }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
+        let head = begin_block_head{ &ui, label = head_text, shown }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
+        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        end_block_head{ &ui, head }
+        if head.open {
+            ui::add_selectable_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. } }
+        }
         ui::end{ &ui, scope = col }
+        return head.toggled
+    }
+
+    // A quiet line of the transcript, row `key`: `icon` in `color`, then `text` (part PART_HEAD),
+    // muted and small, wrapped where it is long. Lined up with a block's heading (its chevron's
+    // room left empty).
+    fn add_event_line { mut ui: ui::Ui, key: u64, icon: ui::Icon, color: ui::Color, text: []u8 } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 26.0, right = 8.0, top = 2.0, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::start, .. }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color }
+        ui::add_selectable_text{ &ui, key, part = PART_HEAD, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
     }
 
     // Whether an entry is an agent's note (show_agent_note).
@@ -461,27 +571,406 @@ namespace desk {
         return kind == client::Kind::agent_added or kind == client::Kind::agent_changed or kind == client::Kind::agent_removed or kind == client::Kind::role_taken
     }
 
-    // ---- links
+}
 
-    // A line of text that does something when clicked (or Enter and Space while it has the
-    // focus): `icon` and `text` in the theme's info colour, its fill while hovered, the hand over
-    // it, a button to the accessibility tree labelled `text`, `tip` its tooltip. It takes the rest
-    // of its row, and its text gives room up, cut short with dots, to what follows it in the row.
-    // Whether it was clicked.
-    fn add_link { mut ui: ui::Ui, name: []u8, text: []u8, icon: ui::Icon, tip: []u8 } -> bool {
+namespace desk {
+    // ---- an agent's turn as a group (PLAN.md §6.2, M7 step 7)
+    //
+    // An agent's pieces of one turn (its text, thinking, tools, approvals and errors, as they
+    // come, client::is_piece) are a group: the first has the group's heading (a round avatar of
+    // the agent's colour with its initial, its name, its program and model, how the turn stands),
+    // and every piece is in the text column, indented past the avatar. A row of the transcript is
+    // still an entry: the group is how its rows are drawn, decided from the entry before each.
+
+    const GROUP_GAP: f32 = 14.0
+    const PIECE_GAP: f32 = 6.0
+    const AVATAR_SIDE: f32 = 24.0
+    const AVATAR_GAP: f32 = 10.0
+    const BUBBLE_MOST: f32 = 520.0
+    // An entry's texts in its row (ui's selection parts): what leads the row (the group's heading,
+    // a turn's start), the entry's own heading, its text, and what more it has (a tool's output, a
+    // catch-up's text).
+    const PART_LEAD: u32 = 0
+    const PART_HEAD: u32 = 1
+    const PART_TEXT: u32 = 2
+    const PART_MORE: u32 = 3
+
+    // How an agent's turn stands, as its group's heading says: running, interrupted, failed, or
+    // nothing to say (done, or between turns).
+    enum TurnState: u8 { none, running, interrupted, failed }
+
+    // What leads an entry's row: nothing; the heading of the group it starts (agent `number`'s,
+    // the start of its turn when the transcript has it); or the start of a turn, entry `start`
+    // (drawn by your message that started it, or by the start itself where none did).
+    union Lead { none, group{ number: u32, start: ?usize }, turn{ start: usize } }
+
+    // The time a transcript's times are shown in: now, the local time's offset from UTC now in
+    // minutes (ui_sdl::read_utc_offset), and its offsets at the quarter hours the app has asked
+    // for (App.zones): a time is shown by its own quarter's offset, now's where the app has none
+    // yet.
+    struct When { now: u64 = 0, offset: i32 = 0, zones: []ZoneOffset = slice::empty(ZoneOffset){} }
+
+    // The local time's offset at `ms`: its quarter hour's, else now's.
+    fn get_zone_offset { when: When, ms: u64 } -> i32 {
+        let quarter = ms / QUARTER_MS
+        for z in when.zones { if z.quarter == quarter { return z.minutes } }
+        return when.offset
+    }
+
+    // Whether an entry is a piece of an agent's turn (client::is_piece, of an agent).
+    fn is_group_piece { e: client::Entry } -> bool {
+        return e.agent != 0 and client::is_piece{ kind = e.kind }
+    }
+
+    // Whether entry `at` goes on the group of the one before it: both pieces of one agent's turn,
+    // and the one before is loaded (from `first`, the transcript's first row loaded), so the first
+    // row loaded has its group's heading.
+    fn joins_group { entries: []client::Entry, at: usize, first: usize } -> bool {
+        if at <= first or at >= entries.len { return false }
+        let e = entries[at]
+        let p = entries[at - 1]
+        return is_group_piece{ e } and is_group_piece{ e = p } and p.agent == e.agent and p.turn == e.turn
+    }
+
+    // The entry of turn `turn`'s start, at or before `at`; null for turn 0 or one not there.
+    fn find_turn_start { entries: []client::Entry, at: usize, turn: u32 } -> ?usize {
+        if turn == 0 { return null }
+        let mut i = @min(at + 1, entries.len)
+        while i > 0 {
+            i = i - 1
+            if entries[i].kind == client::Kind::turn_start and entries[i].item == turn { return i }
+        }
+        return null
+    }
+
+    // Whether turn start `at` is drawn by your message just before it, the one it started, which
+    // is loaded (from `first`).
+    fn is_start_with_message { entries: []client::Entry, at: usize, first: usize } -> bool {
+        if at <= first or at >= entries.len { return false }
+        let e = entries[at]
+        let p = entries[at - 1]
+        return e.kind == client::Kind::turn_start and e.message != 0 and p.kind == client::Kind::you and p.message == e.message
+    }
+
+    // What leads entry `at`'s row (Lead), the rows loaded from `first`.
+    fn find_lead { entries: []client::Entry, at: usize, first: usize } -> Lead {
+        let e = entries[at]
+        if is_group_piece{ e } and not joins_group{ entries, at, first } { return Lead::group{ number = e.agent, start = find_turn_start{ entries, at, turn = e.turn } } }
+        if e.kind == client::Kind::you and is_start_with_message{ entries, at = at + 1, first } { return Lead::turn{ start = at + 1 } }
+        if e.kind == client::Kind::turn_start and not is_start_with_message{ entries, at, first } { return Lead::turn{ start = at } }
+        return Lead::none
+    }
+
+    // How the turn that starts at entry `start` stands: as it ended (interrupted or failed); running
+    // while it has no end and agent `number` works; nothing to say else.
+    fn get_turn_state { entries: []client::Entry, agents: []client::Agent, thread: u64, start: ?usize, number: u32 } -> TurnState {
+        let s = start ifnull { return TurnState::none }
+        if let end = entries[s].outcome {
+            return match end { interrupted => TurnState::interrupted, failed => TurnState::failed, else => TurnState::none }
+        }
+        let a = find_agent{ agents, thread, number } ifnull { return TurnState::none }
+        return if a.running { TurnState::running } else { TurnState::none }
+    }
+
+    // The space above entry `at`'s row: none for the first entry and for a turn's start your
+    // message draws; PIECE_GAP inside a group (a turn's end whose buttons belong to its group
+    // too); GROUP_GAP between the rest.
+    fn get_entry_top { entries: []client::Entry, at: usize, first: usize } -> f32 {
+        if at == 0 or at >= entries.len or is_start_with_message{ entries, at, first } { return 0.0 }
+        if joins_group{ entries, at, first } { return PIECE_GAP }
+        let e = entries[at]
+        if e.kind == client::Kind::turn and has_turn_buttons{ e } and is_group_piece{ e = entries[at - 1] } and entries[at - 1].agent == e.agent { return PIECE_GAP }
+        return GROUP_GAP
+    }
+
+    // Whether a turn's end has buttons under its group: Continue for one interrupted, Reuse the
+    // message (and Pick a model) for one that failed.
+    fn has_turn_buttons { e: client::Entry } -> bool {
+        let ended = e.ended ifnull { return false }
+        return ended.end == proto::TurnEnd::interrupted or ended.end == proto::TurnEnd::failed
+    }
+
+    // An agent's program as the group's heading names it ("Claude", "Codex").
+    fn get_program_word { program: proto::Agent } -> []u8 {
+        return if program == proto::Agent::codex { "codex" } else { "claude" }
+    }
+
+    // What a group's heading says after the agent's name: its program (where the name isn't its
+    // program's), its model and its effort, as the start of the turn found the agent (else as the
+    // client lists it now), joined by middle dots; empty where there is nothing to say.
+    fn write_group_detail { mut ui: ui::Ui, entries: []client::Entry, agents: []client::Agent, thread: u64, start: ?usize, number: u32 } -> []u8 {
+        let lang = ui.lang
+        let mut program = proto::Agent::claude
+        let mut model: []u8 = ""
+        let mut effort: []u8 = ""
+        let mut named = false
+        let note: ?*mut client::AgentNote = if let s = start { entries[s].note } else { null }
+        if let n = note {
+            program = n.agent
+            model = list::items{ list = n.model }
+            effort = list::items{ list = n.effort }
+            named = n.name.len > 0
+        } else if let a = find_agent{ agents, thread, number } {
+            program = a.agent
+            model = list::items{ list = a.model }
+            effort = list::items{ list = a.effort }
+            named = a.name.len > 0
+        } else {
+            return ""
+        }
+        let mut said: []u8 = ""
+        if named {
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = get_program_word{ program }, _ } }
+            said = ui::take_text{ &ui }
+        }
+        for part in [model, effort] {
+            if part.len == 0 { continue }
+            ui::write_fmt{ &ui, text = @fmt("{}{}{}", said, if said.len > 0 { " · " } else { "" }, part) }
+            said = ui::take_text{ &ui }
+        }
+        return said
+    }
+
+    // The text that leads a row (part PART_LEAD), as a copy has it and the row draws it: a group's
+    // agent by its name (write_agent_label), a turn's start "Turn 7"; empty for none.
+    fn write_lead { mut ui: ui::Ui, lead: Lead, entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, several: bool } -> []u8 {
+        match lead {
+            group{ number, start } => { return write_group_label{ &ui, entries, agents, thread, start, number, kind, several } }
+            turn{ start } => {
+                ui::write_fmt{ &ui, text = tr::turn_label{ lang = ui.lang, turn = @as(i64, entries[start].item), _ } }
+                return ui::take_text{ &ui }
+            }
+            none => { return "" }
+        }
+    }
+
+    // A group's agent as its heading names it: as the start of its turn found it (its name, else
+    // its program, with its number in a thread of several), so an agent changed since reads as it
+    // was; else as the client lists it now (write_agent_label).
+    fn write_group_label { mut ui: ui::Ui, entries: []client::Entry, agents: []client::Agent, thread: u64, start: ?usize, number: u32, kind: proto::Agent, several: bool } -> []u8 {
+        let s = start ifnull { return write_agent_label{ &ui, agents, thread, number, kind, several } }
+        let note = entries[s].note ifnull { return write_agent_label{ &ui, agents, thread, number, kind, several } }
+        let lang = ui.lang
+        let name: []u8 = list::items{ list = note.name }
+        if name.len > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{}", name) }
+        } else if not several {
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = get_program_word{ program = note.agent }, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::entry_agent_number{ lang, agent = get_program_word{ program = note.agent }, number = @as(i64, number), _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // A group's avatar: a circle of agent `number`'s colour with the first letter of its name
+    // (`label`), in the background's colour.
+    fn add_avatar { mut ui: ui::Ui, number: u32, label: []u8 } {
+        let t = ui.theme
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        let side = AVATAR_SIDE
+        let b = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = side }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill = get_agent_mark{ theme = t, number }.color, radius = ui::round{ radius = side / 2.0 }, ..
+        } }
+        let mut first: [4]u8 = [0; 4]
+        let n = copy_first_char{ text = label, into = &first }
+        ui::add_text{ &ui, text = first[..n], style = ui::TextStyle{ font = bold, size = t.font_size * 0.8, color = t.background, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = b }
+    }
+
+    // The first letter of `text` (its first character that is no punctuation, space or symbol:
+    // ASCII's, and those from U+2000 to U+2BFF and U+3000 to U+303F, the test language's ⟦ among
+    // them) into `into`, an ASCII letter in capitals; how many bytes (0: none).
+    fn copy_first_char { text: []u8, mut into: [4]u8 } -> usize {
+        let mut at: usize = 0
+        while at < text.len {
+            let c = text[at]
+            let n: usize = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+            if at + n > text.len { return 0 }
+            let mut code: u32 = if n == 1 { @as(u32, c) } else if n == 2 { @as(u32, c & 0x1F) } else if n == 3 { @as(u32, c & 0x0F) } else { @as(u32, c & 0x07) }
+            for k in 1..n { code = (code << 6) | @as(u32, text[at + k] & 0x3F) }
+            let ascii_letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+            let symbol = (code >= 0x2000 and code <= 0x2BFF) or (code >= 0x3000 and code <= 0x303F)
+            if (n == 1 and ascii_letter) or (n > 1 and not symbol) {
+                for k in 0..n { into[k] = text[at + k] }
+                if c >= 'a' and c <= 'z' { into[0] = c - 32 }
+                return n
+            }
+            at = at + n
+        }
+        return 0
+    }
+
+    // A group's heading, row `key`: the agent's name (`label`, part PART_LEAD), semibold; what
+    // `detail` says of its program and model, muted; on the right how its turn stands.
+    fn add_group_head { mut ui: ui::Ui, key: u64, label: []u8, detail: []u8, state: TurnState } {
+        let t = ui.theme
+        let lang = ui.lang
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = AVATAR_SIDE }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_selectable_text{ &ui, key, part = PART_LEAD, text = label, style = ui::TextStyle{ font = bold, size = t.font_size * 0.95, .. }, box = ui::Box{ .. } }
+        if detail.len > 0 { ui::add_text{ &ui, text = detail, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } } else { ui::add_spacer{ &ui } }
+        if state != TurnState::none {
+            let color = match state { running => t.info, interrupted => t.warning, else => t.danger }
+            let word: []u8 = match state { running => "running", interrupted => "interrupted", else => "failed" }
+            if state == TurnState::running { add_dot{ &ui, color } }
+            ui::write_fmt{ &ui, text = tr::group_state{ lang, state = word, _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A turn's start, row `key`: "Turn 7" (part PART_LEAD) small and muted, and on the right the
+    // time it started (`start`'s), in the local time of `when`.
+    fn add_turn_head { mut ui: ui::Ui, key: u64, start: client::Entry, when: When } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::write_fmt{ &ui, text = tr::turn_label{ lang = ui.lang, turn = @as(i64, start.item), _ } }
+        let label = ui::take_text{ &ui }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        ui::add_selectable_text{ &ui, key, part = PART_LEAD, text = label, style = ui::TextStyle{ font = bold, color = t.text_muted, size = t.font_size * 0.75, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
+        if start.time > 0 {
+            let time = write_clock_time{ &ui, ms = start.time, when }
+            ui::add_text{ &ui, text = time, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A time (`ms`, milliseconds since 1970 UTC) in the local time of `when` at that time (its
+    // quarter hour's offset; today by now's): its hours and minutes
+    // ("10:42") on the day `when.now` is; its month and day before them on another.
+    fn write_clock_time { mut ui: ui::Ui, ms: u64, when: When } -> []u8 {
+        let local = shift_local{ ms, offset = get_zone_offset{ when, ms } }
+        let today = shift_local{ ms = when.now, offset = when.offset } / DAY_MS
+        let minutes = local % DAY_MS / MINUTE_MS
+        ui::write_fmt{ &ui, text = @fmt("{}:{:02}", minutes / 60, minutes % 60) }
+        let clock = ui::take_text{ &ui }
+        if local / DAY_MS == today { return clock }
+        let date = to_civil_date{ days = local / DAY_MS }
+        let months: [12][]u8 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        ui::write_fmt{ &ui, text = tr::turn_date{ lang = ui.lang, month = months[(date.month + 11) % 12], day = @as(i64, date.day), time = clock, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // `ms` moved by `offset` minutes, held at 0 and at the most a u64 holds.
+    fn shift_local { ms: u64, offset: i32 } -> u64 {
+        let shift = @as(i64, offset) * @as(i64, MINUTE_MS)
+        if shift < 0 { return if ms > @as(u64, -shift) { ms - @as(u64, -shift) } else { 0 } }
+        return ms + @as(u64, shift) ifoverflow 18446744073709551615
+    }
+
+    // A day of the calendar: its month (1 to 12) and its day in the month.
+    struct CivilDate { month: u32, day: u32 }
+
+    // Day `days` since 1970-01-01 as its month and day (the proleptic Gregorian calendar; Howard
+    // Hinnant's civil_from_days).
+    fn to_civil_date { days: u64 } -> CivilDate {
+        let z = days + 719468
+        let era = z / 146097
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = if mp < 10 { mp + 3 } else { mp - 9 }
+        return CivilDate{ month = @as(u32, month), day = @as(u32, day) }
+    }
+
+    // A count of tokens, short: as it is below 1,000, then in thousands ("1.2k", "72k") and
+    // millions ("1.3M"), a tenth kept below 10.
+    fn write_tokens { mut ui: ui::Ui, n: u64 } -> []u8 {
+        if n < 1000 {
+            ui::write_fmt{ &ui, text = @fmt("{}", n) }
+        } else if n < 10000 {
+            ui::write_fmt{ &ui, text = write_tenths{ whole = n / 1000, tenth = n % 1000 / 100, unit = "k", _ } }
+        } else if n < 1000000 {
+            ui::write_fmt{ &ui, text = @fmt("{}k", n / 1000) }
+        } else if n < 10000000 {
+            ui::write_fmt{ &ui, text = write_tenths{ whole = n / 1000000, tenth = n % 1000000 / 100000, unit = "M", _ } }
+        } else {
+            ui::write_fmt{ &ui, text = @fmt("{}M", n / 1000000) }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    fn write_tenths(E: error) { put: fmt::Put(E), whole: u64, tenth: u64, unit: []u8 } -> E! {
+        if tenth == 0 { return @fmt(put, "{}{}", whole, unit) }
+        return @fmt(put, "{}.{}{}", whole, tenth, unit)
+    }
+
+    // How long a turn took (`ms`), short: "18s", "2m 04s", "1h 05m".
+    fn write_duration { mut ui: ui::Ui, ms: u64 } -> []u8 {
+        let lang = ui.lang
+        let s = ms / 1000
+        if s < 60 {
+            ui::write_fmt{ &ui, text = tr::duration_seconds{ lang, seconds = @as(i64, s), _ } }
+        } else if s < 3600 {
+            ui::write_fmt{ &ui, text = @fmt("{:02}", s % 60) }
+            let rest = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::duration_minutes{ lang, minutes = @as(i64, s / 60), seconds = rest, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = @fmt("{:02}", s / 60 % 60) }
+            let rest = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::duration_hours{ lang, hours = @as(i64, s / 3600), minutes = rest, _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // What a turn's divider says after its first words (part PART_TEXT): how long it took, its
+    // tokens and its cost, joined by middle dots.
+    fn write_turn_usage { mut ui: ui::Ui, e: client::Entry } -> []u8 {
+        let lang = ui.lang
+        let ended = e.ended ifnull { return "" }
+        let input = write_tokens{ &ui, n = ended.input_tokens }
+        let output = write_tokens{ &ui, n = ended.output_tokens }
+        ui::write_fmt{ &ui, text = tr::turn_tokens{ lang, input, output, _ } }
+        let mut said = ui::take_text{ &ui }
+        if e.took > 0 {
+            let took = write_duration{ &ui, ms = e.took }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", took, said) }
+            said = ui::take_text{ &ui }
+        }
+        if let cost = ended.cost_usd {
+            ui::write_fmt{ &ui, text = tr::turn_cost{ lang, cost, _ } }
+            let money = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, money) }
+            said = ui::take_text{ &ui }
+        }
+        return said
+    }
+
+    // A turn's first words on its divider (part PART_HEAD): "Turn 7 changed 4 files" once its
+    // checkpoint is in (the link to its changes), else "Turn 7", "Turn 7 interrupted" or "Turn 7
+    // failed".
+    fn write_turn_words { mut ui: ui::Ui, e: client::Entry } -> []u8 {
+        let lang = ui.lang
+        let ended = e.ended ifnull { return "" }
+        let turn = @as(i64, ended.turn)
+        if e.saved {
+            ui::write_fmt{ &ui, text = tr::entry_turn_changed{ lang, turn, files = @as(i64, e.files), _ } }
+        } else {
+            let end: []u8 = match ended.end { done => "done", interrupted => "interrupted", failed => "failed", unknown => "other" }
+            ui::write_fmt{ &ui, text = tr::turn_line{ lang, turn, end, _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // A line of words that does something when clicked (or Enter and Space while it has the
+    // focus), as wide as its words: `text` in the info colour, its fill while hovered, the hand
+    // over it, a button to the accessibility tree, `tip` its tooltip. Whether it was clicked.
+    fn add_inline_link { mut ui: ui::Ui, name: []u8, text: []u8, tip: []u8, size: f32 } -> bool {
         let t = ui.theme
         let id = ui::make_id{ ui, name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let clicked = it.clicked or (it.focused and ui::take_activation{ &ui, it })
         if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
         let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
-        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 6.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
-        } }
-        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = t.info }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
-        ui::end{ &ui, scope = row }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ left = 3.0, right = 3.0, top = 1.0, bottom = 1.0 }, fill, radius = ui::round{ radius = 3.0 }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.info, size, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 3.0 } }
+        ui::end{ &ui, scope = b }
         ui::describe{ &ui, id, role = ui::Role::button, label = text, value = 0.0, flags = 0 }
         ui::add_tooltip{ &ui, anchor = id, text = tip }
         return clicked

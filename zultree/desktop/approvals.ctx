@@ -34,13 +34,14 @@ use std::{list}
 
 namespace desk {
     // A card's texts, as the transcript's selection numbers them: in the order the card shows
-    // them, so a selection and a copy go as they read (who asks is part 0).
-    const PART_WHY: u32 = 1
-    const PART_ROOT: u32 = 2
-    const PART_WHAT: u32 = 3
-    const PART_PLACE: u32 = 4
-    const PART_PREVIEW: u32 = 5
-    const PART_ANSWER: u32 = 6
+    // them, so a selection and a copy go as they read (its group's heading is PART_LEAD, who asks
+    // PART_HEAD).
+    const PART_WHY: u32 = 2
+    const PART_ROOT: u32 = 3
+    const PART_WHAT: u32 = 4
+    const PART_PLACE: u32 = 5
+    const PART_PREVIEW: u32 = 6
+    const PART_ANSWER: u32 = 7
 
     // The keys that answer the oldest waiting approval of the thread tab focused last.
     const KEY_ALLOW_ONCE: ui::Shortcut = ui::Shortcut{ key = ui::Key::a, mods = ui::MOD_ALT }
@@ -400,14 +401,14 @@ namespace desk {
         let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
         let mut act: ?EntryAct = null
         let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 8.0, fill = t.surface,
+            width = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 8.0, fill = if waiting { ui::get_warning_surface{ theme = t } } else { t.surface },
             border = ui::color_sides{ color = if waiting { t.warning } else { t.border } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
         }, .. } }
         // Who asks for what, and the link to the call.
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
             add_dot{ &ui, color = if waiting { t.warning } else { get_agent_mark{ theme = t, number = e.agent }.color } }
-            ui::add_selectable_text{ &ui, key, part = 0, text = get_entry_head{ &ui, e, who = look.who, several = look.several }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_selectable_text{ &ui, key, part = PART_HEAD, text = get_entry_head{ &ui, e, who = look.who, several = look.several }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             if let call = look.call {
                 if ui::add_button{ &ui, label = tr::approval_show_call{ lang }, opts = ui::Opts{ id = "show call", icon = ui::lucide::locate, tip = tr::approval_show_call_tip{ lang }, .. } } { act = EntryAct::reveal{ entry = call } }
             }

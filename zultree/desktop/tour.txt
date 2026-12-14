@@ -1,8 +1,10 @@
 # A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script, on the demo's
 # data: the View menu, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
-# their tool blocks opened, a catch-up, the turns' lines of the files they changed), the composer
-# (PLAN.md §6.3: the agent picker, the agent's model, Add agent with a saved role, the @ list, a
-# message's picture, what waits), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
+# each turn a group under its agent's heading, their tool blocks opened, a catch-up, the turns'
+# dividers, the Latest button, an interrupted turn, a failed one and its Reuse the message and Pick
+# a model, a running one), the composer (PLAN.md §6.3: the agent picker, the agent's model, Add
+# agent with a saved role, the @ list, a message's picture, what waits and its menu, a change that
+# applies next turn, running turn and Stop), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
 # card is out of view), the Todos panel (PLAN.md §6.4: notes, the menu, a drag), and a thread's
 # tab torn off into a window of its own by its menu. It drives the main window at its
 # default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
@@ -48,15 +50,20 @@ shot ui/out/zultree-settings-notify.png
 key escape
 frames 2
 
-# Thread 9's transcript: Claude 1 and Codex 2 told apart, Codex 2 caught up, the tool blocks
-# closed with how each ended, each turn's line of the files it changed.
+# Thread 9's transcript at its end: Codex 2's failed turn, Claude 1's running one, two messages
+# waiting.
 click "std: json reader"
 frames 8
-expect "Codex 2 was caught up on 2 messages"
+shot ui/out/zultree-transcript.png
+# Up to Codex 2's turn 2: its command (Codex's PowerShell wrapper taken off), its denied edit, the
+# divider of the files it changed.
+move 600 400
+wheel 18
+frames 8
 expect "Command ctxc test ctxlang/std/tests (Failed, exit code 1)"
 expect "Edit C:/dev/zlang-pool/1/ctxlang/std/json.ctx (Denied)"
 expect "Turn 2 changed 1 file"
-shot ui/out/zultree-transcript.png
+shot ui/out/zultree-transcript-codex.png
 # A tool's block opened by a click: its heading stays where it was; its input and its output,
 # cut short, then all of it.
 click "Command ctxc test ctxlang/std/tests (Failed, exit code 1)"
@@ -73,22 +80,65 @@ wheel 4
 frames 4
 shot ui/out/zultree-transcript-tool-all.png
 # What Codex 2 was caught up on, opened.
-wheel 40
-frames 6
-wheel -5
+wheel 5
 frames 6
 click "Codex 2 was caught up on 2 messages"
 frames 6
 expect "Codex 2 was caught up on 2 messages" open
 shot ui/out/zultree-transcript-catch-up.png
-# Back at the end; the line of turn 2's files: its changes asked for in Changes.
+# Scrolled up: the Latest button over the transcript's bottom.
+expect latest
+shot ui/out/zultree-transcript-latest.png
+# Back at the end; the divider of turn 2's files: its changes asked for in Changes.
 key end
 wheel -100
+frames 8
+wheel 14
 frames 8
 expect "Turn 2 changed 1 file"
 click "Turn 2 changed 1 file"
 frames 4
 shot ui/out/zultree-transcript-changes.png
+# Codex 2's turn 3 was interrupted (Continue with Codex 2), and turn 4 failed for its model (Pick
+# a model, Reuse the message); Claude 1's turn 5 runs, its answer still coming, and the composer
+# says so (running turn 5, Stop, Queue, 2 queued).
+click latest
+frames 8
+expect continue
+expect "pick model"
+expect reuse
+expect stop
+expect queued
+shot ui/out/zultree-transcript-turns.png
+# Reuse the message: the message that started turn 4 back in the composer.
+click reuse
+frames 4
+text message "Go on with the new model."
+# Pick a model: the composer's model menu of Codex 2.
+click "pick model"
+frames 4
+expect "own model"
+shot ui/out/zultree-transcript-pick-model.png
+key escape
+frames 2
+# The queued messages' menu, each an item that takes it out; a model picked while Claude 1 works
+# applies next turn.
+click "Codex 2"
+frames 3
+click "#1/agent item"
+frames 3
+click queued
+frames 3
+expect "#101/remove queued"
+shot ui/out/zultree-composer-queue-menu.png
+key escape
+frames 2
+click model
+frames 3
+click "#2/fable"
+frames 3
+expect applies
+shot ui/out/zultree-composer-applies.png
 
 # The composer: the agents to send to, by their dots and names (Claude 1 picked).
 click "Claude 1"
@@ -104,7 +154,7 @@ shot ui/out/zultree-composer-model.png
 key escape
 frames 2
 # Add agent: a saved role (Reviewer) fills in its program, model, effort and mode.
-click "Add an agent to the thread: of a saved role, of a new role, or plain"
+click "add agent"
 frames 3
 click "saved role"
 frames 3
@@ -112,12 +162,13 @@ shot ui/out/zultree-add-agent.png
 key escape
 frames 2
 # `@` in the message: the slot's files that match.
-move 500 790
+move 500 770
 frames 1
 down
 frames 1
 up
 frames 2
+key a ctrl
 type "see @json"
 frames 4
 expect "#0/ctxlang/std/json.ctx"
@@ -132,23 +183,24 @@ shot ui/out/zultree-composer-picture.png
 # Thread 13: its last message waits for the agent's next turn.
 click "review: conn.ctx"
 frames 6
-expect "#12/remove queued"
+expect "#9/remove"
+expect queued
 shot ui/out/zultree-composer-queued.png
 # Its approval cards (PLAN.md §4.9): an edit allowed for this agent on Device 2, a command the
 # agent took back, its command waiting with why it asks (the call above it waiting too), and its
 # sub-agent's command waiting after it. The oldest waiting card has the keys.
 frames 4
-expect "#6/card buttons/allow once" focused
+expect "#7/card buttons/allow once" focused
 expect "Command ctxc check zultree/server (Running)"
 shot ui/out/zultree-approvals.png
 # Alt+D: its Deny…, the field focused; closed again.
 key d alt
 frames 4
-expect "#6/deny why" focused
+expect "#7/deny why" focused
 shot ui/out/zultree-approval-deny.png
 key escape
 frames 2
-click "#6/deny close"
+click "#7/deny close"
 frames 3
 # Scrolled up in a shorter window, the waiting card out of view: the bar over the composer;
 # Show brings it back.
@@ -161,7 +213,7 @@ expect "show approval"
 shot ui/out/zultree-approval-bar.png
 click "show approval"
 frames 8
-expect "#6/card buttons/allow once" focused
+expect "#7/card buttons/allow once" focused
 shot ui/out/zultree-approval-shown.png
 resize 1440 900
 frames 4

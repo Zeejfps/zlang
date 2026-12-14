@@ -40,7 +40,7 @@ namespace client {
     // The scratch memory one message is read into.
     const SCRATCH_MOST: usize = 268435456
 
-    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost, caught_up, agent_added, agent_changed, agent_removed, role_taken }
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error, archived, unarchived, reverted, mode, approval, session_lost, caught_up, agent_added, agent_changed, agent_removed, role_taken, turn_start }
 
     // How a tool call stands: running until it ends; then done, failed (a command's exit code
     // other than 0 too), denied (its approval was answered no, or Codex says it was declined), or
@@ -57,10 +57,16 @@ namespace client {
     // pieces Codex streams of a command's output, then what the tool gave back at its end, its
     // text decoded); a command's exit code; its state; and the approval that asked for it last, if
     // one did (0: none), by which a deny makes it denied: the approval that names its id, or
-    // where an approval names no call, the agent's one running call of its name.
+    // where an approval names no call, the agent's one running call of its name. An edit's lines
+    // (`diff`: each line the edit takes out after a `-`, each it puts in after a `+`, from Claude's
+    // old and new strings, a whole file written, or Codex's diffs, whose other lines stay as
+    // they are) and how many it puts in and takes out (`added`, `removed`); empty and 0 for the
+    // other tools. A command's summary is the command inside the shell wrapper Codex gives it
+    // (unwrap_command); its input keeps the wrapper.
     struct Tool {
         id: list::List(u8, heap::Heap), name: list::List(u8, heap::Heap), kind: proto::ToolKind, summary: list::List(u8, heap::Heap), input: list::List(u8, heap::Heap),
         output: list::List(u8, heap::Heap), exit_code: ?i64 = null, state: ToolState = ToolState::running, approval: u32 = 0,
+        diff: list::List(u8, heap::Heap), added: u32 = 0, removed: u32 = 0,
     }
 
     // What an agent was caught up on (proto::Event's `caught_up`): the turns, the messages and the
@@ -94,7 +100,14 @@ namespace client {
     // and the rest in `caught`. A tool: no text, its item the tool's, the call in `tool`, `failed`
     // as its end said. An agent added: its mode, and the rest in `note`, as an agent changed and a
     // role taken have theirs; an agent taken out has nothing more.
-    // `agent`: the agent's number in the thread (0: the thread's own event).
+    // `agent`: the agent's number in the thread (0: the thread's own event). `time`: when its event
+    // happened (milliseconds since 1970 UTC; 0 unknown). `turn`: the turn of its agent's it came
+    // in (an agent's text, reasoning, tool, approval or error; 0 between turns), the turn a turn's
+    // start or end is of, or the turn your message started (0 until it starts one).
+    // A turn's start (`turn_start`, PLAN.md §6.2): its turn as its item and `turn`, your message
+    // it started (`message`, 0 none), its agent as the turn began (`note`: its program, model,
+    // effort and name; null where the transcript said nothing of it), and how the turn ended once
+    // it has (`outcome`). A turn's end: how long the turn took (`took`, milliseconds; 0 unknown).
     // `version` counts its changes (a piece added, the whole set, a tool's output or end or
     // denial, its checkpoint, an approval's answer, a message's turn starting or its removal), so
     // a window redoes only what changed.
@@ -103,6 +116,7 @@ namespace client {
         kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0,
         mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0, by: ?proto::By = null,
         tool: ?*mut Tool = null, caught: ?CaughtUp = null, note: ?*mut AgentNote = null, pictures: ?*mut list::List(PictureRef, heap::Heap) = null,
+        time: u64 = 0, turn: u32 = 0, outcome: ?proto::TurnEnd = null, took: u64 = 0,
     }
 
     // A picture of your message, as its `user_text` event names it (proto::Picture): its name in
@@ -165,7 +179,9 @@ namespace client {
     // A record that couldn't be taken (no memory) is asked for again: `resend` drops the records
     // after it until it comes again (the next after `received`), and `ask_again` has take_inbox
     // follow the thread again from `received`.
-    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap), live_after: u64 = 0, bounded: bool = false, resend: bool = false, ask_again: bool = false }
+    // `changes` counts what changed its entries (an event taken, messages stopping waiting, an
+    // answer marked), so a window redoes a scan of them only when it moved.
+    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap), live_after: u64 = 0, bounded: bool = false, resend: bool = false, ask_again: bool = false, changes: u64 = 0 }
 
     // A turn that ended in a thread while the client followed it (the turn-done event the desktop
     // app notifies of), in the order they came; the app takes them.
@@ -673,7 +689,7 @@ namespace client {
                     } }
                     // A thread listed idle has no message waiting: one the server dropped without
                     // an event (as it loaded a log a stop left) stops waiting too.
-                    if t.status != proto::Status::running { clear_waiting{ &client, thread = t.id } }
+                    if t.status != proto::Status::running { clear_waiting{ &client, thread = t.id, last_event = t.last_event } }
                     // A thread followed before it was listed: its bound is this list's.
                     for &tr in list::items{ list = client.transcripts } {
                         if tr.thread == t.id and not tr.bounded {
@@ -697,7 +713,7 @@ namespace client {
                         }
                     }
                     // One that can't be taken is asked for again, with those after it.
-                    apply_event{ client, &tr.entries, n = r.n, agent = r.agent ifnull 0, event = r.event } iferr {
+                    apply_event{ client, &tr.entries, n = r.n, agent = r.agent ifnull 0, time = r.time, event = r.event } iferr {
                         tr.resend = true
                         tr.ask_again = true
                         break
@@ -708,6 +724,7 @@ namespace client {
                         }
                     }
                     tr.received = r.n
+                    tr.changes = tr.changes +% 1
                     tr.resend = false
                     if (r.event is checkpoint or r.event is reverted) and client.changes.thread == thread and client.changes.turn == 0 and client.changes.have { client.changes.stale = true }
                     if tr.bounded and r.n > tr.live_after {
@@ -1152,9 +1169,11 @@ namespace client {
     // that names it, a string decoded, its line breaks and tabs spaces; a list's (a Codex file
     // change's) objects' paths, a rename's `PATH → NEW`, a comma between them; at most SUMMARY_MOST bytes, cut where a
     // character starts, "..." after; nothing where it names none.
-    fn add_tool_summary { client: Client, mut text: list::List(u8, heap::Heap), input: json::Raw } -> ! {
+    fn add_tool_summary { client: Client, mut text: list::List(u8, heap::Heap), input: json::Raw, kind: proto::ToolKind } -> ! {
         let mut found = new_text{ client }
         defer list::free{ list = &found }
+        let mut inside = new_text{ client }
+        defer list::free{ list = &inside }
         let mut reader = json::Reader{ input = input.text, .. }
         let first = json::read_token{ &reader } iferr { return }
         if first is begin_array {
@@ -1178,12 +1197,446 @@ namespace client {
             let mut whole = json::Reader{ input = input.text, .. }
             read_named_field{ reader = &whole, names = ["command", "file_path", "notebook_path", "path", "pattern", "query", "url", "description"], into = &found } iferr {}
         }
-        let all: []u8 = list::items{ list = found }
+        let mut all: []u8 = list::items{ list = found }
+        // A command: what its shell wrapper runs.
+        if kind == proto::ToolKind::command {
+            try unwrap_command{ text = all, into = &inside }
+            all = list::items{ list = inside }
+        }
         let mut n = @min(all.len, SUMMARY_MOST)
         while n > 0 and n < all.len and not utf8::is_boundary{ s = utf8::of{ chars = all }, i = n } { n = n - 1 }
         try list::reserve{ list = &text, extra = n + 3 }
         for c in all[..n] { try list::push{ list = &text, item = if c == '\n' or c == '\r' or c == '\t' { ' ' } else { c } } }
         if n < all.len { try add_text{ &text, bytes = "..." } }
+    }
+
+    // ---- commands
+    //
+    // Codex gives a command as its shell's whole line. Three shapes of it are a wrapper, and only
+    // they are unwrapped for a command's summary (unwrap_command), each by its shell's own
+    // quoting; any other line shows as it is:
+    //
+    //  - `powershell[.exe] [-NoProfile|-NoLogo|-NonInteractive ...] -Command ARG`, ARG one argument
+    //    and nothing after it: decode_powershell_arg.
+    //  - `cmd[.exe] /c REST`: decode_cmd_rest.
+    //  - `bash|sh -c|-lc WORD`, WORD one word and nothing after it: decode_bash_word.
+    //
+    // The program may be a path, in double quotes or not (Codex's PowerShell is
+    // `"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"`); its name decides.
+
+    // The options PowerShell may have before -Command in a wrapper: each takes no value.
+    const POWERSHELL_FLAGS: [3][]u8 = ["-noprofile", "-nologo", "-noninteractive"]
+
+    fn is_blank { c: u8 } -> bool {
+        return c == ' ' or c == '\t'
+    }
+
+    // The first byte at or after `at` that is no blank.
+    fn skip_blanks { text: []u8, at: usize } -> usize {
+        let mut i = at
+        while i < text.len and is_blank{ c = text[i] } { i = i + 1 }
+        return i
+    }
+
+    // The end of the bare word at `at`: the first blank after it, or the text's end.
+    fn find_word_end { text: []u8, at: usize } -> usize {
+        let mut i = at
+        while i < text.len and not is_blank{ c = text[i] } { i = i + 1 }
+        return i
+    }
+
+    // Whether `a` and `b` are the same letters, of either case (ASCII's).
+    fn is_same_word { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a {
+            let x = if c >= 'A' and c <= 'Z' { c + 32 } else { c }
+            let y = if b[i] >= 'A' and b[i] <= 'Z' { b[i] + 32 } else { b[i] }
+            if x != y { return false }
+        }
+        return true
+    }
+
+    // A program's name in a path: after its last `/` or `\`, without `.exe`.
+    fn get_program_name { path: []u8 } -> []u8 from path {
+        let mut from: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { from = i + 1 } }
+        let name = path[from..]
+        if name.len > 4 and is_same_word{ a = name[name.len - 4..], b = ".exe" } { return name[..name.len - 4] }
+        return name
+    }
+
+    // The command a shell's line runs, as a person reads it, into `into` (Tool's `summary`): the
+    // wrapper's command decoded where the line is one of the three wrappers, else the line as it
+    // is.
+    fn unwrap_command { text: []u8, mut into: list::List(u8, heap::Heap) } -> ! {
+        let at = into.len
+        let p = skip_blanks{ text, at = 0 }
+        let mut start = p
+        let mut end = find_word_end{ text, at = p }
+        let mut next = end
+        if p < text.len and text[p] == '"' {
+            let mut k = p + 1
+            while k < text.len and text[k] != '"' { k = k + 1 }
+            start = p + 1
+            end = k
+            next = if k < text.len { k + 1 } else { k }
+        }
+        let name = get_program_name{ path = text[start..end] }
+        let done = if next < text.len and not is_blank{ c = text[next] } {
+            false
+        } else if is_same_word{ a = name, b = "powershell" } {
+            try unwrap_powershell{ text, at = next, &into }
+        } else if is_same_word{ a = name, b = "cmd" } {
+            try unwrap_cmd{ text, at = next, &into }
+        } else if name == "bash" or name == "sh" {
+            try unwrap_bash{ text, at = next, &into }
+        } else {
+            false
+        }
+        if done { return }
+        into.len = at
+        try add_text{ text = &into, bytes = text }
+    }
+
+    // `[flags] -Command ARG` from `at` (unwrap_command): ARG decoded into `into`; false where the
+    // line has another shape.
+    fn unwrap_powershell { text: []u8, at: usize, mut into: list::List(u8, heap::Heap) } -> !bool {
+        let mut i = skip_blanks{ text, at }
+        while true {
+            if i >= text.len { return false }
+            let end = find_word_end{ text, at = i }
+            let word = text[i..end]
+            i = skip_blanks{ text, at = end }
+            if is_same_word{ a = word, b = "-command" } { break }
+            let mut flag = false
+            for f in POWERSHELL_FLAGS { if is_same_word{ a = word, b = f } { flag = true } }
+            if not flag { return false }
+        }
+        if i >= text.len { return false }
+        let start = into.len
+        let end = try decode_powershell_arg{ text, at = i, &into } ifnull {
+            into.len = start
+            return false
+        }
+        if skip_blanks{ text, at = end } != text.len {
+            into.len = start
+            return false
+        }
+        return true
+    }
+
+    // `/c REST` from `at` (unwrap_command): REST decoded into `into`; false where the line has
+    // another shape.
+    fn unwrap_cmd { text: []u8, at: usize, mut into: list::List(u8, heap::Heap) } -> !bool {
+        let i = skip_blanks{ text, at }
+        let end = find_word_end{ text, at = i }
+        if not is_same_word{ a = text[i..end], b = "/c" } { return false }
+        let from = skip_blanks{ text, at = end }
+        let mut to = text.len
+        while to > from and is_blank{ c = text[to - 1] } { to = to - 1 }
+        if to <= from { return false }
+        try decode_cmd_rest{ text = text[from..to], &into }
+        return true
+    }
+
+    // `-c WORD` or `-lc WORD` from `at` (unwrap_command): WORD decoded into `into`; false where the
+    // line has another shape (another option, more than one word after the flag).
+    fn unwrap_bash { text: []u8, at: usize, mut into: list::List(u8, heap::Heap) } -> !bool {
+        let i = skip_blanks{ text, at }
+        let end = find_word_end{ text, at = i }
+        let flag = text[i..end]
+        if flag != "-c" and flag != "-lc" { return false }
+        let from = skip_blanks{ text, at = end }
+        if from >= text.len { return false }
+        let start = into.len
+        let after = try decode_bash_word{ text, at = from, &into } ifnull {
+            into.len = start
+            return false
+        }
+        if skip_blanks{ text, at = after } != text.len {
+            into.len = start
+            return false
+        }
+        return true
+    }
+
+    // One PowerShell argument at `at`, its value into `into`: in single quotes, `''` a quote; in
+    // double quotes, a backtick and the character after it that character (`` `n `` and `` `t `` a
+    // line break and a tab) and `""` a quote; bare, up to a blank, a backtick escaping as in
+    // double quotes. Where the argument ends (null: a quote not closed, or more right after it).
+    fn decode_powershell_arg { text: []u8, at: usize, mut into: list::List(u8, heap::Heap) } -> !?usize {
+        let mut i = at
+        if i < text.len and text[i] == '\'' {
+            i = i + 1
+            while true {
+                if i >= text.len { return null }
+                if text[i] == '\'' {
+                    if i + 1 < text.len and text[i + 1] == '\'' {
+                        try list::push{ list = &into, item = '\'' }
+                        i = i + 2
+                        continue
+                    }
+                    i = i + 1
+                    break
+                }
+                try list::push{ list = &into, item = text[i] }
+                i = i + 1
+            }
+        } else if i < text.len and text[i] == '"' {
+            i = i + 1
+            while true {
+                if i >= text.len { return null }
+                let c = text[i]
+                if c == '`' and i + 1 < text.len {
+                    try list::push{ list = &into, item = get_backtick_char{ c = text[i + 1] } }
+                    i = i + 2
+                    continue
+                }
+                if c == '"' {
+                    if i + 1 < text.len and text[i + 1] == '"' {
+                        try list::push{ list = &into, item = '"' }
+                        i = i + 2
+                        continue
+                    }
+                    i = i + 1
+                    break
+                }
+                try list::push{ list = &into, item = c }
+                i = i + 1
+            }
+        } else {
+            while i < text.len and not is_blank{ c = text[i] } {
+                let c = text[i]
+                if c == '\'' or c == '"' { return null }
+                if c == '`' and i + 1 < text.len {
+                    try list::push{ list = &into, item = get_backtick_char{ c = text[i + 1] } }
+                    i = i + 2
+                    continue
+                }
+                try list::push{ list = &into, item = c }
+                i = i + 1
+            }
+            if i == at { return null }
+        }
+        if i < text.len and not is_blank{ c = text[i] } { return null }
+        return i
+    }
+
+    // The character PowerShell's backtick and `c` stand for: `n` a line break, `t` a tab, any
+    // other itself.
+    fn get_backtick_char { c: u8 } -> u8 {
+        return if c == 'n' { '\n' } else if c == 't' { '\t' } else { c }
+    }
+
+    // What cmd /c runs of REST, into `into`: where REST is one quoted text (two quotes, at its
+    // ends) they come off and what is inside is as it is; else a caret outside quotes escapes the
+    // character after it (`a^&b` is `a&b`), a quote and what it quotes are as they are.
+    fn decode_cmd_rest { text: []u8, mut into: list::List(u8, heap::Heap) } -> ! {
+        let mut quotes: usize = 0
+        for c in text { if c == '"' { quotes = quotes + 1 } }
+        if quotes == 2 and text.len >= 2 and text[0] == '"' and text[text.len - 1] == '"' {
+            try add_text{ text = &into, bytes = text[1..text.len - 1] }
+            return
+        }
+        let mut quoted = false
+        let mut i: usize = 0
+        while i < text.len {
+            let c = text[i]
+            if c == '"' { quoted = not quoted }
+            if c == '^' and not quoted {
+                if i + 1 < text.len { try list::push{ list = &into, item = text[i + 1] } }
+                i = i + 2
+                continue
+            }
+            try list::push{ list = &into, item = c }
+            i = i + 1
+        }
+    }
+
+    // One POSIX shell word at `at`, its value into `into`: pieces side by side make one word, each
+    // in single quotes as it is, in double quotes with a backslash escaping `$`, `` ` ``, `"`, `\`
+    // (a backslash and a line break nothing), or bare with a backslash escaping the character
+    // after it. Where the word ends, the first blank outside quotes (null: a quote not closed, or
+    // no word).
+    fn decode_bash_word { text: []u8, at: usize, mut into: list::List(u8, heap::Heap) } -> !?usize {
+        let mut i = at
+        while i < text.len and not is_blank{ c = text[i] } {
+            let c = text[i]
+            if c == '\'' {
+                let mut k = i + 1
+                while k < text.len and text[k] != '\'' { k = k + 1 }
+                if k >= text.len { return null }
+                try add_text{ text = &into, bytes = text[i + 1..k] }
+                i = k + 1
+            } else if c == '"' {
+                i = i + 1
+                while true {
+                    if i >= text.len { return null }
+                    let d = text[i]
+                    if d == '"' {
+                        i = i + 1
+                        break
+                    }
+                    if d == '\\' and i + 1 < text.len {
+                        let e = text[i + 1]
+                        if e == '$' or e == '`' or e == '"' or e == '\\' {
+                            try list::push{ list = &into, item = e }
+                            i = i + 2
+                            continue
+                        }
+                        if e == '\n' {
+                            i = i + 2
+                            continue
+                        }
+                    }
+                    try list::push{ list = &into, item = d }
+                    i = i + 1
+                }
+            } else if c == '\\' and i + 1 < text.len {
+                if text[i + 1] != '\n' { try list::push{ list = &into, item = text[i + 1] } }
+                i = i + 2
+            } else {
+                try list::push{ list = &into, item = c }
+                i = i + 1
+            }
+        }
+        if i == at { return null }
+        return i
+    }
+
+    // ---- an edit's lines
+
+    // An edit's lines and counts (Tool's `diff`, `added`, `removed`) from its input: Claude's
+    // `old_string` and `new_string` (Edit), `content` (Write: every line put in), `edits` (each
+    // one's two strings); Codex's list of changes, each one's `diff` by its `kind`'s `type`: an
+    // `add`'s the new file's content (every line put in), a `delete`'s the content it had (every
+    // line taken out), an update's a unified diff.
+    fn add_tool_diff { client: Client, mut tool: Tool, input: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = input.text, .. }
+        let first = json::read_token{ &reader } iferr { return }
+        if first is begin_array {
+            let mut one = new_text{ client }
+            defer list::free{ list = &one }
+            let mut kind = new_text{ client }
+            defer list::free{ list = &kind }
+            while true {
+                let next = json::read_token{ &reader } iferr { return }
+                if not (next is begin_object) { return }
+                while true {
+                    let k = json::read_token{ &reader } iferr { return }
+                    let key{ text = name } = k else { break }
+                    let v = json::peek_token{ reader } iferr { return }
+                    if json::match_string{ text = name, s = "diff" } and v is string {
+                        let string{ text = raw } = json::read_token{ &reader } iferr { return } else { continue }
+                        list::clear{ list = &one }
+                        try add_decoded{ out = &one, raw }
+                        continue
+                    }
+                    if json::match_string{ text = name, s = "kind" } and v is begin_object {
+                        list::clear{ list = &kind }
+                        try read_named_field{ &reader, names = ["type"], into = &kind }
+                        continue
+                    }
+                    json::skip_value{ &reader } iferr { return }
+                }
+                // A file added gives its content, a file deleted what it held; an update its diff.
+                let k: []u8 = list::items{ list = kind }
+                let body: []u8 = list::items{ list = one }
+                if k == "add" {
+                    tool.added = tool.added + try add_marked_lines{ &tool, text = body, mark = '+' }
+                } else if k == "delete" {
+                    tool.removed = tool.removed + try add_marked_lines{ &tool, text = body, mark = '-' }
+                } else {
+                    try add_diff_lines{ &tool, text = body }
+                }
+                list::clear{ list = &one }
+                list::clear{ list = &kind }
+            }
+            return
+        }
+        if not (first is begin_object) { return }
+        let mut old = new_text{ client }
+        defer list::free{ list = &old }
+        let mut now = new_text{ client }
+        defer list::free{ list = &now }
+        try read_edit_strings{ client, &reader, &old, &now, &tool }
+        try add_edit_lines{ &tool, old = list::items{ list = old }, now = list::items{ list = now } }
+    }
+
+    // The fields of the edit object the reader is in (its `{` read): its old and new strings (a
+    // Write's content as new), and each of its `edits`' lines added to the tool as it is read.
+    fn read_edit_strings { client: Client, mut reader: json::Reader, mut old: list::List(u8, heap::Heap), mut now: list::List(u8, heap::Heap), mut tool: Tool } -> ! {
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text = name } = k else { break }
+            let v = try json::peek_token{ reader }
+            let is_old = json::match_string{ text = name, s = "old_string" }
+            let is_new = json::match_string{ text = name, s = "new_string" } or json::match_string{ text = name, s = "content" }
+            if (is_old or is_new) and v is string {
+                let string{ text = raw } = try json::read_token{ &reader } else { continue }
+                if is_old { try add_decoded{ out = &old, raw } } else { try add_decoded{ out = &now, raw } }
+                continue
+            }
+            if json::match_string{ text = name, s = "edits" } and v is begin_array {
+                _ = try json::read_token{ &reader }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if not (item is begin_object) { break }
+                    let mut o = new_text{ client }
+                    defer list::free{ list = &o }
+                    let mut n = new_text{ client }
+                    defer list::free{ list = &n }
+                    try read_edit_strings{ client, &reader, old = &o, now = &n, &tool }
+                    try add_edit_lines{ &tool, old = list::items{ list = o }, now = list::items{ list = n } }
+                }
+                continue
+            }
+            try json::skip_value{ &reader }
+        }
+    }
+
+    // `old`'s lines taken out and `now`'s put in, into the tool's diff and counts.
+    fn add_edit_lines { mut tool: Tool, old: []u8, now: []u8 } -> ! {
+        tool.removed = tool.removed + try add_marked_lines{ &tool, text = old, mark = '-' }
+        tool.added = tool.added + try add_marked_lines{ &tool, text = now, mark = '+' }
+    }
+
+    // Each line of `text` after `mark`, into the tool's diff; how many (a last line break ends the
+    // last line, no line after it).
+    fn add_marked_lines { mut tool: Tool, text: []u8, mark: u8 } -> !u32 {
+        if text.len == 0 { return 0 }
+        let mut n: u32 = 0
+        let mut from: usize = 0
+        while from < text.len {
+            let mut end = from
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            try list::push{ list = &tool.diff, item = mark }
+            try add_text{ text = &tool.diff, bytes = text[from..end] }
+            try list::push{ list = &tool.diff, item = '\n' }
+            n = n + 1
+            from = end + 1
+        }
+        return n
+    }
+
+    // A unified diff's lines into the tool's diff, but its files' headers (`--- ` and `+++ `
+    // before its first hunk, `@@`); those put in and taken out counted. A line of a hunk that
+    // starts `---` or `+++` (`--i` taken out, `++i` put in) is a line of it.
+    fn add_diff_lines { mut tool: Tool, text: []u8 } -> ! {
+        let mut from: usize = 0
+        let mut hunk = false
+        while from < text.len {
+            let mut end = from
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line = text[from..end]
+            from = end + 1
+            if line.len >= 2 and line[..2] == "@@" { hunk = true }
+            if not hunk and line.len >= 4 and (line[..4] == "+++ " or line[..4] == "--- ") { continue }
+            if line.len > 0 and line[0] == '+' { tool.added = tool.added + 1 }
+            if line.len > 0 and line[0] == '-' { tool.removed = tool.removed + 1 }
+            try add_text{ text = &tool.diff, bytes = line }
+            try list::push{ list = &tool.diff, item = '\n' }
+        }
     }
 
     // A Codex file change, the object the reader is at: its `path`, and where a rename moves it
@@ -1327,15 +1780,71 @@ namespace client {
         for _ in n..raw.len { _ = list::pop{ list = &out } }
     }
 
-    // Event `n` of the thread, in its transcript's entries.
-    // Event `n` of a thread, from or to agent `agent` (0: the thread's own), into its entries.
-    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, event: proto::Event } -> ! {
+    // Event `n` of a thread, from or to agent `agent` (0: the thread's own), at `time`, into its
+    // entries: each new entry says its agent and its time, and an agent's piece the turn its
+    // agent runs (find_running_turn).
+    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, time: u64, event: proto::Event } -> ! {
         let from = entries.len
-        try apply_one{ client, &entries, n, agent, event }
-        for k in from..entries.len { list::at{ list = entries, i = k }.agent = agent }
+        let running = if agent == 0 { 0 } else { find_running_turn{ entries, agent } }
+        try apply_one{ client, &entries, n, agent, time, event }
+        for k in from..entries.len {
+            let e = list::at{ list = entries, i = k }
+            e.agent = agent
+            e.time = time
+            if is_piece{ kind = e.kind } { e.turn = running }
+        }
     }
 
-    fn apply_one { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, event: proto::Event } -> ! {
+    // Whether an entry of this kind is an agent's piece of its turn: its text, reasoning, tool,
+    // approval or error (Entry's `turn`).
+    fn is_piece { kind: Kind } -> bool {
+        return kind == Kind::agent or kind == Kind::reasoning or kind == Kind::tool or kind == Kind::approval or kind == Kind::error
+    }
+
+    // The turn agent `agent` runs as the transcript stands (0: none): its last turn's start with
+    // no end after it, found from its last entry that says.
+    fn find_running_turn { entries: list::List(Entry, heap::Heap), agent: u32 } -> u32 {
+        let items = list::items{ list = entries }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let e = items[i]
+            if e.agent != agent { continue }
+            if e.kind == Kind::turn_start { return e.item }
+            if e.kind == Kind::turn { return 0 }
+            if is_piece{ kind = e.kind } { return e.turn }
+        }
+        return 0
+    }
+
+    // Agent `agent` as the transcript last said it is (its last addition or change), copied as a
+    // note of its own; null where it said nothing.
+    fn copy_last_note { client: Client, entries: list::List(Entry, heap::Heap), agent: u32 } -> !?*mut AgentNote {
+        let items = list::items{ list = entries }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let e = items[i]
+            if e.agent != agent or (e.kind != Kind::agent_added and e.kind != Kind::agent_changed) { continue }
+            let note = e.note ifnull { continue }
+            return try make_note{ client, kind = note.agent, model = list::items{ list = note.model }, effort = list::items{ list = note.effort }, name = list::items{ list = note.name }, role = "", role_version = 0, new_role = "", fresh = false }
+        }
+        return null
+    }
+
+    // The transcript's start of turn `turn`.
+    fn find_turn_start { entries: list::List(Entry, heap::Heap), turn: u32 } -> ?*mut Entry from entries {
+        let items = list::items{ list = entries }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let e = &items[i]
+            if e.kind == Kind::turn_start and e.item == turn { return e }
+        }
+        return null
+    }
+
+    fn apply_one { client: Client, mut entries: list::List(Entry, heap::Heap), n: u64, agent: u32, time: u64, event: proto::Event } -> ! {
         match event {
             user_text{ text, by, pictures } => {
                 let mut t = new_text{ client }
@@ -1360,14 +1869,22 @@ namespace client {
                 try add_entry{ client, &entries, kind = Kind::caught_up, item = messages, whole = true, text }
                 list::at{ list = entries, i = entries.len - 1 }.caught = CaughtUp{ turns, messages, tools, left, fresh }
             }
-            turn_started => {
+            turn_started{ turn } => {
+                // What can fail first (the note, the room for the entry), so an event asked for
+                // again finds the transcript as it was.
+                let note = try copy_last_note{ client, entries, agent }
+                try list::reserve{ list = &entries, extra = 1 }
                 // Its message is its agent's oldest that waits.
+                let mut started: u64 = 0
                 for &e in list::items{ list = entries } {
                     if e.kind != Kind::you or not e.waiting or e.agent != agent { continue }
                     e.waiting = false
+                    e.turn = turn
                     e.version = e.version +% 1
+                    started = e.message
                     break
                 }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::turn_start, text = new_text{ client }, item = turn, whole = true, failed = false, message = started, note, turn, .. } }
             }
             message_removed{ message } => {
                 for &e in list::items{ list = entries } {
@@ -1383,10 +1900,11 @@ namespace client {
             reasoning_delta{ item, text } => { try add_piece{ client, &entries, kind = Kind::reasoning, item, text } }
             reasoning{ item, text } => { try set_whole{ client, &entries, kind = Kind::reasoning, item, text } }
             tool_started{ item, id, name, kind, input } => {
-                let mut tool = Tool{ id = new_text{ client }, name = new_text{ client }, kind, summary = new_text{ client }, input = new_text{ client }, output = new_text{ client }, .. }
+                let mut tool = Tool{ id = new_text{ client }, name = new_text{ client }, kind, summary = new_text{ client }, input = new_text{ client }, output = new_text{ client }, diff = new_text{ client }, .. }
                 try add_text{ text = &tool.id, bytes = id }
                 try add_text{ text = &tool.name, bytes = name }
-                try add_tool_summary{ client, text = &tool.summary, input }
+                try add_tool_summary{ client, text = &tool.summary, input, kind }
+                if kind == proto::ToolKind::file_edit { try add_tool_diff{ client, &tool, input } }
                 try add_tool_input{ client, text = &tool.input, input }
                 let made = try alloc::new(Tool, heap::Heap){ realloc = heap::alloc, heap = client.heap, value = tool }
                 try list::push{ list = &entries, item = Entry{ kind = Kind::tool, text = new_text{ client }, item, whole = false, failed = false, tool = made, .. } }
@@ -1435,8 +1953,15 @@ namespace client {
                     t.version = t.version +% 1
                     if let call = t.tool { if call.state == ToolState::running { call.state = ToolState::interrupted } }
                 }
+                // Its start says how it ended; its end, how long it took.
+                let mut took: u64 = 0
+                if let start = find_turn_start{ entries, turn } {
+                    start.outcome = end
+                    start.version = start.version +% 1
+                    if start.time > 0 and time >= start.time { took = time - start.time }
+                }
                 try list::push{ list = &entries, item = Entry{ kind = Kind::turn, text = new_text{ client }, item = 0, whole = true, failed = false,
-                    ended = to_turn_ended{ turn, end, usage }, .. } }
+                    ended = to_turn_ended{ turn, end, usage }, turn, took, .. } }
             }
             error{ text } => { try add_entry{ client, &entries, kind = Kind::error, item = 0, whole = true, text } }
             archived{ slot, files } => { try add_entry{ client, &entries, kind = Kind::archived, item = files, whole = true, text = slot } }
@@ -1882,9 +2407,14 @@ namespace client {
         return null
     }
 
-    // No message of the thread's waits any more.
-    fn clear_waiting { mut client: Client, thread: u64 } {
+    // No message of the thread's waits any more, once the client has its events up to the list's
+    // last (`last_event`).
+    fn clear_waiting { mut client: Client, thread: u64, last_event: u64 } {
         let tr = find_transcript{ client, thread } ifnull { return }
+        // Events the client hasn't had yet (a list before a reconnect's replay) say what became
+        // of its messages: a turn's start takes its message from those waiting.
+        if tr.received < last_event { return }
+        tr.changes = tr.changes +% 1
         for &e in list::items{ list = tr.entries } {
             if not e.waiting { continue }
             e.waiting = false
@@ -1943,6 +2473,7 @@ namespace client {
     // taken before), and the card stops waiting for it.
     fn mark_answered { mut client: Client, thread: u64, approval: u32, taken: bool } {
         let tr = find_transcript{ client, thread } ifnull { return }
+        tr.changes = tr.changes +% 1
         let e = find_approval{ entries = tr.entries, approval } ifnull { return }
         let a = e.approval ifnull { return }
         if taken {

@@ -213,7 +213,6 @@ namespace approval_cards {
         step{ &p, &app, &mailbox, &mem, count = 4 }
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @expect(&t, has_shape{ ui = p.ui, text = "Waiting for the agent" })
-        @expect(&t, has_shape{ ui = p.ui, text = "New session" })
         @expect(&t, has_shape_starting{ ui = p.ui, text = "The agent's earlier session couldn't be resumed (No conversation found)." })
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "remove" })
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
@@ -444,7 +443,7 @@ namespace approval_cards {
         try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
         let mut p = try make_tall_pane{ heap = &h, height = 1400 }
         step{ &p, &app, &mailbox, &mem, count = 5 }
-        @expect(&t, has_shape{ ui = p.ui, text = "Waiting for your approval" })
+        @expect(&t, has_shape{ ui = p.ui, text = "waiting for you" })
         @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 50 lines" } and has_shape{ ui = p.ui, text = "echo line 30" } and not has_shape{ ui = p.ui, text = "echo line 31" })
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "show all" })
         step{ &p, &app, &mailbox, &mem, count = 3 }

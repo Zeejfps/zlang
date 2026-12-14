@@ -1,0 +1,107 @@
+# The transcript and the composer of M7 step 7 (PLAN.md §6.2, §6.3), at about the size of a
+# thread tab on a laptop: the main window at 910 by 1050 units, the Todos, Changes and Threads
+# tabs closed so the thread's tab has it all, on the demo's thread 9 (two agents; an interrupted
+# and a failed turn; a running one; your messages waiting). It names no node by its words, so it
+# runs in every language and palette; run it once each, renaming the pictures after each run:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --demo-notice 3 --headless --thread 9 --size 910x1050 --app-data DIR --script zultree/desktop/uipass.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# and once with the connection lost, for its line in the composer:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --demo-link down --headless --thread 9 --size 910x1050 --app-data DIR --script zultree/desktop/uipass.txt
+#
+# The pictures go to ui/out/zultree-uipass-*.png.
+
+frames 10
+
+# The thread's tab alone: Todos, Changes and Threads closed, each by the first item (Close) of its
+# group's menu, the ⋮ at the group's right end (a place no language moves).
+move 892 702
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 3
+move 892 46
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 3
+move 256 46
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 6
+
+# The end: Codex 2's failed turn (its error, Pick a model, Reuse the message), Claude 1's running
+# turn (its text still coming), your two messages waiting; the composer while Claude 1 works:
+# running turn 5, Stop, Queue, 2 queued.
+shot ui/out/zultree-uipass-end.png
+
+# Codex 2's turns: grouped under one heading, its command (Codex's PowerShell wrapper taken off)
+# and its denied edit, the turn's divider; turn 3 interrupted, Continue.
+move 450 500
+wheel 14
+frames 8
+shot ui/out/zultree-uipass-codex.png
+
+# Claude 1's first turn: your message as a bubble under "Turn 1", the group's heading, its
+# thinking, its read (45 lines), its answer, its command (exit 0), its edit (+1 −1), and the
+# divider; the Latest button over the bottom, with its dot once Claude 1's answer went on.
+wheel 30
+frames 8
+idle 6 0 1000
+frames 4
+shot ui/out/zultree-uipass-claude.png
+
+# The edit and the read opened (by their rows' places in this picture): the edit's lines on their
+# fills, the read's output in the inset.
+move 300 777
+frames 1
+down
+frames 1
+up
+frames 6
+move 300 391
+frames 1
+down
+frames 1
+up
+frames 6
+shot ui/out/zultree-uipass-open.png
+wheel -24
+frames 8
+shot ui/out/zultree-uipass-edit.png
+
+# Latest: back to the end, followed again.
+click latest
+frames 8
+
+# The composer's "2 queued" menu, each message an item that takes it out.
+click queued
+frames 4
+shot ui/out/zultree-uipass-queued.png
+key escape
+frames 2
+
+# A model picked while Claude 1's turn runs: "applies next turn".
+click model
+frames 3
+click "#2/fable"
+frames 4
+shot ui/out/zultree-uipass-applies.png

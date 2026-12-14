@@ -535,7 +535,8 @@ ui/
     select.ctx  selectable text (12.12): TextSpot (END_PART, END_AT), TextSelection (the program's: make_text_selection,
                 has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
                 end_selection (true: Ctrl+C asked for a copy),
-                add_selectable_text, add_selectable_long_text, copy_selection (the program's text by key and
+                add_selectable_text, add_selectable_long_text, add_selectable_diff_text (a diff's lines on
+                the diff fills), copy_selection (the program's text by key and
                 part, into the Ui's copy buffer, Capacity.copy), get_row_keys; a selectable text its caller lays
                 out (12.14): DrawnText, DrawnPoint, DrawnPick, begin_drawn_text, get_drawn_point, pick_drawn_text,
                 take_drawn_range, add_drawn_part (an element of its own, pressed as the text), end_drawn_text;
@@ -734,7 +735,9 @@ ui/
                                    its HKCU key with the activator's CLSID; ComBox, our COM objects), notify_macos.ctx (UNUserNotificationCenter in a bundle,
                                    osascript without), notify_linux.ctx (org.freedesktop.Notifications over
                                    theme_linux.ctx's bus, its messages as bytes: write_notify_call,
-                                   read_bus_message); only Windows' has run
+                                   read_bus_message); only Windows' has run; clock.ctx (12.19:
+                                   read_utc_offset, the local time's offset from UTC, by the OS's calls
+                                   opened by SDL_LoadObject; only Windows' has run)
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
@@ -782,7 +785,8 @@ ui/
                                    one a long text; bytes hit, drags across rows, autoscroll, words and paragraphs,
                                    Shift, Ctrl+A, copying, the menu, the pointer's look, kept through scrolling,
                                    rows added and text changed), keys.ctx (a scope by keys, a copy cut at its buffer),
-                                   golden.ctx (goldens golden/select-1x, select-1.5x, select-en-XA), review.ctx
+                                   golden.ctx (goldens golden/select-1x, select-1.5x, select-en-XA), diff.ctx
+                                   (a diff's lines on their fills, add_selectable_diff_text), review.ctx
                                    (a test a finding of the review), fonts.ctx
                                    (UTF-8 and CJK in real fonts, skipped without them; the package adds ui/fonts)
   tests/edit/                      the multi-line editor (12.13): main.ctx (the scene: an editor in a column, the

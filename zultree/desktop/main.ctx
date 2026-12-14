@@ -24,7 +24,10 @@
 //                        for pictures of the Threads panel; no settings are written
 //   --demo-notice S      with --demo: S seconds after the start, the demo's running thread ends a
 //                        turn and an agent asks for an approval in another (demo.ctx), as the
-//                        client would hear them: the desktop notifications to try (notices.ctx)
+//                        client would hear them: the desktop notifications to try (notices.ctx);
+//                        and thread 9's running answer goes on (the transcript's Latest button)
+//   --demo-link down     with --demo: the demo's connection is lost from the start (the composer's
+//                        trouble line; PLAN.md §6.3)
 //   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
 //                        layouts, and drafts.json and drafts/ the threads' unsent drafts (drafts.ctx)
 //                        (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
@@ -83,6 +86,7 @@ struct Options {
     server: []u8, data: ?[]u8, token: ?[]u8, thread: u64, server_exe: ?[]u8,
     demo: u32,                      // --demo's servers; 0: the real server
     demo_notice: f32,               // --demo-notice's seconds; 0: none
+    demo_down: bool,                // --demo-link down: the demo's connection lost
     app_data: ?[]u8, shots: ?[]u8,
     theme_given: bool,              // --theme was given: it is used over the settings'
     wait: f32,                      // headless: seconds to draw for; 0: two frames
@@ -93,7 +97,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -174,7 +178,14 @@ fn main {
     let fresh_len = desk::make_fresh_name{ bytes = seed, into = &fresh }
     let mut boxed = client::new_mailbox{ heap = &h }
     // A demo has no connection: its mailbox says connected, and nothing comes into it.
-    if opts.demo > 0 { boxed.state = client::State::connected }
+    if opts.demo > 0 {
+        boxed.state = if opts.demo_down { client::State::down } else { client::State::connected }
+        if opts.demo_down {
+            let why: []u8 = "no answer from 127.0.0.1:7421 since 14:02"
+            for c at i in why { boxed.why[i] = c }
+            boxed.why_len = why.len
+        }
+    }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = boxed }
     // The task wakes the window's wait with SDL's thread-safe calls alone (ui_sdl::Waking).
     let waker = ui_sdl::make_waker{ &sdl }
@@ -239,7 +250,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = SERVER_DEFAULT, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = SERVER_DEFAULT, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -279,6 +290,9 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             let s = ui_test::parse_decimal{ s = v } ifnull { return null }
             if not (s > 0.0) or s > 600.0 { return null }
             o.demo_notice = s
+        } else if slice::eq_bytes{ a, b = "--demo-link" } {
+            if not slice::eq_bytes{ a = v, b = "down" } { return null }
+            o.demo_down = true
         } else if slice::eq_bytes{ a, b = "--wait" } {
             let s = ui_test::parse_decimal{ s = v } ifnull { return null }
             if not (s > 0.0) or s > 600.0 { return null }
@@ -291,7 +305,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     // Headless, a frame every tenth of a second for --wait seconds, as the server's messages come;
     // else two frames.
     if o.host.headless and o.host.frames < 0 and o.host.script == null and o.wait > 0.0 { o.host.frames = ui::ceil_pixels{ v = o.wait * 10.0 } }
-    if o.demo_notice > 0.0 and o.demo == 0 { return null }
+    if (o.demo_notice > 0.0 or o.demo_down) and o.demo == 0 { return null }
     ui_desk::finish_options{ opts = &o.host }
     return o
 }
@@ -307,7 +321,8 @@ struct Shell {
     given: [10]?bool,                               // the palette each window was given last, by slot
     titles: [8]u64,                                 // each root's window title as last set (its hash; 0: none)
     titled: [8]?ui_sdl::Window,                     // and the window it was set on
-    notice_at: u64,                                 // --demo-notice: when the demo's turn ends (wall clock, ms; 0: none, or done)
+    notice_in: f32,                                 // --demo-notice: seconds from the first tick to the demo's turn's end (0: none, or done)
+    notice_at: f64,                                 // and when that is, in the desk's time (ui_desk::get_time; 0: not set yet), so a headless script's frames and idle pass it
     folder: []u8, fresh: []u8,                      // the app's folder, for settings.json, and this run's file in writing
     frozen: bool,                                   // the settings are a later version's: none are written
     saved: u64,                                     // the hash of what settings.json holds (as this run wrote or read it)
@@ -346,7 +361,7 @@ fn run {
     let mut shell = Shell{
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
         given = [null; 10], titles = [0; 8], titled = [null; 8],
-        notice_at = if opts.demo_notice > 0.0 { app.now + @as(u64, opts.demo_notice * 1000.0) } else { 0 }, folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
+        notice_in = opts.demo_notice, notice_at = 0.0, folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
         drafts_at = 0, drafts_failed = false,
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
@@ -382,7 +397,11 @@ fn take_turn {
         tick => {
             let wall = clock::read_wall{ &clock }
             shell.app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
+            // The transcript's times are local: the offset in force now, and at each quarter hour a
+            // frame showed a time in and the app had none for.
+            shell.app.utc_offset = ui_sdl::read_utc_offset{ &sdl, unix_ms = shell.app.now }
             let mut changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
+            if read_wanted_zones{ app = &shell.app, &sdl } { changed = true }
             // Messages on their way the server answered (composer.ctx), whatever tab is shown.
             let sending = shell.app.sending.len
             desk::follow_sends{ app = &shell.app }
@@ -450,6 +469,20 @@ fn take_turn {
     return ui_desk::Reply{ .. }
 }
 
+// The local time's offsets at the quarter hours a frame wanted (panels.ctx's want_zone), each
+// asked of the OS at its own time; whether any came. Past ZONES_MOST kept, those are dropped and
+// asked again as they are shown.
+fn read_wanted_zones { mut app: desk::App, mut sdl: ui_sdl::Sdl } -> bool {
+    if app.zones_wanted.len == 0 { return false }
+    if app.zones.len + app.zones_wanted.len > desk::ZONES_MOST { std::list::clear{ list = &app.zones } }
+    for q in std::list::items{ list = app.zones_wanted } {
+        let minutes = ui_sdl::read_utc_offset{ &sdl, unix_ms = q * desk::QUARTER_MS }
+        std::list::push{ list = &app.zones, item = desk::ZoneOffset{ quarter = q, minutes } } iferr {}
+    }
+    std::list::clear{ list = &app.zones_wanted }
+    return true
+}
+
 // The notifications the turn wanted (notices.ctx), each shown by the desk's rule (none while a
 // window of the app has the focus), its text in the app's language, in a buffer of its own.
 // An approval's notification whose thread has none waiting now is taken back.
@@ -476,14 +509,16 @@ fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::S
     std::list::clear{ list = &shell.app.wanted }
 }
 
-// --demo-notice: the demo's turn ends when its time comes (a tick asked for then).
+// --demo-notice: the demo's turn ends when its time comes in the desk's time (a tick asked for then).
 fn follow_demo_notice { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl } -> bool {
-    if shell.notice_at == 0 { return false }
-    if shell.app.now < shell.notice_at {
-        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, shell.notice_at - shell.app.now) / 1000.0 }
+    if shell.notice_in <= 0.0 { return false }
+    let now = ui_desk::get_time{ desk, &sdl }
+    if shell.notice_at == 0.0 { shell.notice_at = now + @as(f64, shell.notice_in) }
+    if now < shell.notice_at {
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, shell.notice_at - now) }
         return false
     }
-    shell.notice_at = 0
+    shell.notice_in = 0.0
     desk::end_demo_turn{ app = &shell.app } iferr {}
     return true
 }

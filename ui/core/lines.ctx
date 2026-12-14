@@ -80,10 +80,14 @@ namespace ui {
     // the line before when `up` and the byte is where a line broke inside a word (the end of that
     // line), `width` pixels wide in `color`; and `hint` in `hint_color` while the text is empty.
     // `line_ends`: a selected line end shows (the editor's: a selection of a line break alone).
+    // `diff`: the text is a diff's lines, each line whose paragraph starts with `+` on the theme's
+    // diff_added fill and with `-` on its diff_removed, the element's whole width
+    // (add_selectable_diff_text).
     struct EditMarks {
         selected: text::Word = text::Word{ start = 0, end = 0 }, line_ends: bool = false,
         caret: usize = 0, up: bool = false, shown: bool = false, width: i32 = 1, color: Color = Color{ .. },
         hint: []u8 = "", hint_color: Color = Color{ .. },
+        diff: bool = false,
     }
 
     // Where a byte of a long text stands: its line and how far across the line, in pixels from
@@ -273,6 +277,12 @@ namespace ui {
             }
         }
 
+        // Whether a line starting at byte `at` starts a paragraph: the text's start, or just after a
+        // line break.
+        fn starts_paragraph { text: []u8, at: usize } -> bool {
+            return at == 0 or (at <= text.len and text[at - 1] == '\n')
+        }
+
         // Where line `index` of a long text starts across, from its element's left edge (its
         // padding and its alignment in the width it was broken at).
         fn get_line_x { long: Long, line: text::Line } -> i32 {
@@ -309,6 +319,15 @@ namespace ui {
             let all = list::items{ list = lines.lines }
             let font = long.font
             let size = long.size
+            // A diff's paragraph's first byte, for its lines' fill: found once for the first line
+            // drawn by walking back its rows (not its bytes), then carried from line to line.
+            let mut lead: u8 = 0
+            if marks.diff and first < @as(i64, shown) {
+                let mut r = @as(usize, first)
+                while r > 0 and not starts_paragraph{ text, at = @as(usize, all[r].start) } { r = r - 1 }
+                let at = @as(usize, all[r].start)
+                lead = if at < text.len { text[at] } else { 0 }
+            }
             let mut i = first
             while i < stop {
                 let line = all[@as(usize, i)]
@@ -323,6 +342,16 @@ namespace ui {
                         let w = if line.end > line.start { text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[line.start..line.end] } } else { 0 }
                         paint_rect{ &ui, rect = Rect{ x = add_pixels{ a = get_line_x{ long, line }, b = w }, y, w = pick_max_i32{ a = 1, b = @as(i32, lh / 3) }, h = @as(i32, lh) },
                             style = RectStyle{ fill = ui.theme.selection, .. } }
+                    }
+                }
+                // A diff's line: its paragraph's first byte says its fill.
+                if marks.diff {
+                    let start = @as(usize, line.start)
+                    if starts_paragraph{ text, at = start } { lead = if start < text.len { text[start] } else { 0 } }
+                    let fill: ?Color = if lead == '+' { ui.theme.diff_added } else if lead == '-' { ui.theme.diff_removed } else { null }
+                    if let f = fill {
+                        let w = add_pixels{ a = add_pixels{ a = long.place.width, b = pad.left }, b = pad.right }
+                        paint_rect{ &ui, rect = Rect{ x = 0, y, w, h = @as(i32, lh) }, style = RectStyle{ fill = f, .. } }
                     }
                 }
                 i = i + 1

@@ -959,7 +959,8 @@ Every agent has a mode, and the mode can change between turns:
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
   6), and what M7 builds: the diff view (Changes only says which thread it follows). M7 step 1
-  built the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4 the todo lists (§6.4).
+  built the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4 the todo lists (§6.4), M7
+  step 7 the transcript's and the composer's look.
 - The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
   `Thread`'s `parent`, which the thread list carries since M5 step 3), and is built for what the
   client does not know yet: other
@@ -974,30 +975,74 @@ Every agent has a mode, and the mode can change between turns:
 
 ### 6.2 Transcript
 
-M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/client.ctx`).
+M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/client.ctx`); M7 step 3
+the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
 
 - **Agents told apart.** An agent is named by its name, else by its program ("Claude", "Codex"),
   with its number when the thread has had more than one agent ("Codex 2"). Its colour is the
   theme's mark of its number: agent 1 the first mark (orange), agent 2 the second (teal), and so
-  on through the eight, then round again, in the dark and the light palette. Its texts have a dot
-  and its name in its colour over them, its tool blocks its colour down their left edge, its lines
-  (below) their icon in it. In a thread of several agents your message says which agent it went
-  to ("You → Codex 2"), and an agent's thinking, error, new session, mode and turn's end say whose
-  they are.
+  on through the eight, then round again, in the dark and the light palette.
+- **An agent's turn is a group.** An agent's text, thinking, tool calls, approvals and errors of
+  one turn are one group under one heading: a round avatar of the agent's colour with the first
+  letter of its name, its name in the bold face, then muted its program (where it has a name of
+  its own), model and effort as the turn began ("Codex · gpt-5.5 · high"), and on the right how
+  the turn stands: "● Running" in the info colour, "Interrupted" in the warning colour, "Failed"
+  in the danger colour, nothing once done. Every piece of the group is in the text column, past
+  the avatar. A group ends where another agent's piece, a message or a line of the thread comes
+  between, and goes on under a new heading after it; the first row loaded has its group's heading.
+  The heading names the agent as the turn began (its name, else its program). Pieces of a group are 6 units apart, groups
+  and everything else 14; the transcript has 20 units of padding.
+- **Work a frame.** What waits (approvals, your messages) and the loaded rows' versions are
+  looked at again only when the transcript changed (`Transcript.changes`); else a frame does only
+  what is in view.
+- **The core keeps the turns.** Each event's time is its entry's (`Entry.time`). A turn's start
+  is an entry (`Kind::turn_start`): its turn, your message it started, the agent as the
+  transcript last said it was (program, model, effort, name), and how the turn ended once it has.
+  An agent's piece says the turn its agent was running (`Entry.turn`), a turn's end how long the
+  turn took (`Entry.took`).
 - **Text.** An agent's text is markdown (`ui/markdown` over `md/`, `ui/PLAN.md` §12.14): code
   blocks in the monospace face with a copy button, scrolled across when too wide, coloured by their
   language (`syntax/`, §12.15); a line feed shows as a line break; a link clicked opens in the OS's
-  browser (web and mail addresses only). Inline code stays plain. Your message is shown as you
-  typed it, plain. Thinking is plain and muted.
-- **Tool calls** are blocks, closed at first. The heading has a chevron, an icon and a word for how
-  the call stands (running, done, failed, with a command's exit code, denied, or interrupted), what kind of tool
-  it is (command, edit, read, search, web, sub-agent; an MCP or zultree tool by its server and
-  name, "zultree: todo_add"), and what it acts on (its command, file, path, pattern, query, URL or
-  description; a Codex file change's paths). Its tooltip has the tool's name as the agent gave it.
-  A click on the heading, or Enter or Space while it has the focus, opens and closes it.
-  - Open, it shows the input, a field a line (`name: value`, a value of several lines indented
-    under its name), and the output, both in the monospace face. Codex's command output shows as
-    it comes.
+  browser (web and mail addresses only). Inline code stays plain. While the turn runs and the
+  text still comes, a caret block shows under it.
+- **Thinking** is a row like a tool's: a brain icon and "Reasoning summary" ("Thinking…" while it
+  comes), closed at first; open, its text, muted.
+- **Your message** is a bubble on the right, of the info surface, rounded, as wide as its text up
+  to 520 units, with a small label over the text in the info colour ("You", or "You → Codex 2" in
+  a thread of several agents; a message sent with the zultree tools by who sent it, "Thread 3's
+  agent 1", "Device 2"). The text is as you typed it, plain; its pictures are thumbnails under it,
+  each fetched from the server once (`picture`), a click showing one whole. Under the bubble, on
+  the right: "Waiting for the agent" with Remove while it waits for its turn, or "Removed: it
+  won't run".
+- **A turn's start** is a small muted line, "Turn 7" on the left and the local time it started on
+  the right ("10:42"; its month and day before it on another day). It leads the row of your
+  message that started the turn, over the bubble; a turn no message of yours just before it
+  started has the line alone. A time is local by the OS's offset from UTC at that time
+  (`ui_sdl::read_utc_offset`, `ui/PLAN.md` §12.19): each quarter hour a time is shown in is asked
+  once (`App.zones`), now's offset standing in until it comes.
+- **Tool calls** are rows, closed at first: a chevron, what kind of tool it is in the monospace
+  face (command, edit, read, search, web, sub-agent; an MCP or zultree tool by its server and name,
+  "zultree: todo_add"), what it acts on, muted and cut with dots, and on the right how it came out:
+  "running", "waiting for you" while its approval waits, "exit 0" (success colour) or "exit 1"
+  (danger) for a command, "45 lines" for a read, "3 hits" for a search (its output's lines that
+  aren't empty), "+1 −1" in the diff colours for an edit, "failed", "denied", "interrupted",
+  "done". Its tooltip has the tool's name as the agent gave it. A click on the row, or Enter or
+  Space while it has the focus, opens and closes it.
+  - Open, its body is an inset of the field's colour: an edit's lines on the diff fills, a line
+    taken out on `diff_removed` and one put in on `diff_added` (`ui::add_selectable_diff_text`,
+    `ui/PLAN.md` §12.11), where the client has them (Claude's Edit, MultiEdit and Write; Codex's
+    file changes: an update's unified diff, its headers before the first hunk left out, an added
+    file's content as lines put in, a deleted one's as lines taken out; `Tool.diff`, `added`,
+    `removed`); else its input, a field a line
+    (`name: value`, a value of several lines indented under its name); then its output, all in the
+    monospace face. Codex's command output shows as it comes.
+  - A command's summary is the command inside Codex's shell wrapper, for three shapes only:
+    `powershell[.exe] [-NoProfile|-NoLogo|-NonInteractive …] -Command ARG` with one argument
+    after it (single quotes with `''`, double quotes with backtick escapes and `""`); `cmd[.exe]
+    /c REST` (two quotes at its ends taken off, else a caret outside quotes escaping the next
+    character); `bash|sh -c|-lc WORD` with one word after it (single-quoted, double-quoted and
+    bare pieces side by side, by bash's rules). The program may be a path, quoted. Any other
+    line is shown as it is (`client::unwrap_command`). Its input keeps the whole line.
   - An output of more than 30 lines or 6,000 bytes shows its start, "Showing 30 of 412 lines" (cut
     inside a line, "Showing 6,000 of 7,000 bytes") and Show all; shown whole, Show less. A line cut
     at its break shows no carriage return.
@@ -1008,22 +1053,37 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
   - A turn's end ends its agent's calls still running, interrupted (as when the server died during
     a command).
   - Claude's and Codex's calls look the same: the client keeps each call's name, kind, summary,
-    input, whole output, exit code and state (`client::Tool`).
-- **Catch-ups.** What an agent was caught up on is a heading in its colour ("Codex 2 was caught up
-  on 3 messages") that opens the same way, to what it held (turns, tool calls, older turns left
-  out, a new session's whole thread) and the text the agent was given.
-- **Other events**, each a line:
-  - An agent added, changed, given its role or taken out: an icon and who, then what it is: its
-    program, model (or the program's own), effort, name, mode and role, or the new role it
-    researches. A change says what the agent is now, and whether its session ended.
-  - The agent's mode, where it is set.
-  - A session the agent couldn't resume, and why.
-  - Errors, in the danger colour.
-  - An archive, an unarchive and a revert.
-  - Not shown: a turn's start (your message stops waiting for it), the agent's session id, Codex's
-    turn diff (the turn's line of changed files covers it), and an `other` event (the agent's own
-    line, kept in the server's log for fixing bugs).
-- **Approval cards.** M4 step 4 built them, M7 step 3 finished them (`desktop/approvals.ctx`).
+    input, edit lines, whole output, exit code and state (`client::Tool`).
+- **Errors** are a red inset (the theme's `danger_surface`, its text in the danger colour, an
+  alert icon), in their agent's group, or across the row for the thread's own.
+- **A turn's end** is a divider: rules either side of small muted words, "Turn 7 changed 4 files"
+  once its checkpoint is in (a link that opens the turn's changes in Changes), else "Turn 7",
+  "Turn 7 interrupted" or "Turn 7 failed"; then how long the turn took, its tokens ("72k in, 1.2k
+  out") and its cost ("$0.31"), joined by middle dots. Its turn's message stays its start's though
+  the thread was listed idle before a reconnect's events came: a list stops messages waiting only
+  once the client has the events up to its last. Revert to this turn… is a small button at
+  the end of the words that shows while the pointer is over the divider or the link or the button
+  has the focus; it is a tab stop, so the keyboard reaches it. A checkpoint that failed says why
+  under the divider, in the danger colour.
+  - Under an interrupted turn's group, while its agent is in the thread: Continue with its agent ("Continue with Codex 2"), which
+    sends it "Continue where you stopped."
+  - Under a failed turn's group: Pick a model, where an error of the turn names a model and its
+    agent is in the thread (it opens the composer's model menu of that agent), and Reuse the
+    message, where your message started the turn (it puts that message back in the composer, the
+    editor focused, its agent picked while it is in the thread).
+- **Small events** are one quiet line each, muted and small with an icon: an agent added, changed,
+  given its role or taken out ("Codex 2 joined the thread"; a chevron opens it to what the agent is
+  now: its program, model or the program's own, effort, name, mode and role, or the new role it
+  researches; a change says whether its session ended); what an agent was caught up on ("Codex 2
+  was caught up on 3 messages", opening to what it held and the text it was given); the agent's
+  mode where it is set ("Mode: Ask. …"); a session the agent couldn't resume, and why; an
+  archive, an unarchive and a revert. Not shown: the agent's session id, Codex's turn diff (the
+  turn's divider covers it), and an `other` event (kept in the server's log for fixing bugs).
+- **The Latest button.** While the transcript is scrolled up from its end, a round button over its
+  bottom, in the middle, says Latest (with a dot once an event came since the view left the end);
+  a click, Enter or Space takes the view to the end, which it follows again.
+- **Approval cards** (M4 step 4, M7 step 3, `desktop/approvals.ctx`) are pieces of their agent's
+  group. A waiting card is on the warning surface with a warning border.
   - A card says who asks ("Claude 1", or "Claude 1's sub-agent") and for what: a command, an edit
     of files, an MCP tool, a plan, a network host, input to type into a running command, another
     tool. Under it: why the agent asks, in its words ("It says: …"); a folder the answer would let
@@ -1032,7 +1092,7 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
     would write, or a tool's input a field a line. A plan is shown as markdown, whole. A command or
     text over 30 lines or 6,000 bytes shows its start, "Showing 30 of 412 lines" and Show all, then
     Show less. The card's Show the call opens the tool call it asks about and brings it into view;
-    that call's heading says "Waiting for your approval" while it waits.
+    that call's row says "waiting for you" while it waits.
   - Buttons: Allow once, Allow for this agent and Deny…. Allow for this agent's tooltip says
     exactly what it allows from then on, the patterns a line each: commands of that tool starting
     with those words, or that exact command when it isn't plain words; edits of files like those,
@@ -1066,99 +1126,121 @@ M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/clie
     window)" for one that came live while this app had sent none, or "(another answer came first)"
     when this app's came too late. This app's answer waits for its event though the reply came
     first, and one sent on a connection that dropped is still this app's.
-  - Selected and copied, a card reads in the order it shows: who asks, why, the folder, the
-    command, Codex's reading, what would be written, the answer.
   - Across threads: the Threads tree's amber dot and a folded project's "1 approval" go by the
     thread list's count; the status bar's "N approvals waiting" is a button that shows the next
     thread with one waiting after the thread followed, its oldest card brought into view with the
     keys. A desktop notification comes when a thread's count rises or it asks a new approval (its
     latest approval's number grew while one waits), and is taken back from the OS's list once none
     of that thread's approvals waits, unless a turn's end of the thread replaced it.
-- A message sent with the zultree tools is headed by who sent it ("Thread 3's agent 1",
-  "Device 2"), not "You".
-- **A turn's end** says how it ended, its tokens and its cost. Once its checkpoint is in it says
-  "Turn 7 changed 4 files", a link across the line, its words cut short with dots where the
-  line is narrow, that opens that turn's changes in Changes (the Changes panel of
-  §6.5 until the diff view, M7 step 5), and Revert to this turn…. A checkpoint that failed says
-  why.
 - **Selecting and copying.** Text can be selected and copied anywhere in the transcript, entries
-  scrolled out of view too. A block's heading is copied as one line (its kind, what it acts on, how
-  it stands), and its input and output while it is open, as much of the output as shows. A click
-  on a heading opens or closes its block; it doesn't select.
+  scrolled out of view too, in reading order. Each entry's texts are numbered as they read: what
+  leads its row (its group's agent name, once a group; a turn's "Turn 7"), its own heading (your
+  message's label, a tool's row, an approval's who asks for what, a quiet line), its text, and
+  what more it has (a tool's output, a catch-up's text, an approval's parts in the order its card
+  shows them, a checkpoint's failure). A copy has one agent name a group, not one a piece. A tool's
+  row is copied as one line as it shows (its kind, what it acts on, its outcome), and its edit lines or
+  input and its output while it is open, as much of the output as shows; a turn's divider as its
+  words and its usage. A click on a row that opens opens or closes it; it doesn't select.
 - **Scrolling.** The transcript stays at the bottom while agents write, whichever agents; it stays
-  put if you have scrolled up. Opening or closing a block keeps its heading where it was, and what
-  is below it moves, at the bottom too; a block that gets shorter with its heading above the view
-  (Show less at the end of a long output) has its heading at the view's top. Scrolled back to the
-  bottom, the transcript follows again.
+  put if you have scrolled up. Opening or closing a block keeps its row where it was, and what is
+  below it moves, at the bottom too; a block that gets shorter with its row above the view (Show
+  less at the end of a long output) has its row at the view's top. Scrolled back to the bottom, or
+  by Latest, the transcript follows again.
 - **Older turns.** The transcript starts with the last 40 entries and adds 40 older ones above as
   the view nears its top. The client still receives the whole transcript from the server. An
   event the client can't take (no memory) is asked for again, with those after it. Which
   blocks are open, and which outputs are shown whole, is kept while the app runs, and stays as
   older entries load.
-- `--demo 1 --thread 9` shows a thread of Claude 1 and Codex 2 with all of this; the tour
-  (`desktop/tour.txt`) opens its blocks. `--demo 1 --thread 13` shows approval cards: an edit
+- `--demo 1 --thread 9` shows a thread of Claude 1 and Codex 2 with all of this, its events at
+  their times over the last forty minutes: Claude 1 thinks, reads a file, answers with code, runs
+  the tests and edits a file; Codex 2 is added, caught up, runs the tests in Codex's PowerShell
+  wrapper (a long output that fails) and is denied an edit; Codex 2's next turn is interrupted, the
+  one after fails for a model that doesn't exist; Claude 1's last turn runs, its text still
+  coming, two messages of yours waiting for its next. With `--demo-notice S` its text goes on S
+  seconds in (the Latest button's dot). `--demo 1 --thread 13` shows approval cards: an edit
   allowed on Device 2, a command withdrawn, a command waiting with its call, and a sub-agent's
-  command waiting after it; the tour gives it the keys, opens Deny…, and scrolls up to the bar.
+  command waiting after it. The tour (`desktop/tour.txt`) opens the blocks and walks the turns,
+  the cards' keys, Deny… and the bar; `desktop/uipass.txt` makes the step's pictures at 910 by 1050
+  units (`ui/out/zultree-uipass-*.png`).
 
 ### 6.3 Composer
 
 M7 step 2 built this (`desktop/composer.ctx`, `add_agent.ctx`, `drafts.ctx`, `attach.ctx`; the
-server's `picture.ctx`; `ui/PLAN.md` §12.18).
+server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
 
-- **The text.** A multi-line editor of the thread's own draft, two to twelve lines high: Enter
-  sends, Shift+Enter starts a new line, Tab moves on. Once the message is on its way the draft is
-  empty (Ctrl+Z brings the text back). Its hint names the agent it goes to.
-- **Who gets it.** Under the text, a picker shows the agent the message goes to, by its dot and
-  name as the transcript shows them; its menu lists the thread's agents not taken out, each by its
-  dot and name, the one picked checked, and Add agent…. The pick is the thread's draft's, kept
-  with it; with none picked, or one taken out since, the message goes to the thread's first agent
-  not taken out.
-- **Adding an agent.** A button beside the picker (and the picker's Add agent…) opens a dialog: the
-  agent is of a saved role (a list of the project's roles not deleted), of a new role described in a
-  sentence of at most 1,000 bytes, or plain; then its program, model, effort, mode and name. Picking
-  a saved role fills in its suggested program, model, effort and mode, which can be changed. Every
-  row is there whatever is picked, those that don't apply disabled, and a line of fixed height says
-  what is missing (a sentence, a model the server won't take, a name with control characters), that
+- **One frame of three rows**, rounded, on the surface, with a strong border, as high in every
+  state: the top row and the status row each a control's height, the editor four lines between.
+- **The top row.** "To: ● Builder ▾": the agent the message goes to, by its dot and name as the
+  transcript shows them, on its mark's fill; its menu lists the thread's agents not taken out,
+  each by its dot and name, the one picked checked, and Add agent…. Then + Agent. On the right the
+  picked agent's model ▾, effort ▾ and mode ▾. While the picked agent's turn runs, "● running turn
+  10" in the info colour and Stop (outlined in the danger colour), which stops that agent's turn,
+  come before them.
+- **The text.** A multi-line editor of the thread's own draft, four lines high, scrolled past them:
+  Enter sends, Shift+Enter starts a new line, Tab moves on. Once the message is on its way the
+  draft is empty (Ctrl+Z brings the text back). Its hint names the agent it goes to.
+- **The status row**, left to right, with Send on the right (Queue while the picked agent's turn
+  runs: the message waits for its next turn):
+  - While the client isn't connected, what stands on the warning surface ("Connection lost ·
+    retrying every 2 s · draft kept", "Connecting · draft kept", "The server refused this app ·
+    draft kept", …), why in its tooltip. The link tries again by itself.
+  - The draft's pictures as chips: a small picture, its name and ✕; a click, Enter or Space shows
+    it whole, Delete or Backspace while it has the focus removes it, its tooltip says what is sent.
+    Past three, the first two are chips and a "+N" button's menu has the others, an item removing
+    each.
+  - A note of what went wrong (a picture not added, a message not sent and why), the last one cut
+    with dots, every one in its tooltip.
+  - "2 queued ▾" while your messages wait for their agents' next turns: its menu lists them, each
+    by its agent's dot and name and its first line (its first 200 bytes), an item taking it out
+    before the agent has it (`remove_message`); the menu closes when what waits changes while it is
+    open. The transcript says the same under each message.
+  - "applies next turn" after a model, effort or mode was changed (by its menu or Other model…)
+    while the agent's turn ran, until that turn is no longer the one running; each thread its
+    own; its tooltip says whose.
+  - "Enter queues for the next turn" while the picked agent works and nothing else shows.
+- **Who gets it.** The pick is the thread's draft's, kept with it; with none picked, or one taken
+  out since, the message goes to the thread's first agent not taken out. A failed turn's Reuse
+  the message picks that turn's agent.
+- **Adding an agent.** + Agent (and the picker's Add agent…) opens a dialog: the agent is of a
+  saved role (a list of the project's roles not deleted), of a new role described in a sentence of
+  at most 1,000 bytes, or plain; then its program, model, effort, mode and name. Picking a saved
+  role fills in its suggested program, model, effort and mode, which can be changed. Every row is
+  there whatever is picked, those that don't apply disabled, and a line of fixed height says what
+  is missing (a sentence, a model the server won't take, a name with control characters), that
   the agent is being added, or why the server refused; the dialog keeps its size and its buttons
   stay put. Once the server has added the agent the dialog closes and the picker picks it; closed
   and opened again for the same thread meanwhile, it still waits for that answer.
-- **The agent's model, effort and mode.** Beside the picker, three menus for the picked agent:
-  its model (the program's own, then Claude's `default`, `opus`, `fable`, `sonnet` and `haiku`, or
-  Codex's models as the server lists them, and Other model…, a dialog for any name the server takes:
-  at most 100 letters, digits and `. _ : / [ ] -`, a fixed line saying when it isn't one); its effort
-  (the program's own, then Claude's `low` to `max`, or the efforts Codex's model takes, else
-  `low` to `max`); its mode (§4.9). A change applies from the agent's next turn.
-- **Queueing.** Send says Queue while the picked agent's turn runs: the message waits for its next
-  turn. Every message of yours waiting for its agent's turn shows above the text, who it waits for
-  and its first line, with Remove, which takes it out before the agent has it (`remove_message`);
-  the transcript says the same under the message.
+- **The agent's model, effort and mode.** Their menus are for the picked agent: its model (the
+  program's own, then Claude's `default`, `opus`, `fable`, `sonnet` and `haiku`, or Codex's models
+  as the server lists them, and Other model…, a dialog for any name the server takes: at most 100
+  letters, digits and `. _ : / [ ] -`, a fixed line saying when it isn't one); its effort (the
+  program's own, then Claude's `low` to `max`, or the efforts Codex's model takes, else `low` to
+  `max`); its mode (§4.9). A change applies from the agent's next turn. A failed turn's Pick a
+  model opens the model menu of that turn's agent.
 - **Pictures.** Ctrl+V pastes the clipboard's picture before its text (Ctrl+Shift+V the text), and
-  files dropped anywhere on the thread's tab are read; each shows as a thumbnail above the text (its
-  tooltip what is sent, a click shows it whole, its corner button or Delete removes it). A picture
-  is kept in the form it is sent in: Claude's limits, the Messages API's, are PNG, JPEG, GIF or
-  WebP, 5 MB a picture and 20 pictures a message, and Claude scales a picture down to 2576 pixels a
-  side and 4784 tiles of 28 pixels; a file within all of that goes as it is, any other is scaled to
-  that size and written as a PNG (a JPEG when the PNG is over 5 MB). A message's pictures are at
-  most 20 MiB in all (an API request is at most 32 MB, and base64 makes them a third larger); one
-  past it is refused with a note. A file that is no picture is refused with a note (not attached as
-  a path: the path is the client's). Send sends the pictures with the text, as binary messages just
-  before it (§5.3); the server keeps them in the thread's folder and gives them to the agent (§4.1).
-  A message of pictures alone may go without text. Once on its way, the message's text and
-  pictures leave the draft, and the app keeps them until the server answers: taken, they go;
-  refused, or the connection dropped before the answer, they come back into the draft (after any
-  pictures added since; the text where the draft has none), with a line that says why. A message
-  longer than the server takes (4 MiB) isn't sent, and says so. In the transcript your message shows its
-  pictures as thumbnails, each fetched from the server once (`picture`); a click shows one whole.
+  files dropped anywhere on the thread's tab are read; each shows as a chip in the status row. A
+  picture is kept in the form it is sent in: a PNG, JPEG, GIF
+  or WebP of at most 5 MB, 2576 pixels a side and 4784 tiles of 28 pixels goes as it is; any other
+  is scaled to that size and written as a PNG (a JPEG when the PNG is over 5 MB), and a message
+  takes at most 20 pictures. A message's
+  pictures are at most 20 MiB in all; one past it is refused with a note. A file that is no
+  picture is refused with a note. Send sends the pictures with the text,
+  as binary messages just before it (§5.3); the server keeps them in the thread's folder and gives
+  them to the agent (§4.1). A message of pictures alone may go without text. Once on its way, the
+  message's text and pictures leave the draft, and the app keeps them until the server answers:
+  taken, they go; refused, or the connection dropped before the answer, they come back into the
+  draft (after any pictures added since; the text where the draft has none), with a note that
+  says why. A message longer than the server takes (4 MiB) isn't sent, and says so.
 - **`@` paths.** An `@` at the start of a word, and what follows it up to the caret, offers the
-  thread's slot's files in a list above the text (§5.3's `list_files`, asked for again at each new
-  `@`; the paths it had stay until the answer comes): those whose file name starts with what was
-  typed first, then those whose path does, then those that hold it, letters of either case alike, at
-  most 50; until they come, a line says they are being listed. A new `@` asks for them again only
-  where those the app has are another thread's or older than 30 seconds. A path with a control
-  character, or one that isn't UTF-8, isn't offered. Up and Down pick (round from one end to the
-  other), Enter, Tab or a click puts `@PATH ` in place of the word (`@"PATH" ` where the path has a
-  space or a quote, its quotes and backslashes after a backslash), Escape closes the list until
-  the text changes. The editor keeps the keyboard throughout.
+  thread's slot's files in a list that floats above the text (§5.3's `list_files`, asked for again
+  at each new `@`; the paths it had stay until the answer comes): those whose file name starts
+  with what was typed first, then those whose path does, then those that hold it, letters of
+  either case alike, at most 50; until they come, a line says they are being listed. A new `@`
+  asks for them again only where those the app has are another thread's or older than 30 seconds.
+  A path with a control character, or one that isn't UTF-8, isn't offered. Up and Down pick (round
+  from one end to the other), Enter, Tab or a click puts `@PATH ` in place of the word (`@"PATH" `
+  where the path has a space or a quote, its quotes and backslashes after a backslash), Escape
+  closes the list until the text changes. The editor keeps the keyboard throughout.
 - **Up** on the first line recalls your earlier prompts in this thread, newest first (not messages
   agents sent with the zultree tools); Down on the last line goes back toward the draft you had,
   which comes back after the newest. Editing a recalled prompt makes it the draft.
@@ -1176,10 +1258,12 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18).
   agent picked isn't written. A file of a later version is read as none and never written over.
   As the app starts it reads the drafts of its server; a draft whose thread the server no longer
   lists goes when the thread list comes. A demo reads and writes none.
-- Everything takes the keyboard (the picker, the menus, the dialogs, Remove, the thumbnails) and
-  shows in the dark and light palettes and in `en-XA`. `--demo 1 --thread 9` shows a message's
-  picture, the slot's files for `@` and two saved roles; thread 13 a message waiting. The tour
-  (`desktop/tour.txt`) opens the picker, the model menu, Add agent and the `@` list.
+- Everything takes the keyboard (the picker, the menus, the chips, the queued menu, Stop, the
+  dialogs) and shows in the dark and light palettes and in `en-XA`. `--demo 1 --thread 9` shows a
+  message's picture, the slot's files for `@`, two saved roles, Claude 1 working (running turn 5,
+  Stop, Queue) and two messages waiting; thread 13 a message waiting. `--demo-link down` shows the
+  connection lost. The tour (`desktop/tour.txt`) opens the picker, the model menu, Add agent, the
+  `@` list, the queued menu and a change that applies next turn.
 
 ### 6.4 Todo lists
 
@@ -1459,7 +1543,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 4. Todo lists (section 6.4).
 - [ ] 5. The diff view (section 6.5).
 - [ ] 6. Several servers at once.
-- [ ] 7. A UI pass over the transcript and composer, with the wireframes' Transcript frame as the
+- [x] 7. A UI pass over the transcript and composer, with the wireframes' Transcript frame as the
   guide (M8 does the other frames). Done before step 5.
 
 **Done when:** you use it for daily work on zlang.

@@ -26,7 +26,8 @@ namespace desk {
         t.warning = ui::Color{ r = 227, g = 179, b = 65, .. }           // #e3b341
         t.info = ui::Color{ r = 138, g = 180, b = 255, .. }             // #8ab4ff
         t.warning_surface = ui::Color{ r = 43, g = 38, b = 24, .. }     // #2b2618
-        t.info_surface = ui::Color{ r = 30, g = 44, b = 72, .. }        // #1e2c48
+        t.info_surface = ui::Color{ r = 30, g = 44, b = 72, .. }        // #1e2c48, your message
+        t.danger_surface = ui::Color{ r = 58, g = 32, b = 35, .. }      // #3a2023, an error
         t.diff_added = ui::Color{ r = 29, g = 51, b = 37, .. }          // #1d3325
         t.diff_removed = ui::Color{ r = 58, g = 32, b = 35, .. }        // #3a2023
         t.control_hovered = null
@@ -60,6 +61,7 @@ namespace desk {
         t.info = ui::Color{ r = 40, g = 90, b = 186, .. }
         t.warning_surface = ui::Color{ r = 251, g = 241, b = 217, .. }
         t.info_surface = ui::Color{ r = 229, g = 237, b = 252, .. }
+        t.danger_surface = ui::Color{ r = 253, g = 236, b = 235, .. }
         t.diff_added = ui::Color{ r = 220, g = 242, b = 227, .. }
         t.diff_removed = ui::Color{ r = 251, g = 226, b = 225, .. }
         t.control_hovered = null

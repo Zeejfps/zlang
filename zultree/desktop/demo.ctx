@@ -2,10 +2,13 @@
 // client does not know yet) and the panel's tests. The app's server, connected, has two projects:
 // zlang, its threads idle, running, and one an agent started that waits for an approval; and
 // kotor, folded, one of its threads running. With more servers, two more, folded: one connecting,
-// one down. Thread 9 has two agents (`--demo 1 --thread 9`, PLAN.md §6.2): Claude 1 answers a
-// question with code blocks (coloured; ui/PLAN.md §12.15), runs a command and edits a file; Codex
-// 2 is added, caught up, runs the tests (a long output that fails) and is denied an edit; each
-// turn's end says how many files it changed. Thread 13, in Ask
+// one down. Thread 9 has two agents (`--demo 1 --thread 9`, PLAN.md §6.2), its events at their
+// times over the last forty minutes: Claude 1 thinks, reads a file, answers a question with code
+// blocks (coloured; ui/PLAN.md §12.15), runs a command and edits a file; Codex 2 is added, caught
+// up, runs the tests (a long output that fails, its command in Codex's PowerShell wrapper) and is
+// denied an edit; each turn's end says how many files it changed. Codex 2's next turn is
+// interrupted, and the one after fails for a model that doesn't exist. Claude 1's last turn runs,
+// its answer still coming, two messages of yours waiting for its next. Thread 13, in Ask
 // mode, waits for two approvals of commands (its own, and its sub-agent's), after one of an edit
 // answered on another device and one withdrawn (`--demo 1 --thread 13`: its cards, PLAN.md §4.9). With
 // `--demo-notice S`, S seconds in, thread 12's turn ends and an agent of thread 3 asks for an
@@ -73,7 +76,7 @@ namespace desk {
 
     const DEMO_THREADS: [10]DemoThread = [
         DemoThread{ id = 3, project = 1, title = "ui: multi-line editor", ago = DAY_MS + HOUR_MS, .. },
-        DemoThread{ id = 9, project = 1, title = "std: json reader", ago = 2 * HOUR_MS + 5 * MINUTE_MS, .. },
+        DemoThread{ id = 9, project = 1, title = "std: json reader", running = true, .. },
         DemoThread{ id = 12, project = 1, title = "zultree: connections", running = true, .. },
         DemoThread{ id = 13, project = 1, title = "review: conn.ctx", approvals = 2, parent = 12, mode = proto::Mode::ask, .. },
         DemoThread{ id = 5, project = 2, title = "parity: combat rolls", ago = 3 * HOUR_MS, .. },
@@ -123,83 +126,118 @@ namespace desk {
         _ = set_folded{ settings = &app.settings, server = hash_server{ address = "10.0.0.5:7421" }, project = 0, folded = true }
     }
 
-    // Thread 9's two agents, Claude 1 and Codex 2, as the thread list gives them, and its
-    // transcript: Claude 1 answers with code, runs the tests and edits a file, its turn changing
-    // two files; Codex 2 is added, caught up on that turn, runs the tests (a long output that
-    // fails) and is denied an edit, its turn changing one file; as the client makes them of the
-    // events.
+    // Thread 9's two agents, Claude 1 and Codex 2, as the thread list gives them (Claude 1
+    // working), and its transcript, as the client makes it of the events, each at its time in the
+    // last forty minutes: Claude 1 answers with code, thinking first, reads the reader, runs the
+    // tests and edits a file, its turn changing two files; Codex 2 is added, caught up on that
+    // turn, runs the tests (a long output that fails) and is denied an edit, its turn changing one
+    // file; Codex 2's next turn is interrupted; changed to a model that doesn't exist, its turn
+    // after fails; Claude 1's last turn runs (its search done, its text still coming), and two
+    // messages of yours wait for it.
     fn add_demo_review { mut app: App } -> ! {
-        for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::auto_edit }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-5.1-codex", mode = proto::Mode::ask }] {
+        for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, running = true }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-6-preview", effort = "", mode = proto::Mode::ask, running = false }] {
             let mut agent = client::Agent{
                 thread = 9, number = a.number, agent = a.agent, model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = a.mode, name = client::new_text{ client = app.client },
-                running = false, approvals = 0, process = false, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+                running = a.running, approvals = 0, process = a.running, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
             }
             try client::add_text{ text = &agent.model, bytes = a.model }
+            try client::add_text{ text = &agent.effort, bytes = a.effort }
             try list::push{ list = &app.client.agents, item = agent }
         }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
         let no_files: [0]proto::FileChange = []
         let no_patterns: [0][]u8 = []
         let demo_pictures: [1]proto::Picture = [proto::Picture{ name = DEMO_PICTURE, media = proto::Media::png, size = 4210 }]
-        let claude: [_]proto::Event = [
-            proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null },
-            proto::Event::user_text{ text = DEMO_QUESTION, by = null, pictures = demo_pictures[..] },
-            proto::Event::turn_started{ turn = 1 },
-            proto::Event::text{ item = 1, text = DEMO_ANSWER },
-            proto::Event::tool_started{ item = 2, id = "t2", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test std/tests json\",\"description\":\"Run the JSON tests\"}" } },
-            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"tests: 41 run, 41 passed\"" }, failed = false, exit_code = null },
-            proto::Event::tool_started{ item = 3, id = "t3", name = "Edit", kind = proto::ToolKind::file_edit,
-                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"old_string\":\"text[i] == ' '\",\"new_string\":\"is_space{ c = text[i] }\"}" } },
-            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"The file C:/dev/zlang-pool/1/ctxlang/std/json.ctx has been updated.\"" }, failed = false, exit_code = null },
-            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 18240, output_tokens = 412, cost_usd = 0.0213 } },
-            proto::Event::checkpoint{ turn = 1, base = "a1", commit = "b2", files = no_files[..], count = 2, error = null },
+        // The events' times: seconds before now.
+        let start = if app.now > 40 * MINUTE_MS { app.now - 40 * MINUTE_MS } else { 0 }
+        let mut d = DemoLog{ n = 0, start }
+        let claude: [_]DemoEvent = [
+            DemoEvent{ at = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null } },
+            DemoEvent{ at = 30, event = proto::Event::user_text{ text = DEMO_QUESTION, by = null, pictures = demo_pictures[..] } },
+            DemoEvent{ at = 31, event = proto::Event::turn_started{ turn = 1 } },
+            DemoEvent{ at = 40, event = proto::Event::reasoning{ item = 1, text = "The reader's whitespace is in `skip_spaces`; tabs may not count. I'll read it, run the JSON tests, then fix it." } },
+            DemoEvent{ at = 44, event = proto::Event::tool_started{ item = 2, id = "t2", name = "Read", kind = proto::ToolKind::file_read, input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"offset\":80,\"limit\":45}" } } },
+            DemoEvent{ at = 45, event = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = DEMO_READ }, failed = false, exit_code = null } },
+            DemoEvent{ at = 60, event = proto::Event::text{ item = 3, text = DEMO_ANSWER } },
+            DemoEvent{ at = 70, event = proto::Event::tool_started{ item = 4, id = "t4", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test std/tests json\",\"description\":\"Run the JSON tests\"}" } } },
+            DemoEvent{ at = 95, event = proto::Event::tool_ended{ item = 4, output = json::Raw{ text = "\"tests: 41 run, 41 passed\"" }, failed = false, exit_code = 0 } },
+            DemoEvent{ at = 100, event = proto::Event::tool_started{ item = 5, id = "t5", name = "Edit", kind = proto::ToolKind::file_edit,
+                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"old_string\":\"    while i < text.len and text[i] == ' ' { i = i + 1 }\",\"new_string\":\"    while i < text.len and is_space{ c = text[i] } { i = i + 1 }\"}" } } },
+            DemoEvent{ at = 102, event = proto::Event::tool_ended{ item = 5, output = json::Raw{ text = "\"The file C:/dev/zlang-pool/1/ctxlang/std/json.ctx has been updated.\"" }, failed = false, exit_code = null } },
+            DemoEvent{ at = 155, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 72140, output_tokens = 1210, cost_usd = 0.3112 } } },
+            DemoEvent{ at = 156, event = proto::Event::checkpoint{ turn = 1, base = "a1", commit = "b2", files = no_files[..], count = 2, error = null } },
         ]
-        let mut n: u64 = 0
-        for e in claude {
-            n = n + 1
-            try client::apply_event{ client = app.client, &entries, n, agent = 1, event = e }
-        }
-        let codex: [_]proto::Event = [
-            proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "", mode = proto::Mode::ask, name = "", role = "Reviewer", role_id = 1, role_version = 3, new_role = null },
-            proto::Event::user_text{ text = "Review Claude's change to the reader and run the tests.", by = null, pictures = null },
-            proto::Event::caught_up{ after = 0, through = 1, fresh = false, turns = 1, messages = 2, tools = 2, left = 0, text = DEMO_CATCH_UP },
-            proto::Event::turn_started{ turn = 2 },
-            proto::Event::text{ item = 4, text = "Running the whole std suite first." },
-            proto::Event::tool_started{ item = 5, id = "c5", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test ctxlang/std/tests\",\"cwd\":\"C:/dev/zlang-pool/1\"}" } },
+        for e in claude { try add_demo_event{ app, &entries, &d, agent = 1, e } }
+        let codex: [_]DemoEvent = [
+            DemoEvent{ at = 300, event = proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "", mode = proto::Mode::ask, name = "", role = "Reviewer", role_id = 1, role_version = 3, new_role = null } },
+            DemoEvent{ at = 320, event = proto::Event::user_text{ text = "Review Claude's change to the reader and run the tests.", by = null, pictures = null } },
+            DemoEvent{ at = 321, event = proto::Event::caught_up{ after = 0, through = 1, fresh = false, turns = 1, messages = 2, tools = 3, left = 0, text = DEMO_CATCH_UP } },
+            DemoEvent{ at = 322, event = proto::Event::turn_started{ turn = 2 } },
+            DemoEvent{ at = 330, event = proto::Event::text{ item = 6, text = "Running the whole std suite first." } },
+            DemoEvent{ at = 331, event = proto::Event::tool_started{ item = 7, id = "c7", name = "commandExecution", kind = proto::ToolKind::command,
+                input = json::Raw{ text = "{\"command\":\"\\\"C:\\\\\\\\WINDOWS\\\\\\\\System32\\\\\\\\WindowsPowerShell\\\\\\\\v1.0\\\\\\\\powershell.exe\\\" -Command 'ctxc test ctxlang/std/tests'\",\"cwd\":\"C:/dev/zlang-pool/1\"}" } } },
         ]
-        for e in codex {
-            n = n + 1
-            try client::apply_event{ client = app.client, &entries, n, agent = 2, event = e }
-        }
+        for e in codex { try add_demo_event{ app, &entries, &d, agent = 2, e } }
         // The command's output streams in, 58 tests and a failure.
         for k in 1..59 {
             let mut buf: [64]u8
             let mut f = std::fixed::new{ buf = buf[..] }
             let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
             try std::utf8::push_fmt{ &b, text = @fmt("ok {} - json::reads_case_{}\n", k, k) }
-            n = n + 1
-            try client::apply_event{ client = app.client, &entries, n, agent = 2, event = proto::Event::tool_output_delta{ item = 5, text = std::utf8::view{ b }.bytes } }
+            try add_demo_event{ app, &entries, &d, agent = 2, e = DemoEvent{ at = 332, event = proto::Event::tool_output_delta{ item = 7, text = std::utf8::view{ b }.bytes } } }
         }
-        let after: [_]proto::Event = [
-            proto::Event::tool_output_delta{ item = 5, text = "not ok 59 - json::tabs_are_space\n  expected [1, 2], got a malformed{ at = 1 }\ntests: 59 run, 58 passed, 1 failed\n" },
-            proto::Event::tool_ended{ item = 5, output = json::Raw{ text = "null" }, failed = true, exit_code = 1 },
-            proto::Event::tool_started{ item = 6, id = "c6", name = "fileChange", kind = proto::ToolKind::file_edit,
-                input = json::Raw{ text = "[{\"path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"kind\":{\"type\":\"update\"},\"diff\":\"-    c == ' '\\n+    c == ' ' or c == '\\\\t'\"}]" } },
-            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/dev/zlang-pool/1/ctxlang/std/json.ctx", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "c6", why = null, sub_agent = null, root = null },
-            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = false, mode = null, by = null, cancel = null },
-            proto::Event::tool_ended{ item = 6, output = json::Raw{ text = "\"declined\"" }, failed = true, exit_code = null },
-            proto::Event::text{ item = 7, text = "One test fails: `is_space` doesn't take a tab. I was denied the fix to `json.ctx`, so the change stays as Claude left it." },
-            proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 30112, output_tokens = 830, cost_usd = null } },
-            proto::Event::checkpoint{ turn = 2, base = "b2", commit = "c3", files = no_files[..], count = 1, error = null },
+        let after: [_]DemoEvent = [
+            DemoEvent{ at = 360, event = proto::Event::tool_output_delta{ item = 7, text = "not ok 59 - json::tabs_are_space\n  expected [1, 2], got a malformed{ at = 1 }\ntests: 59 run, 58 passed, 1 failed\n" } },
+            DemoEvent{ at = 361, event = proto::Event::tool_ended{ item = 7, output = json::Raw{ text = "null" }, failed = true, exit_code = 1 } },
+            DemoEvent{ at = 370, event = proto::Event::tool_started{ item = 8, id = "c8", name = "fileChange", kind = proto::ToolKind::file_edit,
+                input = json::Raw{ text = "[{\"path\":\"C:/dev/zlang-pool/1/ctxlang/std/json.ctx\",\"kind\":{\"type\":\"update\"},\"diff\":\"@@ -3 +3 @@\\n-    c == ' '\\n+    c == ' ' or c == '\\\\t'\"}]" } } },
+            DemoEvent{ at = 371, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/dev/zlang-pool/1/ctxlang/std/json.ctx", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "c8", why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 380, event = proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = false, mode = null, by = null, cancel = null } },
+            DemoEvent{ at = 381, event = proto::Event::tool_ended{ item = 8, output = json::Raw{ text = "\"declined\"" }, failed = true, exit_code = null } },
+            DemoEvent{ at = 390, event = proto::Event::text{ item = 9, text = "One test fails: `is_space` doesn't take a tab. I was denied the fix to `json.ctx`, so the change stays as Claude left it." } },
+            DemoEvent{ at = 392, event = proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 30112, output_tokens = 830, cost_usd = null } } },
+            DemoEvent{ at = 393, event = proto::Event::checkpoint{ turn = 2, base = "b2", commit = "c3", files = no_files[..], count = 1, error = null } },
+            // Turn 3, stopped part way.
+            DemoEvent{ at = 900, event = proto::Event::user_text{ text = "Look for other places that take only a space as whitespace.", by = null, pictures = null } },
+            DemoEvent{ at = 901, event = proto::Event::turn_started{ turn = 3 } },
+            DemoEvent{ at = 940, event = proto::Event::text{ item = 10, text = "I found a second path when the input ends after a delimiter…" } },
+            DemoEvent{ at = 960, event = proto::Event::turn_ended{ turn = 3, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 12030, output_tokens = 210, cost_usd = null } } },
+            // A model that doesn't exist: turn 4 fails.
+            DemoEvent{ at = 1200, event = proto::Event::agent_changed{ agent = proto::Agent::codex, model = "gpt-6-preview", effort = "", name = "", fresh = false, role = "Reviewer", role_id = 1, role_version = 3 } },
+            DemoEvent{ at = 1210, event = proto::Event::user_text{ text = "Go on with the new model.", by = null, pictures = null } },
+            DemoEvent{ at = 1211, event = proto::Event::turn_started{ turn = 4 } },
+            DemoEvent{ at = 1213, event = proto::Event::error{ text = "Model not found: gpt-6-preview" } },
+            DemoEvent{ at = 1214, event = proto::Event::turn_ended{ turn = 4, end = proto::TurnEnd::failed, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } },
         ]
-        for e in after {
-            n = n + 1
-            try client::apply_event{ client = app.client, &entries, n, agent = 2, event = e }
-        }
-        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = n, entries, .. } }
+        for e in after { try add_demo_event{ app, &entries, &d, agent = 2, e } }
+        // Claude 1's turn 5 runs; two messages wait for its next.
+        let running: [_]DemoEvent = [
+            DemoEvent{ at = 2300, event = proto::Event::user_text{ text = "Now check the empty-input case.", by = null, pictures = null } },
+            DemoEvent{ at = 2301, event = proto::Event::turn_started{ turn = 5 } },
+            DemoEvent{ at = 2310, event = proto::Event::tool_started{ item = 11, id = "t11", name = "Grep", kind = proto::ToolKind::search, input = json::Raw{ text = "{\"pattern\":\"skip_spaces\",\"path\":\"ctxlang/std\"}" } } },
+            DemoEvent{ at = 2311, event = proto::Event::tool_ended{ item = 11, output = json::Raw{ text = "\"ctxlang/std/json.ctx\\nctxlang/std/tests/json_test.ctx\\nctxlang/std/toml.ctx\"" }, failed = false, exit_code = null } },
+            DemoEvent{ at = 2330, event = proto::Event::text_delta{ item = 12, text = "Three files call `skip_spaces`. I'm checking the empty-input case" } },
+            DemoEvent{ at = 2340, event = proto::Event::user_text{ text = "Then the trailing commas.", by = null, pictures = null } },
+            DemoEvent{ at = 2350, event = proto::Event::user_text{ text = "And write down what you changed in the PR text.", by = null, pictures = null } },
+        ]
+        for e in running { try add_demo_event{ app, &entries, &d, agent = 1, e } }
+        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = d.n, entries, .. } }
     }
 
-    struct DemoAgent { number: u32, agent: proto::Agent, model: []u8, mode: proto::Mode }
+    struct DemoAgent { number: u32, agent: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, running: bool }
+
+    // A made-up event and when it happened, seconds after its log's start; the log's last number
+    // and its start (milliseconds since 1970).
+    struct DemoEvent { at: u64, event: proto::Event }
+    struct DemoLog { n: u64, start: u64 }
+
+    fn add_demo_event { app: App, mut entries: list::List(client::Entry, heap::Heap), mut d: DemoLog, agent: u32, e: DemoEvent } -> ! {
+        d.n = d.n + 1
+        try client::apply_event{ client = app.client, &entries, n = d.n, agent, time = d.start + e.at * SECOND_MS, event = e.event }
+    }
+
+    // What the demo's read of json.ctx gave back: forty-five lines.
+    const DEMO_READ: []u8 = "\"80\\tfn skip_spaces { text: []u8, at: usize } -> usize {\\n81\\t    let mut i = at\\n82\\t    while i < text.len and text[i] == ' ' { i = i + 1 }\\n83\\t    return i\\n84\\t}\\n85\\n86\\t// The value at `at`.\\n87\\tfn read_value { text: []u8, at: usize } -> !Value {\\n88\\t    let i = skip_spaces{ text, at }\\n89\\t    if i >= text.len { return end_of_input }\\n90\\t    match text[i] {\\n91\\t        '{' => return read_object{ text, at = i },\\n92\\t        '[' => return read_array{ text, at = i },\\n93\\t        '\\\"' => return read_string{ text, at = i },\\n94\\t        else => return read_scalar{ text, at = i },\\n95\\t    }\\n96\\t}\\n97\\n98\\tfn read_array { text: []u8, at: usize } -> !Value {\\n99\\t    let mut i = skip_spaces{ text, at = at + 1 }\\n100\\t    let mut items = list::new(Value){ .. }\\n101\\t    while i < text.len and text[i] != ']' {\\n102\\t        let v = try read_value{ text, at = i }\\n103\\t        try list::push{ list = &items, item = v.value }\\n104\\t        i = skip_spaces{ text, at = v.end }\\n105\\t        if i < text.len and text[i] == ',' { i = i + 1 }\\n106\\t    }\\n107\\t    return Value{ .. }\\n108\\t}\\n109\\n110\\tfn read_object { text: []u8, at: usize } -> !Value {\\n111\\t    let mut i = skip_spaces{ text, at = at + 1 }\\n112\\t    while i < text.len and text[i] != '}' {\\n113\\t        let k = try read_string{ text, at = i }\\n114\\t        i = skip_spaces{ text, at = k.end }\\n115\\t        if i >= text.len or text[i] != ':' { return malformed{ at = i } }\\n116\\t        let v = try read_value{ text, at = i + 1 }\\n117\\t        i = skip_spaces{ text, at = v.end }\\n118\\t        if i < text.len and text[i] == ',' { i = i + 1 }\\n119\\t    }\\n120\\t    return Value{ .. }\\n121\\t}\\n122\\n123\\t// The end of the reader.\\n124\\t\""
 
     const DEMO_CATCH_UP: []u8 =
         \\<zultree-catch-up>
@@ -238,7 +276,7 @@ namespace desk {
                 input = json::Raw{ text = "{\"command\":\"git log --oneline -20 -- zultree/server/src/conn.ctx\"}" }, patterns = no_patterns[..], call = "s4", why = "Look for when the reply's error text changed", sub_agent = true, root = null },
             proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null, pictures = null },
         ]
-        for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
+        for e at i in events { try client::apply_event{ time = 0, client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
@@ -269,9 +307,15 @@ namespace desk {
         \\```
 
     // Thread 12's turn ends (the turn-done event, as a followed thread's would come), thread 3's
-    // agent asks for an approval (a new thread list with it), and thread 12's agent ticks a todo
-    // item (a record, as the server would send it): what --demo-notice does.
+    // agent asks for an approval (a new thread list with it), thread 12's agent ticks a todo item
+    // (a record, as the server would send it), and Claude 1's answer in thread 9 goes on (the
+    // transcript's Latest button says more came): what --demo-notice does.
     fn end_demo_turn { mut app: App } -> ! {
+        if let tr = client::find_transcript{ client = app.client, thread = 9 } {
+            tr.received = tr.received + 1
+            tr.changes = tr.changes +% 1
+            try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = proto::Event::text_delta{ item = 12, text = ": an empty input reads as `end_of_input`, and an input of spaces alone too." } }
+        }
         if let p = client::find_todos{ client = app.client, project = 1 } {
             try todos::apply{ model = &p.model, record = proto::TodoRecord{ n = p.model.version + 1, time = app.now, by = proto::By::agent{ thread = 12, agent = 1 }, change = proto::TodoChange::set_state{ item = 6, state = proto::TodoState::done } } }
         }

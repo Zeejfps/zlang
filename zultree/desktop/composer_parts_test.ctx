@@ -77,7 +77,7 @@ fn make_two { mut app: desk::App, running: bool, events: []proto::Event, agents:
     try add_listed_agent{ &app, thread = 9, number = 2, kind = proto::Agent::codex, running }
     try add_listed_agent{ &app, thread = 10, number = 1, kind = proto::Agent::claude, running = false }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+    for e at i in events { try client::apply_event{ time = 0, client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
     try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
 }
 
@@ -162,8 +162,9 @@ fn sends_to_the_agent_picked_and_remembers_it { mut t: Test, mut mem: Mem, mut t
     @expect(&t, is_clean{ r })
 }
 
-// A message sent while its agent works waits for the agent's next turn: Send says Queue, and the
-// message shows above the text, who it waits for, with Remove, which takes it out.
+// A message sent while its agent works waits for the agent's next turn: Send says Queue, the
+// status row says how many wait, and its menu lists them, who each waits for and its first line,
+// an item taking one out.
 #test
 fn shows_and_removes_what_waits { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
@@ -180,12 +181,16 @@ fn shows_and_removes_what_waits { mut t: Test, mut mem: Mem, mut threads: Thread
     let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
     draft.agent = 2
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
-    // Only the waiting one, keyed by its event's number, with its first line.
+    // One waits: the status row says so; Codex 2 works: Send says Queue, its turn runs.
+    @expect(&t, count_text_with{ ui = r.ui, part = "1 queued" } == 1)
+    @expect(&t, count_text_with{ ui = r.ui, part = "Queue" } == 1)
+    @expect(&t, count_text_with{ ui = r.ui, part = "running turn 1" } == 1 and ui::find_node{ ui = r.ui, path = "stop" } != null)
+    // Its menu: only the waiting one, keyed by its event's number, with its first line.
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "queued" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, ui::find_node{ ui = r.ui, path = "#3/remove queued" } != null and ui::find_node{ ui = r.ui, path = "#1/remove queued" } == null)
-    @expect(&t, count_text_with{ ui = r.ui, part = "Queued for Codex 2:" } == 1 and count_text_with{ ui = r.ui, part = "and then this" } == 1)
+    @expect(&t, count_text_with{ ui = r.ui, part = "Codex 2: and then this" } == 1)
     @expect(&t, count_text_with{ ui = r.ui, part = "second line" } == 0)
-    // Codex 2 works: Send says Queue.
-    @expect(&t, count_text_with{ ui = r.ui, part = "Queue" } == 2)
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#3/remove queued" })
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"remove_message\",\"request\":1,\"thread\":9,\"message\":3}\n")
@@ -596,7 +601,7 @@ fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threa
     _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
     let mut r = try make_rig{ heap = &h }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Add an agent to the thread: of a saved role, of a new role, or plain" })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, app.adding_agent.open)
     let plain = find_rect{ ui = r.ui, path = "Add an agent" }

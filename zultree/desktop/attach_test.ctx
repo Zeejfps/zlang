@@ -144,7 +144,7 @@ fn pastes_a_picture_into_the_composer_and_removes_it { mut t: Test, mut mem: Mem
     _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
     let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
-    // The picture, not the text: a thumbnail above the text, its texture made.
+    // The picture, not the text: a chip in the status row, its little picture's texture made.
     @expect(&t, draft.attachments.len == 1)
     @expect(&t, ui::get_edit_text{ edit = draft.edit }.len == 0)
     @expect(&t, ui::find_node{ ui, path = "#0/picture" } != null)
@@ -154,7 +154,7 @@ fn pastes_a_picture_into_the_composer_and_removes_it { mut t: Test, mut mem: Mem
     ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } }
     @expect(&t, draft.attachments.len == 0)
     @expect(&t, d.images_freed == d.images_made)
-    // Pasted again (the editor given the focus back), then Delete on its focused thumbnail.
+    // Pasted again (the editor given the focus back), then Delete on its focused chip.
     let again = ui::find_node{ ui, path = "message" } ifnull { return }
     _ = ui_test::move_pointer{ &ui, x = again.rect.x + 20, y = again.rect.y + again.rect.h / 2 }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }

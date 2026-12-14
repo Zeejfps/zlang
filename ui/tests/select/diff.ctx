@@ -1,0 +1,132 @@
+// A diff's lines as a selectable long text (plan section 12.11, add_selectable_diff_text): each
+// line whose paragraph starts with `+` on the theme's diff_added fill and with `-` on its
+// diff_removed, the element's whole width, a wrapped line's second row too; others on none. It
+// selects and copies as any long text does.
+
+use std::{Mem, Test, heap}
+
+const DIFF: []u8 = "@@ -1 +1 @@\n-old line\n+new line that is long enough to wrap in the narrow column here\n same\n"
+
+struct Diff { select: ui::TextSelection, lines: ui::TextLines }
+
+fn get_diff { mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    if key != 0 or part > 0 { return null }
+    return DIFF
+}
+
+fn show_diff { mut ui: ui::Ui, mut d: Diff } {
+    _ = ui::begin_selection{ &ui, id = "diff", select = &d.select, rows = null, opts = ui::SelectOpts{ .. } }
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 200.0 }, padding = ui::inset{ by = 10.0 }, .. }, .. } }
+    ui::add_selectable_diff_text{ &ui, key = 0, part = 0, text = DIFF, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, .. }, .. }, lines = &d.lines, version = 1 }
+    ui::end{ &ui, scope = col }
+    let asked = ui::end_selection{ &ui, select = &d.select }
+    if asked { ui::copy_selection{ &ui, select = &d.select, rows = null, text_of = get_diff{ _ } } }
+}
+
+fn step_diff { mut w: World, mut d: Diff } {
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_diff{ &d, _ } }
+}
+
+// The fills of the last frame in `color`: how many, and the first one's rectangle.
+struct Fills { count: u32 = 0, first: ui::Rect = ui::Rect{ .. } }
+
+fn find_fills { ui: ui::Ui, color: ?ui::Color } -> Fills {
+    let mut f = Fills{ .. }
+    let want = color ifnull { return f }
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is rect{ rect, style } {
+            if style.fill == want {
+                if f.count == 0 { f.first = rect }
+                f.count = f.count + 1
+            }
+        }
+    }
+    return f
+}
+
+// Whether a rectangle of the last frame filled with a diff's colour starts at `y`.
+fn has_fill_at { ui: ui::Ui, y: i32 } -> bool {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is rect{ rect, style } {
+            if rect.y == y and (style.fill == ui.theme.diff_added or style.fill == ui.theme.diff_removed) { return true }
+        }
+    }
+    return false
+}
+
+fn check_diff_fills { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale }
+    let mut h = heap::new{ &mem }
+    let mut d = Diff{ select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap = &h } }
+    for _ in 0..3 { step_diff{ &w, &d } }
+    let removed = find_fills{ ui = w.ui, color = w.ui.theme.diff_removed }
+    let added = find_fills{ ui = w.ui, color = w.ui.theme.diff_added }
+    let old = find_line{ ui = w.ui, text = "-old line" } ifnull Spot{ .. }
+    // one removed line, on its own row, as wide as the element (its padding too)
+    @expect(&t, removed.count == 1)
+    @expect(&t, removed.first.y == old.y)
+    @expect(&t, removed.first.w == ui::scale_length{ length = 180.0, scale })
+    // the added line wraps: each of its rows is filled
+    @expect(&t, added.count >= 2)
+    // the header and the context line have none
+    let head = find_line{ ui = w.ui, text = "@@ -1 +1 @@" } ifnull Spot{ .. }
+    let same = find_line{ ui = w.ui, text = " same" } ifnull Spot{ .. }
+    @expect(&t, not has_fill_at{ ui = w.ui, y = head.y } and not has_fill_at{ ui = w.ui, y = same.y })
+    // Ctrl+A and Ctrl+C copy it whole, as its bytes are
+    _ = ui_test::move_pointer{ ui = &w.ui, x = old.x + 2, y = old.y + 2 }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_diff{ &w, &d }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_diff{ &w, &d }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    step_diff{ &w, &d }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    step_diff{ &w, &d }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == DIFF)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn fills_a_diffs_lines_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_diff_fills{ &t, &mem, scale = 1.0 }
+}
+
+#test
+fn fills_a_diffs_lines_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_diff_fills{ &t, &mem, scale = 1.5 }
+}
+
+// Review of M7 step 7, #15: a long `+` line wrapped into hundreds of rows, scrolled into its
+// middle: the rows drawn, none of which starts the line, are on diff_added each (the line's first
+// byte found by its rows, once a frame, then carried), and only those in view and a view's height
+// about are drawn.
+struct Long { select: ui::TextSelection, lines: ui::TextLines, text: []u8 }
+
+fn show_long_diff { mut ui: ui::Ui, mut d: Long } {
+    let region = ui::begin_scroll{ &ui, id = "region", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 120.0 }, height = ui::fix{ size = 60.0 }, .. }, .. } }
+    ui::add_selectable_diff_text{ &ui, key = 0, part = 0, text = d.text, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, lines = &d.lines, version = 1 }
+    ui::end{ &ui, scope = region }
+}
+
+#test
+fn fills_the_middle_rows_of_a_long_added_line { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0 }
+    let mut h = heap::new{ &mem }
+    let mut bytes = std::list::new(u8){ realloc = heap::alloc, heap = &h }
+    try std::list::push{ list = &bytes, item = '+' }
+    for _ in 0..1500 { for c in "ab " { try std::list::push{ list = &bytes, item = c } } }
+    try std::list::push{ list = &bytes, item = '\n' }
+    for c in " after\n" { try std::list::push{ list = &bytes, item = c } }
+    let mut d = Long{ select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap = &h }, text = std::list::items{ list = bytes } }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long_diff{ &d, _ } } }
+    ui::set_scroll{ ui = &w.ui, id = ui::make_id{ ui = w.ui, name = "region" }, x = 0, y = 2000 }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long_diff{ &d, _ } } }
+    let added = find_fills{ ui = w.ui, color = w.ui.theme.diff_added }
+    @expect(&t, ui::count_text_lines{ lines = d.lines } > 200)
+    // rows of the middle drawn, every one filled; the line's start not among them
+    @expect(&t, added.count > 3 and added.count < 40)
+    @expect(&t, find_line{ ui = w.ui, text = "+ab ab ab ab ab" } == null)
+    @expect(&t, is_clean{ ui = w.ui })
+}

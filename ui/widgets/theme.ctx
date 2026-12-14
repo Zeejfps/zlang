@@ -75,6 +75,7 @@ namespace ui {
         t.success_surface = get_success_surface{ theme }
         t.warning_surface = get_warning_surface{ theme }
         t.info_surface = get_info_surface{ theme }
+        t.danger_surface = get_danger_surface{ theme }
         t.diff_added = get_diff_added{ theme }
         t.diff_removed = get_diff_removed{ theme }
         t.diff_added_text = get_diff_added_text{ theme }
@@ -217,6 +218,10 @@ namespace ui {
 
     fn get_info_surface { theme: Theme } -> Color {
         return theme.info_surface ifnull mix_color{ a = theme.info, b = theme.background, amount = SURFACE_TOWARDS_BACKGROUND }
+    }
+
+    fn get_danger_surface { theme: Theme } -> Color {
+        return theme.danger_surface ifnull mix_color{ a = theme.danger, b = theme.background, amount = SURFACE_TOWARDS_BACKGROUND }
     }
 
     fn get_diff_added { theme: Theme } -> Color {
@@ -457,6 +462,7 @@ namespace ui {
         n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on accent", front = t.on_accent, back = t.accent, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on background", front = t.danger, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on surface", front = t.danger, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "danger on danger_surface", front = t.danger, back = get_danger_surface{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "success on background", front = t.success, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "success on surface", front = t.success, back = t.surface, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "success on success_surface", front = t.success, back = get_success_surface{ theme = t }, least = TEXT_CONTRAST, .. } }

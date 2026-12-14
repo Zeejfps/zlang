@@ -285,25 +285,14 @@ namespace ui {
     // content `version`): part `part` of the row with `key`. Outside a scope it is an
     // add_long_text named by its key and part in the id scope open now.
     fn add_selectable_long_text { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
-        if not tree::can_record{ &ui } { return }
-        let found = select::find_text_row{ &ui, key }
-        let scope = if found != null { ui.select.open.id } else { @as(Id, id::get_seed{ ui }) }
-        let id = select::make_text_id{ scope, key, part }
-        let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
-        let row = found ifnull {
-            _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ .. } }
-            return
-        }
-        for which in 0..2 {
-            let p = select::get_pick{ ui, key, part, which } ifnull { continue }
-            let picked = select::pick_long{ &ui, p, long, text, lines }
-            select::take_pick{ &ui, key, part, row, text, font = long.font, size = long.size, which, picked }
-        }
-        select::hold_ends{ &ui, key, part, text, font = long.font }
-        let range = select::take_range{ &ui, row, part, len = text.len }
-        let element = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ selected = range, .. } }
-        if element == tree::NONE { return }
-        select::add_mark{ &ui, key, part, row, id, element, long = true, line_h = @as(i32, long.lh), pad = long.place.pad, width = long.place.width }
+        select::record_long{ &ui, key, part, text, style, box, &lines, version, diff = false }
+    }
+
+    // A diff's lines as add_selectable_long_text records a text, each line whose paragraph starts
+    // with `+` on the theme's diff_added fill and with `-` on its diff_removed, across the
+    // element's whole width (zultree's edit blocks, plan section 12.11).
+    fn add_selectable_diff_text { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
+        select::record_long{ &ui, key, part, text, style, box, &lines, version, diff = true }
     }
 
     // ---- a selectable text its caller lays out and draws
@@ -448,6 +437,29 @@ namespace ui {
     }
 
     namespace select {
+        // add_selectable_long_text's work, its lines drawn as a diff's where `diff` says.
+        fn record_long { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, diff: bool } {
+            if not tree::can_record{ &ui } { return }
+            let found = find_text_row{ &ui, key }
+            let scope = if found != null { ui.select.open.id } else { @as(Id, id::get_seed{ ui }) }
+            let id = make_text_id{ scope, key, part }
+            let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
+            let row = found ifnull {
+                _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ diff, .. } }
+                return
+            }
+            for which in 0..2 {
+                let p = get_pick{ ui, key, part, which } ifnull { continue }
+                let picked = pick_long{ &ui, p, long, text, lines }
+                take_pick{ &ui, key, part, row, text, font = long.font, size = long.size, which, picked }
+            }
+            hold_ends{ &ui, key, part, text, font = long.font }
+            let range = take_range{ &ui, row, part, len = text.len }
+            let element = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ selected = range, diff, .. } }
+            if element == tree::NONE { return }
+            add_mark{ &ui, key, part, row, id, element, long = true, line_h = @as(i32, long.lh), pad = long.place.pad, width = long.place.width }
+        }
+
         // A selectable text as it was recorded: its scope, its id (a hit region), its row's key,
         // its part, its row's place (`row`), its element, whether it is a long text, the region it
         // is in, its line height, its padding and the width its lines were broken at (a long

@@ -263,65 +263,102 @@ namespace desk {
         return NoteAt{ note, name = bytes[at + 1..end], next = end + 1 }
     }
 
-    // The composer's pictures, a row of thumbnails, each with its remove button at its corner and a
-    // tooltip of what is sent (its name, kind, size and bytes); a click shows it whole; Delete or
-    // Backspace on a focused one removes it. And the note of a picture not added.
-    fn show_attachments { mut ui: ui::Ui, mut app: App, mut draft: Draft } {
+    // The draft's pictures in the composer's status row, each a chip: its icon, its name and its
+    // remove button (its tooltip what is sent: its name, kind, size and bytes); a click on it, or
+    // Enter or Space, shows it whole, and Delete or Backspace while it has the focus removes it.
+    // Past CHIPS_MOST, the first ones are chips and a last button's menu ("+3") has the others, an
+    // item removing each. Whether it showed any.
+    fn show_attachment_chips { mut ui: ui::Ui, mut app: App, mut draft: Draft } -> bool {
         let t = ui.theme
         let lang = ui.lang
-        if draft.attachments.len > 0 {
-            // Rows that wrap at the composer's width (its width last frame), so every picture and
-            // its button can be reached.
-            let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "pictures", box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
-            let room = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "pictures" } } { r.w } else { ui.info.width }
-            let cell = ui::to_pixels{ ui, length = ATTACH_SIDE }
-            let gap = ui::to_pixels{ ui, length = t.gap }
-            let per_row = @max(ui::add_pixels{ a = room, b = gap } / @max(cell + gap, 1), 1)
-            let mut row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
-            let mut removed: ?usize = null
-            let items = list::items{ list = draft.attachments }
-            for i in 0..items.len {
-                if i > 0 and @as(i64, i) % @as(i64, per_row) == 0 {
-                    ui::end{ &ui, scope = row }
-                    row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
-                }
-                let scope = ui::push_key{ &ui, key = @as(u64, i) }
-                let mut a = items[i]
-                ui::write_fmt{ &ui, text = tr::attach_info{ lang, name = list::items{ list = a.name }, kind = get_media_name{ kind = a.media },
-                    width = @as(i64, a.width), height = @as(i64, a.height), kilobytes = @as(i64, (a.sent.len + 1023) / 1024), _ } }
-                let tip = ui::take_text{ &ui }
-                let cell = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ATTACH_SIDE }, height = ui::fix{ size = ATTACH_SIDE }, .. } }
-                if ui_pic::add_thumbnail{ &ui, heap = app.heap, pic = &a.pic, label = "picture", side = ATTACH_SIDE, opts = ui::Opts{ tip, .. } } { draft.viewing = i }
-                let thumb = ui::make_id{ ui, name = "picture" }
-                if ui::is_focused{ ui, id = thumb } {
-                    if ui::take_key{ &ui, key = ui::Key::delete, mods = 0 } or ui::take_key{ &ui, key = ui::Key::backspace, mods = 0 } { removed = i }
-                }
-                // The remove button, over the thumbnail's top right corner.
-                let side = ui::get_title_button_side{ theme = t }
-                let cell_px = ui::to_pixels{ ui, length = ATTACH_SIDE }
-                let side_px = ui::to_pixels{ ui, length = side }
-                let inset = ui::to_pixels{ ui, length = 2.0 }
-                let corner = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-                    pixels = ui::Rect{ x = cell_px - side_px - inset, y = inset, w = side_px, h = side_px }, fill = t.surface, radius = ui::round{ radius = t.radius }, ..
-                } }
-                let remove_id = ui::make_id{ ui, name = "remove" }
-                let it = ui::press{ &ui, id = remove_id, opts = ui::PressOpts{ .. } }
-                ui::add_title_button{ &ui, it, icon = ui::lucide::x, size = ui::get_mark_size{ theme = t }, side, label = "remove", enabled = true, flags = 0 }
-                ui::add_tooltip{ &ui, anchor = remove_id, text = tr::attach_remove{ lang } }
-                if it.clicked or ui::take_activation{ &ui, it } { removed = i }
-                ui::end{ &ui, scope = corner }
-                ui::end{ &ui, scope = cell }
-                ui::end{ &ui, scope }
-                items[i] = a
+        let n = draft.attachments.len
+        if n == 0 { return false }
+        let chips = if n <= CHIPS_MOST { n } else { CHIPS_MOST - 1 }
+        let mut removed: ?usize = null
+        let items = list::items{ list = draft.attachments }
+        for i in 0..chips {
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            let mut a = items[i]
+            ui::write_fmt{ &ui, text = tr::attach_info{ lang, name = list::items{ list = a.name }, kind = get_media_name{ kind = a.media },
+                width = @as(i64, a.width), height = @as(i64, a.height), kilobytes = @as(i64, (a.sent.len + 1023) / 1024), _ } }
+            let tip = ui::take_text{ &ui }
+            let id = ui::make_id{ ui, name = "picture" }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+            let fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
+            let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+                height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 6.0, right = 2.0, .. }, gap = 4.0, align_y = ui::Align::center,
+                fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
+            } }
+            add_picture_mark{ &ui, heap = app.heap, pic = &a.pic, side = CHIP_PICTURE }
+            ui::add_text{ &ui, text = list::items{ list = a.name }, style = ui::TextStyle{ size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = 120.0, .. }, .. } }
+            if add_small_icon_button{ &ui, name = "remove", icon = ui::lucide::x, tip = tr::attach_remove{ lang } } { removed = i }
+            if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+            ui::end{ &ui, scope = chip }
+            ui::describe{ &ui, id, role = ui::Role::button, label = "picture", value = 0.0, flags = 0 }
+            ui::add_tooltip{ &ui, anchor = id, text = tip }
+            if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { draft.viewing = i }
+            if it.focused {
+                if ui::take_key{ &ui, key = ui::Key::delete, mods = 0 } or ui::take_key{ &ui, key = ui::Key::backspace, mods = 0 } { removed = i }
             }
-            ui::end{ &ui, scope = row }
-            ui::end{ &ui, scope = col }
-            if let r = removed {
-                remove_attachment{ &ui, &draft, heap = app.heap, index = r }
-                app.drafts_dirty = true
-            }
+            items[i] = a
+            ui::end{ &ui, scope }
         }
+        if chips < n {
+            ui::write_fmt{ &ui, text = @fmt("+{}", n - chips) }
+            let more = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::attach_more_tip{ lang, count = @as(i64, n - chips), _ } }
+            let tip = ui::take_text{ &ui }
+            let open = add_menu_button{ &ui, name = "more pictures", label = more, icon = null, tip, enabled = true, most = 60.0 }
+            if open { ui::open_popup_on{ &ui, id = "more pictures menu", anchor = ui::make_id{ ui, name = "more pictures" }, side = ui::PopupSide::above } }
+            let menu = ui::begin_open_menu{ &ui, id = "more pictures menu", first = false, fresh = open, opts = ui::Opts{ .. } }
+            if menu.open {
+                for i in chips..n {
+                    let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                    ui::write_fmt{ &ui, text = tr::attach_remove_named{ lang, name = list::items{ list = items[i].name }, _ } }
+                    let label = ui::take_text{ &ui }
+                    if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "remove picture", icon = ui::lucide::x, .. } } { removed = i }
+                    ui::end{ &ui, scope }
+                }
+            }
+            ui::end{ &ui, scope = menu }
+        }
+        if let r = removed {
+            remove_attachment{ &ui, &draft, heap = app.heap, index = r }
+            app.drafts_dirty = true
+        }
+        return true
+    }
+
+    // The most chips of pictures the status row shows; past it the last is a menu of the rest. A
+    // chip's picture is CHIP_PICTURE units square.
+    const CHIPS_MOST: usize = 3
+    const CHIP_PICTURE: f32 = 18.0
+
+    // A picture fitted in a square `side` units across, rounded, as a chip's mark: its thumbnail's
+    // texture (ui_pic's), nothing pressed.
+    fn add_picture_mark { mut ui: ui::Ui, heap: *mut heap::Heap, mut pic: ui_pic::Picture, side: f32 } {
+        let t = ui.theme
+        let box = ui::to_pixels{ ui, length = side }
+        let fit = ui_pic::fit_picture{ ui, pic, most_width = box, most_height = box }
+        let shown = ui_pic::show_rendition{ &ui, heap, source = pic.pixels, r = &pic.thumb, width = fit.texels.width, height = fit.texels.height }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, fill = t.field, radius = ui::round{ radius = 3.0 }, clip = true, .. } }
+        if let image = shown {
+            let w = @as(i32, fit.drawn.width)
+            let h = @as(i32, fit.drawn.height)
+            let rect = ui::Rect{ x = (box - w) / 2, y = (box - h) / 2, w, h }
+            ui::paint_rounded_image{ &ui, rect, region = ui::Region{ image, width = @as(i32, fit.texels.width), height = @as(i32, fit.texels.height), .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = 3.0 } } }
+        }
+        ui::end{ &ui, scope = el }
+    }
+
+    // The draft's notes (a picture not added, a message not sent) in the status row: the last in
+    // the warning colour, cut with dots, every one in its tooltip. Whether there was one.
+    fn show_draft_notes { mut ui: ui::Ui, draft: Draft } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
         let mut at: usize = 0
+        let mut last: []u8 = ""
+        let mut all: []u8 = ""
         while true {
             let n = read_draft_note{ draft, at } ifnull { break }
             at = n.next
@@ -333,11 +370,19 @@ namespace desk {
                 unreadable => { ui::write_fmt{ &ui, text = tr::attach_unreadable{ lang, name, _ } } }
                 too_much => { ui::write_fmt{ &ui, text = tr::attach_too_much{ lang, megabytes = @as(i64, proto::MESSAGE_PICTURES_MOST / 1048576), _ } } }
                 not_sent => { ui::write_fmt{ &ui, text = tr::composer_not_sent{ lang, why = name, _ } } }
-                none => {}
+                none => { continue }
             }
-            let text = ui::take_text{ &ui }
-            ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.warning, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            last = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{}{}{}", all, if all.len > 0 { "\n" } else { "" }, last) }
+            all = ui::take_text{ &ui }
         }
+        if last.len == 0 { return false }
+        add_status_text{ &ui, name = "notes", text = last, color = t.warning, tip = all }
+        return true
+    }
+
+    // The draft's picture shown whole, while one is (a chip clicked).
+    fn show_attachment_view { mut ui: ui::Ui, mut app: App, mut draft: Draft } {
         if draft.viewing != NO_VIEW and draft.viewing < draft.attachments.len {
             let items = list::items{ list = draft.attachments }
             if ui_pic::add_picture_view{ &ui, heap = app.heap, pic = &items[draft.viewing].pic, label = "picture-view" } { draft.viewing = NO_VIEW }

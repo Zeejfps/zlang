@@ -73,26 +73,33 @@ namespace client_tests {
         try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"What is here?\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Let me \"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"look.\"}}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
-        @require(&t, tr.entries.len == 2)
-        @expect(&t, list::items{ list = tr.entries }[0].kind == client::Kind::you)
-        @expect(&t, entry_text{ e = list::items{ list = tr.entries }[1] } == "Let me look.")
-        @expect(&t, not list::items{ list = tr.entries }[1].whole)
+        // Your message, the turn's start (the message it started, when) and the text so far, of
+        // the turn.
+        @require(&t, tr.entries.len == 3)
+        let first = list::items{ list = tr.entries }
+        @expect(&t, first[0].kind == client::Kind::you and first[0].turn == 1 and first[0].time == 1)
+        @expect(&t, first[1].kind == client::Kind::turn_start and first[1].item == 1 and first[1].message == 1 and first[1].time == 2 and first[1].outcome == null)
+        @expect(&t, entry_text{ e = first[2] } == "Let me look.")
+        @expect(&t, not first[2].whole and first[2].turn == 1)
 
         // The whole text replaces the pieces; records 3 and 4 again, as after a reconnect, change nothing.
         try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Let me \"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"look.\"}},{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Let me look.\"}},{\"n\":6,\"time\":6,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"item\":2,\"id\":\"t1\",\"name\":\"Bash\",\"kind\":\"command\",\"input\":{\"command\":\"ls\"}}},{\"n\":7,\"time\":7,\"agent\":1,\"event\":{\"type\":\"tool_ended\",\"item\":2,\"output\":\"no such file\",\"failed\":true}},{\"n\":8,\"time\":8,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
-        @require(&t, tr.entries.len == 4)
+        @require(&t, tr.entries.len == 5)
         let es = list::items{ list = tr.entries }
-        @expect(&t, entry_text{ e = es[1] } == "Let me look.")
-        @expect(&t, es[1].whole)
-        @expect(&t, es[2].kind == client::Kind::tool)
-        @expect(&t, es[2].failed)
-        let tool = es[2].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, entry_text{ e = es[2] } == "Let me look.")
+        @expect(&t, es[2].whole)
+        @expect(&t, es[3].kind == client::Kind::tool and es[3].turn == 1)
+        @expect(&t, es[3].failed)
+        let tool = es[3].tool ifnull { return alloc::out_of_memory }
         @expect(&t, list_text{ l = tool.name } == "Bash" and list_text{ l = tool.summary } == "ls" and list_text{ l = tool.input } == "command: ls")
         @expect(&t, list_text{ l = tool.output } == "no such file" and tool.state == client::ToolState::failed)
         // a turn's end is its data, which the app writes in its own words
-        @expect(&t, es[3].kind == client::Kind::turn and entry_text{ e = es[3] }.len == 0)
-        @expect(&t, es[3].ended == client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 10, output_tokens = 2, cost_usd = 0.25 })
+        @expect(&t, es[4].kind == client::Kind::turn and entry_text{ e = es[4] }.len == 0)
+        @expect(&t, es[4].ended == client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 10, output_tokens = 2, cost_usd = 0.25 })
+        // The turn took from its start (2) to its end (8); its start says how it ended.
+        @expect(&t, es[4].took == 6 and es[4].turn == 1)
+        @expect(&t, es[1].outcome == proto::TurnEnd::done)
         @expect(&t, tr.received == 8)
 
         // A new connection follows the thread again from event 8.
@@ -444,12 +451,12 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let c = client::new_client{ heap = &h }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
-        try client::apply_event{ client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
+        try client::apply_event{ time = 0, client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
         let tool = list::items{ list = entries }[0].tool ifnull { return alloc::out_of_memory }
         tool.output.realloc = refuse_large
         let before = list::items{ list = entries }[0].version
         let long = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
-        let failed = client::apply_event{ client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
+        let failed = client::apply_event{ time = 0, client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false, exit_code = null } } is err
         @expect(&t, failed)
         @expect(&t, list::items{ list = entries }[0].version != before)
     }
@@ -652,12 +659,13 @@ namespace client_tests {
         try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"three\"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"message_removed\",\"message\":2}},{\"n\":6,\"time\":6,\"agent\":1,\"event\":{\"type\":\"session_lost\",\"session\":\"s-1\",\"why\":\"gone\"}}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
-        @require(&t, tr.entries.len == 4)
+        @require(&t, tr.entries.len == 5)
         let es = list::items{ list = tr.entries }
         @expect(&t, es[0].message == 1 and not es[0].waiting and not es[0].removed)
         @expect(&t, es[1].message == 2 and not es[1].waiting and es[1].removed)
         @expect(&t, es[2].message == 3 and es[2].waiting and not es[2].removed)
-        @expect(&t, es[3].kind == client::Kind::session_lost and entry_text{ e = es[3] } == "gone")
+        @expect(&t, es[3].kind == client::Kind::turn_start and es[3].message == 1)
+        @expect(&t, es[4].kind == client::Kind::session_lost and entry_text{ e = es[4] } == "gone")
         try client::ask_remove_message{ client = &c, &mailbox, &mem, thread = 4, message = 3 }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"remove_message\",\"request\":1,\"thread\":4,\"message\":3}\n")
@@ -668,6 +676,35 @@ namespace client_tests {
         @expect(&t, not list::items{ list = c.threads }[0].process)
         let note: []u8 = list::items{ list = c.note }
         @expect(&t, note == "that message isn't waiting (removing a message)")
+    }
+
+    // Review of M7 step 7, #1: a thread listed idle before the events the client missed come
+    // (a reconnect's list, then its replay) leaves your message waiting, so the replayed turn's
+    // start takes it; listed idle once the client has its events, it waits no more.
+    #test
+    fn a_list_before_the_replay_leaves_the_message_to_its_turn { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        // the list says idle, its last event 3: the client has 1
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        @expect(&t, list::items{ list = tr.entries }[0].waiting)
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"failed\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let es = list::items{ list = tr.entries }
+        @require(&t, es.len == 3)
+        @expect(&t, es[1].kind == client::Kind::turn_start and es[1].message == 1 and es[0].turn == 1 and not es[0].waiting)
+        // a message that then waits, and a list once the client has every event: it waits no more
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":4,\"last_time\":10}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, not list::items{ list = tr.entries }[3].waiting)
     }
 
     // The texts of the project's items, in order, each followed by a comma.
@@ -843,7 +880,7 @@ namespace client_tests {
     }
     // A thread of two agents' entries, made from their events.
     fn apply_events { c: client::Client, mut entries: list::List(client::Entry, heap::Heap), events: []proto::Event, agents: []u32 } -> ! {
-        for e at i in events { try client::apply_event{ client = c, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+        for e at i in events { try client::apply_event{ time = 0, client = c, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
     }
 
     // A tool call (the transcript's tool blocks, PLAN.md §6.2): what it acts on in a line, its input
@@ -895,7 +932,7 @@ namespace client_tests {
         try apply_events{ c, entries = &more, events = later[..], agents = by[..] }
         let first = list::items{ list = more }[0]
         let before = first.version
-        try client::apply_event{ client = c, entries = &more, n = 3, agent = 1, event = proto::Event::approval_answered{ approval = 4, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null } }
+        try client::apply_event{ time = 0, client = c, entries = &more, n = 3, agent = 1, event = proto::Event::approval_answered{ approval = 4, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null } }
         let call = list::items{ list = more }[0]
         let state = call.tool ifnull { return alloc::out_of_memory }
         @expect(&t, state.state == client::ToolState::denied and call.version != before and not call.whole)
@@ -998,20 +1035,216 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let c = client::new_client{ heap = &h }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
-        try client::apply_event{ client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "a", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
+        try client::apply_event{ time = 0, client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "a", name = "commandExecution", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
         let piece: [1000]u8 = ['x'; 1000]
-        for _ in 0..100 { try client::apply_event{ client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_output_delta{ item = 1, text = piece[..] } } }
+        for _ in 0..100 { try client::apply_event{ time = 0, client = c, &entries, n = 2, agent = 1, event = proto::Event::tool_output_delta{ item = 1, text = piece[..] } } }
         let mut whole = list::new(u8){ realloc = heap::alloc, heap = &h }
         try client::add_text{ text = &whole, bytes = "\"" }
         for _ in 0..100 { try client::add_text{ text = &whole, bytes = piece[..] } }
         try client::add_text{ text = &whole, bytes = "\"" }
-        try client::apply_event{ client = c, &entries, n = 3, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = list::items{ list = whole } }, failed = false, exit_code = 0 } }
+        try client::apply_event{ time = 0, client = c, &entries, n = 3, agent = 1, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = list::items{ list = whole } }, failed = false, exit_code = 0 } }
         let call = list::items{ list = entries }[0].tool ifnull { return alloc::out_of_memory }
         @expect(&t, call.output.len == 100000)
         @expect(&t, call.output.items.len < 150000)
-        try client::apply_event{ client = c, &entries, n = 4, agent = 1, event = proto::Event::tool_started{ item = 2, id = "b", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.md\",\"kind\":{\"type\":\"update\",\"move_path\":\"b.md\"}},{\"path\":\"c.md\"}]" } } }
+        try client::apply_event{ time = 0, client = c, &entries, n = 4, agent = 1, event = proto::Event::tool_started{ item = 2, id = "b", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"a.md\",\"kind\":{\"type\":\"update\",\"move_path\":\"b.md\"}},{\"path\":\"c.md\"}]" } } }
         let change = list::items{ list = entries }[1].tool ifnull { return alloc::out_of_memory }
         @expect(&t, list_text{ l = change.summary } == "a.md → b.md, c.md")
+    }
+
+    // One argument's text, the value a shell gives it, and where it ends (null: it is none).
+    struct DecodeCase { text: []u8, value: []u8, end: ?usize }
+
+    // The command a shell's line runs, for a command's heading (M7 step 7): Codex's three wrappers
+    // (PowerShell's -Command, cmd's /c, bash's and sh's -c and -lc) taken off, each by its own
+    // quoting; any other shape, the review's among them, as it is.
+    #test
+    fn a_commands_summary_is_what_its_shell_runs { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let cases: [_][2][]u8 = [
+            // Codex's own PowerShell line
+            ["\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'git add c.txt'", "git add c.txt"],
+            ["powershell.exe -NoProfile -NonInteractive -Command \"Write-Output `\"hello`\"\"", "Write-Output \"hello\""],
+            ["PowerShell -command 'it''s here'", "it's here"],
+            ["cmd /c echo a^&b", "echo a&b"],
+            ["cmd.exe /C \"dir /b\"", "dir /b"],
+            ["/bin/bash -lc 'ls -la'", "ls -la"],
+            ["bash -lc 'echo a''b'", "echo ab"],
+            ["bash -lc 'echo '\\''hi'\\'''", "echo 'hi'"],
+            ["sh -c \"echo \\$HOME\"", "echo $HOME"],
+            // the review's: not a wrapper, or more than the wrapper's one argument: as it is
+            ["bash /tmp/script.sh -c 'hello'", "bash /tmp/script.sh -c 'hello'"],
+            ["powershell -File /scripts/run.ps1 -Command test", "powershell -File /scripts/run.ps1 -Command test"],
+            ["bash -lc 'echo \"$1\"' ignored 'hello'", "bash -lc 'echo \"$1\"' ignored 'hello'"],
+            ["pwsh -c 'x'", "pwsh -c 'x'"],
+            ["cmd /d /c dir", "cmd /d /c dir"],
+            ["zsh -c 'ls'", "zsh -c 'ls'"],
+            ["bash -lc 'unclosed", "bash -lc 'unclosed"],
+            ["powershell-helper -Command x", "powershell-helper -Command x"],
+            ["git status", "git status"],
+            ["bash script.sh", "bash script.sh"],
+        ]
+        for c in cases {
+            let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+            try client::unwrap_command{ text = c[0], into = &out }
+            @expect(&t, list_text{ l = out } == c[1])
+            list::free{ list = &out }
+        }
+        // Each shell's quoting on its own: the argument's value and where it ends (null: none).
+        let ps: [_]DecodeCase = [
+            DecodeCase{ text = "'a''b' rest", value = "a'b", end = 6 },
+            DecodeCase{ text = "\"x `\"y`\" `` `$z\"", value = "x \"y\" ` $z", end = 16 },
+            DecodeCase{ text = "\"a\"\"b\"", value = "a\"b", end = 6 },
+            DecodeCase{ text = "\"a`nb\"", value = "a\nb", end = 6 },
+            DecodeCase{ text = "bare`x", value = "barex", end = 6 },
+            DecodeCase{ text = "'open", value = "", end = null },
+            DecodeCase{ text = "'a'b", value = "", end = null },
+        ]
+        for c in ps {
+            let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+            let end = try client::decode_powershell_arg{ text = c.text, at = 0, into = &out }
+            @expect(&t, end == c.end)
+            if c.end != null { @expect(&t, list_text{ l = out } == c.value) }
+            list::free{ list = &out }
+        }
+        let bash: [_]DecodeCase = [
+            DecodeCase{ text = "'a b'\"c d\"e f", value = "a bc de", end = 11 },
+            DecodeCase{ text = "'echo a''b'", value = "echo ab", end = 11 },
+            DecodeCase{ text = "\"\\$x \\\\ \\a\"", value = "$x \\ \\a", end = 11 },
+            DecodeCase{ text = "a\\ b", value = "a b", end = 4 },
+            DecodeCase{ text = "\"open", value = "", end = null },
+            DecodeCase{ text = " ", value = "", end = null },
+        ]
+        for c in bash {
+            let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+            let end = try client::decode_bash_word{ text = c.text, at = 0, into = &out }
+            @expect(&t, end == c.end)
+            if c.end != null { @expect(&t, list_text{ l = out } == c.value) }
+            list::free{ list = &out }
+        }
+        let cmd: [_][2][]u8 = [["echo a^&b", "echo a&b"], ["\"dir /b\"", "dir /b"], ["echo \"a^&b\" ^| x", "echo \"a^&b\" | x"], ["a^", "a"], ["\"a\" \"b\"", "\"a\" \"b\""]]
+        for c in cmd {
+            let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+            try client::decode_cmd_rest{ text = c[0], into = &out }
+            @expect(&t, list_text{ l = out } == c[1])
+            list::free{ list = &out }
+        }
+        // The heading's summary is the command; its input keeps the line whole.
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        try client::apply_event{ time = 0, client = c, &entries, n = 1, agent = 1, event = proto::Event::tool_started{ item = 1, id = "a", name = "commandExecution", kind = proto::ToolKind::command,
+            input = json::Raw{ text = "{\"command\":\"\\\"C:\\\\\\\\x\\\\\\\\powershell.exe\\\" -Command 'git status'\"}" } } }
+        let call = list::items{ list = entries }[0].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = call.summary } == "git status")
+        @expect(&t, list_text{ l = call.input } == "command: \"C:\\\\x\\\\powershell.exe\" -Command 'git status'")
+    }
+
+    // An edit's lines and counts (M7 step 7): Claude's Edit, Write and MultiEdit, Codex's diffs;
+    // other tools have none.
+    #test
+    fn an_edit_has_its_lines_and_counts { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let events: [4]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Edit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"a\",\"old_string\":\"one\\ntwo\",\"new_string\":\"three\"}" } },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Write", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"b\",\"content\":\"x\\ny\\n\"}" } },
+            proto::Event::tool_started{ item = 3, id = "c", name = "MultiEdit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"c\",\"edits\":[{\"old_string\":\"p\",\"new_string\":\"q\"},{\"old_string\":\"r\",\"new_string\":\"\"}]}" } },
+            proto::Event::tool_started{ item = 4, id = "d", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"d\",\"diff\":\"--- a/d\\n+++ b/d\\n@@ -1 +1 @@\\n-old\\n+new\\n same\"}]" } },
+        ]
+        for e at i in events { try client::apply_event{ time = 0, client = c, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
+        let es = list::items{ list = entries }
+        @require(&t, es.len == 4)
+        let edit = es[0].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = edit.diff } == "-one\n-two\n+three\n")
+        @expect(&t, edit.added == 1 and edit.removed == 2)
+        let write = es[1].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = write.diff } == "+x\n+y\n" and write.added == 2 and write.removed == 0)
+        let multi = es[2].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = multi.diff } == "-p\n+q\n-r\n" and multi.added == 1 and multi.removed == 2)
+        let codex = es[3].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = codex.diff } == "@@ -1 +1 @@\n-old\n+new\n same\n" and codex.added == 1 and codex.removed == 1)
+    }
+
+    // Review of M7 step 7, #7 and #8: a Codex file added gives its content, every line put in (a
+    // line `- example` too), a file deleted what it held; a hunk's `---i` and `+++i` are lines of
+    // it, only the headers before the first hunk left out.
+    #test
+    fn a_codex_add_is_its_content_and_a_hunks_dashes_are_lines { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let events: [3]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"n.md\",\"diff\":\"x\\n- example\",\"kind\":{\"type\":\"add\"}}]" } },
+            proto::Event::tool_started{ item = 2, id = "b", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"o.md\",\"kind\":{\"type\":\"delete\"},\"diff\":\"gone\\n\"}]" } },
+            proto::Event::tool_started{ item = 3, id = "c", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"i.c\",\"kind\":{\"type\":\"update\"},\"diff\":\"--- a/i.c\\n+++ b/i.c\\n@@ -1 +1 @@\\n---i\\n+++i\"}]" } },
+        ]
+        for e at i in events { try client::apply_event{ time = 0, client = c, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
+        let es = list::items{ list = entries }
+        @require(&t, es.len == 3)
+        let add = es[0].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = add.diff } == "+x\n+- example\n" and add.added == 2 and add.removed == 0)
+        let del = es[1].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = del.diff } == "-gone\n" and del.added == 0 and del.removed == 1)
+        let upd = es[2].tool ifnull { return alloc::out_of_memory }
+        @expect(&t, list_text{ l = upd.diff } == "@@ -1 +1 @@\n---i\n+++i\n" and upd.added == 1 and upd.removed == 1)
+    }
+
+    // Review of M7 step 7, #4: a turn's start that finds no memory leaves the messages as they
+    // were, so the event asked for again takes the same message, not the next.
+    #test
+    fn a_turns_start_that_finds_no_memory_takes_no_message { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        try client::apply_event{ time = 0, client = c, &entries, n = 1, agent = 1, event = proto::Event::user_text{ text = "one", by = null, pictures = null } }
+        try client::apply_event{ time = 0, client = c, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "two", by = null, pictures = null } }
+        // the list full, its growth refused
+        while entries.items.len > entries.len { try client::apply_event{ time = 0, client = c, &entries, n = 0, agent = 2, event = proto::Event::error{ text = "x" } } }
+        entries.realloc = refuse_large
+        @expect(&t, client::apply_event{ time = 0, client = c, &entries, n = 3, agent = 1, event = proto::Event::turn_started{ turn = 1 } } is err)
+        let es = list::items{ list = entries }
+        @expect(&t, es[0].waiting and es[0].turn == 0 and es[1].waiting)
+        entries.realloc = heap::alloc
+        try client::apply_event{ time = 0, client = c, &entries, n = 3, agent = 1, event = proto::Event::turn_started{ turn = 1 } }
+        let again = list::items{ list = entries }
+        @expect(&t, again[0].turn == 1 and not again[0].waiting and again[1].waiting)
+        @expect(&t, again[again.len - 1].kind == client::Kind::turn_start and again[again.len - 1].message == 1)
+    }
+
+    // Each piece says the turn its agent ran; a turn's start keeps its agent as the transcript
+    // last said it was, and two agents' turns are told apart (M7 step 7).
+    #test
+    fn pieces_know_their_turn_and_a_turn_its_agent { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        let usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null }
+        let events: [9]proto::Event = [
+            proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5.5", effort = "high", mode = proto::Mode::ask, name = "Reviewer", role = "", role_id = null, role_version = null, new_role = null },
+            proto::Event::user_text{ text = "go", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::text{ item = 1, text = "a" },
+            proto::Event::text{ item = 2, text = "b" },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage },
+            proto::Event::error{ text = "late" },
+            proto::Event::turn_started{ turn = 3 },
+            proto::Event::text{ item = 3, text = "c" },
+        ]
+        let agents: [9]u32 = [2, 2, 2, 2, 1, 2, 2, 2, 2]
+        let times: [9]u64 = [10, 20, 30, 40, 50, 9030, 9040, 9050, 9060]
+        for e at i in events { try client::apply_event{ client = c, &entries, n = @as(u64, i) + 1, agent = agents[i], time = times[i], event = e } }
+        let es = list::items{ list = entries }
+        @require(&t, es.len == 9)
+        @expect(&t, es[2].kind == client::Kind::turn_start and es[2].turn == 1 and es[2].message == 2)
+        let note = es[2].note ifnull { return alloc::out_of_memory }
+        @expect(&t, note.agent == proto::Agent::codex and list_text{ l = note.model } == "gpt-5.5" and list_text{ l = note.effort } == "high" and list_text{ l = note.name } == "Reviewer")
+        @expect(&t, es[2].outcome == proto::TurnEnd::interrupted)
+        // Agent 1's text, during agent 2's turn, is of none of its own.
+        @expect(&t, es[3].turn == 1 and es[4].turn == 0 and es[4].agent == 1)
+        @expect(&t, es[5].kind == client::Kind::turn and es[5].took == 9000)
+        @expect(&t, es[6].kind == client::Kind::error and es[6].turn == 0)
+        @expect(&t, es[7].kind == client::Kind::turn_start and es[7].message == 0 and es[7].outcome == null)
+        @expect(&t, es[8].turn == 3 and es[8].time == 9060)
     }
 
     // A record that can't be taken for memory isn't lost (#9): the call stays running, the records

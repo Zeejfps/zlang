@@ -1,0 +1,21 @@
+// The local time's offset from UTC (ui/sdl/clock.ctx): a whole number of quarter hours within a
+// zone's reach, the same for the same moment, and (on a machine whose zone keeps daylight time)
+// at most an hour apart across the year.
+
+use std::{Test}
+
+#test
+fn reads_the_local_offset_from_utc { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    // 2026-01-15 and 2026-07-15, at noon UTC.
+    let winter: u64 = 1768478400000
+    let summer: u64 = 1784116800000
+    let a = ui_sdl::read_utc_offset{ &sdl, unix_ms = winter }
+    let b = ui_sdl::read_utc_offset{ &sdl, unix_ms = summer }
+    @expect(&t, a % 15 == 0 and b % 15 == 0)
+    @expect(&t, a >= -720 and a <= 840)
+    @expect(&t, ui_sdl::read_utc_offset{ &sdl, unix_ms = winter } == a)
+    @expect(&t, b - a >= -60 and b - a <= 60)
+    // Review of M7 step 7, #16: a time no clock reaches answers 0 and panics nowhere.
+    @expect(&t, ui_sdl::read_utc_offset{ &sdl, unix_ms = 18446744073709551615 } == 0)
+    @expect(&t, ui_sdl::read_utc_offset{ &sdl, unix_ms = 253402300799999 } % 15 == 0)
+}

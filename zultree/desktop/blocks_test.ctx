@@ -50,6 +50,14 @@ namespace blocks {
         return null
     }
 
+    // Whether the last frame filled a rectangle with `color` (an avatar).
+    fn has_fill { ui: ui::Ui, color: ui::Color } -> bool {
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is rect{ style } { if style.fill == color { return true } }
+        }
+        return false
+    }
+
     // Where the last frame drew `text` (its top); null where it drew none.
     fn find_text_y { ui: ui::Ui, text: []u8 } -> ?i32 {
         for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
@@ -74,7 +82,7 @@ namespace blocks {
     // Thread 9's transcript of `events`, each by the agent `agents` gives it.
     fn add_events { mut app: desk::App, events: []proto::Event, agents: []u32 } -> ! {
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-        for e at i in events { try client::apply_event{ client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+        for e at i in events { try client::apply_event{ time = 0, client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
         try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
     }
 
@@ -107,7 +115,7 @@ namespace blocks {
         let mut p = try make_pane{ heap = &h, height = 900 }
         settle{ &p, &app }
         @expect(&t, find_labeled{ ui = p.ui, label = RUN_LABEL } != null and not is_open{ ui = p.ui, label = RUN_LABEL })
-        @expect(&t, has_shape{ ui = p.ui, text = "Command" } and has_shape{ ui = p.ui, text = "make test" } and has_shape{ ui = p.ui, text = "Failed, exit code 2" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Command" } and has_shape{ ui = p.ui, text = "make test" } and has_shape{ ui = p.ui, text = "exit 2" })
         @expect(&t, not has_shape{ ui = p.ui, text = "ok 1" })
         @require(&t, click{ &p, &app, label = RUN_LABEL })
         @expect(&t, is_open{ ui = p.ui, label = RUN_LABEL })
@@ -117,7 +125,8 @@ namespace blocks {
         @expect(&t, find_text_color{ ui = p.ui, text = "ok 30" } == p.ui.theme.text)
         @require(&t, click{ &p, &app, label = "show all" })
         @expect(&t, has_shape{ ui = p.ui, text = "ok 40" } and not has_shape{ ui = p.ui, text = "Showing 30 of 40 lines" })
-        // Ctrl+A and Ctrl+C: the heading, the input and the output as shown
+        // Ctrl+A and Ctrl+C: its group's agent, the row as it shows (its outcome "exit 2"), the
+        // input and the output as shown
         let line = find_text_y{ ui = p.ui, text = "ok 2" } ifnull -1
         @require(&t, line >= 0)
         _ = ui_test::move_pointer{ ui = &p.ui, x = 40, y = line + 4 }
@@ -131,7 +140,7 @@ namespace blocks {
         ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
         let copied = ui_test::get_clipboard{ d = p.d }
         let mut want = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try utf8::push_fmt{ b = &want, text = @fmt("{}\ncommand: make test\ncwd: C:/w\n{}", RUN_LABEL, out) }
+        try utf8::push_fmt{ b = &want, text = @fmt("Codex 2\nCommand make test (exit 2)\ncommand: make test\ncwd: C:/w\n{}", out) }
         @expect(&t, copied == utf8::view{ b = want }.bytes)
         // closed again by a click on its heading
         @require(&t, click{ &p, &app, label = RUN_LABEL })
@@ -139,8 +148,8 @@ namespace blocks {
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
 
-    // A tool's state in words and its icon's colour: running, done, failed, denied (its approval
-    // answered no); the keys open a focused heading.
+    // How a tool came out, on the right of its row, in its colour: a read's lines, denied (its
+    // approval answered no), running; the keys open a focused heading.
     #test
     fn a_tool_block_says_how_it_stands { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -162,9 +171,9 @@ namespace blocks {
         ui::set_theme{ ui = &p.ui, theme = desk::make_zultree_light{} }
         settle{ &p, &app }
         let th = p.ui.theme
-        @expect(&t, find_text_color{ ui = p.ui, text = "Done" } == th.success)
-        @expect(&t, find_text_color{ ui = p.ui, text = "Denied" } == th.warning)
-        @expect(&t, find_text_color{ ui = p.ui, text = "Running" } == th.info)
+        @expect(&t, find_text_color{ ui = p.ui, text = "1 line" } == th.text_muted)
+        @expect(&t, find_text_color{ ui = p.ui, text = "denied" } == th.warning)
+        @expect(&t, find_text_color{ ui = p.ui, text = "running" } == th.info)
         // an MCP tool by its server and name
         @expect(&t, has_shape{ ui = p.ui, text = "zultree: todo_add" })
         @expect(&t, find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } != null)
@@ -178,8 +187,9 @@ namespace blocks {
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
 
-    // Two agents told apart: each heading names its agent with its number, in its mark's text
-    // colour, in the dark palette and the light one; your message says which it went to.
+    // Two agents told apart: each group's heading names its agent with its number beside an
+    // avatar in its mark's colour, in the dark palette and the light one; your message says which
+    // it went to.
     #test
     fn each_agent_is_named_and_coloured_dark { mut t: Test, mut mem: Mem } -> ! { try check_agent_colours{ &t, &mem, dark = true } }
 
@@ -204,8 +214,10 @@ namespace blocks {
         let one = ui::get_mark_text{ theme = th, mark = th.marks[0] }
         let two = ui::get_mark_text{ theme = th, mark = th.marks[1] }
         @expect(&t, one != two)
-        @expect(&t, find_text_color{ ui = p.ui, text = "Claude 1" } == one)
-        @expect(&t, find_text_color{ ui = p.ui, text = "Codex 2" } == two)
+        @expect(&t, find_text_color{ ui = p.ui, text = "Claude 1" } == th.text and find_text_color{ ui = p.ui, text = "Codex 2" } == th.text)
+        @expect(&t, has_fill{ ui = p.ui, color = th.marks[0].color } and has_fill{ ui = p.ui, color = th.marks[1].color })
+        // each avatar's initial on its colour
+        @expect(&t, has_shape{ ui = p.ui, text = "C" })
         @expect(&t, has_shape{ ui = p.ui, text = "You → Codex 2" })
         // every mark's text against the transcript's background: the palettes' check (theme_test.ctx)
         @expect(&t, ui::get_contrast{ a = one, b = th.background } >= 4.5 and ui::get_contrast{ a = two, b = th.background } >= 4.5)
@@ -215,7 +227,8 @@ namespace blocks {
     const CATCH_UP: []u8 = "<zultree-catch-up>\nTurn 1, Claude 1:\n  You: hi\n</zultree-catch-up>"
 
     // A catch-up's heading says who and on how many messages; closed, its text isn't shown;
-    // opened, what it held and the text. An agent added, changed and taken out: a line each.
+    // opened, what it held and the text. An agent added, changed and taken out: a line each, the
+    // first two opening to what the agent is now.
     #test
     fn a_catch_up_opens_and_agents_have_their_lines { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -234,8 +247,11 @@ namespace blocks {
         let label = "Codex 2 was caught up on 3 messages"
         @expect(&t, find_labeled{ ui = p.ui, label } != null and not has_shape{ ui = p.ui, text = "  You: hi" })
         @expect(&t, has_shape{ ui = p.ui, text = "Codex 2 joined the thread" })
-        @expect(&t, has_shape{ ui = p.ui, text = "Codex, model gpt-5, effort high, mode Ask, role Reviewer, version 2." })
+        @expect(&t, not has_shape{ ui = p.ui, text = "Codex, model gpt-5, effort high, mode Ask, role Reviewer, version 2." })
         @expect(&t, has_shape{ ui = p.ui, text = "Codex 2 changed" } and has_shape{ ui = p.ui, text = "Codex 2 was taken out of the thread" })
+        @require(&t, click{ &p, &app, label = "Codex 2 joined the thread" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Codex, model gpt-5, effort high, mode Ask, role Reviewer, version 2." })
+        @require(&t, click{ &p, &app, label = "Codex 2 changed" })
         @expect(&t, approval_cards::has_shape_starting{ ui = p.ui, text = "Now Claude, the program's own model. Its session ended:" })
         @require(&t, click{ &p, &app, label })
         @expect(&t, is_open{ ui = p.ui, label })
@@ -517,8 +533,8 @@ namespace blocks {
         let view = desk::find_view{ &app, thread = 9 } ifnull { return }
         list::items{ list = view.shown }[0] = desk::SHOWN_OPEN
         settle{ &p, &app }
-        // the transcript's 16 units of padding each side
-        let right = 220 - 16
+        // the transcript's 20 units of padding each side
+        let right = 220 - 20
         let all = find_labeled{ ui = p.ui, label = "show all" } ifnull { return }
         let revert = find_labeled{ ui = p.ui, label = "revert" } ifnull { return }
         @expect(&t, all.rect.x + all.rect.w <= right)

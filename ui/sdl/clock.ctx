@@ -1,0 +1,74 @@
+// ui_sdl: the local time's offset from UTC (plan section 12.19), for a program that shows a time
+// of day (zultree's turns). std's clock is UTC only, and the time zone is the OS's:
+//
+//  - Windows: the UTC time as a FILETIME, then a SYSTEMTIME, to local time through the time zone in
+//    force at that time (SystemTimeToTzSpecificLocalTime, kernel32), and back to a FILETIME: the
+//    difference is the offset, daylight time included.
+//  - macOS and Linux: localtime_r's tm_gmtoff (struct tm's eleventh field on both, at byte 40 on a
+//    64-bit system), from libSystem or libc.
+//
+// The libraries are opened by SDL_LoadObject for the call and closed after, so a program links
+// none of them, and one that is missing answers 0 (UTC).
+use std::target
+
+namespace ui_sdl {
+    type FileTimeToSystemTime = extern fn{ mut sdl: Sdl, file: *u64, system: *mut u16 } -> i32
+    type SystemTimeToTzSpecificLocalTime = extern fn{ mut sdl: Sdl, zone: ?*u8, utc: *u16, local: *mut u16 } -> i32
+    type SystemTimeToFileTime = extern fn{ mut sdl: Sdl, system: *u16, file: *mut u64 } -> i32
+    type LocalTimeR = extern fn{ mut sdl: Sdl, time: *i64, tm: *mut i64 } -> ?*mut u8
+
+    // 100-nanosecond ticks from 1601-01-01 (a FILETIME's start) to 1970-01-01.
+    const FILETIME_UNIX: u64 = 116444736000000000
+    // The furthest any zone is from UTC, in minutes (UTC+14, UTC-12).
+    const OFFSET_MOST: i32 = 14 * 60
+    // The latest time asked of the OS: 9999-12-31 23:59:59.999 UTC (a FILETIME and a time_t hold
+    // it, and SYSTEMTIME's year ends there).
+    const TIME_MOST: u64 = 253402300799999
+
+    // Minutes east of UTC of the local time at `unix_ms` (milliseconds since 1970-01-01 UTC), the
+    // zone's rules at that time (daylight time then, not now); 0 where the OS can't say, and for a
+    // time past TIME_MOST.
+    fn read_utc_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        if unix_ms > TIME_MOST { return 0 }
+        let minutes = match target::OS {
+            windows => read_windows_offset{ &sdl, unix_ms },
+            macos => read_posix_offset{ &sdl, lib = "/usr/lib/libSystem.B.dylib", unix_ms },
+            linux => read_posix_offset{ &sdl, lib = "libc.so.6", unix_ms },
+        }
+        if minutes > OFFSET_MOST or minutes < -OFFSET_MOST { return 0 }
+        return minutes
+    }
+
+    fn read_windows_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        let lib = SDL_LoadObject{ &sdl, file = "kernel32.dll" } ifnull { return 0 }
+        defer SDL_UnloadObject{ &sdl, handle = lib }
+        let a = SDL_LoadFunction{ &sdl, handle = lib, name = "FileTimeToSystemTime" } ifnull { return 0 }
+        let b = SDL_LoadFunction{ &sdl, handle = lib, name = "SystemTimeToTzSpecificLocalTime" } ifnull { return 0 }
+        let c = SDL_LoadFunction{ &sdl, handle = lib, name = "SystemTimeToFileTime" } ifnull { return 0 }
+        let to_system = @cast(FileTimeToSystemTime, a)
+        let to_local = @cast(SystemTimeToTzSpecificLocalTime, b)
+        let to_file = @cast(SystemTimeToFileTime, c)
+        let utc: u64 = unix_ms * 10000 + FILETIME_UNIX
+        let mut utc_st: [8]u16 = [0; 8]
+        let mut local_st: [8]u16 = [0; 8]
+        let mut local: u64 = 0
+        if to_system{ &sdl, file = &utc, system = &utc_st[0] } == 0 { return 0 }
+        if to_local{ &sdl, zone = null, utc = &utc_st[0], local = &local_st[0] } == 0 { return 0 }
+        if to_file{ &sdl, system = &local_st[0], file = &local } == 0 { return 0 }
+        // Whole minutes: the SYSTEMTIMEs keep the milliseconds, so the difference is exact.
+        let diff = @as(i64, local / 10000) - @as(i64, utc / 10000)
+        return @as(i32, diff / 60000)
+    }
+
+    fn read_posix_offset { mut sdl: Sdl, lib: cstr, unix_ms: u64 } -> i32 {
+        let handle = SDL_LoadObject{ &sdl, file = lib } ifnull { return 0 }
+        defer SDL_UnloadObject{ &sdl, handle }
+        let f = SDL_LoadFunction{ &sdl, handle, name = "localtime_r" } ifnull { return 0 }
+        let local_time = @cast(LocalTimeR, f)
+        let seconds = @as(i64, unix_ms / 1000)
+        // struct tm: nine ints, then tm_gmtoff (a long) at byte 40 and tm_zone at 48.
+        let mut tm: [8]i64 = [0; 8]
+        if local_time{ &sdl, time = &seconds, tm = &tm[0] } == null { return 0 }
+        return @as(i32, tm[5] / 60)
+    }
+}

@@ -1,0 +1,537 @@
+// The transcript's and the composer's look of M7 step 7 (PLAN.md §6.2, §6.3): an agent's turn one
+// group under one heading, copied with one agent name; a turn's start over your message with its
+// local time; a turn's divider with its usage; an interrupted turn's Continue and a failed one's
+// Reuse the message and Pick a model; the Latest button; the composer's running turn, Stop, what
+// applies next turn and the connection's trouble; and the words a turn's line is made of.
+
+use std::{Mem, Test, Threads, heap, json, list, sync}
+
+namespace groups {
+    // Thread 9 of Claude 1 and Codex 2 (make_two), its events each at `at` seconds past 10:00 UTC
+    // on 2026-12-13, by the agent `agents` gives.
+    fn add_timed { mut app: desk::App, events: []proto::Event, agents: []u32 } -> ! {
+        try make_two{ &app, running = false, events = [], agents = [] }
+        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        for e at i in events {
+            try client::apply_event{ client = app.client, entries = &tr.entries, n = @as(u64, i) + 1, agent = agents[i], time = TEN + @as(u64, i) * 60000, event = e }
+        }
+        tr.received = @as(u64, events.len)
+    }
+
+    // 2026-12-13 10:00 UTC, in milliseconds since 1970.
+    const TEN: u64 = 1797156000000
+
+    fn show_pane { mut ui: ui::Ui, mut app: desk::App } {
+        desk::show_transcript{ &ui, &app, thread = 9 }
+    }
+
+    fn settle { mut d: ui_test::Driver, mut ui: ui::Ui, mut app: desk::App } {
+        let mut n: u32 = 0
+        while n < 10 {
+            ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+            n = n + 1
+            if n >= 2 and not d.requests.animating { break }
+        }
+    }
+
+    // How many texts the last frame drew that are `text`.
+    fn count_shapes { ui: ui::Ui, text: []u8 } -> u32 {
+        let mut n: u32 = 0
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span } { if ui::get_text{ ui, span } == text { n = n + 1 } }
+        }
+        return n
+    }
+
+    // Codex 2's turn of a text, a command and a text is one group: one heading, one avatar; your
+    // message over it says "Turn 1" and its time in the local time (UTC-6 here); the divider says
+    // how long the turn took, its tokens and its cost; Ctrl+A and Ctrl+C copy one agent name for
+    // the turn.
+    #test
+    fn a_turn_is_one_group_under_one_heading { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        app.now = TEN + 3600000
+        app.utc_offset = -360
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "go", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::text{ item = 1, text = "first" },
+            proto::Event::tool_started{ item = 2, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = 0 },
+            proto::Event::text{ item = 3, text = "second" },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 72140, output_tokens = 1210, cost_usd = 0.3112 } },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2, 2, 2]
+        try add_groups{ &app, events = events[..], agents = agents[..] }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 600, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        settle{ &d, &ui, &app }
+        // one heading for the turn, its avatar's initial
+        @expect(&t, count_shapes{ ui, text = "Codex 2" } == 1 and count_shapes{ ui, text = "C" } == 1)
+        // the turn's start over your message, at 04:01 local (10:01 UTC less six hours), and the
+        // divider's words, the turn's checkpoint not in yet
+        @expect(&t, count_shapes{ ui, text = "Turn 1" } == 2 and count_shapes{ ui, text = "4:01" } == 1)
+        @expect(&t, count_shapes{ ui, text = "You → Codex 2" } == 1)
+        // the command's row: its exit code
+        @expect(&t, count_shapes{ ui, text = "exit 0" } == 1)
+        // the divider: 5 minutes, the tokens and the cost
+        @expect(&t, count_shapes{ ui, text = "5m 00s · 72k in, 1.2k out · $0.31" } == 1)
+        // Ctrl+A, Ctrl+C: the agent once
+        let first = ui::find_node{ ui, path = "transcript" } ifnull { return }
+        _ = ui_test::move_pointer{ &ui, x = first.rect.x + 30, y = first.rect.y + 30 }
+        _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+        _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+        ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+        _ = ui_test::tap_key{ &ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+        _ = ui_test::tap_key{ &ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+        ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+        // the turn's start's quarter hour asked of the OS for its own offset
+        @expect(&t, app.zones_wanted.len == 1 and list::items{ list = app.zones_wanted }[0] == (TEN + 60000) / desk::QUARTER_MS)
+        @expect(&t, ui_test::get_clipboard{ d } == "Turn 1\nYou → Codex 2\ngo\n\nCodex 2\nfirst\n\nCommand make (exit 0)\n\nsecond\n\nTurn 1\n5m 00s · 72k in, 1.2k out · $0.31")
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    }
+
+    // Thread 9's events, applied with their times.
+    fn add_groups { mut app: desk::App, events: []proto::Event, agents: []u32 } -> ! {
+        try add_timed{ &app, events, agents }
+    }
+
+    // An interrupted turn: Continue with its agent, which sends "Continue where you stopped." to
+    // it. A failed one whose error names a model: Pick a model (the composer's model menu of its
+    // agent) and Reuse the message (its message back in the composer, its agent picked).
+    #test
+    fn an_interrupted_and_a_failed_turn_have_their_buttons { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let usage = proto::Usage{ input_tokens = 10, output_tokens = 2, cost_usd = null }
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "look", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::text{ item = 1, text = "I found…" },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage },
+            proto::Event::user_text{ text = "again please", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 2 },
+            proto::Event::error{ text = "Model not found: gpt-6" },
+            proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::failed, usage },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2, 2, 2, 2]
+        try add_groups{ &app, events = events[..], agents = agents[..] }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
+        settle{ &d, &ui, &app }
+        @expect(&t, count_shapes{ ui, text = "Interrupted" } == 1 and count_shapes{ ui, text = "Failed" } == 1)
+        @expect(&t, count_shapes{ ui, text = "Continue with Codex 2" } == 1)
+        @expect(&t, count_shapes{ ui, text = "Model not found: gpt-6" } == 1)
+        @require(&t, ui::find_node{ ui, path = "pick model" } != null and ui::find_node{ ui, path = "reuse" } != null)
+        // Continue: a send to Codex 2
+        @require(&t, ui_test::click{ &d, &ui, path = "continue", show = show_pane{ &app, _ } })
+        let act = app.entry_act ifnull { return }
+        app.entry_act = null
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act, lang = ui.lang }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":2,\"text\":\"Continue where you stopped.\"}\n")
+        // Reuse the message: "again please" in thread 9's composer, Codex 2 picked
+        @require(&t, ui_test::click{ &d, &ui, path = "reuse", show = show_pane{ &app, _ } })
+        let reuse = app.entry_act ifnull { return }
+        app.entry_act = null
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = reuse, lang = ui.lang }
+        let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+        @expect(&t, ui::get_edit_text{ edit = draft.edit } == "again please" and draft.agent == 2 and app.composer_focus == 9)
+        // Pick a model: the model menu at the composer's next frame
+        draft.agent = 1
+        @require(&t, ui_test::click{ &d, &ui, path = "pick model", show = show_pane{ &app, _ } })
+        let pick = app.entry_act ifnull { return }
+        app.entry_act = null
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = pick, lang = ui.lang }
+        @expect(&t, draft.agent == 2 and app.model_menu == 9)
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    }
+
+    // Scrolled up, the Latest button shows over the transcript's bottom; once an event came, its
+    // dot too; a click takes the view to the end, followed again, and the button goes.
+    #test
+    fn the_latest_button_takes_the_view_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        for _ in 0..30 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null, pictures = null } }
+            try list::push{ list = &agents, item = 1 }
+        }
+        try add_groups{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 500, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+        settle{ &d, &ui, &app }
+        // at the end: no button
+        @expect(&t, ui::find_node{ ui, path = "latest" } == null)
+        _ = ui_test::move_pointer{ &ui, x = 100, y = 100 }
+        _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = 5.0 }
+        settle{ &d, &ui, &app }
+        @expect(&t, ui::find_node{ ui, path = "latest" } != null)
+        let plain = count_dots{ ui, color = ui.theme.info }
+        // an event comes: its dot
+        try add_later{ &app, event = proto::Event::user_text{ text = "more", by = null, pictures = null } }
+        settle{ &d, &ui, &app }
+        @expect(&t, count_dots{ ui, color = ui.theme.info } == plain + 1)
+        @require(&t, ui_test::click{ &d, &ui, path = "latest", show = show_pane{ &app, _ } })
+        settle{ &d, &ui, &app }
+        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        @expect(&t, view.rows.pinned and ui::find_node{ ui, path = "latest" } == null)
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    }
+
+    // One more event of thread 9, by agent 1, as the connection would bring it.
+    fn add_later { mut app: desk::App, event: proto::Event } -> ! {
+        try add_later_by{ &app, agent = 1, event }
+    }
+
+    // One more event of thread 9, by agent `agent`.
+    fn add_later_by { mut app: desk::App, agent: u32, event: proto::Event } -> ! {
+        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        tr.received = tr.received + 1
+        tr.changes = tr.changes + 1
+        try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent, time = 0, event }
+    }
+
+    // How many rectangles of the last frame are filled with `color` (a dot).
+    fn count_dots { ui: ui::Ui, color: ui::Color } -> u32 {
+        let mut n: u32 = 0
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is rect{ style } { if style.fill == color { n = n + 1 } }
+        }
+        return n
+    }
+
+    // The composer while Codex 2 works: running turn 1 and Stop, which asks to stop Codex 2's
+    // turn; a model picked meanwhile applies next turn; with the connection down, its trouble
+    // first in the status row; the frame as high in each state.
+    #test
+    fn the_composer_says_what_runs_and_what_applies { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [2]proto::Event = [proto::Event::user_text{ text = "start", by = null, pictures = null }, proto::Event::turn_started{ turn = 1 }]
+        let agents: [2]u32 = [2, 2]
+        try make_two{ &app, running = true, events = events[..], agents = agents[..] }
+        app.client.state = client::State::connected
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut r = try make_rig{ heap = &h }
+        let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        draft.agent = 2
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        let before = find_rect{ ui = r.ui, path = "message" }
+        @expect(&t, count_text_with{ ui = r.ui, part = "running turn 1" } == 1)
+        @expect(&t, count_text_with{ ui = r.ui, part = "Enter queues for the next turn" } == 1)
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "stop" })
+        let stopped: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, stopped == "{\"type\":\"stop\",\"request\":1,\"thread\":9,\"agent\":2}\n")
+        // A model picked while the turn runs: applies next turn.
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "own model" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, ui::find_node{ ui = r.ui, path = "applies" } == null)
+        let listed = list::items{ list = app.client.agents }
+        try client::add_text{ text = &listed[1].model, bytes = "gpt-5" }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "own model" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @expect(&t, ui::find_node{ ui = r.ui, path = "applies" } != null and count_text_with{ ui = r.ui, part = "applies next turn" } == 1)
+        // The turn ends: it applies no more.
+        list::items{ list = app.client.agents }[1].running = false
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @expect(&t, ui::find_node{ ui = r.ui, path = "applies" } == null and count_text_with{ ui = r.ui, part = "running turn" } == 0)
+        // The connection lost: its trouble first in the status row; the editor where it was.
+        app.client.state = client::State::down
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @expect(&t, count_text_with{ ui = r.ui, part = "Connection lost" } == 1)
+        @expect(&t, find_rect{ ui = r.ui, path = "message" } == before)
+        @expect(&t, is_clean{ r })
+    }
+
+    // A turn's words, short: tokens in thousands and millions, durations in seconds, minutes and
+    // hours, a time of day in the local time and another day's with its month and day.
+    #test
+    fn writes_a_turns_words_short { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        @expect(&t, desk::write_tokens{ &ui, n = 918 } == "918")
+        @expect(&t, desk::write_tokens{ &ui, n = 1210 } == "1.2k" and desk::write_tokens{ &ui, n = 3000 } == "3k")
+        @expect(&t, desk::write_tokens{ &ui, n = 72140 } == "72k" and desk::write_tokens{ &ui, n = 268419 } == "268k")
+        @expect(&t, desk::write_tokens{ &ui, n = 1340000 } == "1.3M" and desk::write_tokens{ &ui, n = 25000000 } == "25M")
+        @expect(&t, desk::write_duration{ &ui, ms = 18400 } == "18s")
+        @expect(&t, desk::write_duration{ &ui, ms = 124000 } == "2m 04s")
+        @expect(&t, desk::write_duration{ &ui, ms = 3900000 } == "1h 05m")
+        let when = desk::When{ now = TEN, offset = 60, .. }
+        @expect(&t, desk::write_clock_time{ &ui, ms = TEN + 42 * 60000, when } == "11:42")
+        // the day before, by the local time
+        @expect(&t, desk::write_clock_time{ &ui, ms = TEN - 11 * 3600000, when } == "0:00" and desk::write_clock_time{ &ui, ms = TEN - 12 * 3600000, when } == "Dec 12, 23:00")
+        @expect(&t, desk::write_clock_time{ &ui, ms = 1767225600000, when = desk::When{ now = TEN, offset = 0, .. } } == "Jan 1, 0:00")
+    }
+
+    // ---- the review of M7 step 7
+
+    // #2: the queued menu closes when what waits changes while it is open, so Enter on the item a
+    // key lit takes nothing out by a place another message had.
+    #test
+    fn the_queued_menu_closes_when_what_waits_changes { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "start", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::user_text{ text = "A", by = null, pictures = null },
+            proto::Event::user_text{ text = "B", by = null, pictures = null },
+            proto::Event::user_text{ text = "C", by = null, pictures = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2]
+        try make_two{ &app, running = true, events = events[..], agents = agents[..] }
+        app.client.state = client::State::connected
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut r = try make_rig{ heap = &h }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        @expect(&t, count_text_with{ ui = r.ui, part = "3 queued" } == 1)
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "queued" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, ui::is_popup_open{ ui = r.ui, id = "queued 9" })
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
+        // A's turn starts: the menu closes; Enter after takes nothing out
+        try add_later_by{ &app, agent = 2, event = proto::Event::turn_started{ turn = 2 } }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "queued 9" })
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, not has_part{ text = sent, part = "remove_message" })
+        @expect(&t, count_text_with{ ui = r.ui, part = "2 queued" } == 1)
+        @expect(&t, is_clean{ r })
+    }
+
+    // #15: a waiting message of 300 KiB on one line: its menu item shows its first 200 bytes, and
+    // nothing of the frame is dropped.
+    #test
+    fn a_long_queued_message_is_cut_in_its_menu { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut long = list::new(u8){ realloc = heap::alloc, heap = &h }
+        for _ in 0..307200 { try list::push{ list = &long, item = 'x' } }
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "start", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::user_text{ text = list::items{ list = long }, by = null, pictures = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2]
+        try make_two{ &app, running = true, events = events[..], agents = agents[..] }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut r = try make_rig{ heap = &h }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "queued" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        let mut longest: usize = 0
+        for c in r.ui.draw.cmds[..r.ui.draw.count] {
+            let text{ text } = c else { continue }
+            if text.len > longest { longest = @as(usize, text.len) }
+        }
+        @expect(&t, longest < 400)
+        @expect(&t, is_clean{ r })
+    }
+
+    // #3: a turn of an agent taken out since: no Continue, no Pick a model; Reuse the message puts
+    // the text back and leaves the pick as it was.
+    #test
+    fn a_removed_agents_turn_offers_no_way_to_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null }
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "look", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage },
+            proto::Event::user_text{ text = "again please", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 2 },
+            proto::Event::error{ text = "Model not found: gpt-6" },
+            proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::failed, usage },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2, 2, 2]
+        try add_groups{ &app, events = events[..], agents = agents[..] }
+        list::items{ list = app.client.agents }[1].removed = true
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
+        settle{ &d, &ui, &app }
+        @expect(&t, ui::find_node{ ui, path = "continue" } == null and ui::find_node{ ui, path = "pick model" } == null)
+        @require(&t, ui_test::click{ &d, &ui, path = "reuse", show = show_pane{ &app, _ } })
+        let act = app.entry_act ifnull { return }
+        app.entry_act = null
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act, lang = ui.lang }
+        let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+        @expect(&t, ui::get_edit_text{ edit = draft.edit } == "again please" and draft.agent == 0)
+        // Pick a model asked for an agent taken out does nothing
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = desk::EntryAct::pick_model{ agent = 2 }, lang = ui.lang }
+        @expect(&t, draft.agent == 0 and app.model_menu == 0)
+    }
+
+    // #9: an old turn's heading names its agent as the turn found it: Claude on haiku, though the
+    // agent is Codex now.
+    #test
+    fn an_old_turns_heading_is_its_agent_as_it_was { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null }
+        let events: [_]proto::Event = [
+            proto::Event::agent_added{ agent = proto::Agent::claude, model = "haiku", effort = "", mode = proto::Mode::ask, name = "", role = "", role_id = null, role_version = null, new_role = null },
+            proto::Event::user_text{ text = "go", by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::text{ item = 1, text = "done it" },
+            proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage },
+            proto::Event::agent_changed{ agent = proto::Agent::codex, model = "", effort = "", name = "", fresh = true, role = null, role_id = null, role_version = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2, 2]
+        try add_groups{ &app, events = events[..], agents = agents[..] }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 600, scale = 1.0, dt = 0.125, clipboard = 16 }
+        settle{ &d, &ui, &app }
+        @expect(&t, count_shapes{ ui, text = "Claude 2" } == 1 and count_shapes{ ui, text = "haiku" } == 1)
+        @expect(&t, count_shapes{ ui, text = "Codex 2" } == 0)
+    }
+
+    // #10: a tool row copied as it shows: an edit's counts, a call waiting for its approval.
+    #test
+    fn a_tool_row_copies_as_it_shows { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Edit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"f\",\"old_string\":\"a\\nb\",\"new_string\":\"c\"}" } },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm x\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "b", why = null, sub_agent = null, root = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2]
+        try add_groups{ &app, events = events[..], agents = agents[..] }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        let entries = list::items{ list = tr.entries }
+        let all = list::items{ list = app.client.agents }
+        let edit = desk::get_entry_text{ entries, agents = all, thread = 9, kind = proto::Agent::claude, several = true, shown = [], device = 0, when = desk::When{ .. }, first = 0, &ui, key = 0, part = desk::PART_HEAD } ifnull ""
+        @expect(&t, edit == "Edit f (+1 \u{2212}2)")
+        let call = desk::get_entry_text{ entries, agents = all, thread = 9, kind = proto::Agent::claude, several = true, shown = [], device = 0, when = desk::When{ .. }, first = 0, &ui, key = 1, part = desk::PART_HEAD } ifnull ""
+        @expect(&t, call == "Command rm x (waiting for you)")
+    }
+
+    // #11: the first row loaded of a long group has the group's heading; with the rows before it
+    // loaded, it goes on the group.
+    #test
+    fn the_first_row_loaded_leads_its_group { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        try list::push{ list = &events, item = proto::Event::turn_started{ turn = 1 } }
+        try list::push{ list = &agents, item = 2 }
+        for k in 0..60 {
+            try list::push{ list = &events, item = proto::Event::text{ item = @as(u32, k) + 1, text = "piece" } }
+            try list::push{ list = &agents, item = 2 }
+        }
+        try add_groups{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        let entries = list::items{ list = tr.entries }
+        @expect(&t, desk::find_lead{ entries, at = 21, first = 21 } is group)
+        @expect(&t, desk::find_lead{ entries, at = 21, first = 0 } is none)
+        // drawn: the transcript starts with the last 40, the first of them with the heading
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 600, height = 5000, scale = 1.0, dt = 0.125, clipboard = 16 }
+        ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+        ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
+        @expect(&t, count_shapes{ ui, text = "Codex 2" } >= 1)
+    }
+
+    // #12: a time shown by its own quarter hour's offset (July's daylight time), not now's.
+    #test
+    fn a_time_is_shown_by_its_own_offset { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let july: u64 = 1784093400000
+        let zones: [1]desk::ZoneOffset = [desk::ZoneOffset{ quarter = july / desk::QUARTER_MS, minutes = -300 }]
+        let when = desk::When{ now = TEN, offset = -360, zones = zones[..] }
+        @expect(&t, desk::write_clock_time{ &ui, ms = july, when } == "Jul 15, 0:30")
+        // none for its quarter: now's
+        @expect(&t, desk::write_clock_time{ &ui, ms = july, when = desk::When{ now = TEN, offset = -360, .. } } == "Jul 14, 23:30")
+        // #16: a time no clock reaches panics nowhere
+        @expect(&t, desk::write_clock_time{ &ui, ms = 18446744073709551615, when = desk::When{ now = TEN, offset = 840, .. } }.len > 0)
+    }
+
+    // #13: your message's bubble in a narrow transcript stays inside it; one with pictures is as
+    // wide as they are.
+    #test
+    fn a_bubble_fits_its_transcript_and_its_pictures { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let pictures: [3]proto::Picture = [
+            proto::Picture{ name = "a.png", media = proto::Media::png, size = 1 }, proto::Picture{ name = "b.png", media = proto::Media::png, size = 1 }, proto::Picture{ name = "c.png", media = proto::Media::png, size = 1 },
+        ]
+        let events: [_]proto::Event = [
+            proto::Event::user_text{ text = "a long line of words that is far wider than the narrow transcript it is shown in, so it wraps", by = null, pictures = null },
+            proto::Event::user_text{ text = "hi", by = null, pictures = pictures[..] },
+        ]
+        let agents: [_]u32 = [1, 1]
+        try add_groups{ &app, events = events[..], agents = agents[..] }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 300, height = 600, scale = 1.0, dt = 0.125, clipboard = 16 }
+        settle{ &d, &ui, &app }
+        let fill = ui::get_info_surface{ theme = ui.theme }
+        let mut widths: [2]i32 = [0, 0]
+        let mut n: usize = 0
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is rect{ rect, style } { if style.fill == fill and n < 2 { widths[n] = rect.w; n = n + 1 } }
+        }
+        @require(&t, n == 2)
+        // inside the view less the list's padding
+        @expect(&t, widths[0] <= 300 - 40 and widths[0] > 120)
+        // three thumbnails of 56 and their gaps, and the bubble's padding
+        @expect(&t, widths[1] >= 3 * 56 + 24)
+    }
+
+    // #14: a change applies next turn until the turn it was asked in ends, though the agent goes on
+    // working in a turn after it; another thread's change is its own; Other model… counts.
+    #test
+    fn a_change_applies_until_its_turn_ends { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [2]proto::Event = [proto::Event::user_text{ text = "start", by = null, pictures = null }, proto::Event::turn_started{ turn = 1 }]
+        let agents: [2]u32 = [2, 2]
+        try make_two{ &app, running = true, events = events[..], agents = agents[..] }
+        list::items{ list = app.client.agents }[2].running = true
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut r = try make_rig{ heap = &h }
+        let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+        draft.agent = 2
+        // Other model…: applies next turn
+        desk::open_model_dialog{ &app, thread = 9, agent = 2, model = "" }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model name" })
+        _ = ui_test::type_text{ ui = &r.ui, text = "gpt-5" }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Set" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @expect(&t, desk::find_applies{ app, thread = 9 } != null)
+        // another thread's change: thread 9's stays
+        desk::note_change{ &app, thread = 10, agent = 1, running = true }
+        @expect(&t, desk::find_applies{ app, thread = 9 } != null)
+        // its turn 1 ends and turn 2 starts at once: Codex 2 still works, but the change is in use
+        try add_later_by{ &app, agent = 2, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } } }
+        try add_later_by{ &app, agent = 2, event = proto::Event::turn_started{ turn = 2 } }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @expect(&t, desk::find_applies{ app, thread = 9 } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
+        @expect(&t, is_clean{ r })
+    }
+}

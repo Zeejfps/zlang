@@ -940,7 +940,7 @@ namespace desk {
         show_sent_view{ &ui, &app }
         if let act = app.entry_act {
             app.entry_act = null
-            take_entry_act{ &app, &mailbox, &mem, thread, act }
+            take_entry_act{ &app, &mailbox, &mem, thread, act, lang }
         }
         let archived = if let x = find_thread{ client = app.client, id = thread } { x.archived } else { false }
         if archived { show_archived_box{ &ui, &app, &mailbox, &mem, thread } } else { show_composer{ &ui, &app, &mailbox, &mem, thread } }
@@ -967,14 +967,35 @@ namespace desk {
     // transcript makes itself.
     // An entry brought into view, its block opened (`reveal`: an approval's card's link to its
     // call), which the transcript makes itself.
-    union EntryAct { turn{ turn: u32, revert: bool }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 }, toggle{ flag: u8 }, reveal{ entry: usize } }
+    // An interrupted turn's Continue: a message to its agent that it goes on (`continue_with`). A
+    // failed turn's Pick a model (the composer's model menu of its agent, `pick_model`) and Reuse
+    // the message (your message that started it back in the composer, `reuse`, by its entry).
+    union EntryAct {
+        turn{ turn: u32, revert: bool }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 }, toggle{ flag: u8 }, reveal{ entry: usize },
+        continue_with{ agent: u32 }, pick_model{ agent: u32 }, reuse{ entry: usize },
+    }
 
     // An approval's deny being written: the thread and the approval it is for (thread 0: none),
     // its message so far, and whether its field takes the focus at its next frame.
     struct DenyDraft { thread: u64 = 0, approval: u32 = 0, text: [512]u8 = [0; 512], len: usize = 0, focus: bool = false }
 
+    // Whether agent `agent` of the thread is listed and not taken out.
+    fn is_agent_present { app: App, thread: u64, agent: u32 } -> bool {
+        let a = find_agent{ agents = list::items{ list = app.client.agents }, thread, number = agent } ifnull { return false }
+        return not a.removed
+    }
+
+    // The local time's offset at `ms` asked for, its quarter hour's, where the app has none (main.ctx
+    // asks the OS at its next turn).
+    fn want_zone { mut app: App, ms: u64 } {
+        let quarter = ms / QUARTER_MS
+        for z in list::items{ list = app.zones } { if z.quarter == quarter { return } }
+        for q in list::items{ list = app.zones_wanted } { if q == quarter { return } }
+        list::push{ list = &app.zones_wanted, item = quarter } iferr {}
+    }
+
     // What an entry of the thread's transcript was asked to do, done.
-    fn take_entry_act { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, act: EntryAct } {
+    fn take_entry_act { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64, act: EntryAct, lang: l10n::Lang } {
         match act {
             turn{ turn, revert } => {
                 if revert {
@@ -995,29 +1016,62 @@ namespace desk {
             remove{ message } => { client::ask_remove_message{ client = &app.client, &mailbox, &mem, thread, message } iferr {} }
             toggle => {}
             reveal => {}
+            continue_with{ agent } => { client::ask_send{ client = &app.client, &mailbox, &mem, thread, agent, text = tr::turn_continue_message{ lang } } iferr {} }
+            pick_model{ agent } => {
+                if not is_agent_present{ app, thread, agent } { return }
+                let draft = find_draft{ &app, thread } ifnull { return }
+                draft.agent = agent
+                app.drafts_dirty = true
+                app.model_menu = thread
+            }
+            reuse{ entry } => {
+                let tr = client::find_transcript{ client = app.client, thread } ifnull { return }
+                let entries = list::items{ list = tr.entries }
+                if entry >= entries.len { return }
+                let draft = find_draft{ &app, thread } ifnull { return }
+                ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = entries[entry].text } } iferr { return }
+                // Its agent picked while it is still in the thread; else the pick stays.
+                if is_agent_present{ app, thread, agent = entries[entry].agent } { draft.agent = entries[entry].agent }
+                draft.recall = 0
+                app.drafts_dirty = true
+                app.composer_focus = thread
+            }
         }
     }
 
-    // A thread's transcript: an entry a row, each a heading and its text; what an entry was asked
-    // to do in `app.entry_act`. Its approvals (approvals.ctx): the keys of the oldest waiting, a
-    // card given the keys, a card's link to its call, and the bar while the card is out of view.
+    // A thread's transcript: an entry a row, an agent's turn a group of rows under one heading
+    // (transcript.ctx's groups); what an entry was asked to do in `app.entry_act`. Its approvals
+    // (approvals.ctx): the keys of the oldest waiting, a card given the keys, a card's link to its
+    // call, and the bar while the card is out of view. Scrolled up, the Latest button over its
+    // bottom takes it back to the end and follows again (with a dot once more came below).
     fn show_transcript { mut ui: ui::Ui, mut app: App, thread: u64 } {
         let t = ui.theme
         let lang = ui.lang
         let entries: []client::Entry = if let tr = client::find_transcript{ client = app.client, thread } { list::items{ list = tr.entries } } else { [] }
         let heap = app.heap
         let kind = if let th = find_thread{ client = app.client, id = thread } { th.agent } else { proto::Agent::claude }
-        let several = has_several_agents{ agents = list::items{ list = app.client.agents }, thread }
+        let agents = list::items{ list = app.client.agents }
+        let several = has_several_agents{ agents, thread }
+        let changes = if let tr = client::find_transcript{ client = app.client, thread } { tr.changes } else { 0 }
+        let when = When{ now = app.now, offset = app.utc_offset, zones = list::items{ list = app.zones } }
         let view = find_view{ &app, thread } ifnull { return }
         if entries.len == 0 {
-            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, .. }, .. } }
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, .. }, .. } }
             ui::add_text{ &ui, text = tr::transcript_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = col }
             return
         }
-        follow_entries{ view, heap, entries } iferr {}
+        // The entries changed since the last frame (events taken, messages that stop waiting, an
+        // answer marked): their rows' versions and what waits looked at again; else nothing of
+        // the whole transcript is.
+        let fresh = not view.rows_ok or view.rows_changes != changes or view.rows_len != entries.len
+        follow_entries{ view, heap, entries, fresh } iferr {}
+        view.rows_changes = changes
+        view.rows_len = entries.len
+        view.rows_ok = true
+        refresh_view{ view, entries, changes }
         // The approvals waiting, and their keys; an entry asked into view.
-        let waiting = find_waiting{ entries }
+        let waiting = view.waiting
         take_approval_keys{ &ui, &app, view, entries, waiting, thread }
         make_reveal{ &ui, view }
         // A block asked to open or close last frame: its row held where it was (its row found
@@ -1034,8 +1088,10 @@ namespace desk {
                 list::items{ list = view.shown }[tg.entry] = look ^ tg.flag
             }
         }
+        // The list and, over its bottom, the Latest button.
+        let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         let rows = ui::begin_row_list{ &ui, id = "transcript", rows = &view.rows, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, ..
+            width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, ..
         }, .. } }
         let texts = list::items{ list = view.texts }
         let outputs = list::items{ list = view.outputs }
@@ -1043,20 +1099,26 @@ namespace desk {
         // The selection is over every entry, those older than the rows loaded too, so Select all
         // and a copy have them all; the rows loaded are the entries from `from` on.
         let keys = list::items{ list = view.keys }
+        // The room a bubble has: the list's view less its padding, as the last frame left it.
+        let room = if let v = ui::get_scroll{ ui, id = rows.id } { @as(f32, v.view_w) / ui::get_scale{ ui } - 40.0 } else { BUBBLE_MOST }
         let selecting = ui::begin_selection{ &ui, id = "selection", select = &view.select, rows = keys, opts = ui::SelectOpts{ focus = rows.id, first = @as(u64, view.from), .. } }
         let followed = find_followed_thread{ app } == thread
         for i in rows.first..rows.last {
             let k = view.from + @as(usize, i)
             if k >= entries.len or k >= texts.len or k >= outputs.len or k >= shown.len { break }
             let e = entries[k]
-            let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ gap = t.gap * 0.25, padding = ui::Insets{ bottom = 12.0, .. }, .. } }
+            let top = get_entry_top{ entries, at = k, first = view.from }
+            let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
             let plan = if let a = e.approval { a.kind == proto::ApprovalKind::plan } else { false }
             let doc = if (e.kind == client::Kind::agent and e.ended == null) or plan { find_entry_doc{ view, heap, at = k } } else { null }
-            let who = write_agent_label{ &ui, agents = list::items{ list = app.client.agents }, thread, number = e.agent, kind, several }
-            let mut look = EntryLook{ who, several, key = @as(u64, k), device = app.client.device, .. }
+            let who = write_agent_label{ &ui, agents, thread, number = e.agent, kind, several }
+            let mut look = EntryLook{ who, several, key = @as(u64, k), device = app.client.device, when, .. }
+            fill_entry_look{ &ui, &look, entries, agents, thread, kind, at = k, first = view.from }
+            // A turn's time shown: its quarter hour's offset asked for where the app has none.
+            if let s = look.start { if s.time > 0 { want_zone{ &app, ms = s.time } } }
             if e.kind == client::Kind::approval {
                 look.call = find_asked_entry{ entries, at = k }
-                look.program = if let ag = find_agent{ agents = list::items{ list = app.client.agents }, thread, number = e.agent } { ag.agent } else { kind }
+                look.program = if let ag = find_agent{ agents, thread, number = e.agent } { ag.agent } else { kind }
                 look.keyed = followed and waiting.first == k
                 look.focus = view.focus_card != 0 and view.focus_card == e.item
                 look.guard = view.guard_card != 0 and view.guard_card == e.item
@@ -1069,11 +1131,13 @@ namespace desk {
                 if look.menu { view.plan_menu = 0 }
             }
             if e.kind == client::Kind::tool { look.asking = is_call_asking{ entries, e } }
-            let act = show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, thread, deny = &app.deny }
+            let act = if e.kind == client::Kind::you {
+                show_message{ &ui, &app, e, look, lines = &texts[k], thread, room }
+            } else {
+                show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, thread, deny = &app.deny }
+            }
             // The card the keys act on, drawn: its buttons' row, for the next frame's strokes.
             if look.keyed { view.keyed = KeyedCard{ approval = e.item, buttons = ui::make_id{ ui, name = "card buttons" }, list = rows.id } }
-            // Your message's pictures, under it.
-            if let refs = e.pictures { show_sent_pictures{ &ui, &app, thread, refs = list::items{ list = refs.* } } }
             if let a = act {
                 // A block opened or closed: made in the next frame, its row held where it is.
                 if a is toggle{ flag } {
@@ -1089,10 +1153,13 @@ namespace desk {
         }
         let asked = ui::end_selection{ &ui, select = &view.select }
         ui::end{ &ui, scope = rows.scope }
+        let received = if let tr = client::find_transcript{ client = app.client, thread } { tr.received } else { 0 }
+        show_latest_button{ &ui, view, rows, received }
+        ui::end{ &ui, scope = frame }
         settle_reveal{ ui, view }
         // Copy and Select all, on a right click or the Menu key; Ctrl+C while it has the focus.
         let picked = ui::add_selection_menu{ &ui, select = &view.select, rows = keys, selecting, target = rows.id }
-        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agents = list::items{ list = app.client.agents }, thread, kind, several, shown = list::items{ list = view.shown }, device = app.client.device, _ } } }
+        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agents, thread, kind, several, shown = list::items{ list = view.shown }, device = app.client.device, when, first = view.from, _ } } }
         // Older entries above, the view staying where it is.
         if rows.near_top and view.from > 0 {
             add_older_entries{ view } iferr {}
@@ -1101,8 +1168,44 @@ namespace desk {
         }
         // The oldest waiting approval out of view: the bar that brings it in.
         if let k = waiting.first {
-            let who = write_agent_label{ &ui, agents = list::items{ list = app.client.agents }, thread, number = entries[k].agent, kind, several }
+            let who = write_agent_label{ &ui, agents, thread, number = entries[k].agent, kind, several }
             show_approval_bar{ &ui, view, entries, waiting, who, several }
+        }
+    }
+
+    // The Latest button, while the transcript is scrolled up from its end: over the list's bottom,
+    // in the middle; a click (Enter, Space) takes the view to the end, which it follows again.
+    // A dot says more came since the view left the end: an event the transcript took after the
+    // last it had then (`received`, the transcript's).
+    fn show_latest_button { mut ui: ui::Ui, mut view: TranscriptView, rows: ui::RowList, received: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        if rows.pinned {
+            view.seen_received = received
+            return
+        }
+        let fresh = received > view.seen_received
+        let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::take{ part = 1.0 }, place = ui::Place{ anchor_y = 1.0, y = -48.0, .. }, align_x = ui::Align::center, gap = 0.0, ..
+        } }
+        let id = ui::make_id{ ui, name = "latest" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 12.0, right = 14.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = ui::get_border_strong{ theme = t } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.control_height / 2.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::arrow_down, size = ui::get_mark_size{ theme = t }, color = t.text }
+        ui::add_text{ &ui, text = tr::transcript_latest{ lang }, style = ui::TextStyle{ size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+        if fresh { add_dot{ &ui, color = t.info } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.control_height / 2.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "latest", value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::transcript_latest_tip{ lang } }
+        ui::end{ &ui, scope = over }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) {
+            ui::pin_rows{ rows = &view.rows }
+            ui::set_animating{ &ui }
         }
     }
 
@@ -1113,20 +1216,73 @@ namespace desk {
     // keys now (`focus`), whether it is the frame after (`guard`: no Enter or Space presses its
     // buttons yet, as the frame they went down in didn't show the focus), whether the keys act on it (`keyed`), and whether they opened its plan's
     // Approve… menu (`menu`). A tool call: whether it waits for its approval (`asking`).
-    struct EntryLook { who: []u8, several: bool, key: u64, device: u32 = 0, call: ?usize = null, program: proto::Agent = proto::Agent::claude, focus: bool = false, guard: bool = false, keyed: bool = false, menu: bool = false, asking: bool = false }
+    // Its group (transcript.ctx): what leads its row (`lead`; for a group, its agent's name in
+    // `label`, what `detail` says of its program and model, how its turn stands in `state`; for
+    // a turn's start, that entry in `start`), whether it is a piece of an agent's turn (drawn in
+    // the text column), whether it is a turn's start your message draws (`hidden`), an agent's
+    // text still coming in a turn that runs (`streaming`), and the time shown (`when`). A failed
+    // turn's end: your message that started it (Reuse the message) and whether an error of the
+    // turn names its model (Pick a model); whether the entry's agent is still in the thread
+    // (`present`: Continue and Pick a model are for it alone).
+    struct EntryLook {
+        who: []u8, several: bool, key: u64, device: u32 = 0, call: ?usize = null, program: proto::Agent = proto::Agent::claude, focus: bool = false, guard: bool = false, keyed: bool = false, menu: bool = false, asking: bool = false,
+        lead: Lead = Lead::none, label: []u8 = "", detail: []u8 = "", state: TurnState = TurnState::none, start: ?client::Entry = null,
+        piece: bool = false, hidden: bool = false, streaming: bool = false, when: When = When{ .. },
+        message: ?usize = null, model_error: bool = false, present: bool = false,
+    }
 
-    // An entry's heading, in the frame's text: who wrote it, in a thread of several agents with the
-    // agent it is of (`who`): your message and the agent it went to; an agent's text, `who`;
-    // thinking, an error and a session lost, what it is and whose; an approval, who asks for what;
-    // a tool, its title, what it acts on and how it stands; a catch-up, an agent added, changed,
-    // given its role or taken out, who and what. A mode and a turn's end have none in a thread of
-    // one agent, and `who` in one of several.
+    // The group's part of entry `at`'s look: what leads its row, whether it is a piece, a turn's
+    // start your message draws, text still coming, and a failed turn's buttons.
+    fn fill_entry_look { mut ui: ui::Ui, mut look: EntryLook, entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, at: usize, first: usize } {
+        let e = entries[at]
+        look.lead = find_lead{ entries, at, first }
+        look.label = write_lead{ &ui, lead = look.lead, entries, agents, thread, kind, several = look.several }
+        if look.lead is group{ number, start } {
+            look.detail = write_group_detail{ &ui, entries, agents, thread, start, number }
+            look.state = get_turn_state{ entries, agents, thread, start, number }
+        }
+        if look.lead is turn{ start } { look.start = entries[start] }
+        look.piece = is_group_piece{ e }
+        look.hidden = is_start_with_message{ entries, at, first }
+        // Its agent still in the thread (not taken out): what a turn's buttons go to.
+        look.present = if let a = find_agent{ agents, thread, number = e.agent } { not a.removed } else { false }
+        if e.kind == client::Kind::agent and not e.whole {
+            look.streaming = get_turn_state{ entries, agents, thread, start = find_turn_start{ entries, at, turn = e.turn }, number = e.agent } == TurnState::running
+        }
+        let ended = e.ended ifnull { return }
+        if ended.end != proto::TurnEnd::failed { return }
+        let s = find_turn_start{ entries, at, turn = ended.turn } ifnull { return }
+        let message = entries[s].message
+        let mut i = s
+        while message != 0 and i > 0 {
+            i = i - 1
+            if entries[i].kind == client::Kind::you and entries[i].message == message {
+                look.message = i
+                break
+            }
+        }
+        // An error of the turn's that names a model: the model is the trouble.
+        for k in s..at {
+            let x = entries[k]
+            if x.kind == client::Kind::error and x.agent == e.agent and has_text{ text = list::items{ list = x.text }, part = "model" } { look.model_error = true }
+        }
+    }
+
+    // An entry's own heading, in the frame's text (part PART_HEAD): your message's, who sent it,
+    // in a thread of several agents with the agent it went to (`who`); an approval, who asks for
+    // what; a tool, its title, what it acts on and how it stands; thinking, "Reasoning summary";
+    // a catch-up, an agent added, changed, given its role or taken out, who and what; a mode, the
+    // agent's mode (whose, in a thread of several); a session lost, an archive, an unarchive and
+    // a revert, their line; none for an agent's text, an error, a turn's start and end.
     fn get_entry_head { mut ui: ui::Ui, e: client::Entry, who: []u8, several: bool } -> []u8 {
         let lang = ui.lang
-        let mut what: []u8 = ""
         match e.kind {
-            mode => { return if several { who } else { "" } }
-            turn => { return if several { who } else { "" } }
+            mode => {
+                let text = write_mode_text{ &ui, mode = e.mode }
+                if not several or e.agent == 0 { return text }
+                ui::write_fmt{ &ui, text = tr::entry_by{ lang, what = text, who, _ } }
+                return ui::take_text{ &ui }
+            }
             approval => {
                 let a = e.approval ifnull { return "" }
                 let tool: []u8 = list::items{ list = a.tool }
@@ -1156,11 +1312,11 @@ namespace desk {
                 ui::write_fmt{ &ui, text = tr::entry_to{ lang, from, who, _ } }
                 return ui::take_text{ &ui }
             }
-            agent => { return who }
             tool => {
                 let call = e.tool ifnull { return "" }
                 return write_tool_head{ &ui, tool = call.* }
             }
+            reasoning => { return get_reasoning_head{ ui, e } }
             caught_up => {
                 ui::write_fmt{ &ui, text = tr::entry_caught_up{ lang, who, messages = @as(i64, e.item), _ } }
                 return ui::take_text{ &ui }
@@ -1169,44 +1325,56 @@ namespace desk {
             agent_changed => { ui::write_fmt{ &ui, text = tr::entry_agent_changed{ lang, who, _ } } }
             agent_removed => { ui::write_fmt{ &ui, text = tr::entry_agent_removed{ lang, who, _ } } }
             role_taken => { ui::write_fmt{ &ui, text = tr::entry_role_taken{ lang, who, _ } } }
-            reasoning => { what = tr::entry_thinking{ lang } }
-            error => { what = tr::entry_error{ lang } }
-            session_lost => { what = tr::entry_session_lost{ lang } }
-            archived => { return tr::entry_archived{ lang } }
-            unarchived => { return tr::entry_unarchived{ lang } }
-            reverted => { return tr::entry_reverted{ lang } }
+            session_lost | archived | unarchived | reverted => { return write_move_text{ &ui, e } ifnull "" }
+            agent | error | turn | turn_start => { return "" }
         }
-        if what.len == 0 { return ui::take_text{ &ui } }
-        // An agent's thinking, error or new session: whose, in a thread of several.
-        if not several or e.agent == 0 { return what }
-        ui::write_fmt{ &ui, text = tr::entry_by{ lang, what, who, _ } }
         return ui::take_text{ &ui }
     }
 
     // The text of an entry the transcript's selection copies, by its row's key (the entry's
-    // index) and part, as it is shown: 0 its heading (get_entry_head); a tool's 1 its input and 2
-    // its output while its block is open (`shown`, each entry's look), as much as shows; a
-    // catch-up's 1 what it held and 2 its text while open; an approval's parts in the order its
-    // card shows them (approvals.ctx's PART_*; its answer's words by `device`, this client's);
-    // another's 1 its text (a turn's end, a mode and
-    // an agent's note as they are drawn); null past them.
-    // `agents`: the client's, which name the entry's agent; `kind`: the thread's agent's program;
-    // `several`: the thread has several agents.
-    fn get_entry_text { entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, several: bool, shown: []u8, device: u32, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    // index) and part, as it is shown: PART_LEAD what leads its row (its group's agent, a turn's
+    // start: write_lead), PART_HEAD its own heading (get_entry_head; a turn's end its first words);
+    // then its text: your message's, an agent's, an error's; thinking's, a catch-up's (what it
+    // held, then its text), an agent's note's and a tool's (its edit's lines or its input, then as
+    // much of its output as shows) while open (`shown`, each entry's look); an approval's parts in
+    // the order its card shows them (approvals.ctx's PART_*; its answer's words by `device`, this
+    // client's); a turn's end's usage, then why its checkpoint failed; null past them. `agents`:
+    // the client's, which name the entry's agent; `kind`: the thread's agent's program;
+    // `several`: the thread has several agents; `when`: the time shown; `first`: the first row
+    // loaded (find_lead).
+    fn get_entry_text { entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, several: bool, shown: []u8, device: u32, when: When, first: usize, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
         if key >= @as(u64, entries.len) { return null }
-        let e = entries[key]
-        let look: u8 = if key < @as(u64, shown.len) { shown[key] } else { 0 }
-        if part == 0 { return get_entry_head{ &ui, e, who = write_agent_label{ &ui, agents, thread, number = e.agent, kind, several }, several } }
+        let at = @as(usize, key)
+        let e = entries[at]
+        let look: u8 = if at < shown.len { shown[at] } else { 0 }
+        let open = look & SHOWN_OPEN != 0
+        if part == PART_LEAD { return write_lead{ &ui, lead = find_lead{ entries, at, first }, entries, agents, thread, kind, several } }
+        // A tool's row as it shows, its outcome as it says it.
+        if part == PART_HEAD { if let call = e.tool { return write_tool_line{ &ui, tool = call.*, asking = is_call_asking{ entries, e } } } }
+        if e.kind == client::Kind::turn_start { return null }
+        if e.kind == client::Kind::turn {
+            if part == PART_HEAD { return write_turn_words{ &ui, e } }
+            if part == PART_TEXT { return write_turn_usage{ &ui, e } }
+            if part == PART_MORE and not e.saved {
+                let why: []u8 = list::items{ list = e.text }
+                if why.len == 0 { return null }
+                let ended = e.ended ifnull { return null }
+                ui::write_fmt{ &ui, text = tr::entry_turn_unsaved{ lang = ui.lang, turn = @as(i64, ended.turn), why, _ } }
+                return ui::take_text{ &ui }
+            }
+            return null
+        }
+        if part == PART_HEAD { return get_entry_head{ &ui, e, who = write_agent_label{ &ui, agents, thread, number = e.agent, kind, several }, several } }
         if let call = e.tool {
-            if look & SHOWN_OPEN == 0 { return null }
-            if part == 1 { return list::items{ list = call.input } }
-            if part == 2 { return get_shown_output{ tool = call.*, shown = look } }
+            if not open { return null }
+            if part == PART_TEXT { return if call.diff.len > 0 { list::items{ list = call.diff } } else { list::items{ list = call.input } } }
+            if part == PART_MORE { return get_shown_output{ tool = call.*, shown = look } }
             return null
         }
         if e.kind == client::Kind::caught_up {
-            if look & SHOWN_OPEN == 0 { return null }
-            if part == 1 { if let caught = e.caught { return write_caught_up_held{ &ui, caught } } else { return "" } }
-            if part == 2 { return list::items{ list = e.text } }
+            if not open { return null }
+            if part == PART_TEXT { if let caught = e.caught { return write_caught_up_held{ &ui, caught } } else { return "" } }
+            if part == PART_MORE { return list::items{ list = e.text } }
             return null
         }
         // An approval's, in the order its card shows them (approvals.ctx's PART_*): a part it
@@ -1225,14 +1393,14 @@ namespace desk {
             if part == PART_ANSWER { return write_answer_text{ &ui, a = a.*, device } }
             return null
         }
-        if part != 1 { return null }
+        if part != PART_TEXT { return null }
         if is_agent_note{ kind = e.kind } {
+            if not open { return null }
             let note = write_agent_note{ &ui, e }
             return if note.len > 0 { note } else { null }
         }
-        if e.kind == client::Kind::mode { return write_mode_text{ &ui, mode = e.mode } }
-        if let ended = e.ended { return write_turn_ended{ &ui, ended } }
-        if let moved = write_move_text{ &ui, e } { return moved }
+        if e.kind == client::Kind::reasoning and not open { return null }
+        if e.kind == client::Kind::mode or e.kind == client::Kind::session_lost or e.kind == client::Kind::archived or e.kind == client::Kind::unarchived or e.kind == client::Kind::reverted { return null }
         return list::items{ list = e.text }
     }
 
@@ -1280,84 +1448,87 @@ namespace desk {
         return &list::items{ list = view.docs }[k]
     }
 
-    // An entry, row `look.key` of the transcript's selection: its heading (who wrote it, part 0)
-    // and its text (part 1): an agent's as markdown in `doc` (a link clicked goes to `opened`,
-    // which the host opens), the rest plain, their line breaks in `lines`. An agent's headings
-    // have its dot and colour (transcript.ctx). A tool is a block that opens to its input and
-    // output (`output` its output's line breaks, `shown` its look), a catch-up one that opens to
-    // what the agent was given, an agent added, changed, given its role or taken out a line of
-    // its own (transcript.ctx). A turn's end with its checkpoint in says how many files the turn
-    // changed, a link to them in Changes, with Revert to this turn…: what was pressed.
+    // An entry but your message (show_message), row `look.key` of the transcript's selection.
+    // An agent's piece of its turn is in its group's text column, the group's first with the
+    // group's heading (its avatar, name, program and model, how the turn stands): its text as
+    // markdown in `doc` (a link clicked goes to `opened`, which the host opens), with a caret
+    // under it while it comes; its thinking and its tool calls, rows that open (`lines` and
+    // `output` their texts' line breaks, `shown` their look); its approvals' cards; its errors in
+    // a red inset. A turn's start your message doesn't draw is its line ("Turn 7", the time). A
+    // turn's end is a divider (show_turn_end). A catch-up and an agent added, changed, given its
+    // role or taken out are quiet lines that open to what more they have; a mode, a session lost,
+    // an archive, an unarchive and a revert quiet lines; an error of the thread's own a red inset.
+    // What was pressed.
     fn show_entry { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: u64, mut deny: DenyDraft } -> ?EntryAct {
         let t = ui.theme
-        let lang = ui.lang
         let key = look.key
-        if e.kind == client::Kind::approval { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc } }
-        if e.kind == client::Kind::tool {
-            let flag = show_tool_block{ &ui, e, key, number = e.agent, &lines, &output, shown, asking = look.asking }
-            return if flag != 0 { EntryAct::toggle{ flag } } else { null }
-        }
-        if e.kind == client::Kind::caught_up {
-            let head_text = get_entry_head{ &ui, e, who = look.who, several = look.several }
-            if show_catch_up{ &ui, e, head_text, key, number = e.agent, &lines, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+        if look.hidden { return null }
+        if e.kind == client::Kind::turn_start {
+            add_turn_head{ &ui, key, start = e, when = look.when }
             return null
         }
-        if is_agent_note{ kind = e.kind } {
-            show_agent_note{ &ui, e, head_text = get_entry_head{ &ui, e, who = look.who, several = look.several }, key, number = e.agent }
-            return null
-        }
-        let head = get_entry_head{ &ui, e, who = look.who, several = look.several }
-        // An agent's heading: its dot and colour; yours, an error's and the thread's own, plain.
-        let by_agent = e.agent != 0 and match e.kind { agent | reasoning | turn | mode | session_lost => true, else => false }
-        if head.len > 0 {
-            if by_agent {
-                add_agent_head{ &ui, key, number = e.agent, text = head }
+        if e.kind == client::Kind::turn { return show_turn_end{ &ui, e, look } }
+        if look.piece {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = AVATAR_GAP, align_y = ui::Align::start, .. }, .. } }
+            if look.lead is group{ number } {
+                add_avatar{ &ui, number, label = look.label }
             } else {
-                let color = match e.kind {
-                    you => t.info,
-                    error => t.danger,
-                    else => if e.failed { t.danger } else { t.text_muted },
-                }
-                ui::add_selectable_text{ &ui, key, part = 0, text = head, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+                let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = AVATAR_SIDE }, .. } }
+                ui::end{ &ui, scope = room }
             }
-        }
-        if e.kind == client::Kind::mode {
-            let text = write_mode_text{ &ui, mode = e.mode }
-            ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            return null
-        }
-        let body_color = match e.kind { agent | you => t.text, else => t.text_muted }
-        if let ended = e.ended {
-            // A turn's end, in the frame's words: short, and wrapped as it is drawn.
-            let text = write_turn_ended{ &ui, ended }
-            ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            if not e.saved {
-                // A checkpoint that failed: why.
-                let why: []u8 = list::items{ list = e.text }
-                if why.len > 0 {
-                    ui::write_fmt{ &ui, text = tr::entry_turn_unsaved{ lang, turn = @as(i64, ended.turn), why, _ } }
-                    let unsaved = ui::take_text{ &ui }
-                    ui::add_text{ &ui, text = unsaved, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                }
-                return null
-            }
-            // "Turn 7 changed 4 files": a link to the turn's changes, in Changes (changes.ctx,
-            // the first diff view; PLAN.md §6.5's is M7 step 5).
-            let mut act: ?EntryAct = null
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
-            ui::write_fmt{ &ui, text = tr::entry_turn_changed{ lang, turn = @as(i64, ended.turn), files = @as(i64, e.files), _ } }
-            let changed = ui::take_text{ &ui }
-            if add_link{ &ui, name = "turn changes", text = changed, icon = ui::lucide::file_diff, tip = tr::entry_show_changes_tip{ lang } } { act = EntryAct::turn{ turn = ended.turn, revert = false } }
-            if ui::add_button{ &ui, label = tr::entry_revert{ lang }, opts = ui::Opts{ id = "revert", icon = ui::lucide::undo_2, .. } } { act = EntryAct::turn{ turn = ended.turn, revert = true } }
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = PIECE_GAP, .. }, .. } }
+            if look.lead is group { add_group_head{ &ui, key, label = look.label, detail = look.detail, state = look.state } }
+            let act = show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, thread, &deny }
+            ui::end{ &ui, scope = col }
             ui::end{ &ui, scope = row }
             return act
         }
-        if let moved = write_move_text{ &ui, e } {
-            ui::add_selectable_text{ &ui, key, part = 1, text = moved, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            return null
+        let head = get_entry_head{ &ui, e, who = look.who, several = look.several }
+        match e.kind {
+            caught_up => {
+                if show_catch_up{ &ui, e, head_text = head, key, number = e.agent, &lines, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                return null
+            }
+            agent_added | agent_changed | agent_removed | role_taken => {
+                if show_agent_note{ &ui, e, head_text = head, key, number = e.agent, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                return null
+            }
+            mode => { add_event_line{ &ui, key, icon = ui::lucide::shield, color = if e.agent != 0 { get_agent_mark{ theme = t, number = e.agent }.color } else { t.text_muted }, text = head } }
+            session_lost => { add_event_line{ &ui, key, icon = ui::lucide::refresh_cw, color = t.warning, text = head } }
+            archived => { add_event_line{ &ui, key, icon = ui::lucide::archive, color = t.text_muted, text = head } }
+            unarchived => { add_event_line{ &ui, key, icon = ui::lucide::archive_restore, color = t.text_muted, text = head } }
+            reverted => { add_event_line{ &ui, key, icon = ui::lucide::undo_2, color = t.text_muted, text = head } }
+            error => { add_error_inset{ &ui, key, text = list::items{ list = e.text } } }
+            else => {
+                // A piece of no agent's (none comes so): as an agent's, across the whole row.
+                return show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, thread, &deny }
+            }
+        }
+        return null
+    }
+
+    // An agent's piece in its group's text column (show_entry).
+    fn show_piece { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: u64, mut deny: DenyDraft } -> ?EntryAct {
+        let t = ui.theme
+        let key = look.key
+        match e.kind {
+            approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc } }
+            tool => {
+                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking }
+                return if flag != 0 { EntryAct::toggle{ flag } } else { null }
+            }
+            reasoning => {
+                if show_reasoning{ &ui, e, key, &lines, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                return null
+            }
+            error => {
+                add_error_inset{ &ui, key, text = list::items{ list = e.text } }
+                return null
+            }
+            else => {}
         }
         if let md = doc {
-            let drawn = ui_md::add_selectable_markdown{ &ui, key, part = 1, text = list::items{ list = e.text }, version = e.version, doc = md, box = ui::Box{ width = ui::GROW, .. } }
+            let drawn = ui_md::add_selectable_markdown{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, version = e.version, doc = md, box = ui::Box{ width = ui::GROW, .. } }
             if let link = drawn.link {
                 // Only a web address or a mail address is handed to the OS (its tooltip shows any).
                 if may_open_link{ url = link } {
@@ -1365,28 +1536,190 @@ namespace desk {
                     for c in link { list::push{ list = &opened, item = c } iferr { break } }
                 }
             }
-            return null
+        } else {
+            ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
         }
-        ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = e.text }, style = ui::TextStyle{ color = body_color, .. }, box = ui::Box{ .. }, &lines, version = e.version }
-        if e.kind == client::Kind::you { return show_message_state{ &ui, e } }
+        // Text still coming: a caret under it.
+        if look.streaming {
+            let caret = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 8.0 }, height = ui::fix{ size = t.font_size }, fill = t.text, radius = ui::round{ radius = 1.0 }, .. } }
+            ui::end{ &ui, scope = caret }
+        }
         return null
     }
 
-    // Under your message: that it waits for the agent, with Remove, which takes it out (what was
-    // pressed), or that it was removed.
+    // An error, row `key`: its text (part PART_TEXT) in the danger colour, in a red inset.
+    fn add_error_inset { mut ui: ui::Ui, key: u64, text: []u8 } {
+        let t = ui.theme
+        let inset = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 8.0, align_y = ui::Align::start,
+            fill = ui::get_danger_surface{ theme = t }, radius = ui::round{ radius = 6.0 }, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::circle_alert, size = t.font_size * 0.9, color = t.danger }
+        ui::add_selectable_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = inset }
+    }
+
+    // Your message, row `look.key`: on the right, a bubble of the info surface at most
+    // BUBBLE_MOST wide (as wide as its text where that is less), its label ("You", "You →
+    // Builder"; part PART_HEAD) small, in the info colour, over its text (part PART_TEXT, as typed, plain),
+    // its pictures under the text; under the bubble, that it waits (with Remove) or was removed.
+    // The start of the turn it started, just after it, leads the row ("Turn 7", the time). What
+    // was pressed.
+    fn show_message { mut ui: ui::Ui, mut app: App, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, thread: u64, room: f32 } -> ?EntryAct {
+        let t = ui.theme
+        let key = look.key
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = PIECE_GAP, .. }, .. } }
+        if let s = look.start { add_turn_head{ &ui, key, start = s, when = look.when } }
+        let head = get_entry_head{ &ui, e, who = look.who, several = look.several }
+        let text: []u8 = list::items{ list = e.text }
+        let small = t.font_size * 0.8
+        let pictures = if let refs = e.pictures { refs.len } else { 0 }
+        let width = get_bubble_width{ &ui, text, label = head, label_size = small, pictures, room }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let bubble = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::fix{ size = width }, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 10.0 }, gap = 4.0, fill = ui::get_info_surface{ theme = t }, radius = ui::round{ radius = 10.0 }, ..
+        }, .. } }
+        ui::add_selectable_text{ &ui, key, part = PART_HEAD, text = head, style = ui::TextStyle{ color = t.info, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+        if let refs = e.pictures { show_sent_pictures{ &ui, &app, thread, refs = list::items{ list = refs.* } } }
+        ui::end{ &ui, scope = bubble }
+        ui::end{ &ui, scope = row }
+        let act = show_message_state{ &ui, e }
+        ui::end{ &ui, scope = col }
+        return act
+    }
+
+    // A bubble's width, in logical units: its text's widest line, its label or its `pictures`'
+    // thumbnails in a row, whichever is widest, and its padding, at most BUBBLE_MOST and `room` (the
+    // transcript's width less its padding); a text of more than 4,000 bytes is taken as wide as
+    // the most.
+    fn get_bubble_width { mut ui: ui::Ui, text: []u8, label: []u8, label_size: f32, pictures: usize, room: f32 } -> f32 {
+        let t = ui.theme
+        let pad: f32 = 24.0
+        let scale = ui::get_scale{ ui }
+        let most = @max(@min(BUBBLE_MOST, room), 60.0)
+        let strip = if pictures > 0 { @as(f32, pictures) * ATTACH_SIDE + @as(f32, pictures - 1) * t.gap } else { 0.0 }
+        if strip + pad >= most { return most }
+        if text.len > 4000 { return most }
+        let size = ui::to_font_size{ ui, size = t.font_size }
+        let mut widest = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = label_size }, text = label }
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' and i + 1 < text.len { continue }
+            let end = if c == '\n' { i } else { i + 1 }
+            widest = @max(widest, ui::measure_text{ &ui, font = t.font, size, text = text[from..end] })
+            from = i + 1
+        }
+        // A pixel or two more, so a line as wide as the bubble isn't broken by rounding.
+        return @min(@max(@as(f32, widest) / scale, strip) + pad + 2.0, most)
+    }
+
+    // Under your message, on the right: that it waits for the agent, with Remove, which takes it
+    // out (what was pressed), or that it was removed.
     fn show_message_state { mut ui: ui::Ui, e: client::Entry } -> ?EntryAct {
         if not e.waiting and not e.removed { return null }
         let t = ui.theme
         let lang = ui.lang
         let mut act: ?EntryAct = null
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_spacer{ &ui }
         let said = if e.removed { tr::entry_removed{ lang } } else { tr::entry_waiting{ lang } }
-        ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         if e.waiting {
             if ui::add_button{ &ui, label = tr::entry_remove{ lang }, opts = ui::Opts{ id = "remove", icon = ui::lucide::x, .. } } { act = EntryAct::remove{ message = e.message } }
         }
         ui::end{ &ui, scope = row }
         return act
+    }
+
+    // A turn's end, row `look.key`: under an interrupted turn's group, Continue with its agent;
+    // under a failed one's, Pick a model (where an error of the turn names a model) and Reuse the
+    // message (where your message started it). Then a divider, rules either side of small muted
+    // words: "Turn 7 changed 4 files" once its checkpoint is in, a link to its changes in Changes
+    // (part PART_HEAD), else "Turn 7" and how it ended; how long it took, its tokens and its cost
+    // (part PART_TEXT); after them Revert to this turn…, a button that shows while the pointer is
+    // over the divider or the link or the button has the focus (the keyboard reaches it). A
+    // checkpoint that failed: why, under it, in the danger colour (part PART_MORE).
+    fn show_turn_end { mut ui: ui::Ui, e: client::Entry, look: EntryLook } -> ?EntryAct {
+        let t = ui.theme
+        let lang = ui.lang
+        let key = look.key
+        let ended = e.ended ifnull { return null }
+        let mut act: ?EntryAct = null
+        let small = t.font_size * 0.8
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 10.0, .. }, .. } }
+        if has_turn_buttons{ e } {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = AVATAR_SIDE + AVATAR_GAP, .. }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            if ended.end == proto::TurnEnd::interrupted and look.present {
+                ui::write_fmt{ &ui, text = tr::turn_continue{ lang, who = look.who, _ } }
+                let label = ui::take_text{ &ui }
+                if ui::add_button{ &ui, label, opts = ui::Opts{ id = "continue", icon = ui::lucide::play, tip = tr::turn_continue_tip{ lang }, .. } } { act = EntryAct::continue_with{ agent = e.agent } }
+            } else {
+                if look.model_error and look.present {
+                    if ui::add_button{ &ui, label = tr::turn_pick_model{ lang }, opts = ui::Opts{ id = "pick model", icon = ui::lucide::cpu, tip = tr::turn_pick_model_tip{ lang }, .. } } { act = EntryAct::pick_model{ agent = e.agent } }
+                }
+                if let m = look.message {
+                    if ui::add_button{ &ui, label = tr::turn_reuse{ lang }, opts = ui::Opts{ id = "reuse", icon = ui::lucide::corner_up_left, tip = tr::turn_reuse_tip{ lang }, .. } } { act = EntryAct::reuse{ entry = m } }
+                }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        let line_id = ui::make_id{ ui, name = "turn line" }
+        let line = ui::begin_element{ &ui, id = line_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+        add_rule{ &ui }
+        let words = write_turn_words{ &ui, e }
+        if e.saved {
+            if add_inline_link{ &ui, name = "turn changes", text = words, tip = tr::entry_show_changes_tip{ lang }, size = small } { act = EntryAct::turn{ turn = ended.turn, revert = false } }
+        } else {
+            ui::add_selectable_text{ &ui, key, part = PART_HEAD, text = words, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+        }
+        ui::add_text{ &ui, text = "·", style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+        ui::add_selectable_text{ &ui, key, part = PART_TEXT, text = write_turn_usage{ &ui, e }, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if e.saved {
+            let revert_id = ui::make_id{ ui, name = "revert" }
+            let near = ui::is_pointer_over{ ui, id = line_id } or ui::is_focused{ ui, id = revert_id } or ui::is_focused{ ui, id = ui::make_id{ ui, name = "turn changes" } }
+            let veil = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ opacity = if near { 1.0 } else { 0.0 }, .. } }
+            if add_small_icon_button{ &ui, name = "revert", icon = ui::lucide::undo_2, tip = tr::entry_revert{ lang } } { act = EntryAct::turn{ turn = ended.turn, revert = true } }
+            ui::end{ &ui, scope = veil }
+        }
+        add_rule{ &ui }
+        ui::end{ &ui, scope = line }
+        if not e.saved {
+            // A checkpoint that failed: why.
+            let why: []u8 = list::items{ list = e.text }
+            if why.len > 0 {
+                ui::write_fmt{ &ui, text = tr::entry_turn_unsaved{ lang, turn = @as(i64, ended.turn), why, _ } }
+                let unsaved = ui::take_text{ &ui }
+                ui::add_selectable_text{ &ui, key, part = PART_MORE, text = unsaved, style = ui::TextStyle{ color = t.danger, size = small, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            }
+        }
+        ui::end{ &ui, scope = col }
+        return act
+    }
+
+    // A rule across the rest of its row: a line of the border's colour, the border's width high.
+    fn add_rule { mut ui: ui::Ui } {
+        let t = ui.theme
+        let r = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.border_width }, fill = t.border, .. } }
+        ui::end{ &ui, scope = r }
+    }
+
+    // A small square button of an icon alone, 22 units, flat until hovered, a tab stop, with `tip`
+    // its tooltip and its label to the accessibility tree. Whether it was clicked (or Enter and
+    // Space while it has the focus).
+    fn add_small_icon_button { mut ui: ui::Ui, name: []u8, icon: ui::Icon, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 22.0 }, height = ui::fix{ size = 22.0 }, align_x = ui::Align::center, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = if it.hovered { t.text } else { t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
     }
 
     // A mode's name, and what it asks before, in the frame's text.
@@ -1422,7 +1755,8 @@ namespace desk {
             texts = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, select = ui::make_text_selection{},
             keys = list::new(u64){ realloc = heap::alloc, heap = app.heap },
             docs = list::new(ui_md::Doc){ realloc = heap::alloc, heap = app.heap }, doc_of = list::new(u32){ realloc = heap::alloc, heap = app.heap },
-            outputs = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, shown = list::new(u8){ realloc = heap::alloc, heap = app.heap }, toggle = null, ..
+            outputs = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, shown = list::new(u8){ realloc = heap::alloc, heap = app.heap }, toggle = null,
+            queued = list::new(u32){ realloc = heap::alloc, heap = app.heap }, ..
         }
         list::push{ list = &app.views, item = made } iferr { return null }
         let items = list::items{ list = app.views }
@@ -1431,7 +1765,9 @@ namespace desk {
 
     // The view's rows follow the entries: the last FIRST_ENTRIES when it has none, new entries at
     // the end, an entry that changed told by its version; and a line cache for each entry.
-    fn follow_entries { mut view: TranscriptView, heap: *mut heap::Heap, entries: []client::Entry } -> ! {
+    // Rows of entries loaded already are told of a new version only when the entries changed
+    // (`fresh`).
+    fn follow_entries { mut view: TranscriptView, heap: *mut heap::Heap, entries: []client::Entry, fresh: bool } -> ! {
         while view.texts.len < entries.len { try list::push{ list = &view.texts, item = ui::make_text_lines{ heap } } }
         while view.outputs.len < entries.len { try list::push{ list = &view.outputs, item = ui::make_text_lines{ heap } } }
         while view.shown.len < entries.len { try list::push{ list = &view.shown, item = 0 } }
@@ -1440,11 +1776,28 @@ namespace desk {
         if count == 0 { view.from = if entries.len > FIRST_ENTRIES { entries.len - FIRST_ENTRIES } else { 0 } }
         let shown = view.from + count
         if shown < entries.len { try add_entry_rows{ &view, at = @as(u32, count), first = shown, count = entries.len - shown } }
+        if not fresh { return }
         let versions = list::items{ list = view.rows.versions }
         for i in 0..versions.len {
             let k = view.from + i
             if k < entries.len and versions[i] != entries[k].version { ui::touch_row{ rows = &view.rows, index = @as(u32, i), version = entries[k].version } }
         }
+    }
+
+    // What waits in the transcript (the approvals, your messages: `waiting`, `queued`), looked for
+    // again only when its entries changed since the view last looked (Transcript.changes, their
+    // number).
+    fn refresh_view { mut view: TranscriptView, entries: []client::Entry, changes: u64 } {
+        if view.scanned_ok and view.scanned == changes and view.scanned_len == entries.len { return }
+        view.waiting = find_waiting{ entries }
+        list::clear{ list = &view.queued }
+        for e at k in entries {
+            if e.kind != client::Kind::you or not e.waiting or e.removed { continue }
+            list::push{ list = &view.queued, item = @as(u32, k) } iferr { return }
+        }
+        view.scanned = changes
+        view.scanned_len = entries.len
+        view.scanned_ok = true
     }
 
     // ENTRIES_STEP older entries above the first shown (fewer at the first entry).
