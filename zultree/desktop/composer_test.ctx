@@ -9,15 +9,15 @@ use std::{Mem, Test, Threads, heap, list, sync}
 fn take_outbox { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
     let mut h = heap::new{ &mem }
     let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
-    for m in list::items{ list = value.outbox } {
+    for m in list::items{ list = client::find_link{ &value, link = 0 }.outbox } {
         for c in m { try list::push{ list = &out, item = c } }
     }
-    list::clear{ list = &value.outbox }
+    list::clear{ list = &client::find_link{ &value, link = 0 }.outbox }
     return try list::take{ list = &out }
 }
 
 fn get_draft { mut app: desk::App, thread: u64 } -> []u8 {
-    let d = desk::find_draft{ &app, thread } ifnull { return "" }
+    let d = desk::find_draft{ &app, thread = desk::ThreadRef{ id = thread, .. } } ifnull { return "" }
     return ui::get_edit_text{ edit = d.edit }
 }
 
@@ -28,18 +28,18 @@ fn sends_on_enter_and_breaks_lines_on_shift_enter { mut t: Test, mut mem: Mem, m
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } } }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     let empty = ui::find_node{ ui, path = "message" } ifnull { return }
     // A click on the composer's text (its node's centre is its text's region, not its own).
     _ = ui_test::move_pointer{ &ui, x = empty.rect.x + 20, y = empty.rect.y + empty.rect.h / 2 }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::type_text{ &ui, text = "hello" }
     _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = ui::MOD_SHIFT }
     _ = ui_test::type_text{ &ui, text = "world" }
-    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } } }
+    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     // Shift+Enter: a new line in the draft, nothing sent
     @expect(&t, get_draft{ &app, thread = 9 } == "hello\nworld")
     let waiting: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
@@ -48,16 +48,16 @@ fn sends_on_enter_and_breaks_lines_on_shift_enter { mut t: Test, mut mem: Mem, m
     // two lines fill its least, so it is as high as it was empty
     @expect(&t, grown.rect.h == empty.rect.h)
     _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     // Enter: the message sent with its line break, the draft emptied
     @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":1,\"text\":\"hello\\nworld\"}")
     @expect(&t, get_draft{ &app, thread = 9 }.len == 0)
     _ = ui_test::tap_key{ &ui, key = ui::Key::z, mods = ui::MOD_CTRL }
-    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     // Ctrl+Z brings the sent message back into the draft
     @expect(&t, get_draft{ &app, thread = 9 } == "hello\nworld")
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = 10, _ } } }
+    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_composer{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 10, .. }, _ } } }
     // another thread's composer has its own draft
     @expect(&t, get_draft{ &app, thread = 10 }.len == 0 and get_draft{ &app, thread = 9 } == "hello\nworld")
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
@@ -68,12 +68,12 @@ fn sends_on_enter_and_breaks_lines_on_shift_enter { mut t: Test, mut mem: Mem, m
 fn frees_the_drafts_of_threads_no_longer_listed { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
-    try add_thread{ c = &app.client, id = 8, project = 1 }
-    let gone = desk::find_draft{ &app, thread = 7 } ifnull { return }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 8, project = 1 }
+    let gone = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 7, .. } } ifnull { return }
     try ui::set_edit_text{ edit = &gone.edit, text = "a long draft" }
-    _ = desk::find_draft{ &app, thread = 8 }
+    _ = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 8, .. } }
     @expect(&t, app.drafts.len == 2)
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     _ = desk::match_thread_tabs{ &app }
-    @expect(&t, app.drafts.len == 1 and list::items{ list = app.drafts }[0].thread == 8)
+    @expect(&t, app.drafts.len == 1 and list::items{ list = app.drafts }[0].thread == desk::ThreadRef{ id = 8, .. })
 }

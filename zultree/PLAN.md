@@ -797,12 +797,13 @@ Every agent has a mode, and the mode can change between turns:
 - A data folder is made a full path first: on Windows `\x` gets the working drive, and `C:x` that
   drive's working folder.
 - If the desktop app finds no local server, it offers to start one. The server then runs on its
-  own, not as a child of the app. M4 step 6 built it (`desktop/start.ctx`, `core/launch.ctx`): a
-  server on this machine (any loopback address, without `--token`) is reached with the local
-  token, read before each connection. On 127.0.0.1, where a server listens, the first time nothing
-  answers, a dialog
-  offers "Start server", with "Start it when I log in" (the service), or "Not now"; the status bar
-  then has "Start…". The program is `--server-exe`, else `zultree-server` beside the app, else
+  own, not as a child of the app. M4 step 6 built it (`desktop/start.ctx`, `core/launch.ctx`): This
+  machine, the server on this machine (any loopback address, without `--token`), is reached with
+  the local token, read before each connection. On 127.0.0.1, where a server listens, the first
+  time nothing answers, while the app has no other server, a dialog offers "Start server", with
+  "Start it when I log in" (the service), or "Not now"; the status bar then has "Start…". With
+  other servers the app opens without asking, and This machine's row in Threads says "no server"
+  with Start…. The program is `--server-exe`, else `zultree-server` beside the app, else
   `zultree-server` on `PATH`. The app runs its `start` (or `service install`) and waits for it to
   end: `start` starts the server on its own, with its output in `start.log`, and lets go of it
   once it answers (15 seconds); the app never holds the server. A start that failed says the last
@@ -858,30 +859,45 @@ Every agent has a mode, and the mode can change between turns:
 
 ### 5.2 Pairing a device
 
-- `zultree-server pair` shows a one-time code, as a URL and a QR code, valid for 10 minutes.
-- A device that sends the code gets its own token. The server keeps a list of devices.
-- `zultree-server devices` lists them; `zultree-server revoke <device>` removes one.
-  M4 step 6 built it: a device is named by what it sends with the code (`device N` where it sends
-  nothing), and its last hello is kept (`devices.json`). Both commands go through the running
-  server, with the local token, or work on the data folder itself where none runs; `<device>` is
-  its number or its name. A revoked device's token stops working at once, for the zultree tools
-  too (§4.5), and its open connections
-  are told so (`refused`, the reason `revoked`) and closed; the client doesn't try again. A revoke
-  takes effect only once `devices.json` is saved without the device. A device's number is never
-  given again (the next one is saved too). Any
-  client may list and revoke devices (one owner, several devices); revoking its own device, the
-  server asks first. The desktop app's File menu has Devices…: each device with when it paired and
-  was last seen, and Revoke.
+- `zultree-server pair` shows a one-time code, as a link (`zultree://HOST:PORT/pair?code=CODE`)
+  and a QR code, valid for 10 minutes.
+- A device sends the code and its name (`pair`); the server answers `paired`: the device's own
+  token, its number, and the server's machine's name. A wrong, used or old code is refused
+  (`wrong_code`) after a fixed delay. The server keeps a list of devices.
+- `zultree-server devices` lists them; `zultree-server revoke <device>` removes one. A device is
+  named by what it sent with the code (`device N` where it sent nothing), and its last hello is
+  kept (`devices.json`). Both commands go through the running server, with the local token, or
+  work on the data folder itself where none runs; `<device>` is its number or its name. A revoked
+  device's token stops working at once, for the zultree tools too (§4.5), and its open
+  connections are told so (`refused`, the reason `revoked`) and closed; the client doesn't try
+  again. A revoke takes effect only once `devices.json` is saved without the device. A device's
+  number is never given again (the next one is saved too). Any client may list and revoke devices
+  (one owner, several devices); revoking its own device, the server asks first.
+- The desktop app pairs with Add a server… (the Threads panel, the File menu; a server's Pair
+  again…): the link or the code, the address (filled in from a link), and a name. Connect runs
+  the pairing on a link of the app's (§6.6): connect, send the code, get this device's token, each
+  step shown. The device's name is this machine's (`COMPUTERNAME` on Windows; else `HOSTNAME`,
+  `/etc/hostname`, `/proc/sys/kernel/hostname`). A code is ten letters and digits, an address an
+  IP address and a port other than 0: anything else is said so before Connect. A pairing's steps
+  and its end are tied to its job: a cancelled one's late answer changes nothing. A code turned down, no answer within 10 seconds,
+  and another protocol version each say so. Paired, the server is added, named as typed, else by
+  its machine's name, else by its address, and remembered (§6.1).
 - The desktop app on the same machine reads its token from the data folder; no pairing needed.
 - The token is sent in the first message after connecting, never in the URL.
 - A wrong token closes the connection after a fixed delay.
+- The server's welcome and its `paired` name its machine (protocol 16): the name a client shows.
 
 ### 5.3 The connection
 
-- WebSocket, with JSON messages.
-- The first message says which protocol version the client speaks. A mismatch gives a clear error.
-  The welcome says which device the connection is (0: the local token's), so a client tells its
-  own answers from another device's (protocol 14).
+- WebSocket, with JSON messages. A client links to each of its servers apart: a connection each,
+  its own messages, requests and state (§6.6).
+- The first message says which protocol version the client speaks. A mismatch gives a clear error,
+  with the server's version. The welcome says which device the connection is (0: the local
+  token's), so a client tells its own answers from another device's (protocol 14), and the
+  server's machine's name (protocol 16).
+- A connection that fails or ends is tried again after 1 second, then twice as long each time, up
+  to 30 seconds; from 1 second again once one is welcomed. Retry tries at once. A refusal (a
+  token revoked or unknown, another version) isn't tried again until the user asks.
 - To follow a thread live: `subscribe{thread, after}`, which sends every event after that number,
   then keeps sending new ones.
 - To read older history: `history{thread, before_turn, count}`, which sends whole turns, with
@@ -949,13 +965,53 @@ Every agent has a mode, and the mode can change between turns:
   right.
 - **Threads:** a tree: servers, then their projects, then their threads, newest first, with a
   filter field. Each level hangs under the one above on a guide line; a thread an agent started
-  hangs under the thread that started it. With one server connected its row is not shown and
-  projects are the top level (the status bar shows the connection); with several, each server is
-  a labelled root. Each project's row has a new-thread button ("New thread in zlang"), so it is clear which
-  project a thread is made in. "Add project…" (a git repo's path on the server's machine; with several servers it asks which) is at
-  the panel's bottom. Several servers can be connected at once. Clicking a thread brings its tab to the front
-  wherever it is, a floating window raised; without one, its tab opens in the thread group
-  focused last. Ctrl+N starts a thread in the project of the thread focused last.
+  hangs under the thread that started it. With one server its row is not shown and projects are
+  the top level (the status bar shows the connection); with several, each server is a labelled
+  root. Each project's row has a new-thread button ("New thread in zlang"), so it is clear which
+  project a thread is made in. "Add project…" (a git repo's path on the server's machine; with
+  several servers it asks which) and Add a server (§5.2) are at the panel's bottom. Clicking a
+  thread brings its tab to the front wherever it is, a floating window raised; without one, its
+  tab opens in the thread group focused last. Ctrl+N starts a thread in the project of the thread
+  focused last.
+- **Servers** (`desktop/servers.ctx`, M7 step 6): the app is linked to several at once, each with
+  its own client's data and link. Ids are each server's: everything the app names of a server's
+  (a thread, a project, a draft, a tab, a notification's tag, a todo panel's pick, Changes, an
+  approval's answer) names its server too.
+  - This machine is there when the app has a data folder (the local token); the servers paired
+    with are remembered in `settings.json` (address, name, whether the name was typed; at most 30,
+    so they, This machine and a `--server`'s fit in a run's 32), their tokens in `tokens.json`
+    beside it, apart from the settings (std makes no file only its owner may read: both are in the
+    user's own folder, as the server's token is). A run writes only the tokens it changed (a
+    pairing, a server removed): the file read again as it is then, the changes put in, written
+    whole and renamed over, so two runs keep each other's; a write that fails is tried again until
+    it works. A `tokens.json` that is there but can't be read is kept as it is, said so, and not
+    written that run. Nothing of a server's data is kept on disk but drafts (§6.3); a server
+    removed takes its drafts and their pictures out of the file too.
+  - A name shown (a server's as typed, its machine's, a device's) has no control or invisible
+    characters and at most 64 characters.
+  - `--server HOST:PORT` adds a server for the run: a loopback one without `--token` is This
+    machine at that port; one with `--token` at This machine's address takes its place, with that
+    token; another is the server the app remembers at that address, `--token` giving its token for
+    the run alone, or, unremembered, the run's own with `--token`. Neither the server nor the
+    token is remembered.
+  - A server's row: a plug in the colour of how it stands (connected; connecting; reconnecting in
+    N s, after it was connected; offline, never reached this run; no server, for This machine;
+    token refused; another protocol version), its name, a word saying so, Retry, Start… or Pair
+    again… where they help (Retry and Reconnect now give its link its job again: whatever it was
+    doing ends, and it connects at once), and a line under it for what more there is to say (lost at 10:42,
+    showing what arrived before; not reached since the app started; the versions; why). A server
+    that drops keeps its projects and threads, greyed.
+  - The root is hidden for This machine alone; a sole server of another machine keeps it, and its
+    menu.
+  - Its menu: Reconnect now (Start server on This machine when nothing answers there), Pair
+    again…, Rename…, Devices… (of that server), Add a project…, Remove from this app… (asks first;
+    forgets it here alone: its link, tabs, drafts in the app and token), then the folds. This
+    machine isn't paired, renamed or removed.
+  - A thread tab of a server that can't be reached has a one-line bar under the tab strip ("build
+    box can't be reached · reconnecting in 4 s · what you see may be behind", Retry); its approvals
+    can't be answered meanwhile, and its composer says the connection is lost. What is open in the
+    UI holds its server with its ids (a dialog's question, a todo menu, a drag), and nothing is sent
+    to a server the app lost.
 - Servers and projects fold, by the chevron or the name; Left and Right on a focused row too.
   A folded project shows its thread count and what is happening in it ("1 running", "1
   approval"), so nothing is hidden. Folds are kept with the settings. The filter shows matches
@@ -971,8 +1027,10 @@ Every agent has a mode, and the mode can change between turns:
   last tab goes ("No thread open", "New thread · Ctrl+N"), so it never closes.
 - Ctrl+N starts a thread in the project of the thread followed, else the one picked in Threads,
   else the first.
-- A status bar: each server's connection, agents running, approvals waiting (a button to the next
-  thread with one waiting, §6.2), the layout's name (a button with the layouts' menu).
+- A status bar: the connection (with one server its state; with several how many are connected,
+  each one's state in its tooltip), agents running and approvals waiting over every server
+  (a button to the next thread with one waiting, §6.2), the layout's name (a button with the
+  layouts' menu).
 - View menu: the three panels, named layouts, "Save layout as…", "Reset this layout". A layout
   holds where the groups and windows are and which panels are hidden, not which threads are open:
   switching layouts carries the open thread tabs into the new one's thread group, and a group or
@@ -980,24 +1038,24 @@ Every agent has a mode, and the mode can change between turns:
   changes as you use it; "Reset this layout" puts it back as it was saved (Default: the default
   layout).
 - Settings (Edit, Settings…): theme (dark, light, system) and language (the system's, or one
-  picked). They and the layouts are `settings.json` in the app's folder, `desktop` beside the
-  server's data (`%LOCALAPPDATA%\zultree\desktop`), written when what it holds changed (never
-  over a later version's file).
+  picked). They, the layouts and the servers remembered are `settings.json` (version 3) in the
+  app's folder, `desktop` beside the server's data (`%LOCALAPPDATA%\zultree\desktop`), written
+  when what it holds changed (never over a later version's file).
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
-- M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
-  6), and what M7 builds. M7 step 1 built the transcript (§6.2), M7 step 2 the composer (§6.3),
-  M7 step 4 the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 7 the transcript's and
-  the composer's look.
-- The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
-  `Thread`'s `parent`, which the thread list carries since M5 step 3), and is built for what the
-  client does not know yet: other
-  servers (`App.others`: a root each, folded and filtered like the rest). The app has one link, so
-  a project of another server has its new-thread button disabled, its threads open no tab, and Add
-  project… refuses it ("This app has no connection to …"); M7 step 6 gives each server its link and
-  thread tabs keyed by server. `--demo N` shows made-up data on N servers (`desktop/demo.ctx`,
-  which the tests use too). Folds are `folds` in `settings.json` (version 2; version 1 still
-  reads): a server by the FNV hash of its address, a project by that and its id, at most 256.
+- M6 step 7 built this; M7 step 1 the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4
+  the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 6 several servers, M7 step 7 the
+  transcript's and the composer's look.
+- The Threads tree hangs a thread under the thread that started it (core's `Thread`'s `parent`,
+  which the thread list carries since M5 step 3). `--demo N` shows made-up data on N servers (1
+  to 5: This machine; a laptop that dropped, with a project 1 and a thread 1 of its own; a build
+  box never reached; an old desktop whose token was refused; a VM of another protocol version;
+  `desktop/demo.ctx`, which the tests use too). Folds are `folds` in `settings.json`: a server by
+  the FNV hash of its address, a project by that and its id, at most 256.
+- The tour (`desktop/tour.txt`, `--demo 3`) ends on the servers; `desktop/servers.txt` makes M7
+  step 6's pictures (`ui/out/zultree-servers-*.png`): the tree of five servers, a thread tab's bar,
+  a server's menu, Rename and Remove, and Add a server in each state (the demo answers its
+  pairings itself).
 - The Android app is a separate app with its own design, built in M10. Both share `proto/` and
   `core/`.
 
@@ -1211,7 +1269,7 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
 - **The status row**, left to right, with Send on the right (Queue while the picked agent's turn
   runs: the message waits for its next turn):
   - While the client isn't connected, what stands on the warning surface ("Connection lost ·
-    retrying every 2 s · draft kept", "Connecting · draft kept", "The server refused this app ·
+    reconnecting in 4 s · draft kept", "Connecting · draft kept", "The server refused this app ·
     draft kept", …), why in its tooltip. The link tries again by itself.
   - The draft's pictures as chips: a small picture, its name and ✕; a click, Enter or Space shows
     it whole, Delete or Backspace while it has the focus removes it, its tooltip says what is sent.
@@ -1285,7 +1343,7 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   any server names are removed, no other. The app's own drafts hold at most 64 MiB of text and
   pictures; a draft that would take them past is left out whole. A draft with no text, picture or
   agent picked isn't written. A file of a later version is read as none and never written over.
-  As the app starts it reads the drafts of its server; a draft whose thread the server no longer
+  As the app starts it reads the drafts of its servers, each to the server at its address; a draft whose thread the server no longer
   lists goes when the thread list comes. A demo reads and writes none.
 - Everything takes the keyboard (the picker, the menus, the chips, the queued menu, Stop, the
   dialogs) and shows in the dark and light palettes and in `en-XA`. `--demo 1 --thread 9` shows a
@@ -1445,7 +1503,11 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
 ### 6.6 Inside the app
 
 - `core/` keeps the client's copy of each server's data. It has no UI code.
-- For each server, one task reads from the connection and one sends.
+- For each server, one task reads from the connection and one sends. The app runs a task a link
+  (`client::run_slot`, 32 of them, `client::LINKS_MOST`; a server takes the link of its place,
+  for the run), each running the job the app gives it: This machine with the local token
+  (`run_local`), a paired server with its token (`run_link`), or a pairing (`run_pair`). A new
+  job cancels the one before. The mailbox holds every link's messages under one lock.
 - The reading task adds incoming messages to an inbox and wakes the window, only if the inbox was
   empty. A change of the connection's state wakes it the same way: only if nothing else was
   waiting. The window takes the whole inbox at the start of the next frame and applies it.
@@ -1453,7 +1515,8 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
   UI.
 - Only the window's thread changes the client's data.
 - The window only redraws when something changed. Idle, it waits with no end and uses no CPU.
-- The app stores on disk only: drafts (§6.3), the layouts and their windows, and the settings.
+- The app stores on disk only: drafts (§6.3), the layouts and their windows, the settings and the
+  servers remembered (`settings.json`), and those servers' tokens (`tokens.json`).
 
 ### 6.7 What `ui/` gains
 
@@ -1525,7 +1588,7 @@ steps are.
 - [x] M4: Full server
 - [x] M5: Building blocks
 - [x] M6: `ui/` pieces
-- [ ] M7: Full desktop app
+- [x] M7: Full desktop app
 - [ ] M8: UI pass
 - [ ] M9: Encryption (TLS)
 - [ ] M10: Android app
@@ -1632,7 +1695,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 3. Approval cards (section 6.2).
 - [x] 4. Todo lists (section 6.4).
 - [x] 5. The diff view (section 6.5).
-- [ ] 6. Several servers at once.
+- [x] 6. Several servers at once.
 - [x] 7. A UI pass over the transcript and composer, with the wireframes' Transcript frame as the
   guide (M8 does the other frames). Done before step 5.
 
@@ -1641,6 +1704,12 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 Step 2's live test, a red picture to the real Claude (haiku) and Codex, each asked its colour, on a
 server of its own in DIR: `kotor/tools/ctxc test zultree/server live_pictures -- claude codex DIR`.
 Run 2026-12-13 (Claude Code 2.1.346, codex-cli 0.177.1): both said red.
+
+Step 6's pairing test, the real server paired with by a link's task as Add a server runs it, then
+linked with the token it gave: `kotor/tools/ctxc test zultree/server --exe e2e pairs_and_connects`.
+Checked 2026-12-14 by hand too: two servers on scratch ports, the app on one as This machine,
+paired with the other through the dialog; each had a project 1 and a thread 1, shown under their
+own roots and opened in tabs of their own.
 
 Step 3's live test, the real Claude (haiku) in Ask mode on a server of its own in DIR, asking
 before a file edit and a command, each allowed once through core's client:

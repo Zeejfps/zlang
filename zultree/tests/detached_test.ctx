@@ -44,7 +44,7 @@ namespace detached_tests {
     }
 
     fn ignore_wake {} {}
-    fn is_connected { value: client::Mailbox } -> bool { return value.state == client::State::connected }
+    fn is_connected { value: client::Mailbox } -> bool { return client::get_link{ value, link = 0 }.state == client::State::connected }
     fn take_nothing { mut value: client::Mailbox } -> ! {}
 
     #test
@@ -90,7 +90,7 @@ namespace detached_tests {
         try client::read_local_token{ &fs, data, into = &token }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = ignore_wake, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
         _ = task::cancel{ &threads, task = &link }
 
@@ -191,9 +191,9 @@ namespace detached_tests {
 
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, _ }, wake = ignore_wake, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_absent{ _ }, run = take_nothing{ _ }, _ } }
-        client::ask_start{ &mailbox, service = false }
+        client::ask_start{ &mailbox, link = 0, service = false }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }
         _ = task::cancel{ &threads, task = &link }
         @expect(&t, answers{ &net, address })
@@ -202,7 +202,7 @@ namespace detached_tests {
         @expect(&t, not answers{ &net, address })
     }
 
-    fn is_absent { value: client::Mailbox } -> bool { return value.state == client::State::absent }
+    fn is_absent { value: client::Mailbox } -> bool { return client::get_link{ value, link = 0 }.state == client::State::absent }
 
     // A port nothing uses, as its digits, from `heap`.
     fn find_free_port { mut net: Net, mut h: heap::Heap } -> ![]u8 {

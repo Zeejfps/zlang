@@ -19,7 +19,7 @@ namespace blocks {
     fn settle { mut p: Pane, mut app: desk::App } {
         let mut n: u32 = 0
         while n < 10 {
-            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
             n = n + 1
             if n >= 2 and not p.d.requests.animating { break }
         }
@@ -29,9 +29,9 @@ namespace blocks {
     fn click { mut p: Pane, mut app: desk::App, label: []u8 } -> bool {
         let n = find_labeled{ ui = p.ui, label } ifnull { return false }
         _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
         settle{ &p, &app }
         return true
@@ -68,22 +68,22 @@ namespace blocks {
 
     // Thread 9, listed, of Claude 1 and Codex 2.
     fn add_two_agents { mut app: desk::App } -> ! {
-        try add_thread{ c = &app.client, id = 9, project = 1 }
+        try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 9, project = 1 }
         for number in [1, 2] {
             let mut a = client::Agent{
                 thread = 9, number = @as(u32, number), agent = if number == 1 { proto::Agent::claude } else { proto::Agent::codex },
-                model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = proto::Mode::ask, name = client::new_text{ client = app.client },
-                running = false, approvals = 0, process = false, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+                model = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, effort = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, mode = proto::Mode::ask, name = client::new_text{ client = desk::get_client{ app = app, server = 0 } },
+                running = false, approvals = 0, process = false, removed = false, role = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, new_role = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, ..
             }
-            try list::push{ list = &app.client.agents, item = a }
+            try list::push{ list = &desk::find_client{ app = &app, server = 0 }.agents, item = a }
         }
     }
 
     // Thread 9's transcript of `events`, each by the agent `agents` gives it.
     fn add_events { mut app: desk::App, events: []proto::Event, agents: []u32 } -> ! {
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-        for e at i in events { try client::apply_event{ time = 0, client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
-        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
+        for e at i in events { try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+        try list::push{ list = &desk::find_client{ app = &app, server = 0 }.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
     }
 
     // `count` lines of output, `ok N` each.
@@ -131,13 +131,13 @@ namespace blocks {
         @require(&t, line >= 0)
         _ = ui_test::move_pointer{ ui = &p.ui, x = 40, y = line + 4 }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         let copied = ui_test::get_clipboard{ d = p.d }
         let mut want = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &want, text = @fmt("Codex 2\nCommand make test (exit 2)\ncommand: make test\ncwd: C:/w\n{}", out) }
@@ -180,7 +180,7 @@ namespace blocks {
         // the keys: Enter on the focused heading opens it
         let n = find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } ifnull { return }
         ui::set_focus{ ui = &p.ui, id = n.id }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
         settle{ &p, &app }
         @expect(&t, is_open{ ui = p.ui, label = "Read a.txt (Done)" } and has_shape{ ui = p.ui, text = "one" })
@@ -296,9 +296,9 @@ namespace blocks {
             let n = ui::get_node{ ui = p.ui, index = i } ifnull { continue }
             if n.role != ui::Role::tree_node { continue }
             _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
-            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
             _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
-            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
             _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
             settle{ &p, &app }
             return true
@@ -335,7 +335,7 @@ namespace blocks {
         try add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
         let mut p = try make_pane{ heap = &h, height = 300 }
         settle{ &p, &app }
-        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
         // both agents' texts grow, turn about
         for k in 0..12 {
             let es = list::items{ list = tr.entries }
@@ -343,7 +343,7 @@ namespace blocks {
             try client::add_text{ text = &e.text, bytes = "more words that wrap the line further " }
             e.version = e.version + 1
             settle{ &p, &app }
-            let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+            let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
             @expect(&t, view.rows.pinned)
         }
         let label = "Command make (Done)"
@@ -353,7 +353,7 @@ namespace blocks {
         // the heading where it was, the list unpinned
         @expect(&t, after.rect.y == before.rect.y)
         @expect(&t, is_open{ ui = p.ui, label })
-        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @expect(&t, not view.rows.pinned)
         // more text: the view stays
         let es = list::items{ list = tr.entries }
@@ -368,10 +368,10 @@ namespace blocks {
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
         let rows_id = ui::make_id{ ui = p.ui, name = "transcript" }
         ui::set_focus{ ui = &p.ui, id = rows_id }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
         settle{ &p, &app }
-        let again = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let again = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @expect(&t, again.rows.pinned)
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
@@ -397,7 +397,7 @@ namespace blocks {
         let label = "Command make (Running)"
         @require(&t, click{ &p, &app, label })
         @expect(&t, is_open{ ui = p.ui, label })
-        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @require(&t, view.from == 60)
         // to the top: older entries load above
         for _ in 0..30 {
@@ -405,13 +405,13 @@ namespace blocks {
             _ = ui_test::turn_wheel{ ui = &p.ui, dx = 0.0, dy = 10.0 }
             settle{ &p, &app }
         }
-        let moved = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let moved = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @expect(&t, moved.from == 0)
         @expect(&t, list::items{ list = moved.shown }[99] == desk::SHOWN_OPEN)
         // and back down to it, still open
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
         ui::set_focus{ ui = &p.ui, id = ui::make_id{ ui = p.ui, name = "transcript" } }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
         settle{ &p, &app }
         @expect(&t, is_open{ ui = p.ui, label } and has_shape{ ui = p.ui, text = "No output yet." })
@@ -460,13 +460,13 @@ namespace blocks {
         let label = "Command make (Running)"
         let before = find_labeled{ ui = p.ui, label } ifnull { return }
         _ = ui_test::move_pointer{ ui = &p.ui, x = before.rect.x + 4, y = before.rect.y + before.rect.h / 2 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
-        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         // the click's frame loads 40 older entries above
-        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @require(&t, view.toggle != null)
         try desk::add_older_entries{ view }
         settle{ &p, &app }
@@ -491,12 +491,12 @@ namespace blocks {
         ]
         let agents: [_]u32 = [1, 1, 1]
         try add_events{ &app, events = events[..], agents = agents[..] }
-        let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
         let call = list::items{ list = tr.entries }[0].tool ifnull { return }
         try client::add_text{ text = &call.output, bytes = out }
         let mut p = try make_pane{ heap = &h, height = 300 }
         settle{ &p, &app }
-        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         list::items{ list = view.shown }[0] = desk::SHOWN_OPEN | desk::SHOWN_ALL
         ui::pin_rows{ rows = &view.rows }
         settle{ &p, &app }
@@ -530,7 +530,7 @@ namespace blocks {
         let mut p = Pane{ ui = narrow_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 220, height = 2000, scale = 1.0, dt = 0.125, clipboard = 16 } }
         p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
         settle{ &p, &app }
-        let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         list::items{ list = view.shown }[0] = desk::SHOWN_OPEN
         settle{ &p, &app }
         // the transcript's 20 units of padding each side

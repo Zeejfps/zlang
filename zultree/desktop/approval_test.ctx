@@ -22,7 +22,7 @@ namespace approval_cards {
 
     // `count` frames of the thread's tab (its transcript and its composer).
     fn step { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
-        for _ in 0..count { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = 4, _ } } }
+        for _ in 0..count { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. }, _ } } }
     }
 
     fn click { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
@@ -51,7 +51,7 @@ namespace approval_cards {
     fn add_thread_4 { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, events: []u8 } -> ! {
         try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":1,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"running\",\"process\":false}]}]}" }
-        try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
+        try client::follow{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 4 }
         try pool_tests::apply{ &app, &mailbox, &mem, text = events }
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
     }
@@ -67,7 +67,7 @@ namespace approval_cards {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":1,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":2,\"agent\":\"codex\",\"mode\":\"ask\",\"status\":\"running\",\"approvals\":1}]}]}" }
-        try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
+        try client::follow{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 4 }
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"from claude\"}},{\"n\":2,\"time\":2,\"agent\":2,\"event\":{\"type\":\"text\",\"item\":2,\"text\":\"from codex\"}},{\"n\":3,\"time\":3,\"agent\":2,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"make\",\"input\":{\"command\":\"make\"},\"patterns\":[\"make\"]}}]}" }
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         let mut p = try make_pane{ heap = &h }
@@ -125,7 +125,7 @@ namespace approval_cards {
         step{ &p, &app, &mailbox, &mem, count = 2 }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"deny\",\"message\":\"not that\"}\n")
-        @expect(&t, app.deny.thread == 0)
+        @expect(&t, app.deny.thread == desk::ThreadRef{ id = 0, .. })
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"not that\",\"told\":false}}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, has_shape{ ui = p.ui, text = "Denied: not that (Codex takes no message with a refusal: it wasn't told why.)" })
@@ -238,10 +238,10 @@ namespace approval_cards {
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"threads\",\"threads\":[{{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":1,\"last_time\":10,\"approvals\":1,\"agents\":[{{\"number\":1,\"agent\":\"{}\",\"mode\":\"ask\",\"status\":\"running\"}}]}}]}}", agent) }
         try pool_tests::apply{ &app, &mailbox, &mem, text = utf8::view{ b }.bytes }
-        try client::follow{ client = &app.client, &mailbox, &mem, thread = 4 }
+        try client::follow{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 4 }
         try pool_tests::apply{ &app, &mailbox, &mem, text = events }
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
-        desk::show_thread{ &app, &mailbox, &mem, thread = 4 }
+        desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. } }
         app.focus.tab = app.want
     }
 
@@ -347,7 +347,7 @@ namespace approval_cards {
         // The next: Alt+D opens its Deny…, its field focused.
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::d, mods = ui::MOD_ALT }
         step{ &p, &app, &mailbox, &mem, count = 3 }
-        @expect(&t, app.deny.thread == 4 and app.deny.approval == 2 and is_focused{ ui = p.ui, label = "deny why" })
+        @expect(&t, app.deny.thread == desk::ThreadRef{ id = 4, .. } and app.deny.approval == 2 and is_focused{ ui = p.ui, label = "deny why" })
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::escape, mods = 0 }
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "deny close" })
         // Alt+Shift+A: allowed for this agent.
@@ -409,7 +409,7 @@ namespace approval_cards {
         @expect(&t, has_shape{ ui = p.ui, text = "Withdrawn: the agent took its request back" })
         @expect(&t, has_shape{ ui = p.ui, text = "Cancelled: the turn was stopped" })
         // This app's answer to 5 comes after another's: refused, and said.
-        client::ask_answer{ client = &app.client, &mailbox, &mem, thread = 4, approval = 5, answer = proto::Answer::deny, message = null, mode = null } iferr {}
+        client::ask_answer{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 4, approval = 5, answer = proto::Answer::deny, message = null, mode = null } iferr {}
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":12,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"approval 5 was already answered\"}" }
@@ -503,8 +503,8 @@ namespace approval_cards {
         for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
         @require(&t, find_labeled{ ui, label = "next approval" } != null)
         desk::show_next_asking{ &app, &mailbox, &mem }
-        @expect(&t, desk::get_tab_thread{ tabs = app.tabs, tab = app.want } == 4)
-        let view = desk::find_view{ &app, thread = 4 } ifnull { return }
+        @expect(&t, desk::get_tab_thread{ tabs = app.tabs, tab = app.want } == desk::ThreadRef{ id = 4, .. })
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 4, .. } } ifnull { return }
         @expect(&t, view.jump)
     }
 
@@ -655,7 +655,7 @@ namespace approval_cards {
         let mut p = try make_pane{ heap = &h }
         step{ &p, &app, &mailbox, &mem, count = 5 }
         // The card's top near the view's top, its buttons below the view.
-        let view = desk::find_view{ &app, thread = 4 } ifnull { return }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 4, .. } } ifnull { return }
         ui::hold_row{ rows = &view.rows, index = 20, top = 300 }
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @require(&t, has_shape{ ui = p.ui, text = "echo step" } and view.seen_card == 0)

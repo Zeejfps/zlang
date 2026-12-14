@@ -24,7 +24,7 @@ namespace desk {
     // (0: the role's or the project's, then Ask, Auto-edit, Full, Plan); the name; the request
     // sent (0: none waits), and the last one refused, whose why the dialog says.
     struct AddAgent {
-        open: bool = false, thread: u64 = 0, project: u32 = 0,
+        open: bool = false, thread: ThreadRef = ThreadRef{ .. }, project: u32 = 0,
         kind: i32 = ROLE_PLAIN, role: i32 = 0, filled: u64 = 0,
         sentence: list::List(u8, heap::Heap),
         program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0, effort: i32 = 0, mode: i32 = 0,
@@ -37,8 +37,8 @@ namespace desk {
     }
 
     // The dialog opened for `thread`, its fields as they were for the same thread.
-    fn open_add_agent { mut app: App, thread: u64 } {
-        let th = find_thread{ client = app.client, id = thread } ifnull { return }
+    fn open_add_agent { mut app: App, thread: ThreadRef } {
+        let th = find_thread{ app, thread } ifnull { return }
         let d = &app.adding_agent
         // Another thread's: its fields afresh. The same thread's request still waiting stays,
         // so its agent is picked when it comes and isn't asked for twice.
@@ -58,7 +58,7 @@ namespace desk {
 
     // The project's roles not deleted, in their order.
     fn list_live_roles { app: App, project: u32, mut into: list::List(client::Role, heap::Heap) } {
-        for r in list::items{ list = app.client.roles } {
+        for r in list::items{ list = get_client{ app, server = app.adding_agent.thread.server }.roles } {
             if r.project == project and not r.latest.deleted { list::push{ list = &into, item = r } iferr { return } }
         }
     }
@@ -77,7 +77,7 @@ namespace desk {
         if effort.len > 0 {
             let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
             defer list::free{ list = &efforts }
-            list_efforts{ app, program = get_program{ d }, model = model, into = &efforts } iferr {}
+            list_efforts{ app, server = d.thread.server, program = get_program{ d }, model = model, into = &efforts } iferr {}
             for e at i in list::items{ list = efforts } { if e == effort { d.effort = @as(i32, i) + 1 } }
         }
         d.mode = if let m = v.mode { get_mode_place{ mode = m } } else { 0 }
@@ -110,10 +110,10 @@ namespace desk {
         let lang = ui.lang
         // Its request answered: added, the composer picks it; refused, the line says why.
         if app.adding_agent.request != 0 {
-            let answer = client::get_answer{ client = app.client, asked = client::Asked::add_agent }
+            let answer = client::get_answer{ client = get_client{ app, server = app.adding_agent.thread.server }, asked = client::Asked::add_agent }
             if answer.request == app.adding_agent.request and answer.done {
                 if answer.error.len == 0 {
-                    if let made = client::take_made_agent{ client = &app.client } {
+                    if let made = client::take_made_agent{ client = find_client{ &app, server = app.adding_agent.thread.server } } {
                         if let draft = find_draft{ &app, thread = app.adding_agent.thread } { draft.agent = made }
                         app.drafts_dirty = true
                     }
@@ -197,7 +197,7 @@ namespace desk {
                 let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
                 defer list::free{ list = &efforts }
                 list::push{ list = &efforts, item = tr::composer_effort_own{ lang } } iferr {}
-                list_efforts{ app, program = get_program{ d = f.* }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
+                list_efforts{ app, server = f.thread.server, program = get_program{ d = f.* }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
                 if f.effort >= @as(i32, efforts.len) { f.effort = 0 }
                 _ = ui::add_combo{ &ui, label = "agent effort", value = &f.effort, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
                 ui::end{ &ui, scope = row }
@@ -223,7 +223,7 @@ namespace desk {
             // there, empty or not, so the dialog keeps its size.
             let problem = find_add_problem{ d = f.*, lang, roles = live.len }
             let waiting = f.request != 0
-            let answer = client::get_answer{ client = app.client, asked = client::Asked::add_agent }
+            let answer = client::get_answer{ client = get_client{ app, server = app.adding_agent.thread.server }, asked = client::Asked::add_agent }
             let refused: []u8 = if f.refused != 0 and answer.request == f.refused { list::items{ list = answer.error } } else { "" }
             let status = if waiting { tr::add_agent_adding{ lang } } else if problem.len > 0 { problem } else { refused }
             let bad = not waiting and (problem.len > 0 or refused.len > 0)
@@ -244,14 +244,14 @@ namespace desk {
         let name = trim{ text = f.name[..f.name_len] }
         let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &efforts }
-        list_efforts{ app = app, program = get_program{ d = f.* }, model, into = &efforts } iferr {}
+        list_efforts{ app = app, server = f.thread.server, program = get_program{ d = f.* }, model, into = &efforts } iferr {}
         let effort: ?[]u8 = if f.effort > 0 and @as(usize, f.effort) <= efforts.len { list::items{ list = efforts }[@as(usize, f.effort - 1)] } else { null }
         let mode: ?proto::Mode = if f.mode > 0 { MODES[@as(usize, f.mode - 1)] } else { null }
         let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
         let sentence = trim{ text = list::items{ list = f.sentence } }
         let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
-        client::ask_add_agent{ client = &app.client, &mailbox, &mem, thread = f.thread, agent = get_program{ d = f.* }, mode, model = if model.len > 0 { model } else { null }, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
-        f.request = client::get_answer{ client = app.client, asked = client::Asked::add_agent }.request
+        client::ask_add_agent{ client = find_client{ &app, server = f.thread.server }, &mailbox, &mem, thread = f.thread.id, agent = get_program{ d = f.* }, mode, model = if model.len > 0 { model } else { null }, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
+        f.request = client::get_answer{ client = get_client{ app, server = app.adding_agent.thread.server }, asked = client::Asked::add_agent }.request
         f.refused = 0
     }
 }

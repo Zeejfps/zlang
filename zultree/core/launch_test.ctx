@@ -172,7 +172,7 @@ namespace launch_tests {
         _ = try fs::write_all{ &fs, path = utf8::view{ b }.bytes, bytes = TOKEN }
     }
 
-    fn is_state { value: client::Mailbox, state: client::State } -> bool { return value.state == state }
+    fn is_state { value: client::Mailbox, state: client::State } -> bool { return client::get_link{ value, link = 0 }.state == state }
     fn take_nothing { mut value: client::Mailbox } -> ! {}
 
     // Waits, at most 20 seconds, for the link's state to be `state`.
@@ -180,7 +180,7 @@ namespace launch_tests {
         try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_state{ state, _ }, run = take_nothing{ _ }, _ } }
     }
 
-    fn get_why { value: client::Mailbox } -> [240]u8 { return value.why }
+    fn get_why { value: client::Mailbox } -> [240]u8 { return client::get_link{ value, link = 0 }.why }
 
     #test
     fn the_local_link_starts_a_server_when_asked { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random } -> ! {
@@ -208,12 +208,12 @@ namespace launch_tests {
         let mut failing = sync::atomic(u32){ value = 1 }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         // No token: no server has run here.
         try wait_state{ &threads, &mailbox, state = client::State::absent }
         @expect(&t, sync::load(u32){ atomic = &asked } == 0)
-        client::ask_start{ &mailbox, service = false }
+        client::ask_start{ &mailbox, link = 0, service = false }
         try wait_state{ &threads, &mailbox, state = client::State::start_failed }
         let why = sync::with{ guarded = &mailbox, run = get_why{ _ } }
         let said: []u8 = why[..]
@@ -221,7 +221,7 @@ namespace launch_tests {
         // It waits for the window: no start until it asks again.
         @expect(&t, sync::load(u32){ atomic = &asked } == 1)
         sync::store(u32){ atomic = &failing, value = 0 }
-        client::ask_start{ &mailbox, service = true }
+        client::ask_start{ &mailbox, link = 0, service = true }
         try wait_state{ &threads, &mailbox, state = client::State::connected }
         @expect(&t, sync::load(u32){ atomic = &asked } == 101)
     }
@@ -249,7 +249,7 @@ namespace launch_tests {
         defer _ = task::cancel{ &threads, task = &serving }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = TOKEN }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = TOKEN }, wake = ignore_wake, _ } }
         try task::wait{ &threads, task = &link }
         let state = sync::with{ guarded = &mailbox, run = get_state{ _ } }
         @expect(&t, state == client::State::refused)
@@ -257,7 +257,7 @@ namespace launch_tests {
         @expect(&t, contains{ text = why[..], part = "revoked" })
     }
 
-    fn get_state { value: client::Mailbox } -> client::State { return value.state }
+    fn get_state { value: client::Mailbox } -> client::State { return client::get_link{ value, link = 0 }.state }
 
     // ---- the devices
 
@@ -306,7 +306,7 @@ namespace launch_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         for _ in 0..20 {
             let mut link: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+            try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
             _ = task::cancel{ &threads, task = &link }
         }
         try wait_cancelled{ &t, &net, &threads, &mem, &fs, &random, &mailbox, data, address, &failing, &asked }
@@ -314,7 +314,7 @@ namespace launch_tests {
 
     fn wait_cancelled { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random, mut mailbox: sync::Guarded(client::Mailbox), data: []u8, address: net::Address, mut failing: sync::Atomic(u32), mut asked: sync::Atomic(u32) } -> ! {
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
         try wait_state{ &threads, &mailbox, state = client::State::absent }
         _ = task::cancel{ &threads, task = &link }
         @expect(&t, sync::load(u32){ atomic = &asked } == 0)
@@ -327,7 +327,7 @@ namespace launch_tests {
         let address = try find_free_address{ &net }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = TOKEN }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = TOKEN }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         try wait_state{ &threads, &mailbox, state = client::State::down }
         let listener = try net::listen{ &net, address, backlog = 0 }

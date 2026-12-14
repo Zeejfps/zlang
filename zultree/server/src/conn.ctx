@@ -98,8 +98,13 @@ namespace conn {
     // What a connection needs to know of the server: its data folder, the local token, and the
     // addresses it listens on (one of which the zultree tools' requests must name: mcp.ctx).
     // And the most connections that haven't shown a token yet, in all and of a peer.
-    struct Server { data: []u8, token: []u8, listen: []net::Ip = LOOPBACK_ONLY, unproven_most: u32 = UNPROVEN_MOST, peer_unproven_most: u32 = PEER_UNPROVEN_MOST }
+    struct Server { data: []u8, token: []u8, machine: []u8 = "", listen: []net::Ip = LOOPBACK_ONLY, unproven_most: u32 = UNPROVEN_MOST, peer_unproven_most: u32 = PEER_UNPROVEN_MOST }
     const LOOPBACK_ONLY: []net::Ip = [net::LOOPBACK_V4]
+
+    // The machine's name a welcome says: null where the server doesn't know it.
+    fn get_machine { server: Server } -> ?[]u8 from server {
+        return if server.machine.len > 0 { server.machine } else { null }
+    }
 
     // Accepts connections until cancelled, which cancels them.
     fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
@@ -208,7 +213,7 @@ namespace conn {
         let mut scratch = arena::new{ buf = pages }
         // However this ends, the sending task ends with it: its connection is gone from the hub.
         defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
-        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION, device } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
+        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION, device, machine = get_machine{ server } } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..], machine = get_machine{ server } } }
         try send{ &net, &threads, &mem, &sender, message = answer }
         let mut sending: task::Task(!)
         try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, tcp, conn = id, _ } }

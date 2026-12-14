@@ -178,7 +178,7 @@ namespace tools_e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = local[..] }, wake = e2e_tests::count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = local[..] }, wake = e2e_tests::count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = e2e_tests::has_project })

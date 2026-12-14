@@ -6,10 +6,10 @@
 //    "pictures":[{"file":"0123456789abcdef.png","media":"png","name":"Pasted picture"}]}]}
 //
 // A draft is its text, the agent picked for it (0: none) and its pictures (with those of a
-// message on its way until the server takes it), kept for its server (the app's address) and
-// thread; one with no text, no picture and no agent picked isn't written. Each write reads the
-// file first and keeps the drafts of other servers as they are (another run of the app, on
-// another server, has them). The app's own hold at most DRAFTS_MOST bytes of text and pictures in
+// message on its way until the server takes it), kept for its server (its address) and thread;
+// one with no text, no picture and no agent picked isn't written. Each write reads the file first
+// and keeps the drafts of servers the app hasn't (another run's) as they are; those of a server
+// removed in this run (Remove from this app…) go, and their pictures this run read with them. The app's own hold at most DRAFTS_MOST bytes of text and pictures in
 // all: a draft that would take them past is left out whole, the drafts in the app's order. The
 // file is written whole to `drafts.json.TAG.new` (TAG this run's own) and renamed over the old, at
 // most once a second while drafts change (main.ctx) and as the app ends; a picture's file too, to
@@ -82,7 +82,9 @@ namespace desk {
             let mut reader = json::Reader{ input = old, .. }
             if let stored = read_stored_drafts{ &reader, heap = &scratch, realloc = arena::alloc } iferr { null } {
                 if stored.version > DRAFTS_VERSION { return newer_drafts }
-                for d in stored.drafts { if d.server != app.server { try list::push{ list = &kept, item = d } } }
+                // Another run's servers' drafts are kept; a server removed here is forgotten, its
+                // drafts with it.
+                for d in stored.drafts { if find_server_at{ app, address = d.server } == null and not is_forgotten{ app, address = d.server } { try list::push{ list = &kept, item = d } } }
             }
         }
         let mut pictures = list::new(StoredPicture){ realloc = heap::alloc, heap = &h }
@@ -113,7 +115,7 @@ namespace desk {
                 for &a in list::items{ list = s.attachments } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
             }
             for &a in list::items{ list = d.attachments } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
-            try list::push{ list = &kept, item = StoredDraft{ server = app.server, thread = d.thread, agent = d.agent, text, pictures = list::items{ list = pictures }[first..] } }
+            try list::push{ list = &kept, item = StoredDraft{ server = get_server_address{ app, server = d.thread.server }, thread = d.thread.id, agent = d.agent, text, pictures = list::items{ list = pictures }[first..] } }
         }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
@@ -203,11 +205,11 @@ namespace desk {
         return got == bytes
     }
 
-    // What reading the drafts found: how many drafts of the app's server, and whether the file
+    // What reading the drafts found: how many drafts of the app's servers, and whether the file
     // is a later version's (the app then writes none).
     struct DraftsRead { count: usize = 0, newer: bool = false }
 
-    // The drafts in the app's folder `dir` for the app's server, into its drafts (made for their
+    // The drafts in the app's folder `dir` for the app's servers, into their drafts (made for their
     // threads): each one's text (its undo history starting there), its agent and its pictures,
     // whose names are noted as this run's (app.draft_files). A file that can't be read keeps
     // none; a later version's is left alone and noted (`newer`), and the app writes none.
@@ -233,8 +235,8 @@ namespace desk {
         let folder = join_path{ into = fb[..], dir, name = DRAFTS_DIR } iferr { return DraftsRead{ .. } }
         let mut n: usize = 0
         for s in stored.drafts {
-            if s.server != app.server { continue }
-            let draft = find_draft{ &app, thread = s.thread } ifnull { continue }
+            let server = find_server_at{ app, address = s.server } ifnull { continue }
+            let draft = find_draft{ &app, thread = ThreadRef{ server, id = s.thread } } ifnull { continue }
             ui::set_edit_text{ edit = &draft.edit, text = s.text } iferr { continue }
             ui::clear_edit_history{ edit = &draft.edit }
             draft.agent = s.agent

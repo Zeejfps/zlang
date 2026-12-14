@@ -21,13 +21,13 @@ namespace todo_tests {
     fn make_app { heap: *mut heap::Heap } -> !desk::App {
         let mut app = try make_test_app{ heap }
         app.now = 10 * desk::DAY_MS
-        try desk::add_demo_data{ &app, servers = 1 }
+        try desk::add_demo_data{ &app, servers = 1, down = false }
         return app
     }
 
     // The panel, then the main window's dialogs, as a frame draws them.
     fn show { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: u64, mut ui: ui::Ui } {
-        desk::show_todos_panel{ &ui, &app, &mailbox, &mem, followed }
+        desk::show_todos_panel{ &ui, &app, &mailbox, &mem, followed = desk::ThreadRef{ id = followed, .. } }
         desk::show_todo_dialog{ &ui, &app, &mailbox, &mem }
     }
 
@@ -123,7 +123,7 @@ namespace todo_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut p = try make_pane{ heap = &h }
         step{ &p, &app, &mailbox, &mem, count = 4 }
-        @expect(&t, app.todos.project == 1)
+        @expect(&t, app.todos.project == desk::ProjectRef{ id = 1, .. })
         let mut kinds: [64]u8
         @expect(&t, write_kinds{ app, out = &kinds } == "giiiiagiiiagiian")
         @expect(&t, has_shape{ ui = p.ui, text = "M7: the desktop app" })
@@ -134,17 +134,17 @@ namespace todo_tests {
         let tick = find_node{ ui = p.ui, role = ui::Role::checkbox, label = "A built-in terminal" } ifnull { return }
         @expect(&t, tick.value == 2.0)
         // the second list, picked
-        desk::set_todo_list{ panel = &app.todos, project = 1, list = 2 }
+        desk::set_todo_list{ panel = &app.todos, project = desk::ProjectRef{ id = 1, .. }, list = 2 }
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, write_kinds{ app, out = &kinds } == "gian" and has_shape{ ui = p.ui, text = "std" })
         // kotor's thread followed: kotor's list
         p.followed = 5
         step{ &p, &app, &mailbox, &mem, count = 3 }
-        @expect(&t, app.todos.project == 2 and has_shape{ ui = p.ui, text = "Combat" } and has_shape{ ui = p.ui, text = "Parity" })
+        @expect(&t, app.todos.project == desk::ProjectRef{ id = 2, .. } and has_shape{ ui = p.ui, text = "Combat" } and has_shape{ ui = p.ui, text = "Parity" })
         // back to zlang: its list as picked
         p.followed = 9
         step{ &p, &app, &mailbox, &mem, count = 3 }
-        @expect(&t, app.todos.project == 1 and has_shape{ ui = p.ui, text = "Friction" })
+        @expect(&t, app.todos.project == desk::ProjectRef{ id = 1, .. } and has_shape{ ui = p.ui, text = "Friction" })
         @expect(&t, is_clean{ ui = p.ui })
         _ = try take_sent{ &mailbox, &mem }
     }
@@ -433,7 +433,7 @@ namespace todo_tests {
         step{ &p, &app, &mailbox, &mem, count = 4 }
         @expect(&t, find_node{ ui = p.ui, role = ui::Role::button, label = "Open “heap: platform allocator (archived)”" } != null)
         @require(&t, click{ &p, &app, &mailbox, &mem, role = ui::Role::button, label = "Open “review: conn.ctx”" })
-        @expect(&t, app.want != 0 and desk::get_tab_thread{ tabs = app.tabs, tab = app.want } == 13)
+        @expect(&t, app.want != 0 and desk::get_tab_thread{ tabs = app.tabs, tab = app.want } == desk::ThreadRef{ id = 13, .. })
         _ = try take_sent{ &mailbox, &mem }
         // the menu of item 3: link thread 9 (followed), unlink 13
         @require(&t, focus_row{ &p, &app, &mailbox, &mem, text = "Approval cards: every kind, why, who answered" })
@@ -476,10 +476,10 @@ namespace todo_tests {
         }
         @expect(&t, dots == 2)
         // as another device sees them: the local token's are the server's computer's
-        app.client.device = 3
+        desk::find_client{ app = &app, server = 0 }.device = 3
         step{ &p, &app, &mailbox, &mem, count = 2 }
         @expect(&t, find_node{ ui = p.ui, role = ui::Role::label, label = "Last changed by the server's computer, 2d ago" } != null)
-        app.client.device = 0
+        desk::find_client{ app = &app, server = 0 }.device = 0
         // an agent's change, live
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":864000000,\"by\":{\"type\":\"agent\",\"thread\":12,\"agent\":1},\"change\":{\"type\":\"set_state\",\"item\":8,\"state\":\"done\"}}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
@@ -576,7 +576,7 @@ namespace todo_tests {
         @expect(&t, not app.todos.dialog.open)
         @expect(&t, is_list_4_picked{ app } and has_shape{ ui = p.ui, text = "M8" })
         // rename refused
-        desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::rename_list, project = 1, list = 4, group = 0, name = "M8" }
+        desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::rename_list, project = desk::ProjectRef{ id = 1, .. }, list = 4, group = 0, name = "M8" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
         let before = find_node{ ui = p.ui, role = ui::Role::dialog, label = "" } ifnull { return }
         _ = ui_test::type_text{ ui = &p.ui, text = " TLS" }
@@ -602,8 +602,8 @@ namespace todo_tests {
 
     // Whether zlang's list 4 is the one shown.
     fn is_list_4_picked { app: desk::App } -> bool {
-        let p = client::find_todos{ client = app.client, project = 1 } ifnull { return false }
-        return desk::find_todo_list{ app, model = p.model, project = 1 } == 4
+        let p = client::find_todos{ client = desk::get_client{ app = app, server = 0 }, project = 1 } ifnull { return false }
+        return desk::find_todo_list{ app, model = p.model, project = desk::ProjectRef{ id = 1, .. } } == 4
     }
 
     // ---- large lists, languages, palettes
@@ -614,7 +614,7 @@ namespace todo_tests {
         let mut h = heap::new{ &mem }
         let mut app = try make_app{ heap = &h }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        let pt = client::find_todos{ client = app.client, project = 1 } ifnull { return }
+        let pt = client::find_todos{ client = desk::get_client{ app = app, server = 0 }, project = 1 } ifnull { return }
         let mut buf: [32]u8
         for k in 0..20000 {
             let n = std::utf8::fmt_u64{ n = @as(u64, k), into = buf[..] }

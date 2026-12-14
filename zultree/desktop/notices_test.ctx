@@ -9,23 +9,23 @@ use std::{Mem, Test, Threads, heap, json, list, sync, utf8}
 
 fn push_finished { mut app: desk::App, thread: u64, turn: u32, input: u64 } -> ! {
     let ended = client::TurnEnded{ turn, end = proto::TurnEnd::done, input_tokens = input, output_tokens = 5, cost_usd = null }
-    try list::push{ list = &app.client.finished, item = client::Finished{ thread, ended } }
+    try list::push{ list = &desk::find_client{ app = &app, server = 0 }.finished, item = client::Finished{ thread, ended } }
 }
 
 fn set_approvals { mut app: desk::App, thread: u64, count: u32 } {
-    for &th in list::items{ list = app.client.threads } { if th.id == thread { th.approvals = count } }
+    for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } { if th.id == thread { th.approvals = count } }
 }
 
 fn get_wanted { app: desk::App, thread: u64 } -> ?desk::WantedNotice {
-    for w in list::items{ list = app.wanted } { if w.thread == thread { return w } }
+    for w in list::items{ list = app.wanted } { if w.thread == desk::ThreadRef{ id = thread, .. } { return w } }
     return null
 }
 
 fn make_notice_app { heap: *mut heap::Heap } -> !desk::App {
     let mut app = try make_test_app{ heap }
-    try add_thread{ c = &app.client, id = 8, project = 1 }
-    try add_thread{ c = &app.client, id = 9, project = 1 }
-    try client::add_text{ text = &list::items{ list = app.client.threads }[1].title, bytes = "std: json reader" }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 8, project = 1 }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 9, project = 1 }
+    try client::add_text{ text = &list::items{ list = desk::get_client{ app = app, server = 0 }.threads }[1].title, bytes = "std: json reader" }
     return app
 }
 
@@ -35,7 +35,7 @@ fn wants_a_turns_end_and_an_approval_one_a_thread { mut t: Test, mut mem: Mem } 
     let mut app = try make_notice_app{ heap = &h }
     // the first list: what waits then is not news
     set_approvals{ &app, thread = 8, count = 1 }
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     try desk::collect_notices{ &app }
     @expect(&t, app.wanted.len == 0)
     // two turns of thread 9 end in one turn of the loop: one notification, the last's
@@ -45,31 +45,31 @@ fn wants_a_turns_end_and_an_approval_one_a_thread { mut t: Test, mut mem: Mem } 
     @require(&t, app.wanted.len == 1)
     let w = get_wanted{ app, thread = 9 } ifnull { return }
     @expect(&t, w.kind == desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 2, end = proto::TurnEnd::done, input_tokens = 30, output_tokens = 5, cost_usd = null } })
-    @expect(&t, app.client.finished.len == 0)
+    @expect(&t, desk::get_client{ app = app, server = 0 }.finished.len == 0)
     list::clear{ list = &app.wanted }
     // a new list with thread 8's approvals risen to 2, thread 9 asking for its first
     set_approvals{ &app, thread = 8, count = 2 }
     set_approvals{ &app, thread = 9, count = 1 }
-    app.client.listings = 2
+    desk::find_client{ app = &app, server = 0 }.listings = 2
     try desk::collect_notices{ &app }
-    @expect(&t, app.wanted.len == 2 and get_wanted{ app, thread = 8 } == desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 2 } })
+    @expect(&t, app.wanted.len == 2 and get_wanted{ app, thread = 8 } == desk::WantedNotice{ thread = desk::ThreadRef{ id = 8, .. }, kind = desk::NoticeKind::approval{ count = 2 } })
     list::clear{ list = &app.wanted }
     // the same list again, or one with fewer: nothing
     try desk::collect_notices{ &app }
     set_approvals{ &app, thread = 8, count = 0 }
-    app.client.listings = 3
+    desk::find_client{ app = &app, server = 0 }.listings = 3
     try desk::collect_notices{ &app }
     @expect(&t, app.wanted.len == 0)
     // a turn's end and an approval of one thread in one turn: the approval, came last
     try push_finished{ &app, thread = 8, turn = 4, input = 1 }
     set_approvals{ &app, thread = 8, count = 1 }
-    app.client.listings = 4
+    desk::find_client{ app = &app, server = 0 }.listings = 4
     try desk::collect_notices{ &app }
-    @expect(&t, app.wanted.len == 1 and get_wanted{ app, thread = 8 } == desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 1 } })
+    @expect(&t, app.wanted.len == 1 and get_wanted{ app, thread = 8 } == desk::WantedNotice{ thread = desk::ThreadRef{ id = 8, .. }, kind = desk::NoticeKind::approval{ count = 1 } })
 }
 
 fn set_asked { mut app: desk::App, thread: u64, approvals: u32, asked: u32 } {
-    for &th in list::items{ list = app.client.threads } {
+    for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } {
         if th.id == thread {
             th.approvals = approvals
             th.asked = asked
@@ -85,36 +85,36 @@ fn a_new_approval_at_the_same_count_is_news_and_an_answered_one_is_taken_back { 
     let mut h = heap::new{ &mem }
     let mut app = try make_notice_app{ heap = &h }
     set_asked{ &app, thread = 8, approvals = 1, asked = 1 }
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     try desk::collect_notices{ &app }
     @expect(&t, app.wanted.len == 0)
     // approval 1 answered, approval 2 asked: still 1 waiting, a new one
     set_asked{ &app, thread = 8, approvals = 1, asked = 2 }
-    app.client.listings = 2
+    desk::find_client{ app = &app, server = 0 }.listings = 2
     try desk::collect_notices{ &app }
     @require(&t, app.wanted.len == 1)
     let w = get_wanted{ app, thread = 8 } ifnull { return }
-    @expect(&t, w == desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 1 } })
+    @expect(&t, w == desk::WantedNotice{ thread = desk::ThreadRef{ id = 8, .. }, kind = desk::NoticeKind::approval{ count = 1 } })
     try desk::note_notice_shown{ &app, wanted = w }
     list::clear{ list = &app.wanted }
     // answered elsewhere: none waits, so its notification is taken back, once
     set_asked{ &app, thread = 8, approvals = 0, asked = 2 }
-    app.client.listings = 3
+    desk::find_client{ app = &app, server = 0 }.listings = 3
     try desk::collect_notices{ &app }
-    @expect(&t, app.wanted.len == 0 and app.taken_back.len == 1 and list::items{ list = app.taken_back }[0] == 8)
+    @expect(&t, app.wanted.len == 0 and app.taken_back.len == 1 and list::items{ list = app.taken_back }[0] == desk::ThreadRef{ id = 8, .. })
     list::clear{ list = &app.taken_back }
-    app.client.listings = 4
+    desk::find_client{ app = &app, server = 0 }.listings = 4
     try desk::collect_notices{ &app }
     @expect(&t, app.taken_back.len == 0)
     // thread 9: an approval's notification, then a turn's end in its place: nothing to take back
     set_asked{ &app, thread = 9, approvals = 1, asked = 1 }
-    app.client.listings = 5
+    desk::find_client{ app = &app, server = 0 }.listings = 5
     try desk::collect_notices{ &app }
     let nine = get_wanted{ app, thread = 9 } ifnull { return }
     try desk::note_notice_shown{ &app, wanted = nine }
-    try desk::note_notice_shown{ &app, wanted = desk::WantedNotice{ thread = 9, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 1, output_tokens = 1, cost_usd = null } } } }
+    try desk::note_notice_shown{ &app, wanted = desk::WantedNotice{ thread = desk::ThreadRef{ id = 9, .. }, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 1, output_tokens = 1, cost_usd = null } } } }
     set_asked{ &app, thread = 9, approvals = 0, asked = 1 }
-    app.client.listings = 6
+    desk::find_client{ app = &app, server = 0 }.listings = 6
     try desk::collect_notices{ &app }
     @expect(&t, app.taken_back.len == 0)
 }
@@ -123,15 +123,15 @@ fn a_new_approval_at_the_same_count_is_news_and_an_answered_one_is_taken_back { 
 fn wants_nothing_with_the_setting_off { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_notice_app{ heap = &h }
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     try desk::collect_notices{ &app }
     app.settings.notify = false
     try push_finished{ &app, thread = 9, turn = 1, input = 10 }
     set_approvals{ &app, thread = 8, count = 3 }
-    app.client.listings = 2
+    desk::find_client{ app = &app, server = 0 }.listings = 2
     try desk::collect_notices{ &app }
     // none wanted, what came dropped all the same (turned on again, it is not shown late)
-    @expect(&t, app.wanted.len == 0 and app.client.finished.len == 0)
+    @expect(&t, app.wanted.len == 0 and desk::get_client{ app = app, server = 0 }.finished.len == 0)
     app.settings.notify = true
     try desk::collect_notices{ &app }
     @expect(&t, app.wanted.len == 0)
@@ -159,19 +159,19 @@ fn writes_the_text_in_english_and_en_xa { mut t: Test, mut mem: Mem } -> ! {
     // the app's own buffer, no window's frame (one minimised draws none, so its text is never reset)
     let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
     let en = l10n::pick_tag{ tag = "en" }
-    let turn = desk::WantedNotice{ thread = 9, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 2, end = proto::TurnEnd::interrupted, input_tokens = 1200, output_tokens = 30, cost_usd = null } } }
+    let turn = desk::WantedNotice{ thread = desk::ThreadRef{ id = 9, .. }, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 2, end = proto::TurnEnd::interrupted, input_tokens = 1200, output_tokens = 30, cost_usd = null } } }
     let text = desk::write_notice_text{ app, wanted = turn, lang = en, text = &b } ifnull { return }
     // the thread's title, and the transcript's words for the turn
     @expect(&t, text.title == "std: json reader" and text.body == "Turn 2 interrupted: 1,200 tokens in, 30 out")
-    let ask = desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 1 } }, lang = en, text = &b } ifnull { return }
+    let ask = desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = desk::ThreadRef{ id = 8, .. }, kind = desk::NoticeKind::approval{ count = 1 } }, lang = en, text = &b } ifnull { return }
     // a thread with no title yet is a new thread
     @expect(&t, ask.title == "New thread" and ask.body == "An agent is waiting for your approval")
-    let two = desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 2 } }, lang = en, text = &b } ifnull { return }
+    let two = desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = desk::ThreadRef{ id = 8, .. }, kind = desk::NoticeKind::approval{ count = 2 } }, lang = en, text = &b } ifnull { return }
     @expect(&t, two.body == "2 approvals are waiting for you")
     // a thread the server no longer lists: no text
-    @expect(&t, desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = 77, kind = desk::NoticeKind::approval{ count = 1 } }, lang = en, text = &b } == null)
+    @expect(&t, desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = desk::ThreadRef{ id = 77, .. }, kind = desk::NoticeKind::approval{ count = 1 } }, lang = en, text = &b } == null)
     let xa = l10n::pick_tag{ tag = "en-XA" }
-    let pseudo = desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = 8, kind = desk::NoticeKind::approval{ count = 1 } }, lang = xa, text = &b } ifnull { return }
+    let pseudo = desk::write_notice_text{ app, wanted = desk::WantedNotice{ thread = desk::ThreadRef{ id = 8, .. }, kind = desk::NoticeKind::approval{ count = 1 } }, lang = xa, text = &b } ifnull { return }
     // in en-XA each is the test language's (bracketed whole), the thread's own title as it is
     @expect(&t, pseudo.title.len > 3 and pseudo.title[..3] == "⟦" and pseudo.title[pseudo.title.len - 3..] == "⟧")
     @expect(&t, pseudo.body.len > 3 and pseudo.body[..3] == "⟦" and pseudo.body[pseudo.body.len - 3..] == "⟧")
@@ -185,7 +185,7 @@ fn writes_token_counts_past_i64s_most { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let app = try make_notice_app{ heap = &h }
     let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-    let huge = desk::WantedNotice{ thread = 9, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 9223372036854775808, output_tokens = 18446744073709551615, cost_usd = null } } }
+    let huge = desk::WantedNotice{ thread = desk::ThreadRef{ id = 9, .. }, kind = desk::NoticeKind::turn{ ended = client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 9223372036854775808, output_tokens = 18446744073709551615, cost_usd = null } } }
     let text = desk::write_notice_text{ app, wanted = huge, lang = l10n::pick_tag{ tag = "en" }, text = &b } ifnull { return }
     @expect(&t, text.body == "Turn 1 done: 9,223,372,036,854,775,808 tokens in, 18,446,744,073,709,551,615 out")
 }
@@ -197,28 +197,37 @@ fn takes_its_baseline_before_the_first_turn { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_notice_app{ heap = &h }
     set_approvals{ &app, thread = 8, count = 1 }
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     try desk::start_notices{ &app }
     @expect(&t, app.wanted.len == 0)
     // thread 9 asks before the app's first collection
     set_approvals{ &app, thread = 9, count = 1 }
-    app.client.listings = 2
+    desk::find_client{ app = &app, server = 0 }.listings = 2
     try desk::collect_notices{ &app }
-    @expect(&t, app.wanted.len == 1 and get_wanted{ app, thread = 9 } == desk::WantedNotice{ thread = 9, kind = desk::NoticeKind::approval{ count = 1 } })
+    @expect(&t, app.wanted.len == 1 and get_wanted{ app, thread = 9 } == desk::WantedNotice{ thread = desk::ThreadRef{ id = 9, .. }, kind = desk::NoticeKind::approval{ count = 1 } })
 }
 
 #test
-fn reads_back_a_threads_tag { mut t: Test } {
-    let mut tag: [32]u8
-    let n = desk::write_notice_tag{ thread = 18446744073709551615, into = &tag }
+fn reads_back_a_threads_tag { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    _ = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.7:7421", .. }, link = 1 }
+    let mut tag: [64]u8
+    let n = desk::write_notice_tag{ app, thread = desk::ThreadRef{ server = 1, id = 18446744073709551615 }, into = &tag }
     let whole: []u8 = tag[..n]
-    @expect(&t, whole == "thread-18446744073709551615" and desk::read_notice_tag{ tag = whole } == 18446744073709551615)
-    let small = desk::write_notice_tag{ thread = 9, into = &tag }
-    @expect(&t, desk::read_notice_tag{ tag = tag[..small] } == 9)
-    // what is no thread's: another prefix, no digits, a letter, 0, past u64
-    @expect(&t, desk::read_notice_tag{ tag = "gallery-1" } == null and desk::read_notice_tag{ tag = "thread-" } == null)
-    @expect(&t, desk::read_notice_tag{ tag = "thread-9x" } == null and desk::read_notice_tag{ tag = "thread-0" } == null)
-    @expect(&t, desk::read_notice_tag{ tag = "thread-18446744073709551616" } == null)
+    @expect(&t, desk::read_notice_tag{ app, tag = whole } == desk::ThreadRef{ server = 1, id = 18446744073709551615 })
+    // Each server's thread 9 has its own tag.
+    let small = desk::write_notice_tag{ app, thread = desk::ThreadRef{ server = 0, id = 9 }, into = &tag }
+    let first: []u8 = tag[..small]
+    @expect(&t, desk::read_notice_tag{ app, tag = first } == desk::ThreadRef{ server = 0, id = 9 })
+    let mut other: [64]u8
+    let m = desk::write_notice_tag{ app, thread = desk::ThreadRef{ server = 1, id = 9 }, into = &other }
+    let second: []u8 = other[..m]
+    @expect(&t, first != second and desk::read_notice_tag{ app, tag = second } == desk::ThreadRef{ server = 1, id = 9 })
+    // what is no thread's: another prefix, no digits, a letter, 0, past u64, a server the app hasn't
+    @expect(&t, desk::read_notice_tag{ app, tag = "gallery-1" } == null and desk::read_notice_tag{ app, tag = "thread-" } == null)
+    @expect(&t, desk::read_notice_tag{ app, tag = "thread-9x" } == null and desk::read_notice_tag{ app, tag = "thread-0" } == null)
+    @expect(&t, desk::read_notice_tag{ app, tag = "thread-1234-9" } == null)
 }
 
 // Frames of window `root`'s interface on the scripted driver.
@@ -230,7 +239,7 @@ fn step_window { mut ui: ui::Ui, mut d: ui_test::Driver, mut app: desk::App, mut
 fn a_click_shows_its_threads_tab_in_its_window { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_notice_app{ heap = &h }
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 600, scale = 1.0, dt = 0.125, clipboard = 4096 }
@@ -240,19 +249,22 @@ fn a_click_shows_its_threads_tab_in_its_window { mut t: Test, mut mem: Mem, mut 
     @expect(&t, not desk::take_notice_click{ &app, &mailbox, &mem, tag = "thread-77" } and not desk::take_notice_click{ &app, &mailbox, &mem, tag = "gallery-1" })
     @expect(&t, app.want == 0 and app.raise == null)
     // thread 9's: its tab opened in the main window, shown, wanted focused, that window raised
-    @require(&t, desk::take_notice_click{ &app, &mailbox, &mem, tag = "thread-9" })
-    let tab = desk::find_thread_tab{ tabs = app.tabs, thread = 9 } ifnull { return }
+    let mut tag: [64]u8
+    let n = desk::write_notice_tag{ app, thread = desk::ThreadRef{ id = 9, .. }, into = &tag }
+    @require(&t, desk::take_notice_click{ &app, &mailbox, &mem, tag = tag[..n] })
+    let tab = desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     let group = ui::find_dock_group{ layout = app.layouts.layout, tab } ifnull { return }
     @expect(&t, app.layouts.layout.nodes[group].shown == tab and app.want == tab and app.raise == 0)
     step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 3 }
     // the dock focused it: the thread followed is 9
-    @expect(&t, app.want == 0 and desk::find_followed_thread{ app } == 9)
+    @expect(&t, app.want == 0 and desk::find_followed_thread{ app } == desk::ThreadRef{ id = 9, .. })
     // thread 8's tab floating in a window of its own, behind: a click shows it there and raises that window
-    let other = try desk::take_thread_tab{ tabs = &app.tabs, thread = 8 }
+    let other = try desk::take_thread_tab{ tabs = &app.tabs, thread = desk::ThreadRef{ id = 8, .. } }
     @require(&t, ui::add_dock_tab{ layout = &app.layouts.layout, tab = other, to = ui::DockPlace::in_group{ group, index = 9 } })
     let root = ui::float_dock_tab{ layout = &app.layouts.layout, tab = other, place = ui::Placement{ width = 300.0, height = 200.0, .. } } ifnull { return }
     app.raise = null
-    @require(&t, desk::take_notice_click{ &app, &mailbox, &mem, tag = "thread-8" })
+    let m = desk::write_notice_tag{ app, thread = desk::ThreadRef{ id = 8, .. }, into = &tag }
+    @require(&t, desk::take_notice_click{ &app, &mailbox, &mem, tag = tag[..m] })
     @expect(&t, app.want == other and app.raise == root)
     step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root, count = 3 }
     @expect(&t, app.want == 0)

@@ -1,0 +1,262 @@
+// Add a server (PLAN.md §5.2, §6.1): pairing this app with a server on another machine, from the
+// Threads panel's Add a server…, the File menu, or a server's Pair again….
+//
+//  - Its fields: the pairing link or code (`zultree-server pair` shows both), the server's address
+//    (HOST:PORT, an IP address), and a name for it. A link pasted fills in the address; a code
+//    alone needs the address typed. The name is optional: empty, the server is named by its
+//    machine's name once it says it, else by its address.
+//  - Connect gives the server's link a pairing job (client::run_pair): connect, send the code and
+//    this machine's name (the device's name on the server), get this device's token. Each step
+//    shows in the status area, with a bar. Done, the dialog closes and the server is in Threads,
+//    remembered, its token in tokens.json (tokens.ctx).
+//  - What fails says why there: a code turned down (the server waits a fixed time before it says
+//    so), no answer within 10 seconds ("Is the tunnel up?"), another protocol version.
+//  - Pair again… is the same dialog for a server the app has: its address and name filled in,
+//    a new code; the new token takes the old one's place. Cancelled or failed, its link goes on
+//    with the token it had.
+//
+// The dialog keeps one size in every state: the status area is of a fixed height and its buttons
+// stay where they are.
+
+use std::{list, net, sync}
+
+namespace desk {
+    // The Add a server dialog: whether it is open; the server it pairs again (null: a new one);
+    // its fields; the link the pairing runs on and its job (0: none running); and how the last
+    // pairing ended (`failure`, `why`, the server's `version`).
+    struct PairDialog {
+        open: bool = false, again: ?u32 = null,
+        code: [512]u8 = [0; 512], code_len: usize = 0,
+        address: [80]u8 = [0; 80], address_len: usize = 0,
+        name: [128]u8 = [0; 128], name_len: usize = 0,
+        code_hash: u64 = 0, address_hash: u64 = 0,     // what the code and address fields held at the last frame
+        link: u32 = 0, job: u32 = 0, step: u8 = 0,
+        failure: client::PairFailure = client::PairFailure::none, version: u32 = 0,
+        why: [240]u8 = [0; 240], why_len: usize = 0,
+    }
+
+    // A text's hash, as the dialog's fields are compared from frame to frame (never 0).
+    fn hash_text { text: []u8 } -> u64 { return @hash(text) | 1 }
+
+    // The dialog opened for a new server.
+    fn open_add_server { mut app: App } {
+        app.pair = PairDialog{ open = true, .. }
+    }
+
+    // The dialog opened to pair `server` again: its address and name filled in.
+    fn open_pair_again { mut app: App, server: u32 } {
+        let s = list::items{ list = app.servers }[server]
+        let mut d = PairDialog{ open = true, again = server, .. }
+        d.address_len = copy_into{ into = d.address[..], text = s.address[..s.address_len] }
+        if s.named { d.name_len = copy_into{ into = d.name[..], text = s.name[..s.name_len] } }
+        app.pair = d
+    }
+
+    // What the dialog's fields come to: the address read (null: none, or not HOST:PORT), the code
+    // (the link's, or the field's whole text), and why Connect can't go (empty: it can).
+    struct PairAsk { address: ?net::Address = null, code: []u8 = "", trouble: []u8 = "" }
+
+    fn read_pair_ask { mut ui: ui::Ui, mut app: App } -> PairAsk from &app and ui {
+        let lang = ui.lang
+        let link = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }
+        let mut ask = PairAsk{ code = link.code, .. }
+        // A new server takes the next link: none past the most, and none remembered past theirs.
+        if app.pair.again == null and (app.servers.len >= SERVERS_MOST or count_remembered{ app } >= REMEMBERED_MOST) {
+            ask.trouble = tr::add_server_full{ lang }
+            return ask
+        }
+        let text = trim{ text = app.pair.address[..app.pair.address_len] }
+        if text.len > 0 {
+            ask.address = net::parse_address{ text } iferr { null }
+            if let a = ask.address { if a.port == 0 { ask.address = null } }
+            if ask.address == null {
+                ask.trouble = tr::add_server_bad_address{ lang }
+                return ask
+            }
+            if let k = find_server_at{ app, address = text } {
+                let again = if let a = app.pair.again { a == k } else { false }
+                if not again {
+                    ui::write_fmt{ &ui, text = tr::add_server_have{ lang, server = get_server_name{ app, server = k, lang }, _ } }
+                    ask.trouble = ui::take_text{ &ui }
+                    return ask
+                }
+            }
+        }
+        // A code is ten letters and digits; anything else is said so before Connect.
+        if ask.code.len > 0 and not client::is_pair_code{ code = ask.code } { ask.trouble = tr::add_server_bad_code{ lang } }
+        return ask
+    }
+
+    // How many servers the settings remember now.
+    fn count_remembered { app: App } -> usize {
+        let mut n: usize = 0
+        for s in list::items{ list = app.servers } { if s.remembered and not s.gone and not s.local { n = n + 1 } }
+        return n
+    }
+
+    // Connect: the pairing given to its link. A new server's is the link its place will have.
+    fn start_pairing { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), address: net::Address, code: []u8 } {
+        let link = if let k = app.pair.again { list::items{ list = app.servers }[k].link } else { @as(u32, app.servers.len) }
+        let mut job = client::Job{ kind = client::JobKind::pair, address, .. }
+        job.host_len = copy_into{ into = job.host[..], text = trim{ text = app.pair.address[..app.pair.address_len] } }
+        job.code_len = copy_into{ into = job.code[..], text = code }
+        job.name_len = copy_into{ into = job.name[..], text = app.device_name[..app.device_name_len] }
+        app.pair.link = link
+        app.pair.job = client::give_job{ &mailbox, link, job }
+        app.pair.step = 1
+        app.pair.failure = client::PairFailure::none
+    }
+
+    // The pairing as its link tells it: its step; once it ended, the server added (or its token
+    // changed) and the dialog closed, or why it failed kept. Whether anything changed: main.ctx's
+    // turn asks for a frame then, as a link's wake alone draws none.
+    fn follow_pairing { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), lang: l10n::Lang } -> bool {
+        if app.pair.job == 0 { return false }
+        // A demo has no link tasks: it answers itself (demo.ctx).
+        if app.demo { answer_demo_pairing{ app, &mailbox } }
+        let p = client::get_pairing{ &mailbox, link = app.pair.link }
+        if p.job != app.pair.job { return false }
+        let moved = app.pair.step != p.step
+        app.pair.step = p.step
+        if not p.done { return moved }
+        app.pair.job = 0
+        if p.failure != client::PairFailure::none {
+            app.pair.failure = p.failure
+            app.pair.version = p.version
+            app.pair.why_len = copy_into{ into = app.pair.why[..], text = p.why[..p.why_len] }
+            // Its link goes on as it was (a pairing again), or idles (a new server's).
+            if let k = app.pair.again { link_server{ &app, &mailbox, server = k } } else { _ = client::give_job{ &mailbox, link = app.pair.link, job = client::Job{ .. } } }
+            return true
+        }
+        let address = trim{ text = app.pair.address[..app.pair.address_len] }
+        let typed = trim{ text = app.pair.name[..app.pair.name_len] }
+        let machine = p.machine[..p.machine_len]
+        let server = if let k = app.pair.again {
+            set_token{ &app, server = k, token = p.token[..p.token_len] }
+            let s = find_server{ &app, server = k }
+            if typed.len > 0 {
+                s.name_len = client::clean_name{ text = typed, into = s.name[..] }.len
+                s.named = true
+            }
+            k
+        } else {
+            let name = if typed.len > 0 { typed } else if machine.len > 0 { machine } else { address }
+            add_server{ &app, new = NewServer{ address, name, named = typed.len > 0, token = p.token[..p.token_len], remembered = true, .. }, link = app.pair.link } ifnull {
+                app.pair.failure = client::PairFailure::other
+                app.pair.why_len = copy_into{ into = app.pair.why[..], text = tr::add_server_full{ lang } }
+                return true
+            }
+        }
+        if app.pair.again == null { note_token{ &app, address, token = p.token[..p.token_len] } }
+        link_server{ &app, &mailbox, server }
+        app.dirty = true
+        app.pair.open = false
+        app.tree_server = server
+        return true
+    }
+
+    // The dialog (above).
+    fn show_add_server { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+        let t = ui.theme
+        let lang = ui.lang
+        _ = follow_pairing{ &app, &mailbox, lang }
+        if not app.pair.open { return }
+        let working = app.pair.job != 0
+        let title = if app.pair.again != null { tr::pair_again_title{ lang } } else { tr::add_server_title{ lang } }
+        let was_open = app.pair.open
+        let d = ui::begin_dialog{ &ui, title, open = &app.pair.open, opts = ui::Opts{ id = "add server dialog", box = get_dialog_box{ width = 480.0 }, .. } }
+        if d.open {
+            let label_style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }
+            // The link or code; a link pasted fills in the address.
+            ui::add_text{ &ui, text = tr::add_server_code{ lang }, style = label_style, box = ui::Box{ .. } }
+            let mut code = ui::TextBuf{ bytes = app.pair.code[..], len = app.pair.code_len }
+            let entered_code = ui::add_text_field{ &ui, label = "pairing code", text = &code, rules = ui::TextRules{ hint = tr::add_server_code_hint{ lang }, .. }, opts = ui::Opts{ enabled = not working, box = ui::Box{ width = ui::GROW, .. }, .. } }
+            // Any change of the text, one of the same length too (a link pasted over another).
+            app.pair.code_len = code.len
+            let code_hash = hash_text{ text = app.pair.code[..app.pair.code_len] }
+            if code_hash != app.pair.code_hash {
+                app.pair.code_hash = code_hash
+                let link = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }
+                if link.address.len > 0 and app.pair.again == null { app.pair.address_len = copy_into{ into = app.pair.address[..], text = link.address } }
+                app.pair.failure = client::PairFailure::none
+            }
+            ui::add_text{ &ui, text = tr::add_server_address{ lang }, style = label_style, box = ui::Box{ .. } }
+            let mut address = ui::TextBuf{ bytes = app.pair.address[..], len = app.pair.address_len }
+            let entered_address = ui::add_text_field{ &ui, label = "server address", text = &address, rules = ui::TextRules{ hint = tr::add_server_address_hint{ lang }, .. }, opts = ui::Opts{ enabled = not working and app.pair.again == null, box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.pair.address_len = address.len
+            let address_hash = hash_text{ text = app.pair.address[..app.pair.address_len] }
+            if address_hash != app.pair.address_hash {
+                app.pair.address_hash = address_hash
+                app.pair.failure = client::PairFailure::none
+            }
+            ui::add_text{ &ui, text = tr::add_server_name{ lang }, style = label_style, box = ui::Box{ .. } }
+            let mut name = ui::TextBuf{ bytes = app.pair.name[..], len = app.pair.name_len }
+            let entered_name = ui::add_text_field{ &ui, label = "server name", text = &name, rules = ui::TextRules{ hint = tr::add_server_name_hint{ lang }, .. }, opts = ui::Opts{ enabled = not working, box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.pair.name_len = name.len
+            let ask = read_pair_ask{ &ui, &app }
+            show_pair_status{ &ui, app, ask }
+            let can = not working and ask.address != null and ask.code.len > 0 and ask.trouble.len == 0
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.pair.open = false }
+            let go_label = if working { tr::add_server_connecting{ lang } } else if app.pair.failure == client::PairFailure::no_answer { tr::start_retry{ lang } } else { tr::add_server_connect{ lang } }
+            let go = ui::add_button{ &ui, label = go_label, opts = ui::Opts{ id = "connect", enabled = can, box = ui::Box{ width = ui::fix{ size = t.font_size * 10.0 }, .. }, .. } }
+            ui::end{ &ui, scope = buttons }
+            if (go or entered_code or entered_address or entered_name) and can {
+                if let a = ask.address { start_pairing{ &app, &mailbox, address = a, code = ask.code } }
+            }
+        }
+        ui::end{ &ui, scope = d }
+        // Closed while it paired: the pairing stops, the link goes on as it was.
+        if was_open and not app.pair.open and app.pair.job != 0 {
+            app.pair.job = 0
+            if let k = app.pair.again { link_server{ &app, &mailbox, server = k } } else { _ = client::give_job{ &mailbox, link = app.pair.link, job = client::Job{ .. } } }
+        }
+    }
+
+    // The dialog's status area, of a fixed height: what to do (`zultree-server pair`), the steps
+    // with a bar while it pairs, why a pairing failed, or what is wrong with the address.
+    fn show_pair_status { mut ui: ui::Ui, app: App, ask: PairAsk } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = app.pair
+        let mut text: []u8 = tr::add_server_hint{ lang }
+        let mut color = t.text_muted
+        let mut fill = t.field
+        if d.job != 0 {
+            let step = @as(i64, @max(d.step, 1))
+            let doing = match d.step { 3 => tr::add_server_step_token{ lang }, 2 => tr::add_server_step_code{ lang }, else => tr::add_server_step_connect{ lang } }
+            ui::write_fmt{ &ui, text = tr::add_server_step{ lang, step, doing, _ } }
+            text = ui::take_text{ &ui }
+            color = t.info
+            fill = ui::get_info_surface{ theme = t }
+        } else if d.failure != client::PairFailure::none {
+            let address = trim{ text = d.address[..d.address_len] }
+            match d.failure {
+                turned_down => { ui::write_fmt{ &ui, text = @fmt("{}", tr::add_server_turned_down{ lang }) } }
+                no_answer => { ui::write_fmt{ &ui, text = tr::add_server_no_answer{ lang, address, _ } } }
+                version => { ui::write_fmt{ &ui, text = tr::add_server_version{ lang, server = @as(i64, d.version), app = @as(i64, proto::VERSION), _ } } }
+                else => { ui::write_fmt{ &ui, text = tr::add_server_failed{ lang, why = d.why[..d.why_len], _ } } }
+            }
+            text = ui::take_text{ &ui }
+            color = t.danger
+            fill = ui::get_danger_surface{ theme = t }
+        } else if ask.trouble.len > 0 {
+            text = ask.trouble
+            color = t.danger
+        }
+        let area = ui::begin_column{ &ui, opts = ui::Opts{ id = "pair status", box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = t.font_size * 5.0 }, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 6.0,
+            fill, radius = ui::round{ radius = 6.0 }, ..
+        }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, overflow = ui::Overflow::ellipsis, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if d.job != 0 {
+            // The bar: a third for each step begun.
+            let done = @as(f32, @max(d.step, 1)) / 3.0
+            let track = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 4.0 }, fill = t.border, radius = ui::round{ radius = 2.0 }, .. } }
+            let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::take{ part = done }, height = ui::fix{ size = 4.0 }, fill = t.info, radius = ui::round{ radius = 2.0 }, .. } }
+            ui::end{ &ui, scope = bar }
+            ui::end{ &ui, scope = track }
+        }
+        ui::end{ &ui, scope = area }
+    }
+}

@@ -41,7 +41,7 @@ namespace start_tests {
 
     // What the link said last, taken as a frame takes it.
     fn take { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
-        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
         _ = desk::follow_start{ &app }
     }
 
@@ -73,7 +73,7 @@ namespace start_tests {
         let mut failing = sync::atomic(u32){ value = 1 }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, address, host = "127.0.0.1", data, start = launch_tests::start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = launch_tests::start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         let mut f = try make_frame{ heap = &h }
 
@@ -109,19 +109,19 @@ namespace start_tests {
     fn the_start_dialog_opens_by_itself_once { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        app.client.state = client::State::absent
+        desk::find_client{ app = &app, server = 0 }.state = client::State::absent
         @expect(&t, not desk::follow_start{ &app } and not app.start_open)
         app.can_start = true
         @expect(&t, desk::follow_start{ &app } and app.start_open)
         app.start_open = false
         @expect(&t, not desk::follow_start{ &app } and not app.start_open)
         @expect(&t, desk::can_start_now{ app })
-        app.client.state = client::State::starting
+        desk::find_client{ app = &app, server = 0 }.state = client::State::starting
         @expect(&t, not desk::can_start_now{ app })
     }
 
     // A connection welcomed (again), as the connection's task says so.
-    fn connect { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value, device = 0 } }
+    fn connect { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value, link = 0, device = 0, machine = "" } }
 
     #test
     fn devices_are_listed_and_revoked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
@@ -132,8 +132,8 @@ namespace start_tests {
         let mut f = try make_frame{ heap = &h }
         // Connected.
         try sync::with{ guarded = &mailbox, run = connect{ _ } }
-        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
-        desk::open_devices{ &app, &mailbox, &mem }
+        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
+        desk::open_devices{ &app, &mailbox, &mem, server = 0 }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Asking the server…" })
         let asked: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
@@ -158,7 +158,7 @@ namespace start_tests {
         _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @expect(&t, not is_enabled{ ui = f.ui, label = "revoke" })
         try sync::with{ guarded = &mailbox, run = connect{ _ } }
-        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, is_enabled{ ui = f.ui, label = "revoke" })
         // Its reply, were it to come late, answers nothing: the client answered it.
@@ -168,7 +168,7 @@ namespace start_tests {
         @expect(&t, none.len == 0)
 
         // The app's own device: the server asks first.
-        client::ask_revoke{ client = &app.client, &mailbox, &mem, device = 3 } iferr {}
+        client::ask_revoke{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, device = 3 } iferr {}
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":5,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Revoke this device?" })

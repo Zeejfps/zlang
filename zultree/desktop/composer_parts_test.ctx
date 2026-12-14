@@ -12,7 +12,7 @@ fn deliver { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, bytes: [
     let mut h = heap::new{ &mem }
     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len }
     slice::copy(u8){ dst = copy, src = bytes }
-    try client::deliver{ &mailbox, bytes = copy, wake = no_wake{ _ } }
+    try client::deliver{ &mailbox, link = 0, bytes = copy, wake = no_wake{ _ } }
 }
 
 fn no_wake {} {}
@@ -21,11 +21,11 @@ fn no_wake {} {}
 fn take_lines { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
     let mut h = heap::new{ &mem }
     let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
-    for m in list::items{ list = value.outbox } {
+    for m in list::items{ list = client::find_link{ &value, link = 0 }.outbox } {
         for c in m { try list::push{ list = &out, item = c } }
         try list::push{ list = &out, item = '\n' }
     }
-    list::clear{ list = &value.outbox }
+    list::clear{ list = &client::find_link{ &value, link = 0 }.outbox }
     return try list::take{ list = &out }
 }
 
@@ -33,12 +33,12 @@ fn take_lines { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
 fn copy_outbox { mut value: client::Mailbox, mut mem: Mem } -> ![][]mut u8 {
     let mut h = heap::new{ &mem }
     let mut out = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
-    for m in list::items{ list = value.outbox } {
+    for m in list::items{ list = client::find_link{ &value, link = 0 }.outbox } {
         let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.len }
         slice::copy(u8){ dst = copy, src = m }
         try list::push{ list = &out, item = copy }
     }
-    list::clear{ list = &value.outbox }
+    list::clear{ list = &client::find_link{ &value, link = 0 }.outbox }
     return try list::take{ list = &out }
 }
 
@@ -61,28 +61,28 @@ fn count_text_with { ui: ui::Ui, part: []u8 } -> u32 {
 
 // An agent of a thread as the thread list gives it.
 fn add_listed_agent { mut app: desk::App, thread: u64, number: u32, kind: proto::Agent, running: bool } -> ! {
-    try list::push{ list = &app.client.agents, item = client::Agent{
-        thread, number, agent = kind, model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = proto::Mode::auto_edit, name = client::new_text{ client = app.client },
-        running, approvals = 0, process = false, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+    try list::push{ list = &desk::find_client{ app = &app, server = 0 }.agents, item = client::Agent{
+        thread, number, agent = kind, model = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, effort = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, mode = proto::Mode::auto_edit, name = client::new_text{ client = desk::get_client{ app = app, server = 0 } },
+        running, approvals = 0, process = false, removed = false, role = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, new_role = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, ..
     } }
 }
 
 // Thread 9, listed in project 1, with Claude 1 and Codex 2 (working where `running`), and thread
 // 10 with Claude 1; thread 9's transcript of `events`, each of agent `agents`'s, followed.
 fn make_two { mut app: desk::App, running: bool, events: []proto::Event, agents: []u32 } -> ! {
-    try add_thread{ c = &app.client, id = 9, project = 1 }
-    try add_thread{ c = &app.client, id = 10, project = 1 }
-    app.client.listings = 1
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 9, project = 1 }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 10, project = 1 }
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     try add_listed_agent{ &app, thread = 9, number = 1, kind = proto::Agent::claude, running = false }
     try add_listed_agent{ &app, thread = 9, number = 2, kind = proto::Agent::codex, running }
     try add_listed_agent{ &app, thread = 10, number = 1, kind = proto::Agent::claude, running = false }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    for e at i in events { try client::apply_event{ time = 0, client = app.client, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
+    for e at i in events { try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
+    try list::push{ list = &desk::find_client{ app = &app, server = 0 }.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
 }
 
 fn show_all { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
-    desk::show_composer{ &ui, &app, &mailbox, &mem, thread }
+    desk::show_composer{ &ui, &app, &mailbox, &mem, thread = desk::ThreadRef{ id = thread, .. } }
     desk::show_add_agent{ &ui, &app, &mailbox, &mem }
     desk::show_model_dialog{ &ui, &app, &mailbox, &mem }
     // As the host does after each frame: the textures of pictures let go.
@@ -154,7 +154,7 @@ fn sends_to_the_agent_picked_and_remembers_it { mut t: Test, mut mem: Mem, mut t
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":2,\"text\":\"review it\"}\n")
-    let nine = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let nine = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, nine.agent == 2 and app.drafts_dirty)
     // Thread 10's composer: its own first agent.
     step{ &r, &app, &mailbox, &mem, thread = 10, count = 3 }
@@ -178,7 +178,7 @@ fn shows_and_removes_what_waits { mut t: Test, mut mem: Mem, mut threads: Thread
     try make_two{ &app, running = true, events = events[..], agents = agents[..] }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut r = try make_rig{ heap = &h }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     draft.agent = 2
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
     // One waits: the status row says so; Codex 2 works: Send says Queue, its turn runs.
@@ -212,7 +212,7 @@ fn sends_a_messages_pictures_with_it { mut t: Test, mut mem: Mem, mut threads: T
     ui_test::set_clipboard_image{ d = &r.d, bytes, dib = false }
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @require(&t, draft.attachments.len == 1)
     _ = ui_test::type_text{ ui = &r.ui, text = "what is this?" }
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
@@ -247,7 +247,7 @@ fn completes_a_path_after_an_at { mut t: Test, mut mem: Mem, mut threads: Thread
     // Until they come, the list says they are being listed.
     @expect(&t, ui::is_popup_open{ ui = r.ui, id = "paths" } and ui::find_node{ ui = r.ui, path = "#0/Listing the slot's files…" } != null)
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"files\",\"request\":1,\"thread\":9,\"paths\":[\"README.md\",\"core/a.ctx\",\"core/b.ctx\",\"docs/cobra.md\",\"src/core.ctx\"],\"cut\":false}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     // The files whose names start with it, then the paths that start with it; not the rest.
     @expect(&t, ui::find_node{ ui = r.ui, path = "#0/docs/cobra.md" } != null and ui::find_node{ ui = r.ui, path = "#1/src/core.ctx" } != null)
@@ -257,7 +257,7 @@ fn completes_a_path_after_an_at { mut t: Test, mut mem: Mem, mut threads: Thread
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, ui::get_edit_text{ edit = draft.edit } == "see @core/b.ctx ")
     @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "paths" })
     let after: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
@@ -328,7 +328,7 @@ fn recalls_earlier_prompts_with_up { mut t: Test, mut mem: Mem, mut threads: Thr
     focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
     _ = ui_test::type_text{ ui = &r.ui, text = "draft" }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     let keys: [5]ui::Key = [ui::Key::up, ui::Key::up, ui::Key::up, ui::Key::down, ui::Key::down]
     let mut texts = list::new(u8){ realloc = heap::alloc, heap = &h }
     for key in keys {
@@ -375,11 +375,11 @@ fn keeps_drafts_on_disk { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
     let bytes = try encode_png{ heap = &h, p }
     try add_saved_draft{ &app, heap = &h, thread = 9, text = "unsent words", bytes }
     // An empty draft isn't written.
-    _ = desk::find_draft{ &app, thread = 10 }
+    _ = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 10, .. } }
     try desk::save_drafts{ &fs, &mem, &app, dir, tag = "a" }
     let mut again = try make_test_app{ heap = &h }
     @expect(&t, desk::load_drafts{ &fs, &mem, app = &again, dir }.count == 1)
-    let back = desk::find_draft{ app = &again, thread = 9 } ifnull { return }
+    let back = desk::find_draft{ app = &again, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, ui::get_edit_text{ edit = back.edit } == "unsent words" and back.agent == 2)
     @require(&t, back.attachments.len == 1)
     let a = list::items{ list = back.attachments }[0]
@@ -398,12 +398,14 @@ fn keeps_drafts_on_disk { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
 }
 
 fn make_server_app { heap: *mut heap::Heap, server: []u8 } -> desk::App {
-    return desk::make_app{ client = client::new_client{ heap }, server, heap, layouts = desk::make_layouts{ heap } iferr { @panic("no memory") }, settings = desk::Settings{ .. } }
+    let mut app = desk::make_app{ heap, layouts = desk::make_layouts{ heap } iferr { @panic("no memory") }, settings = desk::Settings{ .. } }
+    _ = desk::add_server{ &app, new = desk::NewServer{ address = server, local = true, .. }, link = 0 }
+    return app
 }
 
 // Thread `thread`'s draft in `app`: `text`, agent 2, and a picture of `bytes` named shot.png.
 fn add_saved_draft { mut app: desk::App, heap: *mut heap::Heap, thread: u64, text: []u8, bytes: []u8 } -> ! {
-    let mut d = desk::make_draft{ thread, heap }
+    let mut d = desk::make_draft{ thread = desk::ThreadRef{ id = thread, .. }, heap }
     try ui::set_edit_text{ edit = &d.edit, text }
     d.agent = 2
     _ = desk::add_attachment{ draft = &d, heap, bytes, kind = image::Kind::unknown, name = "shot.png" }
@@ -454,7 +456,7 @@ fn keeps_another_servers_drafts { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
     @expect(&t, fs::size{ &fs, path = one_path } is ok and fs::size{ &fs, path = try make_picture_path{ heap = &h, dir, bytes = second } } is fs::not_found)
     let mut back = try make_test_app{ heap = &h }
     @expect(&t, desk::load_drafts{ &fs, &mem, app = &back, dir }.count == 1)
-    let d = desk::find_draft{ app = &back, thread = 9 } ifnull { return }
+    let d = desk::find_draft{ app = &back, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, ui::get_edit_text{ edit = d.edit } == "on the first server" and d.attachments.len == 1)
     let mut other = make_server_app{ heap = &h, server = "10.0.0.5:7421" }
     @expect(&t, desk::load_drafts{ &fs, &mem, app = &other, dir }.count == 1)
@@ -494,13 +496,13 @@ fn keeps_a_messages_pictures_until_the_server_takes_it { mut t: Test, mut mem: M
     try make_two{ &app, running = false, events = [], agents = [] }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     try sync::with{ guarded = &mailbox, run = welcome_link{ _ } }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     let mut r = try make_rig{ heap = &h }
     focus_editor{ &r, &app, &mailbox, &mem, thread = 9 }
     let p = try make_blend{ heap = &h, width = 30, height = 20, alpha = false }
     let bytes = try encode_png{ heap = &h, p }
     ui_test::set_clipboard_image{ d = &r.d, bytes, dib = false }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     // Refused: back, with why.
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::v, mods = ui::MOD_CTRL }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
@@ -510,7 +512,7 @@ fn keeps_a_messages_pictures_until_the_server_takes_it { mut t: Test, mut mem: M
     @expect(&t, draft.attachments.len == 0 and app.sending.len == 1)
     _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"picture 1 of the message didn't come\"}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
     @expect(&t, draft.attachments.len == 1 and app.sending.len == 0 and ui::get_edit_text{ edit = draft.edit } == "first")
     @expect(&t, count_text_with{ ui = r.ui, part = "Not sent: picture 1 of the message didn't come" } == 1)
@@ -519,7 +521,7 @@ fn keeps_a_messages_pictures_until_the_server_takes_it { mut t: Test, mut mem: M
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":2}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
     @expect(&t, draft.attachments.len == 0 and app.sending.len == 0 and r.d.images_freed == r.d.images_made)
     // The connection drops after the send went out: back, with why.
@@ -530,14 +532,14 @@ fn keeps_a_messages_pictures_until_the_server_takes_it { mut t: Test, mut mem: M
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     try sync::with{ guarded = &mailbox, run = welcome_link{ _ } }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
     @expect(&t, draft.attachments.len == 1 and ui::get_edit_text{ edit = draft.edit } == "third")
     @expect(&t, count_text_with{ ui = r.ui, part = "Not sent: the connection to the server dropped" } == 1)
     @expect(&t, is_clean{ r })
 }
 
-fn welcome_link { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value, device = 0 } }
+fn welcome_link { mut value: client::Mailbox } -> ! { _ = try client::welcome{ &value, link = 0, device = 0, machine = "" } }
 
 // A path offered with a space goes in quotes, its quotes after a backslash; a path with a control
 // character or bytes that aren't UTF-8 isn't offered.
@@ -552,12 +554,12 @@ fn quotes_a_path_with_a_space { mut t: Test, mut mem: Mem, mut threads: Threads 
     _ = ui_test::type_text{ ui = &r.ui, text = "@my" }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"files\",\"request\":1,\"thread\":9,\"paths\":[\"my\\nline.md\",\"my \\\"best\\\" file.md\",\"my\\uFFFDbad.md\"],\"cut\":false}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, ui::find_node{ ui = r.ui, path = "#1/my \"best\" file.md" } == null and ui::find_node{ ui = r.ui, path = "#0/my \"best\" file.md" } != null)
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, ui::get_edit_text{ edit = draft.edit } == "@\"my \\\"best\\\" file.md\" ")
     @expect(&t, is_clean{ r })
 }
@@ -571,17 +573,17 @@ fn keeps_an_agent_asked_for_through_a_reopen { mut t: Test, mut mem: Mem, mut th
     try make_two{ &app, running = false, events = [], agents = [] }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut r = try make_rig{ heap = &h }
-    desk::open_add_agent{ &app, thread = 9 }
+    desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent go" })
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Cancel" })
-    desk::open_add_agent{ &app, thread = 9 }
+    desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, app.adding_agent.request == 1 and has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"thread\":9,\"agent\":3}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, draft.agent == 3 and not app.adding_agent.open)
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\"}\n")
@@ -598,7 +600,7 @@ fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threa
     try make_two{ &app, running = false, events = [], agents = [] }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"roles\",\"project\":1,\"roles\":[{\"id\":4,\"versions\":2,\"latest\":{\"n\":2,\"time\":1,\"by\":{\"type\":\"you\"},\"name\":\"Gone\",\"model\":\"\",\"effort\":\"\",\"deleted\":true,\"restored\":0,\"size\":0}},{\"id\":3,\"versions\":1,\"latest\":{\"n\":1,\"time\":1,\"by\":{\"type\":\"you\"},\"name\":\"Reviewer\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"\",\"mode\":\"plan\",\"deleted\":false,\"restored\":0,\"size\":9}}]}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     let mut r = try make_rig{ heap = &h }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent" })
@@ -623,15 +625,15 @@ fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threa
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"codex\",\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"role\":3}\n")
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"thread\":9,\"agent\":3}" }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, not app.adding_agent.open and draft.agent == 3)
     @expect(&t, is_clean{ r })
 }
 
 fn show_tab { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-    desk::show_thread_panel{ &ui, &app, &mailbox, &mem, thread = 9 }
+    desk::show_thread_panel{ &ui, &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. } }
 }
 
 // Your message's pictures: a place for each while it is fetched (asked for once), then its
@@ -658,7 +660,7 @@ fn shows_your_messages_pictures { mut t: Test, mut mem: Mem, mut threads: Thread
     for c in "\x00{\"request\":1,\"media\":\"png\",\"thread\":9,\"name\":\"0123456789abcdef.png\"}\n" { try list::push{ list = &b, item = c } }
     for c in png { try list::push{ list = &b, item = c } }
     try deliver{ &mailbox, &mem, bytes = list::items{ list = b } }
-    _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+    _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show_tab{ &app, &mailbox, &mem, _ } } }
     @expect(&t, app.shown.len == 1 and list::items{ list = app.shown }[0].have)
     @require(&t, ui::find_node{ ui, path = "#0/sent picture" } != null)

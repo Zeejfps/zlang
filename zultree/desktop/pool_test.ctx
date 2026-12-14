@@ -56,11 +56,11 @@ namespace pool_tests {
     fn a_setting_too_long_is_never_cut { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        try desk::add_demo_data{ &app, servers = 1 }
+        try desk::add_demo_data{ &app, servers = 1, down = false }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
-        desk::open_project_settings{ &app, &mailbox, &mem, project = 1 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
         let mut b = std::utf8::builder{ realloc = heap::alloc, heap = &h }
         try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{{\"pool\":\"D:/") }
         for _ in 0..5000 { try std::utf8::push_fmt{ &b, text = @fmt("p") } }
@@ -81,15 +81,15 @@ namespace pool_tests {
     fn an_unarchive_can_be_asked_again { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        try desk::add_demo_data{ &app, servers = 1 }
+        try desk::add_demo_data{ &app, servers = 1, down = false }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        desk::ask_unarchive{ &app, &mailbox, &mem, thread = 2 }
-        @expect(&t, desk::is_unarchiving{ app, thread = 2 })
+        desk::ask_unarchive{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 2, .. } }
+        @expect(&t, desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 2, .. } })
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"no\"}" }
-        @expect(&t, not desk::is_unarchiving{ app, thread = 2 })
+        @expect(&t, not desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 2, .. } })
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
-        desk::open_project_settings{ &app, &mailbox, &mem, project = 1 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":2,\"project\":1,\"settings\":{}}" }
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z-pool/1\",\"state\":\"busy\",\"thread\":18446744073709551615}]}]}" }
         step{ &f, &app, &mailbox, &mem, count = 3 }
@@ -119,7 +119,7 @@ namespace pool_tests {
     fn take_sent { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
-        for m in list::items{ list = value.outbox } {
+        for m in list::items{ list = client::find_link{ &value, link = 0 }.outbox } {
             // The follows of each project's todo lists, which take_inbox sends, aside.
             let text: []u8 = m
             let todos: []u8 = "{\"type\":\"subscribe_todos\""
@@ -127,14 +127,14 @@ namespace pool_tests {
             for c in m { try list::push{ list = &out, item = c } }
             try list::push{ list = &out, item = '\n' }
         }
-        list::clear{ list = &value.outbox }
+        list::clear{ list = &client::find_link{ &value, link = 0 }.outbox }
         return try list::take{ list = &out }
     }
 
     // A reply, as the server sends it, applied.
     fn apply { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> ! {
         try client_tests::post{ &mailbox, &mem, text }
-        _ = try client::take_inbox{ client = &app.client, &mem, &mailbox }
+        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     }
 
     #test
@@ -142,13 +142,13 @@ namespace pool_tests {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
         app.now = 10 * desk::DAY_MS
-        try desk::add_demo_data{ &app, servers = 1 }
+        try desk::add_demo_data{ &app, servers = 1, down = false }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
 
         // Project settings: asked, then shown with the pool's slots once they come.
-        desk::open_project_settings{ &app, &mailbox, &mem, project = 1 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Reading the settings…" })
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"env\":[\"A=1\"],\"mode\":\"ask\"}}" }
@@ -173,22 +173,22 @@ namespace pool_tests {
         @expect(&t, not app.configuring_project)
 
         // Archive: the dialog names the slot; Archive sends it; Archiving… until the reply.
-        desk::open_archive{ &app, thread = 3 }
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 3, .. } }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Archive ui: multi-line editor?" })
         @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "go" })
-        @expect(&t, app.archive_asked and not client::get_answer{ client = app.client, asked = client::Asked::archive }.done)
+        @expect(&t, app.archive_asked and not client::get_answer{ client = desk::get_client{ app = app, server = 0 }, asked = client::Asked::archive }.done)
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"can't reset the slot: locked\"}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, app.archiving and has_shape{ ui = f.ui, text = "can't reset the slot: locked" })
         // A running thread: Stop turn instead.
-        desk::open_archive{ &app, thread = 12 }
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 12, .. } }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Stop turn" })
         app.archiving = false
 
         // A question: Make a slot sends the request again with more.
-        client::ask_unarchive{ client = &app.client, &mailbox, &mem, thread = 2 } iferr {}
+        client::ask_unarchive{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 2 } iferr {}
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Every slot busy" })
@@ -196,7 +196,7 @@ namespace pool_tests {
         @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "yes" })
         let again: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, again == "{\"type\":\"unarchive\",\"request\":5,\"thread\":2,\"more\":true}\n")
-        @expect(&t, client::get_question{ client = app.client }.ask == client::Ask::none)
+        @expect(&t, client::get_question{ client = desk::get_client{ app = app, server = 0 } }.ask == client::Ask::none)
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
 

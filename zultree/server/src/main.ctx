@@ -370,7 +370,10 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
         return 1
     }
     let programs = agent::Programs{ claude = claude.argv[..claude.len], codex = codex.argv[..codex.len], idle_ns = options.idle_ns, data = dir, tools_url = utf8::view{ b = url }.bytes, .. }
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..n], server = conn::Server{ data = dir, token = token[..], listen, .. }, programs }
+    // The machine's name, which a welcome tells clients (a client names a server by it).
+    let mut machine_buf: [128]u8
+    let machine = client::read_machine_name{ &proc, &fs, into = machine_buf[..] }
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..n], server = conn::Server{ data = dir, token = token[..], machine, listen, .. }, programs }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1

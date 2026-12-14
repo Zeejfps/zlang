@@ -15,12 +15,12 @@ fn make_transcript_ui { heap: *mut heap::Heap } -> !ui::Ui {
 // A thread's transcript of `count` short entries, followed.
 fn add_transcript { mut app: desk::App, thread: u64, count: usize } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    for _ in 0..count { try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread, received = 0, entries, .. } }
+    for _ in 0..count { try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
+    try put_transcript{ &app, tr = client::Transcript{ thread, received = 0, entries, .. } }
 }
 
 fn get_from { mut app: desk::App } -> usize {
-    let v = desk::find_view{ &app, thread = 9 } ifnull { return 0 }
+    let v = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return 0 }
     return v.from
 }
 
@@ -33,13 +33,13 @@ fn adds_older_entries_with_a_frame_to_show_them { mut t: Test, mut mem: Mem } ->
     try add_transcript{ &app, thread = 9, count = 200 }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     @expect(&t, get_from{ &app } == 160)
     _ = ui_test::move_pointer{ &ui, x = 100, y = 100 }
     _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = 100.0 }
     let mut n: u32 = 0
     while n < 8 {
-        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         n = n + 1
         if not d.requests.animating { break }
     }
@@ -54,14 +54,14 @@ fn adds_older_entries_with_a_frame_to_show_them { mut t: Test, mut mem: Mem } ->
 fn frees_the_views_of_threads_no_longer_listed { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
-    try add_thread{ c = &app.client, id = 8, project = 1 }
-    _ = desk::find_view{ &app, thread = 7 }
-    _ = desk::find_view{ &app, thread = 8 }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 8, project = 1 }
+    _ = desk::find_view{ &app, thread = desk::ThreadRef{ id = 7, .. } }
+    _ = desk::find_view{ &app, thread = desk::ThreadRef{ id = 8, .. } }
     @expect(&t, app.views.len == 2)
-    app.client.listings = 1
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     _ = desk::match_thread_tabs{ &app }
     @expect(&t, app.views.len == 1)
-    @expect(&t, list::items{ list = app.views }[0].thread == 8)
+    @expect(&t, list::items{ list = app.views }[0].thread == desk::ThreadRef{ id = 8, .. })
 }
 
 // The transcript's text is one selection (panels.ctx, ui/PLAN.md §12.12): a click on an entry's
@@ -75,7 +75,7 @@ fn copies_every_entry_of_the_selected_transcript { mut t: Test, mut mem: Mem } -
     try add_transcript{ &app, thread = 9, count = 30 }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     // The first text drawn in view: pinned to the end, the first entries are out of it.
     let mut x: i32 = -1
     let mut y: i32 = -1
@@ -90,13 +90,13 @@ fn copies_every_entry_of_the_selected_transcript { mut t: Test, mut mem: Mem } -
     @require(&t, x >= 0)
     _ = ui_test::move_pointer{ &ui, x, y }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::tap_key{ &ui, key = ui::Key::a, mods = ui::MOD_CTRL }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::tap_key{ &ui, key = ui::Key::c, mods = ui::MOD_CTRL }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     let mut want: [512]u8
     let mut n: usize = 0
     for k in 0..30 {
@@ -120,7 +120,7 @@ fn selects_every_entry_not_only_those_loaded { mut t: Test, mut mem: Mem } -> ! 
     try add_transcript{ &app, thread = 9, count = 100 }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     @require(&t, get_from{ &app } == 60)
     let mut x: i32 = -1
     let mut y: i32 = -1
@@ -135,13 +135,13 @@ fn selects_every_entry_not_only_those_loaded { mut t: Test, mut mem: Mem } -> ! 
     @require(&t, x >= 0)
     _ = ui_test::move_pointer{ &ui, x, y }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::tap_key{ &ui, key = ui::Key::a, mods = ui::MOD_CTRL }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     _ = ui_test::tap_key{ &ui, key = ui::Key::c, mods = ui::MOD_CTRL }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     // the older 60 were never loaded into the rows, and are copied
     @expect(&t, get_from{ &app } == 60)
     let copied = ui_test::get_clipboard{ d }
@@ -157,12 +157,12 @@ fn shows_an_agent_entry_as_markdown { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "my **plain** words" }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Some **bold** text\n\n- an item" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+    try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::you, item = 0, whole = true, text = "my **plain** words" }
+    try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Some **bold** text\n\n- an item" }
+    try put_transcript{ &app, tr = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     let mut bold = false
     let mut agent_markers = false
     let mut typed = false
@@ -188,18 +188,18 @@ fn colours_an_agents_code_blocks { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Run `let x`:\n\n```rust\nlet s = \"hi\";\n```" }
-    try client::apply_event{ time = 0, client = app.client, &entries, n = 2, agent = 1, event = proto::Event::tool_started{ item = 2, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"run\"}" } } }
-    try client::apply_event{ time = 0, client = app.client, &entries, n = 3, agent = 1, event = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"let t = 1\"" }, failed = false, exit_code = 0 } }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+    try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "Run `let x`:\n\n```rust\nlet s = \"hi\";\n```" }
+    try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = 2, agent = 1, event = proto::Event::tool_started{ item = 2, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"run\"}" } } }
+    try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = 3, agent = 1, event = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"let t = 1\"" }, failed = false, exit_code = 0 } }
+    try put_transcript{ &app, tr = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     ui::set_theme{ &ui, theme = desk::make_zultree_dark{} }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
-    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     // The tool's block open, its output shown.
-    let view = desk::find_view{ &app, thread = 9 } ifnull { return }
+    let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     list::items{ list = view.shown }[1] = desk::SHOWN_OPEN
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     let keyword = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::keyword }
     let string = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::string }
     let mut block_keyword = false
@@ -229,16 +229,16 @@ fn stays_pinned_while_an_answer_streams_in { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    for _ in 0..10 { try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = false, text = "" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+    for _ in 0..10 { try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
+    try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::agent, item = 0, whole = false, text = "" }
+    try put_transcript{ &app, tr = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
     let answer: []u8 = "# Result\n\nThe change *works*: a paragraph that wraps over a few lines of the transcript as it goes on.\n\n- one\n- two\n\n```\nlet done = true\n```\n\nLast words here.\n"
     let mut at: usize = 0
     while at < answer.len {
         at = @min(answer.len, at + 9)
-        let tr = list::items{ list = app.client.transcripts }
+        let tr = list::items{ list = desk::get_client{ app = app, server = 0 }.transcripts }
         let es = list::items{ list = tr[0].entries }
         let e = &es[es.len - 1]
         e.text.len = 0
@@ -246,11 +246,11 @@ fn stays_pinned_while_an_answer_streams_in { mut t: Test, mut mem: Mem } -> ! {
         e.version = e.version + 1
         let mut n: u32 = 0
         while n < 8 {
-            ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+            ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
             n = n + 1
             if n >= 2 and not d.requests.animating { break }
         }
-        let view = desk::find_view{ &app, thread = 9 }
+        let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } }
         @require(&t, view != null)
         @expect(&t, view.rows.pinned)
     }
@@ -276,11 +276,11 @@ fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "[report](file:///C:/report.txt) and [site](https://x.org)" }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+    try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::agent, item = 0, whole = true, text = "[report](file:///C:/report.txt) and [site](https://x.org)" }
+    try put_transcript{ &app, tr = client::Transcript{ thread = 9, received = 0, entries, .. } }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     for word in ["report", "site"] {
         let mut x: i32 = -1
         let mut y: i32 = -1
@@ -289,11 +289,11 @@ fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
         }
         @require(&t, x >= 0)
         _ = ui_test::move_pointer{ &ui, x, y }
-        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
         let opened: []u8 = list::items{ list = app.opened }
         if word == "report" { @expect(&t, opened.len == 0) } else { @expect(&t, opened == "https://x.org") }
     }
@@ -305,19 +305,19 @@ fn opens_only_web_and_mail_links { mut t: Test, mut mem: Mem } -> ! {
 fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
-    try add_thread{ c = &app.client, id = 8, project = 1 }
-    list::items{ list = app.client.threads }[app.client.threads.len - 1].agent = proto::Agent::codex
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 8, project = 1 }
+    list::items{ list = desk::get_client{ app = app, server = 0 }.threads }[desk::get_client{ app = app, server = 0 }.threads.len - 1].agent = proto::Agent::codex
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
-    try client::add_entry{ client = app.client, &entries, kind = client::Kind::agent, item = 1, whole = true, text = "hi" }
+    try client::add_entry{ client = desk::get_client{ app = app, server = 0 }, &entries, kind = client::Kind::agent, item = 1, whole = true, text = "hi" }
     let e = list::items{ list = entries }[0]
     @expect(&t, desk::get_entry_head{ &ui, e, who = "Codex", several = false } == "")
     @expect(&t, desk::write_agent_label{ &ui, agents = [], thread = 8, number = 1, kind = proto::Agent::codex, several = false } == "Codex")
     @expect(&t, desk::write_agent_label{ &ui, agents = [], thread = 8, number = 2, kind = proto::Agent::claude, several = true } == "Claude 2")
     // A message: yours, or another thread's agent's or a device's, sent with the zultree tools.
-    try client::apply_event{ time = 0, client = app.client, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "mine", by = null, pictures = null } }
-    try client::apply_event{ time = 0, client = app.client, &entries, n = 3, agent = 1, event = proto::Event::user_text{ text = "review it", by = proto::By::agent{ thread = 4, agent = 2 }, pictures = null } }
-    try client::apply_event{ time = 0, client = app.client, &entries, n = 4, agent = 1, event = proto::Event::user_text{ text = "and this", by = proto::By::device{ device = 3 }, pictures = null } }
+    try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = 2, agent = 1, event = proto::Event::user_text{ text = "mine", by = null, pictures = null } }
+    try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = 3, agent = 1, event = proto::Event::user_text{ text = "review it", by = proto::By::agent{ thread = 4, agent = 2 }, pictures = null } }
+    try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = 4, agent = 1, event = proto::Event::user_text{ text = "and this", by = proto::By::device{ device = 3 }, pictures = null } }
     let es = list::items{ list = entries }
     @expect(&t, desk::get_entry_head{ &ui, e = es[1], who = "Claude", several = false } == "You")
     @expect(&t, desk::get_entry_head{ &ui, e = es[2], who = "Claude", several = false } == "Thread 4's agent 2")
@@ -326,4 +326,9 @@ fn names_the_threads_own_agent { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, desk::get_entry_head{ &ui, e = es[1], who = "Codex 2", several = true } == "You → Codex 2")
     ui::write_fmt{ &ui, text = tr::composer_hint{ lang = ui.lang, who = "Codex 2", _ } }
     @expect(&t, ui::take_text{ &ui } == "Message Codex 2")
+}
+
+// A transcript put in the app's first server's client's data.
+fn put_transcript { mut app: desk::App, tr: client::Transcript } -> ! {
+    try list::push{ list = &desk::find_client{ &app, server = 0 }.transcripts, item = tr }
 }

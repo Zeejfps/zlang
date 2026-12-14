@@ -47,7 +47,7 @@ fn write_rows { mut out: list::List(u8, heap::Heap), p: image::Pixels } {
 }
 
 fn make_draft { heap: *mut heap::Heap } -> desk::Draft {
-    return desk::make_draft{ thread = 1, heap }
+    return desk::make_draft{ thread = desk::ThreadRef{ id = 1, .. }, heap }
 }
 
 #test
@@ -119,7 +119,7 @@ fn refuses_what_is_no_picture_and_past_the_most { mut t: Test, mut mem: Mem } ->
 }
 
 fn show { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-    desk::show_composer{ &ui, &app, &mailbox, &mem, thread = 9 }
+    desk::show_composer{ &ui, &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. } }
 }
 
 #test
@@ -143,7 +143,7 @@ fn pastes_a_picture_into_the_composer_and_removes_it { mut t: Test, mut mem: Mem
     ui_test::set_clipboard_image{ &d, bytes, dib = false }
     _ = ui_test::tap_key{ &ui, key = ui::Key::v, mods = ui::MOD_CTRL }
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     // The picture, not the text: a chip in the status row, its little picture's texture made.
     @expect(&t, draft.attachments.len == 1)
     @expect(&t, ui::get_edit_text{ edit = draft.edit }.len == 0)
@@ -188,13 +188,13 @@ fn reads_dropped_files_into_the_draft { mut t: Test, mut mem: Mem, mut fs: Fs } 
     let path = utf8::view{ b }.bytes
     _ = try fs::write_all{ &fs, path, bytes }
     defer _ = fs::remove{ &fs, path } iferr {}
-    app.dropped_thread = 9
+    app.dropped_thread = desk::ThreadRef{ id = 9, .. }
     desk::push_bytes{ list = &app.dropped, bytes = path }
     try list::push{ list = &app.dropped, item = 0 }
     desk::push_bytes{ list = &app.dropped, bytes = "no/such/file.png" }
     try list::push{ list = &app.dropped, item = 0 }
     desk::read_dropped_pictures{ &app, &fs }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, draft.attachments.len == 1)
     let name: []u8 = list::items{ list = list::items{ list = draft.attachments }[0].name }
     @expect(&t, name == "attach-test-drop.png")
@@ -221,13 +221,13 @@ fn keeps_every_note_of_one_drop { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
     _ = try fs::write_all{ &fs, path = txt_path, bytes = "words" }
     defer _ = fs::remove{ &fs, path = png_path } iferr {}
     defer _ = fs::remove{ &fs, path = txt_path } iferr {}
-    app.dropped_thread = 9
+    app.dropped_thread = desk::ThreadRef{ id = 9, .. }
     desk::push_bytes{ list = &app.dropped, bytes = txt_path }
     try list::push{ list = &app.dropped, item = 0 }
     desk::push_bytes{ list = &app.dropped, bytes = png_path }
     try list::push{ list = &app.dropped, item = 0 }
     desk::read_dropped_pictures{ &app, &fs }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, draft.attachments.len == 1)
     let first = desk::read_draft_note{ draft = draft.*, at = 0 } ifnull desk::NoteAt{ note = desk::AttachNote::none, name = "", next = 0 }
     @expect(&t, first.note == desk::AttachNote::not_picture and first.name == "attach-test-notes.txt")
@@ -258,7 +258,7 @@ fn wraps_the_pictures_to_the_composer_s_width { mut t: Test, mut mem: Mem, mut t
         for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
     }
     for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show{ &app, &mailbox, &mem, _ } } }
-    let draft = desk::find_draft{ &app, thread = 9 } ifnull { return }
+    let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @require(&t, draft.attachments.len == desk::MOST_PICTURES)
     let last = ui::find_node{ ui, path = "#19/remove" } ifnull { return }
     @expect(&t, last.rect.x + last.rect.w <= 400)

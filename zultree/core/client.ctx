@@ -334,6 +334,7 @@ namespace client {
 
     struct Client {
         heap: *mut heap::Heap,
+        link: u32,                              // its link in the mailbox (link.ctx): the server it is of
         projects: list::List(Project, heap::Heap),
         threads: list::List(Thread, heap::Heap),
         agents: list::List(Agent, heap::Heap),  // the listed threads' agents, by thread, each thread's in order
@@ -345,6 +346,10 @@ namespace client {
         device: u32,                            // the device the server's welcome said this client is (0: the local token's, the server's machine)
         state: State,
         why: list::List(u8, heap::Heap),        // why the connection is down or refused
+        machine: list::List(u8, heap::Heap),    // the server's machine's name, as its last welcome said it (empty: unknown)
+        refusal: ?proto::Refusal,               // refused: why, as the server said it
+        server_version: u32,                    // refused: the server's protocol version
+        retry_ms: u64, tries: u64,              // down or absent: the wait before the next try, and how many waits began
         note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
         made_thread: u64,                       // a thread the last new_thread made, 0 once taken
         made_agent: u32,                        // an agent the last add_agent added, 0 once taken
@@ -372,7 +377,7 @@ namespace client {
 
     fn new_client { heap: *mut heap::Heap } -> Client {
         return Client{
-            heap,
+            heap, link = 0,
             projects = list::new(Project){ realloc = heap::alloc, heap },
             threads = list::new(Thread){ realloc = heap::alloc, heap },
             agents = list::new(Agent){ realloc = heap::alloc, heap },
@@ -383,6 +388,7 @@ namespace client {
             connections = 0, device = 0,
             state = State::connecting,
             why = list::new(u8){ realloc = heap::alloc, heap },
+            machine = list::new(u8){ realloc = heap::alloc, heap }, refusal = null, server_version = 0, retry_ms = 0, tries = 0,
             note = list::new(u8){ realloc = heap::alloc, heap },
             made_thread = 0,
             made_agent = 0,
@@ -440,7 +446,7 @@ namespace client {
         let mut h = heap::new{ &mem }
         let mut taken = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &taken }
-        let link = try sync::with{ guarded = &mailbox, run = swap_inbox{ &mem, into = &taken, _ } }
+        let link = try sync::with{ guarded = &mailbox, run = swap_inbox{ &mem, link = client.link, into = &taken, _ } }
         let mut changed = client.changed
         client.changed = false
         let why: []u8 = link.why[..link.why_len]
@@ -448,6 +454,20 @@ namespace client {
         if link.state != client.state or why != had {
             client.state = link.state
             try set_text{ text = &client.why, bytes = why }
+            changed = true
+        }
+        // How the link stands besides: the server's machine, why it was refused, its wait.
+        let machine: []u8 = link.machine[..link.machine_len]
+        let known: []u8 = list::items{ list = client.machine }
+        if machine != known {
+            try set_text{ text = &client.machine, bytes = machine }
+            changed = true
+        }
+        if link.refusal != client.refusal or link.server_version != client.server_version or link.tries != client.tries {
+            client.refusal = link.refusal
+            client.server_version = link.server_version
+            client.retry_ms = link.retry_ms
+            client.tries = link.tries
             changed = true
         }
         let reconnected = link.connections != client.connections
@@ -458,14 +478,14 @@ namespace client {
             client.connections = link.connections
             client.device = link.device
             for tr in list::items{ list = client.transcripts } {
-                try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
+                try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
                 for e in list::items{ list = tr.entries } { if let a = e.approval { a.sent = false } }
             }
             // And each project's todo lists, from the version it has whole.
             for &p in list::items{ list = client.todos } {
                 let after = if p.ready { p.model.version } else { 0 }
                 if not p.ready { p.lost = false }
-                try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = p.project, after } }
+                try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe_todos{ project = p.project, after } }
             }
         }
         let items = list::items{ list = taken }
@@ -505,7 +525,7 @@ namespace client {
         let mut i: usize = 0
         while i < client.pending.len {
             let p = list::items{ list = client.pending }[i]
-            if sync::with{ guarded = &mailbox, run = is_carried{ request = p.request, _ } } {
+            if sync::with{ guarded = &mailbox, run = is_carried{ link = client.link, request = p.request, _ } } {
                 i = i + 1
                 continue
             }
@@ -525,25 +545,25 @@ namespace client {
             }
         }
         for &f in list::items{ list = client.fetched } {
-            if f.state != Fetch::asked or sync::with{ guarded = &mailbox, run = is_carried{ request = f.request, _ } } { continue }
+            if f.state != Fetch::asked or sync::with{ guarded = &mailbox, run = is_carried{ link = client.link, request = f.request, _ } } { continue }
             let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::picture, thread = f.thread, .. } }
             f.request = request
-            try queue{ &mailbox, &mem, message = proto::ToServer::picture{ request, thread = f.thread, name = f.name[..f.name_len] } }
+            try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::picture{ request, thread = f.thread, name = f.name[..f.name_len] } }
         }
         let files = client.files
-        if files.request != 0 and not files.have and not files.failed and not sync::with{ guarded = &mailbox, run = is_carried{ request = files.request, _ } } {
+        if files.request != 0 and not files.have and not files.failed and not sync::with{ guarded = &mailbox, run = is_carried{ link = client.link, request = files.request, _ } } {
             try ask_list_files{ &client, &mailbox, &mem, thread = files.thread }
         }
         // A diff's page and a page of files still wanted are asked for again (ask_diff_pages,
         // the panel's ask_more_files).
         for i in 0..client.changes.diffs.len {
             let d = list::items{ list = client.changes.diffs }[i]
-            if not d.asking or sync::with{ guarded = &mailbox, run = is_carried{ request = d.request, _ } } { continue }
+            if not d.asking or sync::with{ guarded = &mailbox, run = is_carried{ link = client.link, request = d.request, _ } } { continue }
             list::items{ list = client.changes.diffs }[i].asking = false
             let at = if d.have { d.next } else { 0 }
             if not d.have or d.next > 0 { try ask_diff_page{ &client, &mailbox, &mem, file = d.file, at } }
         }
-        if client.changes.more != 0 and not sync::with{ guarded = &mailbox, run = is_carried{ request = client.changes.more, _ } } { client.changes.more = 0 }
+        if client.changes.more != 0 and not sync::with{ guarded = &mailbox, run = is_carried{ link = client.link, request = client.changes.more, _ } } { client.changes.more = 0 }
         try ask_diff_pages{ &client, &mailbox, &mem }
     }
 
@@ -594,7 +614,7 @@ namespace client {
         for &tr in list::items{ list = client.transcripts } {
             if not tr.ask_again { continue }
             tr.ask_again = false
-            try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
+            try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
         }
         try ask_diff_pages{ &client, &mailbox, &mem }
     }
@@ -619,12 +639,12 @@ namespace client {
         for q in list::items{ list = client.projects } {
             if find_todos{ client, project = q.id } != null { continue }
             try list::push{ list = &client.todos, item = ProjectTodos{ project = q.id, model = todos::new_model{ heap = client.heap }, .. } }
-            try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = q.id, after = 0 } }
+            try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe_todos{ project = q.id, after = 0 } }
         }
         for &p in list::items{ list = client.todos } {
             if not p.lost { continue }
             p.lost = false
-            try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = p.project, after = 0 } }
+            try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe_todos{ project = p.project, after = 0 } }
         }
     }
 
@@ -637,21 +657,29 @@ namespace client {
     // The inbox's messages, copied into `into` from std's heap (the caller frees them) and freed
     // from the mailbox's; and how the connection stands. The mailbox is taken: the next change
     // wakes the window.
-    fn swap_inbox { mut value: Mailbox, mut mem: Mem, mut into: list::List([]mut u8, heap::Heap) } -> !LinkView {
+    fn swap_inbox { mut value: Mailbox, mut mem: Mem, link: u32, mut into: list::List([]mut u8, heap::Heap) } -> !LinkView {
         value.waiting = false
+        let heap = value.heap
+        let l = find_link{ &value, link }
         let mut h = heap::new{ &mem }
-        for m in list::items{ list = value.inbox } {
+        for m in list::items{ list = l.inbox } {
             let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.len }
             slice::copy(u8){ dst = copy, src = m }
             try list::push{ list = &into, item = copy }
-            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = m, count = 0 }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = m, count = 0 }
         }
-        list::clear{ list = &value.inbox }
-        return LinkView{ state = value.state, connections = value.connections, why = value.why, why_len = value.why_len, device = value.device }
+        list::clear{ list = &l.inbox }
+        return LinkView{
+            state = l.state, connections = l.connections, why = l.why, why_len = l.why_len, device = l.device,
+            machine = l.machine, machine_len = l.machine_len, refusal = l.refusal, server_version = l.server_version, retry_ms = l.retry_ms, tries = l.tries,
+        }
     }
 
     // What the window needs of the mailbox besides its messages.
-    struct LinkView { state: State, connections: u64, why: [240]u8, why_len: usize, device: u32 }
+    struct LinkView {
+        state: State, connections: u64, why: [240]u8, why_len: usize, device: u32,
+        machine: [128]u8, machine_len: usize, refusal: ?proto::Refusal, server_version: u32, retry_ms: u64, tries: u64,
+    }
 
     // ---- applying a message
 
@@ -2286,7 +2314,7 @@ namespace client {
     // ---- requests
 
     // A message written as JSON into the outbox, for the sending task.
-    fn queue { mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, message: proto::ToServer } -> ! {
+    fn queue { mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, link: u32, message: proto::ToServer } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
@@ -2294,11 +2322,11 @@ namespace client {
         let text = json::view{ writer }
         let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
         slice::copy(u8){ dst = copy, src = text }
-        try sync::with{ guarded = &mailbox, run = push_outgoing{ bytes = copy, _ } }
+        try sync::with{ guarded = &mailbox, run = push_outgoing{ link, bytes = copy, _ } }
     }
 
-    fn push_outgoing { mut value: Mailbox, bytes: []mut u8 } -> ! {
-        try list::push{ list = &value.outbox, item = bytes }
+    fn push_outgoing { mut value: Mailbox, link: u32, bytes: []mut u8 } -> ! {
+        try list::push{ list = &find_link{ &value, link }.outbox, item = bytes }
     }
 
     fn take_request { mut client: Client, asked: Asked } -> !u32 {
@@ -2327,7 +2355,7 @@ namespace client {
     // Adds the git repo at `path`, on the server's machine, as a project.
     fn ask_add_project { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, path: []u8 } -> ! {
         let request = try take_request{ &client, asked = Asked::add_project }
-        try queue{ &mailbox, &mem, message = proto::ToServer::add_project{ request, path } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::add_project{ request, path } }
     }
 
     // A new role's description that is empty or longer than its most.
@@ -2375,7 +2403,7 @@ namespace client {
     // Changes the project's settings.
     fn ask_set_settings { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, settings: proto::Settings } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::set_settings, project, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::set_settings{ request, project, settings } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::set_settings{ request, project, settings } }
     }
 
     // Removes slot `n` of the project's pool; the reply may ask first, whether its changes may go.
@@ -2410,7 +2438,7 @@ namespace client {
             revoke => proto::ToServer::revoke{ request, device = pending.device, sure = yes },
             else => @panic("client::send_pending: not a request a question asks about"),
         }
-        try queue{ &mailbox, &mem, message }
+        try queue{ &mailbox, &mem, link = client.link, message }
     }
 
     // Reverts the thread's files to turn `turn` (0: as it started); the reply asks first
@@ -2434,14 +2462,14 @@ namespace client {
         r.done = false
         list::clear{ list = &r.error }
         let undoing: ?u64 = if undo > 0 { undo } else { null }
-        try queue{ &mailbox, &mem, message = proto::ToServer::revert{ request, thread, turn, sure = true, undo = undoing } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::revert{ request, thread, turn, sure = true, undo = undoing } }
     }
 
     // Asks for the paired devices (PLAN.md §5.2), into Client.devices.
     fn ask_devices { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
         let request = try take_request{ &client, asked = Asked::devices }
         client.devices.stale = false
-        try queue{ &mailbox, &mem, message = proto::ToServer::devices{ request } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::devices{ request } }
     }
 
     // Revokes paired device `device`: its token stops working and its connections close. The
@@ -2460,7 +2488,7 @@ namespace client {
         c.thread = thread
         c.turn = turn
         c.request = request
-        try queue{ &mailbox, &mem, message = proto::ToServer::changes{ request, thread, turn, first = 0 } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::changes{ request, thread, turn, first = 0 } }
     }
 
     // Asks for the next page of the changes' files, where the server has more than came and none
@@ -2470,7 +2498,7 @@ namespace client {
         if not c.have or c.more != 0 or c.more_failed or c.stale or @as(usize, c.count) <= c.files.len { return }
         let request = try add_pending{ &client, pending = Pending{ request = 0, asked = Asked::changes, thread = c.thread, turn = c.turn, .. } }
         client.changes.more = request
-        try queue{ &mailbox, &mem, message = proto::ToServer::changes{ request, thread = c.thread, turn = c.turn, first = @as(u32, c.files.len) } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::changes{ request, thread = c.thread, turn = c.turn, first = @as(u32, c.files.len) } }
     }
 
     // A request numbered and waiting for its answer, its kind's last answer left as it is (a
@@ -2537,7 +2565,7 @@ namespace client {
         d.asking = true
         client.changes.version = client.changes.version +% 1
         let from_at: ?u64 = if at > 0 { at } else { null }
-        try queue{ &mailbox, &mem, message = proto::ToServer::file_diff{ request, thread = c.thread, from = list::items{ list = c.from }, to = list::items{ list = c.to }, path = list::items{ list = f.path }, old = list::items{ list = f.old }, at = from_at } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::file_diff{ request, thread = c.thread, from = list::items{ list = c.from }, to = list::items{ list = c.to }, path = list::items{ list = f.path }, old = list::items{ list = f.old }, at = from_at } }
     }
 
     // The next page of each diff whose last page came and that has more, asked for; one whose
@@ -2582,20 +2610,20 @@ namespace client {
     // the server's `message_removed` event marks it, or the reply says why it can't be.
     fn ask_remove_message { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, message: u64 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::remove_message, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::remove_message{ request, thread, message } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::remove_message{ request, thread, message } }
     }
 
     // Stops agent `agent`'s running turn.
     fn ask_stop { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::stop, thread, turn = 0, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread, agent, turn = null } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::stop{ request, thread, agent, turn = null } }
     }
 
     // Stops agent `agent`'s turn `turn`, only if it is that turn the agent runs when the server
     // takes the request (a Stop that names its turn: never the agent's next).
     fn ask_stop_turn { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, turn: u32 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::stop, thread, turn, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread, agent, turn } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::stop{ request, thread, agent, turn } }
     }
 
     // Stops the running turn of each agent of the thread that is working.
@@ -2614,7 +2642,7 @@ namespace client {
     // the connection is made again.
     fn ask_answer { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::answer, thread, approval, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::answer{ request, thread, approval, answer, message, mode } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::answer{ request, thread, approval, answer, message, mode } }
         mark_sent{ &client, thread, approval, sent = true }
         if let tr = find_transcript{ client, thread } {
             if let e = find_approval{ entries = tr.entries, approval } { if let a = e.approval { a.asked_here = true } }
@@ -2653,7 +2681,7 @@ namespace client {
     // Changes the mode of the thread's agent `agent`, from its next turn on.
     fn ask_set_mode { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, mode: proto::Mode } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::set_mode, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::set_mode{ request, thread, agent, mode } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::set_mode{ request, thread, agent, mode } }
     }
 
     // Your message to the thread's agent `agent`.
@@ -2670,9 +2698,9 @@ namespace client {
         // than 200: what could pass is measured whole.
         if text.len + 200 > proto::TEXT_MOST and try measure_send{ &mem, thread, agent, text } > proto::TEXT_MOST { return too_long }
         let request = try take_request{ &client, asked = Asked::send }
-        for p at i in pictures { try queue_picture{ &mailbox, &mem, request, index = @as(u32, i), picture = p } }
+        for p at i in pictures { try queue_picture{ &mailbox, &mem, link = client.link, request, index = @as(u32, i), picture = p } }
         let count: ?u32 = if pictures.len > 0 { @as(u32, pictures.len) } else { null }
-        try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, agent, text, pictures = count } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::send{ request, thread, agent, text, pictures = count } }
         return request
     }
 
@@ -2689,7 +2717,7 @@ namespace client {
 
     // A picture of send `request`, as a binary message (BINARY, its head, a line feed, its bytes)
     // into the outbox.
-    fn queue_picture { mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, request: u32, index: u32, picture: SendPicture } -> ! {
+    fn queue_picture { mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, link: u32, request: u32, index: u32, picture: SendPicture } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
@@ -2700,7 +2728,7 @@ namespace client {
         slice::copy(u8){ dst = out[1..1 + head.len], src = head }
         out[1 + head.len] = '\n'
         slice::copy(u8){ dst = out[2 + head.len..], src = picture.bytes }
-        try sync::with{ guarded = &mailbox, run = push_outgoing{ bytes = out, _ } }
+        try sync::with{ guarded = &mailbox, run = push_outgoing{ link, bytes = out, _ } }
     }
 
     // Asks for the thread's picture `name` once (a failed one is not asked again), into
@@ -2713,7 +2741,7 @@ namespace client {
         f.request = request
         try list::push{ list = &client.fetched, item = f }
         client.pictures_version = client.pictures_version +% 1
-        try queue{ &mailbox, &mem, message = proto::ToServer::picture{ request, thread, name } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::picture{ request, thread, name } }
     }
 
     // The picture asked for of the thread named `name`, if it was.
@@ -2736,7 +2764,7 @@ namespace client {
         f.request = request
         f.failed = false
         f.version = f.version +% 1
-        try queue{ &mailbox, &mem, message = proto::ToServer::list_files{ request, thread } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::list_files{ request, thread } }
     }
 
     // Adds an agent of `agent` (null: its role's) to the thread, with `model` and `effort` (null:
@@ -2745,7 +2773,7 @@ namespace client {
     // `mode`: its mode (null: its role's, else the project's).
     fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: ?proto::Agent, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::add_agent, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::add_agent{ request, thread, agent, mode, model, effort, name, role, new_role } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::add_agent{ request, thread, agent, mode, model, effort, name, role, new_role } }
     }
 
     // ---- roles
@@ -2756,21 +2784,21 @@ namespace client {
     // another name.
     fn ask_save_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, mode: ?proto::Mode } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::save_role, project, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::save_role{ request, project, role, name, brief, agent, model, effort, mode } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::save_role{ request, project, role, name, brief, agent, model, effort, mode } }
         return request
     }
 
     // Makes the role's version `version` its latest again, as a new version.
     fn ask_restore_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: u64 } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::restore_role, project, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::restore_role{ request, project, role, version } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::restore_role{ request, project, role, version } }
         return request
     }
 
     // Deletes the role; its versions are kept, and restoring one brings it back.
     fn ask_delete_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64 } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::delete_role, project, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::delete_role{ request, project, role } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::delete_role{ request, project, role } }
         return request
     }
 
@@ -2778,7 +2806,7 @@ namespace client {
     // or added a version to there comes back for take_made_role.
     fn ask_copy_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: ?u64, to: u32 } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::copy_role, project, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::copy_role{ request, project, role, version, to } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::copy_role{ request, project, role, version, to } }
         return request
     }
 
@@ -2792,7 +2820,7 @@ namespace client {
         r.project = project
         r.role = role
         r.changes = r.changes +% 1
-        try queue{ &mailbox, &mem, message = proto::ToServer::read_role{ request, project, role, version } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::read_role{ request, project, role, version } }
     }
 
     // The role a role request `request` saved, once; null before its reply, and for a request
@@ -2811,14 +2839,14 @@ namespace client {
     // Takes agent `agent` out of the thread.
     fn ask_remove_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::remove_agent, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::remove_agent{ request, thread, agent } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::remove_agent{ request, thread, agent } }
     }
 
     // Changes agent `agent` of the thread: its program `kind`, model, effort and name, each kept
     // where null.
     fn ask_change_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, kind: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::change_agent, thread, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::change_agent{ request, thread, agent, kind, model, effort, name } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::change_agent{ request, thread, agent, kind, model, effort, name } }
     }
 
     // The agent the last add_agent added, once.
@@ -2857,7 +2885,7 @@ namespace client {
             }
         }
         try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap }, live_after, bounded, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe{ thread, after = 0 } }
     }
 
     // Makes `change` to the project's todo lists (proto::TodoChange; an add's `id` null, its `at`
@@ -2866,7 +2894,7 @@ namespace client {
     // take_made_todo, and why the last change was refused in the reply (get_answer).
     fn ask_change_todos { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, change: proto::TodoChange } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::change_todos, project, .. } }
-        try queue{ &mailbox, &mem, message = proto::ToServer::change_todos{ request, project, change } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::change_todos{ request, project, change } }
         return request
     }
 

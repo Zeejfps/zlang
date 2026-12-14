@@ -167,13 +167,14 @@ namespace desk {
     // repeat (held down) does nothing, nor does a stroke while a menu, a popup or a dialog was up.
     // A card newly waiting is given the keys once the last frame drew its buttons in view, unless
     // something holds them.
-    fn take_approval_keys { mut ui: ui::Ui, mut app: App, mut view: TranscriptView, entries: []client::Entry, waiting: Waiting, thread: u64 } {
+    fn take_approval_keys { mut ui: ui::Ui, mut app: App, mut view: TranscriptView, entries: []client::Entry, waiting: Waiting, thread: ThreadRef } {
         // What the last frame drew, for the strokes of the frame it was.
         let last = view.keyed
         view.keyed = KeyedCard{ .. }
         view.seen_before = view.seen_card
         view.seen_card = if is_card_seen{ ui, card = last } { last.approval } else { 0 }
-        let followed = find_followed_thread{ app } == thread
+        // Not while the thread's server can't be reached (its tab's bar shows): nothing is answered.
+        let followed = find_followed_thread{ app } == thread and has_link{ app, server = thread.server }
         let keys: [3]ui::Shortcut = [KEY_ALLOW_ONCE, KEY_ALLOW_ALWAYS, KEY_DENY]
         let stroke = if followed { ui::take_shortcut_stroke{ &ui, shortcuts = keys[..] } } else { null }
         let k = waiting.first ifnull {
@@ -391,7 +392,7 @@ namespace desk {
     // (PART_PLACE), what would be written or the tool's input (PART_PREVIEW, in `output`), each
     // long one cut short with Show all; then its buttons while it waits, or its answer
     // (PART_ANSWER). What was pressed.
-    fn show_approval_card { mut ui: ui::Ui, e: client::Entry, look: EntryLook, thread: u64, mut deny: DenyDraft, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc } -> ?EntryAct {
+    fn show_approval_card { mut ui: ui::Ui, e: client::Entry, look: EntryLook, thread: ThreadRef, mut deny: DenyDraft, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc } -> ?EntryAct {
         let t = ui.theme
         let lang = ui.lang
         let key = look.key
@@ -468,7 +469,7 @@ namespace desk {
             ui::end{ &ui, scope = card }
             return act
         }
-        let enabled = not a.sent
+        let enabled = not a.sent and not look.offline
         let denying = deny.thread == thread and deny.approval == e.item
         // The frame after it was given the keys: the Enter and Space that went down before the
         // focus showed press nothing.
@@ -481,7 +482,7 @@ namespace desk {
             if plan {
                 let approve_tip = add_key_line{ &ui, text = tr::approval_plan_approve_tip{ lang }, shortcut = KEY_ALLOW_ONCE, keyed = look.keyed }
                 let asked = ui::add_button{ &ui, label = tr::approval_plan_approve{ lang }, opts = ui::Opts{ id = "plan approve", icon = ui::lucide::circle_check, tip = approve_tip, enabled, .. } }
-                ui::write_fmt{ &ui, text = @fmt("plan {} {}", thread, e.item) }
+                ui::write_fmt{ &ui, text = @fmt("plan {} {} {}", thread.server, thread.id, e.item) }
                 let popup = ui::take_text{ &ui }
                 let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "plan approve" }, open = asked or (look.menu and enabled), opts = ui::Opts{ .. } }
                 if menu.open {
@@ -490,7 +491,7 @@ namespace desk {
                         ui::write_fmt{ &ui, text = tr::approval_plan_in{ lang, name, _ } }
                         let label = ui::take_text{ &ui }
                         let tip = get_mode_tip{ &ui, mode }
-                        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ tip, .. } } {
+                        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ tip, enabled, .. } } {
                             act = EntryAct::answer{ approval = e.item, answer = proto::Answer::once, mode, with_message = false }
                         }
                     }
@@ -538,7 +539,7 @@ namespace desk {
             deny.len = text.len
             let send = ui::add_button{ &ui, label = if plan { tr::approval_plan_keep_send{ lang } } else { tr::approval_deny_send{ lang } }, opts = ui::Opts{ id = "deny send", enabled, .. } }
             if (entered or send) and enabled { act = EntryAct::answer{ approval = e.item, answer = proto::Answer::deny, mode = null, with_message = true } }
-            if ui::add_button{ &ui, label = tr::approval_close{ lang }, opts = ui::Opts{ id = "deny close", .. } } { deny.thread = 0 }
+            if ui::add_button{ &ui, label = tr::approval_close{ lang }, opts = ui::Opts{ id = "deny close", .. } } { deny.thread = ThreadRef{ .. } }
             ui::end{ &ui, scope = row }
         }
         ui::end{ &ui, scope = card }
@@ -573,7 +574,7 @@ namespace desk {
     }
 
     // The deny field opened for the thread's approval, empty, its field focused next frame.
-    fn open_deny { mut deny: DenyDraft, thread: u64, approval: u32 } {
+    fn open_deny { mut deny: DenyDraft, thread: ThreadRef, approval: u32 } {
         deny.thread = thread
         deny.approval = approval
         deny.len = 0

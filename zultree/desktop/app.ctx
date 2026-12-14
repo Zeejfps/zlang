@@ -27,7 +27,7 @@ namespace desk {
     // was closed at (0: none), its lit row and whether that moved, whether it is offering, and
     // what it offers (`offered`, for `offered_key`: list_offered).
     struct Draft {
-        thread: u64, edit: ui::TextEdit,
+        thread: ThreadRef, edit: ui::TextEdit,
         attachments: list::List(Attachment, heap::Heap), viewing: usize,
         notes: list::List(u8, heap::Heap),
         agent: u32 = 0,
@@ -37,7 +37,7 @@ namespace desk {
     }
 
     // An empty draft of `thread`, on `heap`.
-    fn make_draft { thread: u64, heap: *mut heap::Heap } -> Draft {
+    fn make_draft { thread: ThreadRef, heap: *mut heap::Heap } -> Draft {
         return Draft{
             thread, edit = ui::make_text_edit{ heap },
             attachments = list::new(Attachment){ realloc = heap::alloc, heap }, viewing = NO_VIEW,
@@ -57,7 +57,7 @@ namespace desk {
     // catch-up's block open, a tool's output shown whole; transcript.ctx), and a change of it
     // asked for, which the next frame makes (`toggle`).
     struct TranscriptView {
-        thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap),
+        thread: ThreadRef, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap),
         docs: list::List(ui_md::Doc, heap::Heap), doc_of: list::List(u32, heap::Heap),
         outputs: list::List(ui::TextLines, heap::Heap), shown: list::List(u8, heap::Heap), toggle: ?Toggle,
         // Approvals (approvals.ctx): an entry to bring into view next frame; the approval whose
@@ -92,7 +92,7 @@ namespace desk {
 
     // A change of agent `agent`'s model, effort or mode asked in `thread` while its turn `turn`
     // ran: it applies from its next turn (composer.ctx).
-    struct Applies { thread: u64 = 0, agent: u32 = 0, turn: u32 = 0 }
+    struct Applies { thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0, turn: u32 = 0 }
 
     // The local time's offset from UTC (minutes east) in a quarter hour since 1970 (`quarter`):
     // what ui_sdl::read_utc_offset said for that time (main.ctx asks it of the quarters a frame
@@ -103,25 +103,24 @@ namespace desk {
     const ZONES_MOST: usize = 4096
 
     struct App {
-        client: client::Client,
-        server: []u8,                       // where it connects (HOST:PORT)
+        // The servers (servers.ctx), each with its client's data, by their places; and an empty
+        // client's data, what a server the app hasn't reads as.
+        servers: list::List(Server, heap::Heap), none: client::Client,
         heap: *mut heap::Heap,
         layouts: Layouts,
         tabs: ThreadTabs,                   // each thread's tab
         focus: Focus,
         want: u64,                          // a tab to focus in its window's next frame (0: none)
         raise: ?u8,                         // the root whose window the host brings forward with the keyboard
-        listings: u64,                      // the client's thread lists the tabs were last matched to
-        others: list::List(OtherServer, heap::Heap),    // servers besides App.server (panels.ctx)
         filter: [256]u8, filter_len: usize, // Threads' filter
         path: [1024]u8, path_len: usize,    // Add project's field
-        add_server: i32,                    // Add project's server (0: the app's own; then `others`')
+        add_server: i32,                    // Add project's server, among the servers not removed
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
         views: list::List(TranscriptView, heap::Heap),
         opened: list::List(u8, heap::Heap),     // a link clicked in a transcript: the host opens it (main.ctx) and empties this
         dropped: list::List(u8, heap::Heap),    // files dropped on a thread's tab, each path followed by a zero byte: the host reads them into the draft (read_dropped_pictures)
-        dropped_thread: u64,                    // that thread
+        dropped_thread: ThreadRef,              // that thread
         released: list::List(ui::Image, heap::Heap),   // textures of pictures whose draft went with no Ui at hand: the next frame gives them back
         // Threads' tree as a row list (panels.ctx), its rows made each frame, and the scratch
         // lists that makes them with; a thread to show (its project unfolded, its row in view), the
@@ -131,22 +130,22 @@ namespace desk {
         tree_rows: list::List(TreeRow, heap::Heap), tree_keys: list::List(u64, heap::Heap), tree_order: list::List(usize, heap::Heap),
         tree_parent: list::List(usize, heap::Heap), tree_first: list::List(usize, heap::Heap), tree_last: list::List(usize, heap::Heap),
         tree_next: list::List(usize, heap::Heap), tree_shown: list::List(bool, heap::Heap),
-        tree_reveal: u64, tree_followed: u64, tree_scroll: u64, tree_focus: u64,
+        tree_reveal: ThreadRef, tree_followed: ThreadRef, tree_scroll: u64, tree_focus: u64, tree_server: ?u32 = null,
         tree_menu: TreeRow, tree_menu_keyed: bool,
         settings: Settings,
-        // Desktop notifications (notices.ctx): what each thread had waiting at the last thread
-        // list, the list that was (the client's count), and the notifications wanted this turn.
-        asking: list::List(Asking, heap::Heap), asked_listings: u64, wanted: list::List(WantedNotice, heap::Heap),
+        // Desktop notifications (notices.ctx): what each thread had waiting at its server's last
+        // thread list, and the notifications wanted this turn.
+        asking: list::List(Asking, heap::Heap), wanted: list::List(WantedNotice, heap::Heap),
         // The threads whose approval's notification the desk shows (none of a turn's end shown
         // after it), and those whose notification the host is to take back (notices.ctx).
-        noticed: list::List(u64, heap::Heap), taken_back: list::List(u64, heap::Heap),
+        noticed: list::List(ThreadRef, heap::Heap), taken_back: list::List(ThreadRef, heap::Heap),
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
         // The pool (pool.ctx): the thread the archive dialog is of, while it is open, and whether
         // it asked (and which request); the thread last asked to unarchive; the project whose
         // settings are open, and their fields.
-        archiving: bool, archive_thread: u64, archive_asked: bool, archive_request: u32, unarchiving: u64,
-        configuring_project: bool, setting: u32, fields: ProjectFields,
+        archiving: bool, archive_thread: ThreadRef, archive_asked: bool, archive_request: u32, unarchiving: ThreadRef,
+        configuring_project: bool, setting: ProjectRef, fields: ProjectFields,
         // The Changes panel (changes.ctx), and the revert dialog (revert.ctx).
         changes: ChangesPanel, revert: RevertDialog = RevertDialog{ .. },
         // A demo (main.ctx's --demo): what the client asks of a server the demo answers itself
@@ -159,7 +158,7 @@ namespace desk {
         // dialog says; whether that dialog is open, opened by itself already, and its "Start it
         // when I log in".
         can_start: bool, start_data: []u8, start_open: bool, start_offered: bool, start_service: bool,
-        devices_open: bool,                 // the Devices dialog (devices.ctx)
+        devices_open: bool, devices_server: u32 = 0,    // the Devices dialog (devices.ctx), and its server
         adding_agent: AddAgent,             // the Add agent dialog (add_agent.ctx)
         naming_model: ModelDialog,          // the Other model dialog (composer.ctx)
         shown: list::List(SentPicture, heap::Heap),    // your messages' pictures, decoded once fetched (composer.ctx)
@@ -169,7 +168,18 @@ namespace desk {
         draft_files: list::List(u8, heap::Heap),       // the pictures in drafts/ this run read or wrote, each name and a zero byte: the only ones it removes
         sending: list::List(Sending, heap::Heap),      // messages on their way, their pictures and text kept until the server answers (composer.ctx)
         files_at: u64,                      // when the slot's files were last asked for (the `@` list)
-        revoke_on: u64,                     // the connection (the client's count) its last Revoke was sent on
+        revoke_on: u64,                     // the connection (its server's client's count) its last Revoke was sent on
+        // The servers' dialogs (servers.ctx, add_server.ctx): Add a server and Pair again; Rename
+        // (the server, its field); Remove from this app (the server). This machine's name, which a
+        // pairing names this device by.
+        pair: PairDialog = PairDialog{ .. },
+        renaming_open: bool = false, renaming: u32 = 0, rename: [128]u8 = [0; 128], rename_len: usize = 0,
+        removing_open: bool = false, removing: u32 = 0,
+        device_name: [128]u8 = [0; 128], device_name_len: usize = 0,
+        // tokens.json (tokens.ctx): a token changed, to be written; the file is a later version's.
+        // `token_changes`: what this run gave or let go of, until written.
+        tokens_dirty: bool = false, tokens_frozen: bool = false, token_changes: list::List(TokenChange, heap::Heap),
+        question: QuestionShown = QuestionShown{ .. },     // the question dialog's (pool.ctx)
         next_asking: bool,                  // the status bar's approvals asked for the next thread waiting
         todos: TodoPanel,                   // the Todos panel (todo_panel.ctx)
         // The transcript and the composer (M7 step 7): the local time's offset from UTC now, in
@@ -180,19 +190,21 @@ namespace desk {
         // effort or mode asked while its turn ran, which the composer says apply next turn until
         // that turn ends (one a thread's agent).
         utc_offset: i32 = 0, zones: list::List(ZoneOffset, heap::Heap), zones_wanted: list::List(u64, heap::Heap),
-        model_menu: u64 = 0, composer_focus: u64 = 0, applies: list::List(Applies, heap::Heap),
+        model_menu: ThreadRef = ThreadRef{ .. }, composer_focus: ThreadRef = ThreadRef{ .. }, applies: list::List(Applies, heap::Heap),
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
 
-    fn make_app { client: client::Client, server: []u8, heap: *mut heap::Heap, layouts: Layouts, settings: Settings } -> App {
+    // The app with no server yet (add_server adds them).
+    fn make_app { heap: *mut heap::Heap, layouts: Layouts, settings: Settings } -> App {
         return App{
-            client, server, heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null, listings = 0,
-            others = list::new(OtherServer){ realloc = heap::alloc, heap },
+            servers = list::new(Server){ realloc = heap::alloc, heap }, none = client::new_client{ heap },
+            token_changes = list::new(TokenChange){ realloc = heap::alloc, heap },
+            heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null,
             filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, add_server = 0, name = [0; 64], name_len = 0,
             drafts = list::new(Draft){ realloc = heap::alloc, heap }, views = list::new(TranscriptView){ realloc = heap::alloc, heap },
             opened = list::new(u8){ realloc = heap::alloc, heap },
-            dropped = list::new(u8){ realloc = heap::alloc, heap }, dropped_thread = 0,
+            dropped = list::new(u8){ realloc = heap::alloc, heap }, dropped_thread = ThreadRef{ .. },
             released = list::new(ui::Image){ realloc = heap::alloc, heap },
             tree_cache = ui::make_row_cache{ heap, guess = 28.0, follow = false },
             tree_rows = list::new(TreeRow){ realloc = heap::alloc, heap }, tree_keys = list::new(u64){ realloc = heap::alloc, heap },
@@ -200,14 +212,14 @@ namespace desk {
             tree_parent = list::new(usize){ realloc = heap::alloc, heap }, tree_first = list::new(usize){ realloc = heap::alloc, heap },
             tree_last = list::new(usize){ realloc = heap::alloc, heap }, tree_next = list::new(usize){ realloc = heap::alloc, heap },
             tree_shown = list::new(bool){ realloc = heap::alloc, heap },
-            tree_reveal = 0, tree_followed = 0, tree_scroll = 0, tree_focus = 0, tree_menu = TreeRow{ .. }, tree_menu_keyed = false,
+            tree_reveal = ThreadRef{ .. }, tree_followed = ThreadRef{ .. }, tree_scroll = 0, tree_focus = 0, tree_menu = TreeRow{ .. }, tree_menu_keyed = false,
             settings,
-            asking = list::new(Asking){ realloc = heap::alloc, heap }, asked_listings = 0, wanted = list::new(WantedNotice){ realloc = heap::alloc, heap },
-            noticed = list::new(u64){ realloc = heap::alloc, heap }, taken_back = list::new(u64){ realloc = heap::alloc, heap },
+            asking = list::new(Asking){ realloc = heap::alloc, heap }, wanted = list::new(WantedNotice){ realloc = heap::alloc, heap },
+            noticed = list::new(ThreadRef){ realloc = heap::alloc, heap }, taken_back = list::new(ThreadRef){ realloc = heap::alloc, heap },
             now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
-            archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
-            configuring_project = false, setting = 0, fields = make_project_fields{ heap },
+            archiving = false, archive_thread = ThreadRef{ .. }, archive_asked = false, archive_request = 0, unarchiving = ThreadRef{ .. },
+            configuring_project = false, setting = ProjectRef{ .. }, fields = make_project_fields{ heap },
             changes = make_changes_panel{ heap }, entry_act = null, deny = DenyDraft{ .. },
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
             adding_agent = make_add_agent{ heap }, naming_model = ModelDialog{ .. },
@@ -231,9 +243,14 @@ namespace desk {
     }
 
     fn count_rest { app: App } -> u64 {
-        return @hash(app.focus) +% @as(u64, app.client.next_request) +% app.tree_reveal +% app.want +% @as(u64, app.layouts.current)
+        let mut servers: u64 = 0
+        for s in list::items{ list = app.servers } {
+            servers = servers +% @as(u64, s.client.next_request) +% @as(u64, @as(u8, client::get_question{ client = s.client }.ask)) +% @as(u64, s.client.questions.len) +% @as(u64, s.gone) +% @as(u64, s.name_len)
+        }
+        return @hash(app.focus) +% servers +% @hash(app.tree_reveal) +% app.want +% @as(u64, app.layouts.current)
             +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
-            +% @as(u64, app.archiving) +% app.archive_thread +% @as(u64, app.configuring_project) +% @as(u64, @as(u8, client::get_question{ client = app.client }.ask)) +% @as(u64, app.client.questions.len)
+            +% @as(u64, app.archiving) +% @hash(app.archive_thread) +% @as(u64, app.configuring_project)
+            +% @as(u64, app.pair.open) +% @as(u64, app.pair.job) +% @as(u64, app.renaming_open) +% @as(u64, app.removing_open) +% @as(u64, app.servers.len)
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
             +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
@@ -242,21 +259,22 @@ namespace desk {
 
     // ---- opening threads
 
-    // The thread whose tab Changes and Todos follow (0: none).
-    fn find_followed_thread { app: App } -> u64 {
-        return get_tab_thread{ tabs = app.tabs, tab = find_followed_tab{ layout = app.layouts.layout, focus = app.focus } } ifnull 0
+    // The thread whose tab Changes and Todos follow (id 0: none).
+    fn find_followed_thread { app: App } -> ThreadRef {
+        return get_tab_thread{ tabs = app.tabs, tab = find_followed_tab{ layout = app.layouts.layout, focus = app.focus } } ifnull ThreadRef{ .. }
     }
 
     // Brings `thread`'s tab to the front, or opens it (layouts.ctx, open_tab), focused in its
     // window's next frame, that window brought forward with the keyboard; and follows its
     // transcript.
-    fn show_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
+    fn show_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        if not is_server_live{ app, server = thread.server } { return }
         let tab = take_thread_tab{ tabs = &app.tabs, thread } iferr { return }
         let group = open_tab{ layout = &app.layouts.layout, focus = app.focus, tab } ifnull { return }
         app.want = tab
         app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = group }
         app.dirty = true
-        client::follow{ client = &app.client, &mailbox, &mem, thread } iferr {}
+        client::follow{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
     }
 
     // Shows panel `tab` wherever it is, or where it was when hidden, and focuses it, its window
@@ -270,16 +288,22 @@ namespace desk {
 
     // The thread tabs matched to the client's thread list when a new one came: a tab whose thread
     // the server no longer lists closes (its transcript and composer go with it). Whether one did.
+    // Each server's list on its own: a server whose list didn't change closes none of its tabs.
     fn match_thread_tabs { mut app: App } -> bool {
-        if app.client.listings == 0 or app.client.listings == app.listings { return false }
-        app.listings = app.client.listings
+        let mut fresh = false
+        for &s in list::items{ list = app.servers } {
+            if s.client.listings == 0 or s.client.listings == s.listings { continue }
+            s.listings = s.client.listings
+            fresh = true
+        }
+        if not fresh { return false }
         let mut closed = false
         let mut i: usize = 0
         while i < @as(usize, app.layouts.layout.tab_count) {
             let tab = app.layouts.layout.tabs[i]
             i = i + 1
             let thread = get_tab_thread{ tabs = app.tabs, tab } ifnull { continue }
-            if find_thread{ client = app.client, id = thread } != null { continue }
+            if is_thread_listed{ app, thread } { continue }
             if ui::close_dock_tab{ layout = &app.layouts.layout, tab } {
                 closed = true
                 i = i - 1
@@ -290,12 +314,12 @@ namespace desk {
         return closed
     }
 
-    // The transcript views of threads the server no longer lists, freed with their caches.
+    // The transcript views of threads their server no longer lists (or of a server removed), freed with their caches.
     fn drop_unlisted_views { mut app: App } {
         let mut i: usize = 0
         while i < app.views.len {
             let v = list::items{ list = app.views }[i]
-            if find_thread{ client = app.client, id = v.thread } != null {
+            if is_thread_listed{ app, thread = v.thread } {
                 i = i + 1
                 continue
             }
@@ -319,12 +343,12 @@ namespace desk {
         drop_unlisted_pictures{ &app }
     }
 
-    // The drafts of threads the server no longer lists go, their editors' memory with them.
+    // The drafts of threads their server no longer lists (or of a server removed) go, their editors' memory with them.
     fn drop_unlisted_drafts { mut app: App } {
         let mut i: usize = 0
         while i < app.drafts.len {
             let d = list::items{ list = app.drafts }[i]
-            if find_thread{ client = app.client, id = d.thread } != null {
+            if is_thread_listed{ app, thread = d.thread } {
                 i = i + 1
                 continue
             }
@@ -340,45 +364,57 @@ namespace desk {
         }
     }
 
-    // Whether the server lists `thread` (or has sent no list yet).
-    fn is_thread_listed { app: App, thread: u64 } -> bool {
-        return app.client.listings == 0 or find_thread{ client = app.client, id = thread } != null
+    // Whether `thread`'s server, not removed, lists it (or has sent no list yet).
+    fn is_thread_listed { app: App, thread: ThreadRef } -> bool {
+        if not is_server_live{ app, server = thread.server } { return false }
+        return get_client{ app, server = thread.server }.listings == 0 or find_thread{ app, thread } != null
     }
 
     // The project a new thread goes to (Ctrl+N): the project of the thread focused last (the one
-    // followed), else the first. Null when there is none.
-    fn find_new_thread_project { app: App } -> ?u32 {
-        if let th = find_thread{ client = app.client, id = find_followed_thread{ app } } { return th.project }
-        let projects = list::items{ list = app.client.projects }
-        if projects.len > 0 { return projects[0].id }
+    // followed), else the one picked in Threads, else the first of the first server connected that
+    // has one. Null when there is none.
+    fn find_new_thread_project { app: App } -> ?ProjectRef {
+        let followed = find_followed_thread{ app }
+        if let th = find_thread{ app, thread = followed } { return ProjectRef{ server = followed.server, id = th.project } }
+        let picked = app.tree_menu
+        if picked.kind == TreeKind::project and has_link{ app, server = picked.server } { return ProjectRef{ server = picked.server, id = picked.project } }
+        for s at k in list::items{ list = app.servers } {
+            if not has_link{ app, server = @as(u32, k) } { continue }
+            let projects = list::items{ list = s.client.projects }
+            if projects.len > 0 { return ProjectRef{ server = @as(u32, k), id = projects[0].id } }
+        }
         return null
     }
 
     // A new thread in the project of find_new_thread_project; with no project, Add project's dialog.
     fn ask_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let project = find_new_thread_project{ app } ifnull {
-            open_add_project{ &app }
+            open_add_project{ &app, server = find_followed_thread{ app }.server }
             return
         }
         ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude }
     }
 
-    // A new thread in `project` of the app's server, with an agent of `agent`, its tab opened and
-    // its row shown in Threads when it comes (take_made_thread).
-    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, agent: proto::Agent } {
-        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project, agent, base = null, role = null, new_role = null } iferr {}
+    // A new thread in `project`, with an agent of `agent`, its tab opened and its row shown in
+    // Threads when it comes (take_made_thread).
+    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, agent: proto::Agent } {
+        if not has_link{ app, server = project.server } { return }
+        client::ask_new_thread{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent, base = null, role = null, new_role = null } iferr {}
     }
 
-    // Add project's dialog, opened on the app's own server.
-    fn open_add_project { mut app: App } {
+    // Add project's dialog, opened on `server` (when the app has it; else the first).
+    fn open_add_project { mut app: App, server: u32 } {
         app.adding = true
         app.add_server = 0
+        let mut places: [SERVERS_MOST]u32
+        let n = list_servers{ app, into = &places }
+        for k in 0..n { if places[k] == server { app.add_server = @as(i32, k) } }
     }
 
     // ---- commands
 
     // What a menu item or its key does.
-    enum Command: u8 { new_thread, add_project, devices, quit, settings, threads, changes, todos, about }
+    enum Command: u8 { new_thread, add_project, add_server, devices, quit, settings, threads, changes, todos, about }
 
     struct CommandKey { command: Command, shortcut: ui::Shortcut }
 
@@ -402,8 +438,9 @@ namespace desk {
     fn do_command { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, command: Command } {
         match command {
             new_thread => { ask_thread{ &app, &mailbox, &mem } }
-            add_project => { open_add_project{ &app } }
-            devices => { open_devices{ &app, &mailbox, &mem } }
+            add_project => { open_add_project{ &app, server = find_followed_thread{ app }.server } }
+            add_server => { open_add_server{ &app } }
+            devices => { open_devices{ &app, &mailbox, &mem, server = find_devices_server{ app } } }
             quit => { app.quit = true }
             settings => { app.configuring = true }
             threads => { focus_panel{ &app, tab = TAB_THREADS } }
@@ -415,15 +452,24 @@ namespace desk {
 
     // The thread the last new thread made, opened and shown in Threads: at the turn's start.
     fn take_made_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
-        let made = client::take_made_thread{ client = &app.client } ifnull { return false }
-        show_thread{ &app, &mailbox, &mem, thread = made }
-        app.tree_reveal = made
-        return true
+        let mut taken = false
+        for k in 0..app.servers.len {
+            let server = @as(u32, k)
+            let made = client::take_made_thread{ client = find_client{ &app, server } } ifnull { continue }
+            let thread = ThreadRef{ server, id = made }
+            show_thread{ &app, &mailbox, &mem, thread }
+            app.tree_reveal = thread
+            taken = true
+        }
+        return taken
     }
 
-    fn find_thread { client: client::Client, id: u64 } -> ?client::Thread {
-        for th in list::items{ list = client.threads } { if th.id == id { return th } }
-        return null
+    // The server the File menu's Devices… is of: the followed thread's, else the first connected.
+    fn find_devices_server { app: App } -> u32 {
+        let followed = find_followed_thread{ app }
+        if followed.id != 0 and has_link{ app, server = followed.server } { return followed.server }
+        for k in 0..app.servers.len { if has_link{ app, server = @as(u32, k) } { return @as(u32, k) } }
+        return followed.server
     }
 
     fn find_project { client: client::Client, id: u32 } -> ?client::Project {
@@ -447,7 +493,7 @@ namespace desk {
     }
 
     // The draft of `thread`'s composer, made empty the first time.
-    fn find_draft { mut app: App, thread: u64 } -> ?*mut Draft from app {
+    fn find_draft { mut app: App, thread: ThreadRef } -> ?*mut Draft from app {
         for &d in list::items{ list = app.drafts } { if d.thread == thread { return &d } }
         let draft = make_draft{ thread, heap = app.heap }
         list::push{ list = &app.drafts, item = draft } iferr { return null }
@@ -462,9 +508,9 @@ namespace desk {
     // `active`: the window has the keyboard.
     fn show_window { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
-        // While the connection is being made, or a server started, the app still works: the arrow
-        // says it is busy.
-        if app.client.state == client::State::connecting or app.client.state == client::State::starting { ui::show_busy{ &ui } }
+        // While no server is connected and one is being connected to or started, the app still
+        // works: the arrow says it is busy.
+        if is_app_busy{ app } { ui::show_busy{ &ui } }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
             show_menu_bar{ &ui, &app, &mailbox, &mem }
@@ -480,6 +526,9 @@ namespace desk {
         ui::end{ &ui, scope = screen }
         if root == 0 {
             show_add_project{ &ui, &app, &mailbox, &mem }
+            show_add_server{ &ui, &app, &mailbox }
+            show_rename_server{ &ui, &app }
+            show_remove_server{ &ui, &app, &mailbox }
             show_save_layout{ &ui, &app }
             show_settings{ &ui, &app }
             show_about{ &ui, &app }
@@ -507,19 +556,21 @@ namespace desk {
             if ui::focus_dock_tab{ &ui, &dock, tab = app.want } { app.want = 0 }
         }
         let followed = find_followed_thread{ app }
-        let mut show_in_threads: ?u64 = null
+        let mut show_in_threads: ?ThreadRef = null
         while ui::next_dock{ &ui, &dock } {
             match dock.step {
                 tab{ id } => {
                     if let thread = get_tab_thread{ tabs = app.tabs, tab = id } {
-                        let th = find_thread{ client = app.client, id = thread }
+                        let th = find_thread{ app, thread }
                         let label = if let x = th { get_thread_title{ th = x, lang } } else { tr::thread_untitled{ lang } }
                         let running = if let x = th { x.running } else { false }
-                        ui::set_dock_tab{ &ui, &dock, label, dot = if running { t.focus_ring } else { t.text_disabled }, closable = true }
+                        let waiting = if let x = th { x.approvals > 0 } else { false }
+                        let dot = if not has_link{ app, server = thread.server } { t.text_disabled } else if waiting { t.warning } else if running { t.focus_ring } else { t.text_disabled }
+                        ui::set_dock_tab{ &ui, &dock, label, dot, closable = true }
                         let menu = ui::begin_dock_tab_menu{ &ui, &dock }
                         if menu.open {
                             if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ icon = ui::lucide::list, .. } } { show_in_threads = thread }
-                            if let x = th { add_archive_item{ &ui, &app, &mailbox, &mem, th = x } }
+                            if let x = th { add_archive_item{ &ui, &app, &mailbox, &mem, server = thread.server, th = x } }
                         }
                         ui::end{ &ui, scope = menu }
                     } else {
@@ -573,6 +624,7 @@ namespace desk {
         return match command {
             new_thread => ui::lucide::message_square_plus,
             add_project => ui::lucide::folder_plus,
+            add_server => ui::lucide::server_plus,
             devices => ui::lucide::monitor_smartphone,
             quit => ui::lucide::log_out,
             settings => ui::lucide::settings,
@@ -590,6 +642,7 @@ namespace desk {
             if file.open {
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_new_thread{ lang }, command = Command::new_thread }
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_add_project{ lang }, command = Command::add_project }
+                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_add_server{ lang }, command = Command::add_server }
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_devices{ lang }, command = Command::devices }
                 ui::add_menu_separator{ &ui }
                 add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_quit{ lang }, command = Command::quit }
@@ -679,7 +732,7 @@ namespace desk {
             let thread = get_tab_thread{ tabs = app.tabs, tab = layout.tabs[i] } ifnull { continue }
             if layout.tab_groups[i] == ui::DOCK_NONE { continue }
             any = true
-            let label = if let th = find_thread{ client = app.client, id = thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+            let label = if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
             let key_scope = ui::push_key{ &ui, key = layout.tabs[i] }
             if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", icon = ui::lucide::message_square, .. } } { show_thread{ &app, &mailbox, &mem, thread } }
             ui::end{ &ui, scope = key_scope }
@@ -708,28 +761,28 @@ namespace desk {
             padding = ui::Insets{ left = t.padding * 2.0, right = t.padding, .. }, gap = t.gap * 2.0, align_y = ui::Align::center,
             fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
         } }
-        {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.75, align_y = ui::Align::center, .. }, .. } }
-            add_state_icon{ &ui, state = app.client.state }
-            ui::add_text{ &ui, text = get_server_name{ server = app.server, lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            ui::add_text{ &ui, text = get_state_word{ state = app.client.state, lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
-            add_start_button{ &ui, &app }
-            ui::end{ &ui, scope = row }
-        }
+        show_status_servers{ &ui, &app }
+        // Counted over every server not removed.
         let mut running: i64 = 0
-        for th in list::items{ list = app.client.threads } { if th.running { running = running + 1 } }
+        let mut approvals: i64 = 0
+        let mut note: []u8 = ""
+        for s in list::items{ list = app.servers } {
+            if s.gone { continue }
+            for th in list::items{ list = s.client.threads } {
+                if th.running { running = running + 1 }
+                approvals = approvals + @as(i64, th.approvals)
+            }
+            if note.len == 0 { note = list::items{ list = s.client.note } }
+        }
         ui::write_fmt{ &ui, text = tr::status_running{ lang, count = running, _ } }
         let counted = ui::take_text{ &ui }
         ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = if running > 0 { t.info } else { t.text_muted }, .. }, box = ui::Box{ .. } }
-        let mut approvals: i64 = 0
-        for th in list::items{ list = app.client.threads } { approvals = approvals + @as(i64, th.approvals) }
         if approvals > 0 {
             // A button to the next thread waiting (show_next_asking, after the bar).
             ui::write_fmt{ &ui, text = tr::status_approvals{ lang, count = approvals, _ } }
             let waiting = ui::take_text{ &ui }
             if ui::add_button{ &ui, label = waiting, opts = ui::Opts{ id = "next approval", icon = ui::lucide::bell_ring, tip = tr::status_approvals_tip{ lang }, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } } { app.next_asking = true }
         }
-        let note: []u8 = list::items{ list = app.client.note }
         if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
         ui::add_spacer{ &ui }
         let name = get_layout_name{ layouts = app.layouts, at = app.layouts.current, lang }
@@ -743,31 +796,43 @@ namespace desk {
     }
 
     // The next thread waiting for an approval after the thread followed (round to the first), in
-    // the server's list: its tab shown, and its oldest waiting card brought into view with the keys
-    // once its transcript has it (TranscriptView.jump).
+    // the servers' lists, one server's after another's: its tab shown, and its oldest waiting card
+    // brought into view with the keys once its transcript has it (TranscriptView.jump).
     fn show_next_asking { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let threads = list::items{ list = app.client.threads }
+        let mut order = list::new(ThreadRef){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &order }
+        for s at k in list::items{ list = app.servers } {
+            if s.gone { continue }
+            for th in list::items{ list = s.client.threads } { list::push{ list = &order, item = ThreadRef{ server = @as(u32, k), id = th.id } } iferr { return } }
+        }
+        let threads = list::items{ list = order }
         let followed = find_followed_thread{ app }
         let mut from: usize = 0
-        for th at i in threads { if th.id == followed { from = i + 1 } }
-        let mut next: u64 = 0
+        for x at i in threads { if x == followed { from = i + 1 } }
+        let mut next = ThreadRef{ .. }
         for step in 0..threads.len {
-            let th = threads[(from + step) % threads.len]
+            let x = threads[(from + step) % threads.len]
+            let th = find_thread{ app, thread = x } ifnull { continue }
             if th.approvals > 0 and not th.archived {
-                next = th.id
+                next = x
                 break
             }
         }
-        if next == 0 { return }
+        if next.id == 0 { return }
         show_thread{ &app, &mailbox, &mem, thread = next }
         if let view = find_view{ &app, thread = next } { view.jump = true }
     }
 
-    // How the connection stands, as an icon in its colour: a plug while connected, a plug with a
-    // spark while connecting, a plug pulled apart while down or refused.
-    fn add_state_icon { mut ui: ui::Ui, state: client::State } {
-        let icon = match state { connected => ui::lucide::plug, connecting | starting => ui::lucide::plug_zap, down | refused | absent | start_failed => ui::lucide::unplug }
-        ui::add_icon{ &ui, icon, size = ui.theme.font_size, color = get_state_color{ ui, state } }
+    // Whether no server is connected and one is being connected to or started: the arrow says the
+    // app is busy.
+    fn is_app_busy { app: App } -> bool {
+        let mut busy = false
+        for s in list::items{ list = app.servers } {
+            if s.gone { continue }
+            if s.client.state == client::State::connected { return false }
+            if s.client.state == client::State::connecting or s.client.state == client::State::starting { busy = true }
+        }
+        return busy
     }
 
     // A dot of `color`, 8 units across: a thread's state.
@@ -776,32 +841,6 @@ namespace desk {
             width = ui::fix{ size = 8.0 }, height = ui::fix{ size = 8.0 }, fill = color, radius = ui::round{ radius = 4.0 }, ..
         } }
         ui::end{ &ui, scope = dot }
-    }
-
-    fn get_state_color { ui: ui::Ui, state: client::State } -> ui::Color {
-        let t = ui.theme
-        return match state { connected => t.success, connecting | starting => t.info, down | absent => t.text_muted, refused | start_failed => t.danger }
-    }
-
-    fn get_state_word { state: client::State, lang: l10n::Lang } -> []u8 {
-        return match state {
-            connected => tr::server_connected{ lang },
-            connecting => tr::server_connecting{ lang },
-            down => tr::server_down{ lang },
-            refused => tr::server_refused{ lang },
-            absent => tr::server_absent{ lang },
-            starting => tr::server_starting{ lang },
-            start_failed => tr::server_start_failed{ lang },
-        }
-    }
-
-    // The server as it is named: "This machine" for one on this machine, else its HOST:PORT.
-    fn get_server_name { server: []u8, lang: l10n::Lang } -> []u8 from server {
-        let local: [3][]u8 = ["127.", "localhost", "[::1]"]
-        for l in local {
-            if server.len >= l.len and server[..l.len] == l { return tr::server_local{ lang } }
-        }
-        return server
     }
 
     // ---- dialogs
@@ -825,38 +864,40 @@ namespace desk {
         let d = ui::begin_dialog{ &ui, title = tr::add_project_title{ lang }, open = &app.adding, opts = ui::Opts{ box = get_dialog_box{ width = 460.0 }, .. } }
         if d.open {
             ui::add_text{ &ui, text = tr::add_project_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            let servers = count_servers{ app }
+            let mut places: [SERVERS_MOST]u32
+            let servers = list_servers{ app, into = &places }
             if app.add_server < 0 or app.add_server >= @as(i32, servers) { app.add_server = 0 }
             if servers > 1 {
                 let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
                 ui::add_label{ &ui, text = tr::add_project_server{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 5.0 }, .. }, .. } }
-                let mut names: [16][]u8
-                let count = @min(@as(usize, servers), names.len)
-                for k in 0..count { names[k] = get_server_name{ server = get_server_address{ app, server = @as(u32, k) }, lang } }
-                _ = ui::add_combo{ &ui, label = "project server", value = &app.add_server, items = names[..count], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+                let mut names: [SERVERS_MOST][]u8
+                for k in 0..servers { names[k] = get_server_name{ app, server = places[k], lang } }
+                _ = ui::add_combo{ &ui, label = "project server", value = &app.add_server, items = names[..servers], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
                 ui::end{ &ui, scope = row }
             }
-            let server = @as(u32, app.add_server)
+            let server = if servers > 0 { places[@as(usize, app.add_server)] } else { 0 }
             let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
             let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::add_project_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             app.path_len = path.len
-            let linked = has_link{ server }
-            if servers > 1 {
-                // The line is there, empty or not, so the dialog keeps its size.
-                let mut note: []u8 = ""
-                if not linked {
-                    ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ server = get_server_address{ app, server }, lang }, _ } }
+            let linked = servers > 0 and has_link{ app, server }
+            // The line is there, empty or not, so the dialog keeps its size.
+            let mut note: []u8 = ""
+            if not linked {
+                if servers == 0 {
+                    note = tr::add_project_no_server{ lang }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server, lang }, _ } }
                     note = ui::take_text{ &ui }
                 }
-                ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
             }
+            ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
             let empty = trim{ text = app.path[..app.path_len] }.len == 0
             let buttons = begin_buttons{ &ui }
             if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { app.adding = false }
             let add = ui::add_button{ &ui, label = tr::button_add{ lang }, opts = ui::Opts{ enabled = not empty and linked, .. } }
             ui::end{ &ui, scope = buttons }
             if (add or entered) and not empty and linked {
-                client::ask_add_project{ client = &app.client, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } } iferr {}
+                client::ask_add_project{ client = find_client{ &app, server }, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } } iferr {}
                 app.path_len = 0
                 app.adding = false
             }

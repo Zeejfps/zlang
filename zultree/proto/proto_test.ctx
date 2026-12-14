@@ -90,8 +90,8 @@ namespace proto_tests {
         }
         let to_client: [_][]u8 = [
             "{\"type\":\"welcome\",\"version\":3,\"device\":0}",
-            "{\"type\":\"welcome\",\"version\":15,\"device\":2}",
-            "{\"type\":\"paired\",\"version\":3,\"device\":2,\"token\":\"0f\"}",
+            "{\"type\":\"welcome\",\"version\":16,\"device\":2,\"machine\":\"build box\"}",
+            "{\"type\":\"paired\",\"version\":16,\"device\":2,\"token\":\"0f\",\"machine\":\"zbox\"}",
             "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000}",
             "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":3}",
             "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":3}",
@@ -242,14 +242,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":15,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":16,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":15,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":16,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":16}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":17}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":16,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":17,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

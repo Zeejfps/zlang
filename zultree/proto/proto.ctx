@@ -30,8 +30,9 @@ namespace proto {
     // who gave it, or why it was cancelled; a welcome says which
     // device the connection is; a thread says the number of its latest approval. 15: the diff view
     // (PLAN.md §6.5): a file's diff in pages, a file's modes, the branch a thread began from, a
-    // revert's progress, a revert undone, and a stop that names its turn.
-    const VERSION: u32 = 15
+    // revert's progress, a revert undone, and a stop that names its turn. 16: a welcome and a
+    // paired name the server's machine (PLAN.md §5.2), so a client names a server it adds.
+    const VERSION: u32 = 16
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -212,11 +213,11 @@ namespace proto {
     #json_gen::codec
     union ToClient {
         // The answer to a hello the server accepts: the device the connection is (0: the local
-        // token's, this machine's).
-        welcome{ version: u32, device: u32 },
+        // token's, this machine's), and the name of the server's machine (null: unknown).
+        welcome{ version: u32, device: u32, machine: ?[]u8 },
         // The answer to a pair the server accepts: the device's own token, for its hellos from
-        // now on. The connection goes on as after a welcome.
-        paired{ version: u32, device: u32, token: []u8 },
+        // now on, and the server's machine's name. The connection goes on as after a welcome.
+        paired{ version: u32, device: u32, token: []u8, machine: ?[]u8 },
         // The answer to new_pair_code: the code, and when it stops working (milliseconds since
         // 1970-01-01 UTC).
         pair_code{ request: u32, code: []u8, expires: u64 },

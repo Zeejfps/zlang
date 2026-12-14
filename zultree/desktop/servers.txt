@@ -1,0 +1,109 @@
+# Several servers (M7 step 6, PLAN.md §6.1) on the demo's five: This machine connected, a laptop
+# that dropped (reconnecting, its project and threads greyed), a build box not reached since the
+# app started, an old desktop whose token was refused, a VM of the protocol before. The main
+# window at its default size (1440 by 900 units) at scale 1, headless: the Threads tree with each
+# server's state, the laptop's thread's tab with the bar over it, a server's menu, Rename and
+# Remove, and the Add a server dialog in each of its states (empty, a link pasted, connecting, a
+# code turned down, no answer, another protocol). The demo answers the pairings itself
+# (demo.ctx's answer_demo_pairing). It names no node by its words, so it runs in every language
+# and palette; run it once each, renaming the pictures after each run:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 5 --headless --app-data DIR --script zultree/desktop/servers.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-servers-*.png.
+
+frames 10
+
+# The tree: each server's state; the laptop unfolded, what arrived before it dropped greyed.
+click laptop
+frames 3
+shot ui/out/zultree-servers-tree.png
+
+# The laptop's thread: its tab has the bar, the composer its connection lost.
+click "notes: weekly"
+frames 4
+shot ui/out/zultree-servers-tab.png
+
+# The laptop's menu, by the Menu key on its row.
+click laptop
+frames 2
+key menu
+frames 3
+shot ui/out/zultree-servers-menu.png
+key escape
+frames 2
+
+# Rename… and Remove from this app…, from the build box's menu.
+click "build box"
+frames 2
+key menu
+frames 3
+click "rename item"
+frames 4
+shot ui/out/zultree-servers-rename.png
+key escape
+frames 2
+click "build box"
+frames 2
+key menu
+frames 3
+click "remove item"
+frames 4
+shot ui/out/zultree-servers-remove.png
+key escape
+frames 2
+
+# Add a server: empty, its hint.
+click "add server"
+frames 4
+shot ui/out/zultree-servers-add-empty.png
+
+# A link pasted: the address filled in.
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK"
+frames 3
+shot ui/out/zultree-servers-add-link.png
+
+# Connecting: its steps, the bar.
+click connect
+frames 4
+shot ui/out/zultree-servers-add-connecting.png
+click cancel
+frames 3
+
+# A code turned down.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=WRONG-WRONG"
+frames 2
+click connect
+frames 4
+shot ui/out/zultree-servers-add-turned-down.png
+click cancel
+frames 3
+
+# No answer in 10 s.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=QUIET-QUIET"
+frames 2
+click connect
+frames 4
+shot ui/out/zultree-servers-add-no-answer.png
+click cancel
+frames 3
+
+# Another protocol.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.20:7421/pair?code=OLDER-OLDER"
+frames 2
+click connect
+frames 4
+shot ui/out/zultree-servers-add-version.png
+click cancel
+frames 3

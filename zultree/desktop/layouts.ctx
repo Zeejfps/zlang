@@ -4,7 +4,8 @@
 // The tabs: Threads, Changes and Todos (TAB_THREADS to TAB_TODOS), which exist once each and hide
 // when closed (`ui::keep_dock_tab_hidden`: they stay in the layout with their place); and one tab
 // for each open thread, numbered from THREAD_TAB_FIRST by `ThreadTabs`, which gives each thread a
-// tab of its own while the app runs (a thread's id is any u64, so a tab is not made of it). The
+// tab of its own while the app runs (a thread is its server's and its id there, ThreadRef, so a
+// tab is not made of it). The
 // thread group is the group in the main window kept when its last tab goes (`keep_when_empty`), so
 // a thread always has a place to open, and it shows "No thread open" then.
 //
@@ -45,27 +46,27 @@ namespace desk {
 
     // The threads that have had a tab while the app runs: thread `threads[k]`'s tab is
     // THREAD_TAB_FIRST + k, for as long as the app runs.
-    struct ThreadTabs { threads: list::List(u64, heap::Heap) }
+    struct ThreadTabs { threads: list::List(ThreadRef, heap::Heap) }
 
     fn make_thread_tabs { heap: *mut heap::Heap } -> ThreadTabs {
-        return ThreadTabs{ threads = list::new(u64){ realloc = heap::alloc, heap } }
+        return ThreadTabs{ threads = list::new(ThreadRef){ realloc = heap::alloc, heap } }
     }
 
     // `thread`'s tab, made the first time.
-    fn take_thread_tab { mut tabs: ThreadTabs, thread: u64 } -> !u64 {
+    fn take_thread_tab { mut tabs: ThreadTabs, thread: ThreadRef } -> !u64 {
         if let tab = find_thread_tab{ tabs, thread } { return tab }
         try list::push{ list = &tabs.threads, item = thread }
         return THREAD_TAB_FIRST + @as(u64, tabs.threads.len - 1)
     }
 
     // `thread`'s tab, or null when it never had one.
-    fn find_thread_tab { tabs: ThreadTabs, thread: u64 } -> ?u64 {
+    fn find_thread_tab { tabs: ThreadTabs, thread: ThreadRef } -> ?u64 {
         for th at k in list::items{ list = tabs.threads } { if th == thread { return THREAD_TAB_FIRST + @as(u64, k) } }
         return null
     }
 
     // The thread a tab is for, or null for a panel's.
-    fn get_tab_thread { tabs: ThreadTabs, tab: u64 } -> ?u64 {
+    fn get_tab_thread { tabs: ThreadTabs, tab: u64 } -> ?ThreadRef {
         if not is_thread_tab{ tab } { return null }
         let k = tab - THREAD_TAB_FIRST
         let items = list::items{ list = tabs.threads }

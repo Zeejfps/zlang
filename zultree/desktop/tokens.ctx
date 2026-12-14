@@ -1,0 +1,188 @@
+// The tokens of the servers the app paired with (PLAN.md §5.2, §6.1), kept apart from the
+// settings: `tokens.json` in the app's folder, beside settings.json, so the settings, which hold
+// nothing secret, can be read, copied or shared without them.
+//
+//   {"version":1,"tokens":[{"address":"100.64.0.7:7421","token":"9f2c…"}]}
+//
+// One a remembered server (servers.ctx), by its address; This machine's local token is read from
+// the server's data folder instead, and a --token's is the run's alone. A token is never in a
+// log, an error or settings.json.
+//
+// Several runs of the app may share the folder, so a run writes only what it changed: each token
+// it was given (a server paired, paired again) or let go of (a server removed) is a change
+// (`App.token_changes`), and a write reads the file as it is then, puts this run's changes in it,
+// and writes it whole to `tokens.json.TAG.new` (TAG the run's own), renamed over the old. A write
+// that fails is tried again (main.ctx) until it succeeds; its changes wait meanwhile. A file that
+// is there but can't be read (an error, JSON it can't take, a later version's) is kept as it is:
+// the run says so, reads none of it and writes nothing over it (`App.tokens_frozen`).
+//
+// The file is in the user's own folder (%LOCALAPPDATA%, ~/.local/share), as the server's local
+// token and its devices.json are: std can't make a file only its owner may read (its files are
+// made 0666 less the umask), so tokens.json has no permissions of its own.
+
+use std::{Fs, Io, Mem, alloc, arena, fs, heap, io, json, list, mem, slice}
+
+namespace desk {
+    const TOKENS_FILE: []u8 = "tokens.json"
+    const TOKENS_VERSION: u32 = 1
+    const TOKENS_READ_MOST: usize = 1048576
+
+    #json_gen::codec
+    struct StoredTokens { version: u32, tokens: []StoredToken }
+
+    #json_gen::codec
+    struct StoredToken { address: []u8, token: []u8 }
+
+    // A change this run made to the tokens: the server at `address` has `token` now (empty: none,
+    // the server removed).
+    struct TokenChange { address: [80]u8 = [0; 80], address_len: usize = 0, token: [64]u8 = [0; 64], token_len: usize = 0 }
+
+    error newer_tokens
+    error bad_tokens
+
+    // A token of the server at `address` given (or, empty, let go of) this run: to be written.
+    fn note_token { mut app: App, address: []u8, token: []u8 } {
+        let mut c = TokenChange{ .. }
+        c.address_len = copy_into{ into = c.address[..], text = address }
+        c.token_len = copy_into{ into = c.token[..], text = token }
+        // A later change of the same server's takes the place of an earlier one.
+        let items = list::items{ list = app.token_changes }
+        for i in 0..items.len {
+            if items[i].address[..items[i].address_len] == c.address[..c.address_len] {
+                items[i] = c
+                app.tokens_dirty = true
+                return
+            }
+        }
+        list::push{ list = &app.token_changes, item = c } iferr {}
+        app.tokens_dirty = true
+    }
+
+    // tokens.json's path in `dir`, into `into`.
+    fn find_tokens_path { into: []mut u8, dir: []u8 } -> ![]u8 from into { return try join_path{ into, dir, name = TOKENS_FILE } }
+
+    // The tokens in the app's folder `dir`, each given to the remembered server of its address. A
+    // file that isn't there gives none; one there that can't be read, or a later version's, is
+    // kept: the run says so on `io` and freezes the tokens (`app.tokens_frozen`: none written).
+    fn load_tokens { mut io: Io, mut fs: Fs, mut mem: Mem, mut app: App, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let mut kept = list::new(StoredToken){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &kept }
+        let pages = mem::reserve{ &mem, size = 8 * TOKENS_READ_MOST } ifnull {
+            app.tokens_frozen = true
+            return
+        }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        read_token_file{ &fs, &mem, dir, &scratch, &kept } iferr err{ error } {
+            app.tokens_frozen = true
+            io::eprint_fmt{ &io, text = @fmt("zultree: can't read the servers' tokens in {} ({}): the file is kept as it is, and no token is written this run\n", dir, error) }
+            return
+        }
+        for t in list::items{ list = kept } {
+            for &s in list::items{ list = app.servers } {
+                if s.local or s.gone or not s.remembered or s.stored_len > 0 { continue }
+                if s.address[..s.address_len] != t.address { continue }
+                s.token_len = copy_into{ into = s.token[..], text = t.token }
+                s.stored_len = copy_into{ into = s.stored[..], text = t.token }
+            }
+        }
+    }
+
+    // tokens.json as it is in `dir`, into `kept` (from `scratch`): nothing where there is no file;
+    // an error where there is one this can't read whole (bad_tokens, newer_tokens, or why not).
+    fn read_token_file { mut fs: Fs, mut mem: Mem, dir: []u8, mut scratch: arena::Arena, mut kept: list::List(StoredToken, heap::Heap) } -> ! {
+        let mut pb: [4096]u8
+        let path = try find_tokens_path{ into = pb[..], dir }
+        let size = fs::size{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        if size > @as(u64, TOKENS_READ_MOST) { return bad_tokens }
+        let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path }
+        let mut reader = json::Reader{ input = text, .. }
+        let stored = read_stored_tokens{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_tokens }
+        if stored.version > TOKENS_VERSION { return newer_tokens }
+        for t in stored.tokens { try list::push{ list = &kept, item = t } }
+    }
+
+    // This run's token changes written to the app's folder `dir` (the header): the file read
+    // again, the changes put in it, written whole and renamed over, `tag` this run's own. The
+    // changes go once written; a failure keeps them, to try again.
+    fn save_tokens { mut fs: Fs, mut mem: Mem, mut app: App, dir: []u8, tag: []u8 } -> ! {
+        if app.tokens_frozen or app.token_changes.len == 0 { return }
+        try make_folders{ &fs, dir }
+        let mut h = heap::new{ &mem }
+        let mut kept = list::new(StoredToken){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &kept }
+        let pages = mem::reserve{ &mem, size = 8 * TOKENS_READ_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        read_token_file{ &fs, &mem, dir, &scratch, &kept } iferr err{ error } {
+            // What can't be read is kept as it is, now too.
+            if error is bad_tokens or error is newer_tokens { app.tokens_frozen = true }
+            return error
+        }
+        // Each change: the server's token in place of what the file has, or none.
+        for c in list::items{ list = app.token_changes } {
+            let address = c.address[..c.address_len]
+            let items = list::items{ list = kept }
+            let mut n: usize = 0
+            for t in items {
+                if t.address == address { continue }
+                items[n] = t
+                n = n + 1
+            }
+            kept.len = n
+        }
+        let changes = list::items{ list = app.token_changes }
+        for k in 0..changes.len {
+            let c = &changes[k]
+            if c.token_len == 0 { continue }
+            try list::push{ list = &kept, item = StoredToken{ address = c.address[..c.address_len], token = c.token[..c.token_len] } }
+        }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_stored_tokens{ &writer, value = StoredTokens{ version = TOKENS_VERSION, tokens = list::items{ list = kept } } }
+        let mut nb: [96]u8
+        let mut n: usize = 0
+        for part in [TOKENS_FILE, ".", tag, ".new"] {
+            if n + part.len > nb.len { return path_too_long }
+            slice::copy(u8){ dst = nb[n..n + part.len], src = part }
+            n = n + part.len
+        }
+        let mut ab: [4096]u8
+        let mut pb: [4096]u8
+        let temp = try join_path{ into = ab[..], dir, name = nb[..n] }
+        let path = try find_tokens_path{ into = pb[..], dir }
+        _ = try fs::write_all{ &fs, path = temp, bytes = json::view{ writer } }
+        fs::rename{ &fs, from = temp, to = path } iferr err{ error } {
+            _ = fs::remove{ &fs, path = temp } iferr {}
+            return error
+        }
+        list::clear{ list = &app.token_changes }
+    }
+
+    // The servers the settings remember (settings.json's `servers`), from the app's: those it
+    // paired with, This machine and a --server's left out. Whether they changed.
+    fn note_remembered { mut app: App } -> bool {
+        let mut n: usize = 0
+        let mut changed = false
+        for s in list::items{ list = app.servers } {
+            if s.local or s.gone or not s.remembered or n == REMEMBERED_MOST { continue }
+            let mut r = Remembered{ named = s.named, .. }
+            r.address_len = copy_into{ into = r.address[..], text = s.address[..s.address_len] }
+            r.name_len = copy_into{ into = r.name[..], text = s.name[..s.name_len] }
+            if app.settings.remembered[n] != r {
+                app.settings.remembered[n] = r
+                changed = true
+            }
+            n = n + 1
+        }
+        if app.settings.remembered_count != n {
+            app.settings.remembered_count = n
+            changed = true
+        }
+        return changed
+    }
+}

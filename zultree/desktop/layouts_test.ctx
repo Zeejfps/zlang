@@ -50,14 +50,14 @@ fn makes_the_wireframes_layout { mut t: Test } {
 fn gives_every_thread_a_tab_of_its_own { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut tabs = desk::make_thread_tabs{ heap = &h }
-    let low = try desk::take_thread_tab{ &tabs, thread = 1 }
-    let high = try desk::take_thread_tab{ &tabs, thread = 0x4000000000000001 }
-    let most = try desk::take_thread_tab{ &tabs, thread = 0xFFFFFFFFFFFFFFFF }
+    let low = try desk::take_thread_tab{ &tabs, thread = desk::ThreadRef{ id = 1, .. } }
+    let high = try desk::take_thread_tab{ &tabs, thread = desk::ThreadRef{ id = 0x4000000000000001, .. } }
+    let most = try desk::take_thread_tab{ &tabs, thread = desk::ThreadRef{ id = 0xFFFFFFFFFFFFFFFF, .. } }
     @expect(&t, low != high and high != most and low != most)
-    @expect(&t, desk::get_tab_thread{ tabs, tab = low } == 1 and desk::get_tab_thread{ tabs, tab = high } == 0x4000000000000001)
-    @expect(&t, desk::get_tab_thread{ tabs, tab = most } == 0xFFFFFFFFFFFFFFFF)
+    @expect(&t, desk::get_tab_thread{ tabs, tab = low } == desk::ThreadRef{ id = 1, .. } and desk::get_tab_thread{ tabs, tab = high } == desk::ThreadRef{ id = 0x4000000000000001, .. })
+    @expect(&t, desk::get_tab_thread{ tabs, tab = most } == desk::ThreadRef{ id = 0xFFFFFFFFFFFFFFFF, .. })
     // the same thread keeps its tab; a panel's tab is no thread's
-    @expect(&t, try desk::take_thread_tab{ &tabs, thread = 1 } == low)
+    @expect(&t, try desk::take_thread_tab{ &tabs, thread = desk::ThreadRef{ id = 1, .. } } == low)
     @expect(&t, desk::get_tab_thread{ tabs, tab = desk::TAB_THREADS } == null and desk::get_tab_thread{ tabs, tab = most + 1 } == null)
 }
 
@@ -306,7 +306,9 @@ fn mends_a_layout_whose_thread_group_floats { mut t: Test } {
 // ---- the app's rules without a window
 
 fn make_test_app { heap: *mut heap::Heap } -> !desk::App {
-    return desk::make_app{ client = client::new_client{ heap }, server = "127.0.0.1:7421", heap, layouts = try desk::make_layouts{ heap }, settings = desk::Settings{ .. } }
+    let mut app = desk::make_app{ heap, layouts = try desk::make_layouts{ heap }, settings = desk::Settings{ .. } }
+    _ = desk::add_server{ &app, new = desk::NewServer{ address = "127.0.0.1:7421", local = true, .. }, link = 0 }
+    return app
 }
 
 // Ctrl+1 to 3 show a panel and focus it, every time; Show in Threads too, wherever Threads is.
@@ -339,17 +341,17 @@ fn add_thread { mut c: client::Client, id: u64, project: u32 } -> ! {
 fn closes_the_tabs_of_threads_the_server_no_longer_lists { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
-    let a = try desk::take_thread_tab{ tabs = &app.tabs, thread = 7 }
-    let b = try desk::take_thread_tab{ tabs = &app.tabs, thread = 8 }
+    let a = try desk::take_thread_tab{ tabs = &app.tabs, thread = desk::ThreadRef{ id = 7, .. } }
+    let b = try desk::take_thread_tab{ tabs = &app.tabs, thread = desk::ThreadRef{ id = 8, .. } }
     _ = desk::open_tab{ layout = &app.layouts.layout, focus = app.focus, tab = a }
     _ = desk::open_tab{ layout = &app.layouts.layout, focus = app.focus, tab = b }
     // before any list: nothing is known gone
-    @expect(&t, not desk::match_thread_tabs{ &app } and desk::is_thread_listed{ app, thread = 7 })
-    try add_thread{ c = &app.client, id = 8, project = 1 }
-    app.client.listings = 1
+    @expect(&t, not desk::match_thread_tabs{ &app } and desk::is_thread_listed{ app, thread = desk::ThreadRef{ id = 7, .. } })
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 8, project = 1 }
+    desk::find_client{ app = &app, server = 0 }.listings = 1
     @expect(&t, desk::match_thread_tabs{ &app })
     @expect(&t, ui::find_dock_tab_at{ layout = app.layouts.layout, tab = a } == null and ui::find_dock_group{ layout = app.layouts.layout, tab = b } != null)
-    @expect(&t, not desk::is_thread_listed{ app, thread = 7 } and desk::is_thread_listed{ app, thread = 8 })
+    @expect(&t, not desk::is_thread_listed{ app, thread = desk::ThreadRef{ id = 7, .. } } and desk::is_thread_listed{ app, thread = desk::ThreadRef{ id = 8, .. } })
     // the same list again changes nothing
     @expect(&t, not desk::match_thread_tabs{ &app })
 }

@@ -1,0 +1,632 @@
+// Several servers at once (servers.ctx, add_server.ctx, tokens.ctx; PLAN.md §6.1): two servers that
+// both have a project 1 and a thread 1 never mix them: tabs, drafts on disk, notifications,
+// approvals' answers, Changes, Todos, Threads' rows and the tabs a list closes each go by the
+// server. The servers remembered in settings.json and their tokens in tokens.json, read back; the
+// Add a server dialog, its link filling the address in, its pairing given to a link of its own,
+// what a pairing's end does (the server added, named by its machine, its token kept) and why one
+// failed; a server that drops: its row's countdown, its Retry, the bar over its thread's tab; a
+// server removed, forgotten here alone.
+
+use std::{Fs, Io, Mem, Test, Threads, alloc, fs, heap, list, sync, test, utf8}
+
+namespace servers_tests {
+    // An app with This machine (server 0, link 0) and a build box (server 1, link 1), each listing
+    // a project 1 and a thread 1 of its own title, both connected.
+    fn make_two { heap: *mut heap::Heap } -> !desk::App {
+        let mut app = try make_test_app{ heap }
+        app.now = 10 * desk::DAY_MS
+        let build = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.7:7421", name = "build box", named = true, token = "b0", remembered = true, .. }, link = 1 } ifnull { return alloc::out_of_memory }
+        for server in [0, build] {
+            let c = desk::find_client{ &app, server }
+            c.state = client::State::connected
+            c.listings = 1
+            try list::push{ list = &c.projects, item = client::Project{ id = 1, path = client::new_text{ client = c.* }, slots = list::new(client::Slot){ realloc = heap::alloc, heap } } }
+            try client::add_text{ text = &list::items{ list = c.projects }[0].path, bytes = if server == 0 { "C:/dev/zlang" } else { "/srv/zlang" } }
+            try add_thread{ c, id = 1, project = 1 }
+            try client::add_text{ text = &list::items{ list = c.threads }[0].title, bytes = if server == 0 { "here" } else { "there" } }
+        }
+        return app
+    }
+
+    // Link `link`'s outbox as text, a message a line, the todo lists' follows aside; emptied.
+    fn take_sent_on { mut value: client::Mailbox, mut mem: Mem, link: u32 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let l = client::find_link{ &value, link }
+        for m in list::items{ list = l.outbox } {
+            let text: []u8 = m
+            let todos: []u8 = "{\"type\":\"subscribe_todos\""
+            if text.len >= todos.len and text[..todos.len] == todos { continue }
+            for c in m { try list::push{ list = &out, item = c } }
+            try list::push{ list = &out, item = '\n' }
+        }
+        list::clear{ list = &l.outbox }
+        return try list::take{ list = &out }
+    }
+
+    fn here { id: u64 } -> desk::ThreadRef { return desk::ThreadRef{ server = 0, id } }
+    fn there { id: u64 } -> desk::ThreadRef { return desk::ThreadRef{ server = 1, id } }
+
+    // Tabs, Threads' rows, follows and a list that drops a thread: each server's thread 1 its own.
+    #test
+    fn two_thread_ones_stay_apart { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        desk::show_thread{ &app, &mailbox, &mem, thread = here{ id = 1 } }
+        desk::show_thread{ &app, &mailbox, &mem, thread = there{ id = 1 } }
+        let a = desk::find_thread_tab{ tabs = app.tabs, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        let b = desk::find_thread_tab{ tabs = app.tabs, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        @expect(&t, a != b and desk::get_tab_thread{ tabs = app.tabs, tab = b } == there{ id = 1 })
+        let ta = desk::find_thread{ app, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        let tb = desk::find_thread{ app, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        let na: []u8 = list::items{ list = ta.title }
+        let nb: []u8 = list::items{ list = tb.title }
+        @expect(&t, na == "here" and nb == "there")
+        // Each follow went on its own server's link.
+        let sent_a: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 0, _ } }
+        let sent_b: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 1, _ } }
+        @expect(&t, sent_a == "{\"type\":\"subscribe\",\"thread\":1,\"after\":0}\n" and sent_b == sent_a)
+        // Threads: a root a server, each project 1 and thread 1 with keys of their own.
+        try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+        @expect(&t, app.tree_rows.len == 6 and has_distinct_keys{ app })
+        // A list from This machine without its thread 1: its tab goes, the build box's stays.
+        let c = desk::find_client{ &app, server = 0 }
+        _ = list::pop{ list = &c.threads }
+        c.listings = 2
+        @expect(&t, desk::match_thread_tabs{ &app })
+        @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab = a } == null and ui::find_dock_group{ layout = app.layouts.layout, tab = b } != null)
+    }
+
+    // Each server's thread 1's draft is its own, on disk too: written by server, read back to the
+    // server of its address; a server the app no longer has keeps its drafts in the file.
+    #test
+    fn drafts_go_by_their_server { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/servers_drafts", test::dir{ &t }) }
+        let dir = utf8::view{ b = db }.bytes
+        defer {
+            let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ b = &pb, text = @fmt("{}/drafts.json", dir) } iferr {}
+            _ = fs::remove{ &fs, path = utf8::view{ b = pb }.bytes } iferr {}
+            let mut qb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ b = &qb, text = @fmt("{}/drafts", dir) } iferr {}
+            _ = fs::remove_dir{ &fs, path = utf8::view{ b = qb }.bytes } iferr {}
+            _ = fs::remove_dir{ &fs, path = dir } iferr {}
+        }
+        let mut app = try make_two{ heap = &h }
+        let da = desk::find_draft{ &app, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        try ui::set_edit_text{ edit = &da.edit, text = "for here" }
+        let db2 = desk::find_draft{ &app, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        try ui::set_edit_text{ edit = &db2.edit, text = "for there" }
+        try desk::save_drafts{ &fs, &mem, &app, dir, tag = "t1" }
+        // Read back: each to its server.
+        let mut back = try make_two{ heap = &h }
+        let read = desk::load_drafts{ &fs, &mem, app = &back, dir }
+        @expect(&t, read.count == 2)
+        let ra = desk::find_draft{ app = &back, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        @expect(&t, ui::get_edit_text{ edit = ra.edit } == "for here")
+        let rb = desk::find_draft{ app = &back, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        @expect(&t, ui::get_edit_text{ edit = rb.edit } == "for there")
+        // An app without the build box writes its own draft and keeps the build box's.
+        let mut alone = try make_test_app{ heap = &h }
+        let mine = desk::find_draft{ app = &alone, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        try ui::set_edit_text{ edit = &mine.edit, text = "only here" }
+        try desk::save_drafts{ &fs, &mem, app = &alone, dir, tag = "t2" }
+        let mut again = try make_two{ heap = &h }
+        @expect(&t, desk::load_drafts{ &fs, &mem, app = &again, dir }.count == 2)
+        let kept = desk::find_draft{ app = &again, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        @expect(&t, ui::get_edit_text{ edit = kept.edit } == "for there")
+        let own = desk::find_draft{ app = &again, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        @expect(&t, ui::get_edit_text{ edit = own.edit } == "only here")
+    }
+
+    // A server removed here: its drafts go from the file too, so pairing it again doesn't bring
+    // them back; another run's server's stay.
+    #test
+    fn removing_a_server_forgets_its_drafts { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/servers_forget_drafts", test::dir{ &t }) }
+        let dir = utf8::view{ b = db }.bytes
+        defer {
+            let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ b = &pb, text = @fmt("{}/drafts.json", dir) } iferr {}
+            _ = fs::remove{ &fs, path = utf8::view{ b = pb }.bytes } iferr {}
+            let mut qb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ b = &qb, text = @fmt("{}/drafts", dir) } iferr {}
+            _ = fs::remove_dir{ &fs, path = utf8::view{ b = qb }.bytes } iferr {}
+            _ = fs::remove_dir{ &fs, path = dir } iferr {}
+        }
+        let mut app = try make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let da = desk::find_draft{ &app, thread = here{ id = 1 } } ifnull { return alloc::out_of_memory }
+        try ui::set_edit_text{ edit = &da.edit, text = "for here" }
+        let db2 = desk::find_draft{ &app, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        try ui::set_edit_text{ edit = &db2.edit, text = "for there" }
+        try desk::save_drafts{ &fs, &mem, &app, dir, tag = "t1" }
+        desk::remove_server{ &app, &mailbox, server = 1 }
+        @expect(&t, app.drafts_dirty)
+        try desk::save_drafts{ &fs, &mem, &app, dir, tag = "t1" }
+        let mut back = try make_two{ heap = &h }
+        @expect(&t, desk::load_drafts{ &fs, &mem, app = &back, dir }.count == 1)
+        let kept = desk::find_draft{ app = &back, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        @expect(&t, ui::get_edit_text{ edit = kept.edit } == "")
+    }
+
+    // An approval waiting on the build box's thread 1 is its notification alone; an answer to it,
+    // and a stop, go on the build box's link.
+    #test
+    fn notices_and_answers_name_their_server { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_two{ heap = &h }
+        try desk::start_notices{ &app }
+        let c = desk::find_client{ &app, server = 1 }
+        list::items{ list = c.threads }[0].approvals = 1
+        list::items{ list = c.threads }[0].asked = 1
+        c.listings = 2
+        try desk::collect_notices{ &app }
+        @require(&t, app.wanted.len == 1)
+        @expect(&t, list::items{ list = app.wanted }[0].thread == there{ id = 1 })
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = there{ id = 1 }, act = desk::EntryAct::answer{ approval = 1, answer = proto::Answer::once, mode = null, with_message = false }, lang = l10n::Lang{ .. } }
+        let on_a: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 0, _ } }
+        let on_b: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 1, _ } }
+        @expect(&t, on_a.len == 0 and on_b == "{\"type\":\"answer\",\"request\":1,\"thread\":1,\"approval\":1,\"answer\":\"once\"}\n")
+    }
+
+    // Changes and Todos follow the focused thread's server: its changes asked on its link, its
+    // project shown; another server's thread asks its own, the docs read of the other dropped.
+    #test
+    fn changes_and_todos_follow_their_server { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 600, height = 500, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        ui_test::step_frame{ &d, &ui, show = desk::show_changes_panel{ &app, &mailbox, &mem, followed = there{ id = 1 }, _ } }
+        let asked_b: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 1, _ } }
+        let asked_a: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 0, _ } }
+        @expect(&t, app.changes.server == 1 and asked_a.len == 0 and asked_b == "{\"type\":\"changes\",\"request\":1,\"thread\":1,\"turn\":0,\"first\":0}\n")
+        ui_test::step_frame{ &d, &ui, show = desk::show_changes_panel{ &app, &mailbox, &mem, followed = here{ id = 1 }, _ } }
+        let asked_here: []u8 = try sync::with{ guarded = &mailbox, run = take_sent_on{ &mem, link = 0, _ } }
+        @expect(&t, app.changes.server == 0 and asked_here == "{\"type\":\"changes\",\"request\":1,\"thread\":1,\"turn\":0,\"first\":0}\n")
+        @expect(&t, desk::pick_todo_project{ &app, followed = there{ id = 1 } } == desk::ProjectRef{ server = 1, id = 1 })
+        @expect(&t, desk::pick_todo_project{ &app, followed = here{ id = 1 } } == desk::ProjectRef{ server = 0, id = 1 })
+    }
+
+    // The servers paired with, in settings.json, and their tokens, in tokens.json: read back.
+    #test
+    fn remembers_servers_and_their_tokens { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/servers_tokens", test::dir{ &t }) }
+        let dir = utf8::view{ b = db }.bytes
+        defer remove_tokens{ &fs, &h, dir }
+        remove_tokens{ &fs, &h, dir }
+        let mut app = try make_two{ heap = &h }
+        // A --server of the run's: neither remembered nor its token kept.
+        _ = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.9:7421", token = "run", .. }, link = 2 }
+        @expect(&t, desk::note_remembered{ &app } and app.settings.remembered_count == 1)
+        let r = app.settings.remembered[0]
+        @expect(&t, r.address[..r.address_len] == "100.64.0.7:7421" and r.name[..r.name_len] == "build box" and r.named)
+        // settings.json's servers, written and read.
+        let text = try write_text{ &h, settings = app.settings, layouts = app.layouts }
+        let read = try desk::read_settings{ text, heap = &h }
+        @expect(&t, read.settings.remembered_count == 1 and read.settings.remembered[0] == r)
+        // tokens.json: the build box's alone, as paired this run.
+        desk::set_token{ &app, server = 1, token = "b0" }
+        try desk::save_tokens{ &fs, &mem, &app, dir, tag = "t" }
+        @expect(&t, app.token_changes.len == 0)
+        let mut back = try make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &back, dir }
+        @expect(&t, get_token{ app = back, server = 1 } == "b0" and get_token{ app = back, server = 2 } == "")
+        // A token of the run's (--token) leaves what tokens.json keeps as it was.
+        desk::use_token{ app = &back, server = 1, token = "for this run" }
+        @expect(&t, back.token_changes.len == 0)
+        let mut third = try make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &third, dir }
+        @expect(&t, get_token{ app = third, server = 1 } == "b0")
+    }
+
+    fn remove_tokens { mut fs: Fs, mut h: heap::Heap, dir: []u8 } {
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        utf8::push_fmt{ b = &pb, text = @fmt("{}/tokens.json", dir) } iferr {}
+        _ = fs::remove{ &fs, path = utf8::view{ b = pb }.bytes } iferr {}
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // An app of This machine and two remembered servers, with no token yet.
+    fn make_reader { heap: *mut heap::Heap } -> !desk::App {
+        let mut app = try make_test_app{ heap }
+        _ = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.7:7421", name = "build box", named = true, remembered = true, .. }, link = 1 }
+        _ = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.9:7421", remembered = true, .. }, link = 2 }
+        return app
+    }
+
+    fn get_token { app: desk::App, server: u32 } -> []u8 from app {
+        let s = &list::items{ list = app.servers }[server]
+        return s.token[..s.token_len]
+    }
+
+    // Two runs on one folder: each writes only what it changed, over the file as it is then, so
+    // neither loses the other's token nor brings back one the other let go of.
+    #test
+    fn two_runs_keep_each_others_tokens { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/servers_two_runs", test::dir{ &t }) }
+        let dir = utf8::view{ b = db }.bytes
+        defer remove_tokens{ &fs, &h, dir }
+        remove_tokens{ &fs, &h, dir }
+        // Run A pairs with the build box; run B, started before, with the other.
+        let mut a = try make_reader{ heap = &h }
+        let mut b = try make_reader{ heap = &h }
+        desk::set_token{ app = &a, server = 1, token = "from a" }
+        try desk::save_tokens{ &fs, &mem, app = &a, dir, tag = "a" }
+        desk::set_token{ app = &b, server = 2, token = "from b" }
+        try desk::save_tokens{ &fs, &mem, app = &b, dir, tag = "b" }
+        let mut c = try make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &c, dir }
+        @expect(&t, get_token{ app = c, server = 1 } == "from a" and get_token{ app = c, server = 2 } == "from b")
+        // A removes the build box; B, which still has it, changes only its own: the build box's
+        // token stays gone.
+        desk::note_token{ app = &a, address = "100.64.0.7:7421", token = "" }
+        try desk::save_tokens{ &fs, &mem, app = &a, dir, tag = "a" }
+        desk::set_token{ app = &b, server = 2, token = "again from b" }
+        try desk::save_tokens{ &fs, &mem, app = &b, dir, tag = "b" }
+        let mut d = try make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &d, dir }
+        @expect(&t, get_token{ app = d, server = 1 } == "" and get_token{ app = d, server = 2 } == "again from b")
+    }
+
+    // A tokens.json that can't be read is kept as it is: none of it read, nothing written over it,
+    // even after a pairing.
+    #test
+    fn keeps_a_tokens_file_it_cannot_read { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/servers_bad_tokens", test::dir{ &t }) }
+        let dir = utf8::view{ b = db }.bytes
+        defer remove_tokens{ &fs, &h, dir }
+        try desk::make_folders{ &fs, dir }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/tokens.json", dir) }
+        let path = utf8::view{ b = pb }.bytes
+        let broken: []u8 = "{\"version\":1,\"tokens\":[{\"address\":\"100.64.0.7:7421\",\"tok"
+        _ = try fs::write_all{ &fs, path, bytes = broken }
+        let mut app = try make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, &app, dir }
+        @expect(&t, app.tokens_frozen and get_token{ app, server = 1 } == "")
+        desk::set_token{ &app, server = 2, token = "new" }
+        try desk::save_tokens{ &fs, &mem, &app, dir, tag = "t" }
+        let after = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
+        let kept: []u8 = after
+        @expect(&t, kept == broken)
+        // A file that went bad after the run read it: the write fails, the change waits, the file stays.
+        let mut fresh = try make_reader{ heap = &h }
+        _ = fs::remove{ &fs, path } iferr {}
+        desk::load_tokens{ &io, &fs, &mem, app = &fresh, dir }
+        _ = try fs::write_all{ &fs, path, bytes = broken }
+        desk::set_token{ app = &fresh, server = 2, token = "new" }
+        @expect(&t, desk::save_tokens{ &fs, &mem, app = &fresh, dir, tag = "t" } is err)
+        @expect(&t, fresh.tokens_frozen and fresh.token_changes.len == 1)
+        let still = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
+        let same: []u8 = still
+        @expect(&t, same == broken)
+    }
+
+    struct Frame { ui: ui::Ui, d: ui_test::Driver }
+
+    fn step { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_all{ &app, &mailbox, &mem, _ } } }
+    }
+
+    fn show_all { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+        desk::show_threads_panel{ &ui, &app, &mailbox, &mem, followed = desk::find_followed_thread{ app } }
+        desk::show_add_server{ &ui, &app, &mailbox }
+        desk::show_rename_server{ &ui, &app }
+        desk::show_remove_server{ &ui, &app, &mailbox }
+    }
+
+    fn make_frame { heap: *mut heap::Heap } -> !Frame {
+        return Frame{ ui = try make_transcript_ui{ heap }, d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
+    }
+
+    fn click { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
+        let n = find_labeled{ ui = f.ui, label } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &f.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &f.ui, button = 0, down = true, clicks = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &f.ui, button = 0, down = false, clicks = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        return true
+    }
+
+    fn get_job { value: client::Mailbox, link: u32 } -> client::Job { return client::get_link{ value, link }.job }
+
+    fn finish_pairing { mut value: client::Mailbox, link: u32 } {
+        let token: []u8 = "9f9f"
+        let job = client::get_link{ value, link }.pairing.job
+        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox" }
+    }
+
+    fn fail_code { mut value: client::Mailbox, link: u32 } {
+        let job = client::get_link{ value, link }.pairing.job
+        _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::turned_down, version = 0, why = "" }
+    }
+
+    // Add a server: a link pasted fills the address in; Connect gives a pairing to the next link;
+    // a code turned down says so; one taken adds the server, named by its machine, its token kept.
+    #test
+    fn the_add_server_dialog_pairs { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut f = try make_frame{ heap = &h }
+        desk::open_add_server{ &app }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "On that machine run zultree-server pair" })
+        @expect(&t, not is_enabled{ ui = f.ui, label = "connect" })
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "pairing code" })
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        let typed: []u8 = app.pair.address[..app.pair.address_len]
+        @expect(&t, typed == "100.64.0.12:7421" and is_enabled{ ui = f.ui, label = "connect" })
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "connect" })
+        let job = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @expect(&t, job.kind == client::JobKind::pair and job.code[..job.code_len] == "ABCDE-FGHJK" and app.pair.link == 2)
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "1 of 3" })
+        // Turned down: said, and Connect again.
+        sync::with{ guarded = &mailbox, run = fail_code{ link = 2, _ } }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The server turned the code down." } and app.pair.open)
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "connect" })
+        sync::with{ guarded = &mailbox, run = finish_pairing{ link = 2, _ } }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, not app.pair.open and app.servers.len == 3 and app.tokens_dirty)
+        let s = list::items{ list = app.servers }[2]
+        @expect(&t, s.remembered and s.name[..s.name_len] == "zbox" and s.token[..s.token_len] == "9f9f" and s.link == 2)
+        let linked = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @expect(&t, linked.kind == client::JobKind::remote and linked.token[..linked.token_len] == "9f9f")
+        // An address the app has already is said so.
+        desk::open_add_server{ &app }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "pairing code" })
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "This app has build box at that address already." } and not is_enabled{ ui = f.ui, label = "connect" })
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
+
+    fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return (n.flags & ui::NODE_DISABLED) == 0
+    }
+
+    fn has_retry_now { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.retry_now }
+
+    // A server that dropped: its row counts down to its next try, Retry asks its link for one at
+    // once, and a tab of its thread has the bar; removed, it is forgotten here: its tab closed, its
+    // link given nothing, its root gone.
+    #test
+    fn a_dropped_server_and_one_removed { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let s = desk::find_server{ &app, server = 1 }
+        s.reached = true
+        s.lost_at = app.now - 60000
+        s.retry_at = app.now + 4000
+        s.client.state = client::State::down
+        let mut f = try make_frame{ heap = &h }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "reconnecting in 4 s" })
+        // Retry gives the link its job again: what it was doing ends, and it connects at once.
+        let before = sync::with{ guarded = &mailbox, run = get_job{ link = 1, _ } }.version
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "Retry" })
+        let after = sync::with{ guarded = &mailbox, run = get_job{ link = 1, _ } }
+        @expect(&t, after.version == before + 1 and after.kind == client::JobKind::remote and after.token[..after.token_len] == "b0")
+        @expect(&t, not sync::with{ guarded = &mailbox, run = has_retry_now{ link = 1, _ } })
+        // The bar over its thread's tab.
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 600, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        ui_test::step_frame{ &d, &ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = there{ id = 1 }, _ } }
+        @expect(&t, approval_cards::has_shape_starting{ ui, text = "build box can't be reached · reconnecting in 4 s" })
+        ui_test::step_frame{ &d, &ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = here{ id = 1 }, _ } }
+        @expect(&t, not approval_cards::has_shape_starting{ ui, text = "here can't be reached" } and not approval_cards::has_shape_starting{ ui, text = "This machine can't be reached" })
+        // Removed.
+        desk::show_thread{ &app, &mailbox, &mem, thread = there{ id = 1 } }
+        let tab = desk::find_thread_tab{ tabs = app.tabs, thread = there{ id = 1 } } ifnull { return alloc::out_of_memory }
+        desk::remove_server{ &app, &mailbox, server = 1 }
+        @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab } == null and desk::count_servers{ app } == 1)
+        let job = sync::with{ guarded = &mailbox, run = get_job{ link = 1, _ } }
+        @expect(&t, job.kind == client::JobKind::none)
+        try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+        @expect(&t, list::items{ list = app.tree_rows }[0].kind == desk::TreeKind::project)
+    }
+}
+
+// ---- the review's findings, each a test (M7 step 6)
+
+namespace servers_review_tests {
+    fn get_job_of { value: client::Mailbox, link: u32 } -> client::Job { return client::get_link{ value, link }.job }
+
+    fn end_job { mut value: client::Mailbox, link: u32, job: u32 } {
+        let token: []u8 = "9f9f"
+        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox" }
+    }
+
+    // #2: a pairing's end is taken at the loop's turn, with no frame drawn: the turn asks for one.
+    #test
+    fn a_pairing_end_is_taken_without_a_frame { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try servers_tests::make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        desk::open_add_server{ &app }
+        let code: []u8 = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK"
+        for c at i in code { app.pair.code[i] = c }
+        app.pair.code_len = code.len
+        let address: []u8 = "100.64.0.12:7421"
+        for c at i in address { app.pair.address[i] = c }
+        app.pair.address_len = address.len
+        desk::start_pairing{ &app, &mailbox, address = try std::net::parse_address{ text = address }, code = "ABCDE-FGHJK" }
+        _ = desk::follow_pairing{ &app, &mailbox, lang = l10n::Lang{ .. } }
+        // Nothing new: nothing to draw.
+        @expect(&t, not desk::follow_pairing{ &app, &mailbox, lang = l10n::Lang{ .. } })
+        sync::with{ guarded = &mailbox, run = end_job{ link = 2, job = app.pair.job, _ } }
+        @expect(&t, desk::follow_pairing{ &app, &mailbox, lang = l10n::Lang{ .. } })
+        @expect(&t, app.servers.len == 3 and not app.pair.open)
+    }
+
+    // #3: the question dialog stays with the question it shows, of its server, though another
+    // server asks one meanwhile; its yes goes to that server, and only while it is connected.
+    #test
+    fn a_question_stays_with_its_server { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try servers_tests::make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        try client::ask_archive{ client = desk::find_client{ &app, server = 1 }, &mailbox, &mem, thread = 1 }
+        try client::apply{ client = desk::find_client{ &app, server = 1 }, message = proto::ToClient::reply{ request = 1, error = null, project = null, thread = null, question = proto::Question::discard{ why = "M a.txt", changes = 1 }, agent = null, made = null } }
+        let mut f = try servers_tests::make_frame{ heap = &h }
+        ui_test::step_frame{ d = &f.d, ui = &f.ui, show = desk::show_question{ &app, &mailbox, &mem, _ } }
+        @expect(&t, app.question.server == 1)
+        // This machine asks one too: the dialog still shows the build box's.
+        try client::ask_archive{ client = desk::find_client{ &app, server = 0 }, &mailbox, &mem, thread = 1 }
+        try client::apply{ client = desk::find_client{ &app, server = 0 }, message = proto::ToClient::reply{ request = 1, error = null, project = null, thread = null, question = proto::Question::discard{ why = "M b.txt", changes = 1 }, agent = null, made = null } }
+        ui_test::step_frame{ d = &f.d, ui = &f.ui, show = desk::show_question{ &app, &mailbox, &mem, _ } }
+        @expect(&t, app.question.server == 1 and app.question.request == 1)
+        // The build box drops: its yes is disabled.
+        desk::find_client{ &app, server = 1 }.state = client::State::down
+        ui_test::step_frame{ d = &f.d, ui = &f.ui, show = desk::show_question{ &app, &mailbox, &mem, _ } }
+        let yes = find_labeled{ ui = f.ui, label = "yes" } ifnull { return alloc::out_of_memory }
+        @expect(&t, (yes.flags & ui::NODE_DISABLED) != 0)
+    }
+
+    // #4: a todo menu opened on This machine's item, then the panel on the build box's project of
+    // the same ids: the menu closes and acts on nothing. Nothing goes to a server not connected.
+    #test
+    fn a_todo_menu_stays_with_its_project { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let build = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.7:7421", name = "build box", named = true, remembered = true, .. }, link = 1 } ifnull { return alloc::out_of_memory }
+        let c = desk::find_client{ &app, server = build }
+        c.state = client::State::connected
+        c.listings = 1
+        try give_project{ &app, server = build }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try todo_tests::make_pane{ heap = &h }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 4 }
+        _ = try todo_tests::take_sent{ &mailbox, &mem }
+        @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Long diffs without slowing down" })
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::menu, mods = 0 }
+        @require(&t, ui::is_popup_open{ ui = p.ui, id = desk::TODO_MENU })
+        @expect(&t, app.todos.menu.project == desk::ProjectRef{ server = 0, id = 1 })
+        // The build box's thread 9 followed: its project 1 shown, the menu closed.
+        for _ in 0..3 { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show_followed{ &app, &mailbox, &mem, followed = desk::ThreadRef{ server = build, id = 9 }, _ } } }
+        @expect(&t, app.todos.project == desk::ProjectRef{ server = build, id = 1 } and not ui::is_popup_open{ ui = p.ui, id = desk::TODO_MENU })
+        // A change asked of a server not connected goes nowhere.
+        c.state = client::State::down
+        @expect(&t, desk::ask_todo{ &app, &mailbox, &mem, project = desk::ProjectRef{ server = build, id = 1 }, change = proto::TodoChange::delete_item{ item = 8 }, kind = desk::TodoAskKind::other, target = 8, text = "" } == null)
+    }
+
+    // The build box given a project 1 and a thread 9 in it, and This machine's lists of its
+    // project 1, ids and all.
+    fn give_project { mut app: desk::App, server: u32 } -> ! {
+        let mine = client::find_todos{ client = desk::get_client{ app, server = 0 }, project = 1 } ifnull { return alloc::out_of_memory }
+        let lists = mine.*
+        let c = desk::find_client{ &app, server }
+        try list::push{ list = &c.projects, item = client::Project{ id = 1, path = client::new_text{ client = c.* }, slots = list::new(client::Slot){ realloc = std::heap::alloc, heap = app.heap } } }
+        try add_thread{ c, id = 9, project = 1 }
+        try list::push{ list = &c.todos, item = lists }
+    }
+
+    fn show_followed { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: desk::ThreadRef, mut ui: ui::Ui } {
+        desk::show_todos_panel{ &ui, &app, &mailbox, &mem, followed }
+    }
+
+    // #14: an answer asked of a thread whose server dropped (a plan's menu opened before) is not
+    // sent.
+    #test
+    fn an_answer_waits_for_its_server { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try servers_tests::make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        desk::find_client{ &app, server = 1 }.state = client::State::down
+        desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ server = 1, id = 1 }, act = desk::EntryAct::answer{ approval = 1, answer = proto::Answer::once, mode = proto::Mode::auto_edit, with_message = false }, lang = l10n::Lang{ .. } }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
+        @expect(&t, sent.len == 0)
+    }
+
+    // #11 and #12: a link pasted over another of the same length fills its address in; a code
+    // that isn't ten letters and digits, and port 0, are said so and Connect waits.
+    #test
+    fn the_dialog_reads_what_is_pasted { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try servers_tests::make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut f = try servers_tests::make_frame{ heap = &h }
+        desk::open_add_server{ &app }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "pairing code" })
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.8:7421/pair?code=ABCDE-FGHJK" }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        // All of it selected, the same length pasted over.
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.9:7421/pair?code=ABCDE-FGHJK" }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        let first: []u8 = app.pair.address[..app.pair.address_len]
+        @expect(&t, first == "100.64.0.9:7421" and is_enabled{ ui = f.ui, label = "connect" })
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.9:7421/pair/ABCDE-FGHJK/more" }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "That isn't a pairing code" } and not is_enabled{ ui = f.ui, label = "connect" })
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.9:0/pair?code=ABCDE-FGHJK" }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The address is an IP address and a port" } and not is_enabled{ ui = f.ui, label = "connect" })
+        @expect(&t, not client::is_pair_code{ code = "ABCDE-FGHJ\u{e9}" } and not client::is_pair_code{ code = "ABCDE-FGHJK-L" } and client::is_pair_code{ code = "abcde fghjk" })
+    }
+
+    fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return (n.flags & ui::NODE_DISABLED) == 0
+    }
+
+    // #15: a sole server of another machine keeps its row (and so its menu); This machine alone
+    // has none. #16: a name is shown without its control characters, cut at 64 characters.
+    #test
+    fn a_sole_remote_server_keeps_its_row_and_a_clean_name { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = desk::make_app{ heap = &h, layouts = try desk::make_layouts{ heap = &h }, settings = desk::Settings{ .. } }
+        let messy: []u8 = "build\tbox\x1b[31m\u{202E}x\u{0085}"
+        _ = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.7:7421", name = messy, named = true, remembered = true, .. }, link = 0 }
+        try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+        @expect(&t, app.tree_rows.len == 1 and list::items{ list = app.tree_rows }[0].kind == desk::TreeKind::server)
+        @expect(&t, desk::get_server_name{ app, server = 0, lang = l10n::Lang{ .. } } == "buildbox[31mx")
+        let mut long: [200]u8 = ['a'; 200]
+        let mut into: [400]u8
+        @expect(&t, client::clean_name{ text = long[..], into = into[..] }.len == 64)
+        let mut alone = try make_test_app{ heap = &h }
+        try desk::list_tree_rows{ app = &alone, lang = l10n::Lang{ .. } }
+        @expect(&t, alone.tree_rows.len == 0 or list::items{ list = alone.tree_rows }[0].kind != desk::TreeKind::server)
+    }
+
+    // #10: settings.json remembers no more servers than a run has room for beside This machine and
+    // a --server's.
+    #test
+    fn reads_no_more_servers_than_fit { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"version\":3,\"servers\":[") }
+        for i in 0..40 { try utf8::push_fmt{ &b, text = @fmt("{}{{\"address\":\"100.64.0.{}:7421\",\"name\":\"\",\"named\":false}}", if i > 0 { "," } else { "" }, i + 1) } }
+        try utf8::push_fmt{ &b, text = @fmt("]}}") }
+        let read = try desk::read_settings{ text = utf8::view{ b }.bytes, heap = &h }
+        @expect(&t, read.settings.remembered_count == desk::REMEMBERED_MOST and desk::REMEMBERED_MOST + 2 == desk::SERVERS_MOST)
+    }
+}

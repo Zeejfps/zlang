@@ -1,31 +1,46 @@
-// A client's connection to a server (PLAN.md §5.3, §6.6), run by a task of its own, and the
-// mailbox it shares with the window: the messages it received, for the window to take whole at
-// the start of a frame, and the messages the window wants sent, which a sending task sends as
-// they come. The window's thread is the only one that changes the client's data (client.ctx);
-// these tasks only move bytes.
+// A client's connections to its servers (PLAN.md §5.3, §6.6), each run by a task of its own, and
+// the mailbox they share with the window: for each link (a server's connection), the messages it
+// received, for the window to take whole at the start of a frame, and the messages the window
+// wants sent, which a sending task sends as they come. The window's thread is the only one that
+// changes the client's data (client.ctx); these tasks only move bytes.
 //
-// The task wakes the window with the `wake` it is given (a UI's, which core knows nothing of:
-// the desktop app's is ui_sdl::wake), and only when the mailbox held nothing the window had not
-// taken: a message into an empty inbox, or the connection's state changed while nothing else
-// waited. What comes before the window takes the mailbox (`take_inbox`) needs no wake of its own.
+// The mailbox has LINKS_MOST links, numbered from 0, each a server's (a client::Client names its
+// own, `link`). A task wakes the window with the `wake` it is given (a UI's, which core knows
+// nothing of: the desktop app's is ui_sdl::wake), and only when the mailbox held nothing the
+// window had not taken: a message into an empty inbox, or a link's state changed while nothing
+// else waited. What comes before the window takes the mailbox (`take_inbox`) needs no wake of its
+// own.
 //
-// The connection task connects, says hello with the token, and on `welcome` is connected: it
-// then reads every message into the inbox while its sending task empties the outbox. When the
-// connection fails or ends, it says why in the mailbox and tries again after RETRY_NS. A server
-// that refuses the hello (another version, a wrong token) is not tried again: that needs the
-// user. Messages the window queues while it is not connected wait for the next connection. A
-// `refused` that comes on a welcomed connection (a device revoked) ends it the same way.
+// A link's task connects, says hello with the token, and on `welcome` is connected: it then
+// reads every message into the inbox while its sending task empties the outbox. When the
+// connection fails or ends, it says why in the mailbox and tries again: after RETRY_FIRST_MS, then
+// twice as long each time, up to RETRY_MOST_MS, from the first again once a connection is
+// welcomed. The window can cut a wait short (`ask_retry`). A server that refuses the hello
+// (another version, a wrong token) is not tried again: that needs the user. Messages the window
+// queues while it is not connected wait for the next connection. A `refused` that comes on a
+// welcomed connection (a device revoked) ends it the same way.
 //
 // A client on the server's machine runs `run_local` instead: it reads the local token from the
 // data folder before each connection, says the server is `absent` while nothing answers on this
 // machine (and keeps trying, quietly), and starts one when the window asks (`ask_start`), with
 // the `start` it is given (launch.ctx's start_server, as the desktop app binds it).
+//
+// The desktop app runs a task for every link (`run_slot`) that waits for the window to give it a
+// job (`give_job`): a server to link to with a token, This machine with the local token, or a
+// pairing (`run_pair`: a device's code sent to a server for this device's token). A new job
+// cancels the one before.
 
-use std::{Fs, Mem, Net, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, thread, utf8, websocket}
+use std::{Fs, Mem, Net, Proc, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, utf8, websocket}
 
 namespace client {
     const SECOND: u64 = 1000000000
-    const RETRY_NS: u64 = 2 * SECOND
+    // A link's waits between tries: the first, and the longest it doubles up to (milliseconds).
+    const RETRY_FIRST_MS: u64 = 1000
+    const RETRY_MOST_MS: u64 = 30000
+    // How long a pairing waits for the server's answer, from its start.
+    const PAIR_NS: u64 = 10 * SECOND
+    // The links of a mailbox: the most servers a client links to at once.
+    const LINKS_MOST: usize = 32
     // The longest message the client takes from a server.
     const MESSAGE_MOST: usize = 16777216
     // The most bytes of why a connection failed that are kept.
@@ -44,72 +59,167 @@ namespace client {
         start_failed,   // run_local: the server didn't start (`why`); not tried again until the window asks
     }
 
-    // What the connection task and the window share, under one lock. A binary message (a
-    // picture: proto::PictureHead) is kept in the inbox and the outbox after a zero byte, which
-    // no JSON text starts with (BINARY).
-    struct Mailbox {
-        heap: *mut heap::Heap,
-        inbox: list::List([]mut u8, heap::Heap),    // messages received, oldest first, from `heap`
-        outbox: list::List([]mut u8, heap::Heap),   // messages to send, oldest first, from `heap`
+    // What a link's task is to do (give_job): nothing; link to a server with a token (`remote`);
+    // link to the server on this machine with the local token (`local`, run_local); or pair with a
+    // server (`pair`: the code and this device's name, run_pair).
+    enum JobKind: u8 { none, remote, local, pair }
+
+    // A job, as the window gives it: its kind, the server's address and its name in the
+    // handshake (`host`), and a remote's token, or a pairing's code, this device's name and how
+    // long it waits for the server (`within_ns`). `version` counts the jobs given the link: a new
+    // one cancels the one before.
+    struct Job {
+        kind: JobKind = JobKind::none, version: u32 = 0,
+        address: net::Address = net::Address{ ip = net::LOOPBACK_V4, port = 0 },
+        host: [80]u8 = [0; 80], host_len: usize = 0,
+        token: [64]u8 = [0; 64], token_len: usize = 0,
+        code: [64]u8 = [0; 64], code_len: usize = 0,
+        name: [128]u8 = [0; 128], name_len: usize = 0, within_ns: u64 = PAIR_NS,
+    }
+
+    // How a pairing failed: not at all; the server turned the code down (used, old or wrong;
+    // it waits a fixed time before it says so); no answer within PAIR_NS (or nothing to connect
+    // to); the server speaks another version of the protocol (`version`, its); anything else (`why`).
+    enum PairFailure: u8 { none, turned_down, no_answer, version, other }
+
+    // A pairing as it goes (run_pair), for the job `job`: its step (1 connecting, 2 sending the
+    // code, 3 getting this device's token; 0 not begun), whether it ended, and how: the token
+    // the server gave, the device this is, the server's machine's name; or why it failed.
+    struct Pairing {
+        job: u32 = 0, step: u8 = 0, done: bool = false, failure: PairFailure = PairFailure::none, version: u32 = 0,
+        why: [240]u8 = [0; 240], why_len: usize = 0,
+        token: [64]u8 = [0; 64], token_len: usize = 0, device: u32 = 0,
+        machine: [128]u8 = [0; 128], machine_len: usize = 0,
+    }
+
+    // A link: one server's part of the mailbox. A binary message (a picture: proto::PictureHead)
+    // is kept in the inbox and the outbox after a zero byte, which no JSON text starts with
+    // (BINARY).
+    struct Link {
+        inbox: list::List([]mut u8, heap::Heap),    // messages received, oldest first, from the mailbox's heap
+        outbox: list::List([]mut u8, heap::Heap),   // messages to send, oldest first, from the mailbox's heap
         state: State,
         connections: u64,                           // how many times it was welcomed
         device: u32,                                // the device the last welcome said it is (0: the local token's)
+        machine: [128]u8, machine_len: usize,       // the server's machine, as the last welcome named it (empty: unknown)
         carried: list::List(u32, heap::Heap),       // the requests still in the outbox when it was welcomed last: they go on that connection
         why: [240]u8,                               // why it is down or refused
         why_len: usize,
-        waiting: bool,                              // something waits that the window has not taken, and it was woken for it
+        refusal: ?proto::Refusal,                   // refused: why, as the server said it
+        server_version: u32,                        // refused: the server's protocol version
+        retry_ms: u64,                              // down or absent: the wait before the next try
+        tries: u64,                                 // how many waits it began (each a retry_ms)
+        retry_now: bool,                            // the window asked to try again at once
         start_asked: bool,                          // run_local: the window asked for a server to be started
         start_service: bool,                        // and to install its service (it then starts at each login)
+        job: Job,                                   // what its task is to do
+        pairing: Pairing,                           // a pairing job's progress
+    }
+
+    // What the connection tasks and the window share, under one lock: every link, and whether
+    // something waits that the window has not taken, and it was woken for it.
+    struct Mailbox {
+        heap: *mut heap::Heap,
+        links: list::List(Link, heap::Heap),
+        waiting: bool,
     }
 
     fn new_mailbox { heap: *mut heap::Heap } -> Mailbox {
-        return Mailbox{
-            heap,
-            inbox = list::new([]mut u8){ realloc = heap::alloc, heap },
-            outbox = list::new([]mut u8){ realloc = heap::alloc, heap },
-            state = State::connecting,
-            connections = 0,
-            device = 0,
-            why = [0; 240],
-            why_len = 0,
-            waiting = false,
-            start_asked = false,
-            start_service = false,
-            carried = list::new(u32){ realloc = heap::alloc, heap },
+        let mut links = list::new(Link){ realloc = heap::alloc, heap }
+        for _ in 0..LINKS_MOST {
+            list::push{ list = &links, item = Link{
+                inbox = list::new([]mut u8){ realloc = heap::alloc, heap },
+                outbox = list::new([]mut u8){ realloc = heap::alloc, heap },
+                state = State::connecting, connections = 0, device = 0, machine = [0; 128], machine_len = 0,
+                carried = list::new(u32){ realloc = heap::alloc, heap },
+                why = [0; 240], why_len = 0, refusal = null, server_version = 0, retry_ms = 0, tries = 0, retry_now = false,
+                start_asked = false, start_service = false, job = Job{ .. }, pairing = Pairing{ .. },
+            } } iferr {}
         }
+        return Mailbox{ heap, links, waiting = false }
+    }
+
+    // Link `link` of the mailbox.
+    fn find_link { mut value: Mailbox, link: u32 } -> *mut Link from value {
+        return &list::items{ list = value.links }[link]
+    }
+
+    // Link `link` as it is.
+    fn get_link { value: Mailbox, link: u32 } -> Link {
+        return list::items{ list = value.links }[link]
     }
 
     // Where a client connects, and with what.
     struct Server { address: net::Address, host: []u8, token: []u8 }
 
-    error refused{ reason: proto::Refusal }
+    error refused{ reason: proto::Refusal, version: u32 }
     error not_welcomed
 
-    // Runs the connection until the task is cancelled, waking the window with `wake` when the
+    // Runs link `link` until the task is cancelled, waking the window with `wake` when the
     // mailbox has something for it.
-    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, wake: &thread fn{} } -> ! {
+    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
         let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
+        let mut wait = RETRY_FIRST_MS
         while true {
-            tell_state{ &mailbox, state = State::connecting, why = "", wake }
-            let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, server, into, wake }
+            tell_state{ &mailbox, link, state = State::connecting, why = "", wake }
+            let before = sync::with{ guarded = &mailbox, run = count_connections{ link, _ } }
+            let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server, into, wake }
             if ended == State::refused { return }
             // Nothing answers yet: tried again, as after any other failure.
-            if ended == State::absent { tell_state{ &mailbox, state = State::down, why = "nothing answers on the server's address", wake } }
-            // Cancelled, it returns at once, and the next connect fails with task::cancelled.
-            thread::sleep{ &threads, nanoseconds = RETRY_NS }
+            if ended == State::absent { tell_state{ &mailbox, link, state = State::down, why = "nothing answers on the server's address", wake } }
+            // Welcomed meanwhile: the waits start again from the first.
+            if sync::with{ guarded = &mailbox, run = count_connections{ link, _ } } != before { wait = RETRY_FIRST_MS }
+            // Cancelled, it returns at once.
+            try wait_retry{ &threads, &mailbox, link, ms = wait, wake }
+            wait = @min(wait * 2, RETRY_MOST_MS)
         }
     }
+
+    fn count_connections { value: Mailbox, link: u32 } -> u64 { return list::items{ list = value.links }[link].connections }
+
+    // The wait before link `link`'s next try, `ms` long, told to the window, or until the window
+    // asks for a try at once (ask_retry) or a start (ask_start). Fails only with task::cancelled.
+    fn wait_retry { mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), link: u32, ms: u64, wake: &fn{} } -> error(task::cancelled)! {
+        if sync::with{ guarded = &mailbox, run = set_retry{ link, ms, _ } } { wake{} }
+        let waited = task::run_within{ cancel = &threads, nanoseconds = ms * 1000000, run = sync::when{ &threads, guarded = &mailbox, ready = has_retry{ link, _ }, run = take_retry{ link, _ }, _ } }
+        if waited is err{ error } { if error is task::cancelled { return task::cancelled } }
+    }
+
+    // Whether the window is to be woken.
+    fn set_retry { mut value: Mailbox, link: u32, ms: u64 } -> bool {
+        let l = find_link{ &value, link }
+        l.retry_ms = ms
+        l.tries = l.tries + 1
+        return mark_waiting{ &value }
+    }
+
+    fn has_retry { value: Mailbox, link: u32 } -> bool {
+        let l = list::items{ list = value.links }[link]
+        return l.retry_now or l.start_asked
+    }
+
+    // A try asked for at once, taken (a start is run_local's to take).
+    fn take_retry { mut value: Mailbox, link: u32 } -> ! {
+        find_link{ &value, link }.retry_now = false
+    }
+
+    // Asks link `link` to try again at once, if it waits to.
+    fn ask_retry { mut mailbox: sync::Guarded(Mailbox), link: u32 } {
+        sync::with{ guarded = &mailbox, run = set_retry_now{ link, _ } }
+    }
+
+    fn set_retry_now { mut value: Mailbox, link: u32 } { find_link{ &value, link }.retry_now = true }
 
     // One connection (talk), and the state it left, told to the window: `down` after a failure
     // or the server's end, `refused` after a refusal, `absent` where nothing answers on the
     // server's address (told only where `absent` is). Fails only with task::cancelled.
-    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
-        let r = talk{ &net, &threads, &random, &mem, &mailbox, server, into, wake }
+    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
+        let r = talk{ &net, &threads, &random, &mem, &mailbox, link, server, into, wake }
         let error = match r {
             ok => {
-                tell_state{ &mailbox, state = State::down, why = "the server closed the connection", wake }
+                tell_state{ &mailbox, link, state = State::down, why = "the server closed the connection", wake }
                 return State::down
             }
             err{ error } => error,
@@ -120,18 +230,36 @@ namespace client {
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
         utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
         let why = utf8::view{ b }.bytes
-        if error is refused{ reason } {
-            tell_state{ &mailbox, state = State::refused, why = match reason {
+        if error is refused{ reason, version } {
+            let mut vb: [240]u8
+            let said = match reason {
                 revoked => "this device was revoked on the server: it connects again once it pairs anew",
                 wrong_token => "the server doesn't know this device's token",
-                wrong_version => "the server speaks another version of the protocol",
+                wrong_version => write_versions{ version, into = vb[..] },
                 else => why,
-            }, wake }
+            }
+            if sync::with{ guarded = &mailbox, run = set_refused{ link, reason, version, why = said, _ } } { wake{} }
             return State::refused
         }
         if error is net::refused { return State::absent }
-        tell_state{ &mailbox, state = State::down, why, wake }
+        tell_state{ &mailbox, link, state = State::down, why, wake }
         return State::down
+    }
+
+    // "the server speaks protocol 15; this app speaks 16", into `into`.
+    fn write_versions { version: u32, into: []mut u8 } -> []u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text = @fmt("the server speaks protocol {}; this app speaks {}", version, proto::VERSION) } iferr {}
+        return utf8::view{ b }.bytes
+    }
+
+    // Whether the window is to be woken.
+    fn set_refused { mut value: Mailbox, link: u32, reason: proto::Refusal, version: u32, why: []u8 } -> bool {
+        let l = find_link{ &value, link }
+        l.refusal = reason
+        l.server_version = version
+        return set_state{ &value, link, state = State::refused, why }
     }
 
     // run_link for a client on the server's machine, as the header says: the server listens on
@@ -139,7 +267,7 @@ namespace client {
     // starts one (launch.ctx's start_server, bound) as the window asks, installing its service
     // where `service`.
     fn run_local {
-        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut mailbox: sync::Guarded(Mailbox),
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut mailbox: sync::Guarded(Mailbox), link: u32,
         address: net::Address, host: []u8, data: []u8, start: &thread fn{ service: bool, mut why: Why } -> !, wake: &thread fn{},
     } -> ! {
         let mut h = heap::new{ &mem }
@@ -148,38 +276,42 @@ namespace client {
         let mut token: [64]u8
         // Nothing answered the last time: the state stays `absent` while it tries again.
         let mut quiet = false
+        let mut wait = RETRY_FIRST_MS
         while true {
-            if let service = sync::with{ guarded = &mailbox, run = take_start{ _ } } {
-                tell_state{ &mailbox, state = State::starting, why = "", wake }
+            if let service = sync::with{ guarded = &mailbox, run = take_start{ link, _ } } {
+                tell_state{ &mailbox, link, state = State::starting, why = "", wake }
                 let mut why: Why
                 let started = start{ service, &why }
                 if started is err{ error } {
                     if error is task::cancelled { return error }
                     let mut wb: [240]u8
-                    tell_state{ &mailbox, state = State::start_failed, why = write_start_failure{ error, why, into = wb[..] }, wake }
+                    tell_state{ &mailbox, link, state = State::start_failed, why = write_start_failure{ error, why, into = wb[..] }, wake }
                     // Not tried again until the window asks.
-                    try sync::when{ &threads, guarded = &mailbox, ready = has_start{ _ }, run = notice{ _ } }
+                    try sync::when{ &threads, guarded = &mailbox, ready = has_start{ link, _ }, run = notice{ _ } }
                     continue
                 }
                 quiet = false
+                wait = RETRY_FIRST_MS
             }
             if read_local_token{ &fs, data, into = &token } is err {
-                if not quiet { tell_state{ &mailbox, state = State::absent, why = "", wake } }
+                if not quiet { tell_state{ &mailbox, link, state = State::absent, why = "", wake } }
                 quiet = true
             } else {
-                if not quiet { tell_state{ &mailbox, state = State::connecting, why = "", wake } }
-                let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, server = Server{ address, host, token = token[..] }, into, wake }
+                if not quiet { tell_state{ &mailbox, link, state = State::connecting, why = "", wake } }
+                let before = sync::with{ guarded = &mailbox, run = count_connections{ link, _ } }
+                let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address, host, token = token[..] }, into, wake }
                 if ended == State::refused { return }
                 if ended == State::absent {
-                    if not quiet { tell_state{ &mailbox, state = State::absent, why = "", wake } }
+                    if not quiet { tell_state{ &mailbox, link, state = State::absent, why = "", wake } }
                     quiet = true
                 } else {
                     quiet = false
                 }
+                if sync::with{ guarded = &mailbox, run = count_connections{ link, _ } } != before { wait = RETRY_FIRST_MS }
             }
-            // RETRY_NS, or less if the window asks for a start meanwhile.
-            let waited = task::run_within{ cancel = &threads, nanoseconds = RETRY_NS, run = sync::when{ &threads, guarded = &mailbox, ready = has_start{ _ }, run = notice{ _ }, _ } }
-            if waited is err{ error } { if error is task::cancelled { return error } }
+            // The wait, or less if the window asks for a try or a start meanwhile.
+            try wait_retry{ &threads, &mailbox, link, ms = wait, wake }
+            wait = @min(wait * 2, RETRY_MOST_MS)
         }
     }
 
@@ -198,45 +330,51 @@ namespace client {
         return utf8::view{ b }.bytes
     }
 
-    // Asks run_local to start a server on this machine, installing its service where `service`.
-    fn ask_start { mut mailbox: sync::Guarded(Mailbox), service: bool } {
-        sync::with{ guarded = &mailbox, run = set_start{ service, _ } }
+    // Asks link `link`'s run_local to start a server on this machine, installing its service where
+    // `service`.
+    fn ask_start { mut mailbox: sync::Guarded(Mailbox), link: u32, service: bool } {
+        sync::with{ guarded = &mailbox, run = set_start{ link, service, _ } }
     }
 
-    fn set_start { mut value: Mailbox, service: bool } {
-        value.start_asked = true
-        value.start_service = service
+    fn set_start { mut value: Mailbox, link: u32, service: bool } {
+        let l = find_link{ &value, link }
+        l.start_asked = true
+        l.start_service = service
     }
 
     // A start asked for, taken: whether to install the service; null if none was asked.
-    fn take_start { mut value: Mailbox } -> ?bool {
-        if not value.start_asked { return null }
-        value.start_asked = false
-        return value.start_service
+    fn take_start { mut value: Mailbox, link: u32 } -> ?bool {
+        let l = find_link{ &value, link }
+        if not l.start_asked { return null }
+        l.start_asked = false
+        return l.start_service
     }
 
-    fn has_start { value: Mailbox } -> bool { return value.start_asked }
+    fn has_start { value: Mailbox, link: u32 } -> bool { return list::items{ list = value.links }[link].start_asked }
 
     // What a wait for a start asked takes: nothing (run_local takes the ask itself).
     fn notice { mut value: Mailbox } -> ! {}
 
-    // The connection's state, told to the window: woken if nothing else waited for it.
-    fn tell_state { mut mailbox: sync::Guarded(Mailbox), state: State, why: []u8, wake: &fn{} } {
-        if sync::with{ guarded = &mailbox, run = set_state{ state, why, _ } } { wake{} }
+    // Link `link`'s state, told to the window: woken if nothing else waited for it.
+    fn tell_state { mut mailbox: sync::Guarded(Mailbox), link: u32, state: State, why: []u8, wake: &fn{} } {
+        if sync::with{ guarded = &mailbox, run = set_state{ link, state, why, _ } } { wake{} }
     }
 
     // Whether the window is to be woken.
-    fn set_state { mut value: Mailbox, state: State, why: []u8 } -> bool {
-        value.state = state
-        let n = @min(why.len, value.why.len)
-        slice::copy(u8){ dst = value.why[..n], src = why[..n] }
-        value.why_len = n
+    fn set_state { mut value: Mailbox, link: u32, state: State, why: []u8 } -> bool {
+        let l = find_link{ &value, link }
+        l.state = state
+        if state != State::refused { l.refusal = null }
+        let n = @min(why.len, l.why.len)
+        slice::copy(u8){ dst = l.why[..n], src = why[..n] }
+        l.why_len = n
         return mark_waiting{ &value }
     }
 
-    // A message received, into the inbox: the window woken if nothing else waited for it.
-    fn deliver { mut mailbox: sync::Guarded(Mailbox), bytes: []mut u8, wake: &fn{} } -> ! {
-        if try sync::with{ guarded = &mailbox, run = post{ bytes, _ } } { wake{} }
+    // A message received on link `link`, into its inbox: the window woken if nothing else waited
+    // for it.
+    fn deliver { mut mailbox: sync::Guarded(Mailbox), link: u32, bytes: []mut u8, wake: &fn{} } -> ! {
+        if try sync::with{ guarded = &mailbox, run = post{ link, bytes, _ } } { wake{} }
     }
 
     // Marks that the mailbox has something the window has not taken: whether it had nothing, so
@@ -248,7 +386,7 @@ namespace client {
     }
 
     // One connection, from connecting to its end.
-    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, into: []mut u8, wake: &fn{} } -> ! {
+    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, into: []mut u8, wake: &fn{} } -> ! {
         let tcp = try net::connect{ &net, address = server.address }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [16384]u8
@@ -260,14 +398,14 @@ namespace client {
         let mut wf = fixed::new{ buf = wb[..] }
         let mut reader = json::Reader{ input = text.bytes, .. }
         let answer = proto::read_to_client{ &reader, heap = &wf, realloc = fixed::alloc } iferr { return not_welcomed }
-        if answer is refused{ reason } { return refused{ reason } }
-        let welcome{ device } = answer else { return not_welcomed }
-        if try sync::with{ guarded = &mailbox, run = welcome{ device, _ } } { wake{} }
+        if answer is refused{ reason, version } { return refused{ reason, version } }
+        let welcome{ device, machine } = answer else { return not_welcomed }
+        if try sync::with{ guarded = &mailbox, run = welcome{ link, device, machine = machine ifnull "", _ } } { wake{} }
 
         let mut sending: task::Task(!)
-        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, sender = &socket.sender, _ } }
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, link, sender = &socket.sender, _ } }
         let mut h = heap::new{ &mem }
-        let received = receive_all{ &net, &threads, &mailbox, &h, receiver = &socket.receiver, sender = &socket.sender, into, wake }
+        let received = receive_all{ &net, &threads, &mailbox, &h, link, receiver = &socket.receiver, sender = &socket.sender, into, wake }
         _ = task::cancel{ &threads, task = &sending }
         return received
     }
@@ -277,51 +415,55 @@ namespace client {
     // are dropped, and their `send` is refused for want of them (the composer keeps them until it
     // hears: PLAN.md §6.3). The requests of the text messages left are noted (`carried`): they go
     // on this connection, and their replies come on it.
-    fn welcome { mut value: Mailbox, device: u32 } -> !bool {
-        value.state = State::connected
-        value.device = device
-        value.connections = value.connections + 1
-        value.why_len = 0
-        list::clear{ list = &value.carried }
-        let items = list::items{ list = value.outbox }
+    fn welcome { mut value: Mailbox, link: u32, device: u32, machine: []u8 } -> !bool {
+        let heap = value.heap
+        let l = find_link{ &value, link }
+        l.state = State::connected
+        l.device = device
+        l.machine_len = clean_name{ text = machine, into = l.machine[..] }.len
+        l.connections = l.connections + 1
+        l.why_len = 0
+        l.refusal = null
+        list::clear{ list = &l.carried }
+        let items = list::items{ list = l.outbox }
         let mut kept: usize = 0
-        for m in items {
-            if m.len > 0 and m[0] == BINARY {
-                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = m, count = 0 }
+        for msg in items {
+            if msg.len > 0 and msg[0] == BINARY {
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = msg, count = 0 }
                 continue
             }
-            if let r = proto::find_request{ text = m } { try list::push{ list = &value.carried, item = r } }
-            items[kept] = m
+            if let r = proto::find_request{ text = msg } { try list::push{ list = &l.carried, item = r } }
+            items[kept] = msg
             kept = kept + 1
         }
-        value.outbox.len = kept
+        l.outbox.len = kept
         return mark_waiting{ &value }
     }
 
-    // Whether request `request` was in the outbox when the connection was welcomed last.
-    fn is_carried { value: Mailbox, request: u32 } -> bool {
-        for r in list::items{ list = value.carried } { if r == request { return true } }
+    // Whether request `request` was in link `link`'s outbox when it was welcomed last.
+    fn is_carried { value: Mailbox, link: u32, request: u32 } -> bool {
+        for r in list::items{ list = list::items{ list = value.links }[link].carried } { if r == request { return true } }
         return false
     }
 
     // Every message, into the inbox, until the connection ends.
-    fn receive_all { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
+    fn receive_all { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, link: u32, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
         while true {
             let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
             match message {
                 text{ text } => {
                     let mut rb: [64]u8
                     let mut rf = fixed::new{ buf = rb[..] }
-                    if let reason = proto::find_refusal{ text = text.bytes, heap = &rf, realloc = fixed::alloc } { return refused{ reason } }
+                    if let reason = proto::find_refusal{ text = text.bytes, heap = &rf, realloc = fixed::alloc } { return refused{ reason, version = proto::VERSION } }
                     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.bytes.len }
                     slice::copy(u8){ dst = copy, src = text.bytes }
-                    try deliver{ &mailbox, bytes = copy, wake }
+                    try deliver{ &mailbox, link, bytes = copy, wake }
                 }
                 binary{ bytes } => {
                     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len + 1 }
                     copy[0] = BINARY
                     slice::copy(u8){ dst = copy[1..], src = bytes }
-                    try deliver{ &mailbox, bytes = copy, wake }
+                    try deliver{ &mailbox, link, bytes = copy, wake }
                 }
                 close => { return }
             }
@@ -329,16 +471,16 @@ namespace client {
     }
 
     // Whether the window is to be woken.
-    fn post { mut value: Mailbox, bytes: []mut u8 } -> !bool {
-        try list::push{ list = &value.inbox, item = bytes }
+    fn post { mut value: Mailbox, link: u32, bytes: []mut u8 } -> !bool {
+        try list::push{ list = &find_link{ &value, link }.inbox, item = bytes }
         return mark_waiting{ &value }
     }
 
-    // Sends the outbox's messages as they come, until it is cancelled or a send fails.
-    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), mut sender: websocket::Sender } -> ! {
+    // Sends link `link`'s outbox's messages as they come, until it is cancelled or a send fails.
+    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, mut sender: websocket::Sender } -> ! {
         let mut h = heap::new{ &mem }
         while true {
-            let bytes = try sync::when{ &threads, guarded = &mailbox, ready = has_outgoing{ _ }, run = take_outgoing{ &mem, _ } }
+            let bytes = try sync::when{ &threads, guarded = &mailbox, ready = has_outgoing{ link, _ }, run = take_outgoing{ &mem, link, _ } }
             let binary = bytes.len > 0 and bytes[0] == BINARY
             let sent = if binary { websocket::send_binary{ &net, &threads, &sender, bytes = bytes[1..] } } else { websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } } }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
@@ -346,19 +488,21 @@ namespace client {
         }
     }
 
-    fn has_outgoing { value: Mailbox } -> bool { return value.outbox.len > 0 }
+    fn has_outgoing { value: Mailbox, link: u32 } -> bool { return list::items{ list = value.links }[link].outbox.len > 0 }
 
     // The oldest message to send, out of the outbox, copied into memory from std's heap that the
     // caller frees.
-    fn take_outgoing { mut value: Mailbox, mut mem: Mem } -> ![]mut u8 {
-        let items = list::items{ list = value.outbox }
+    fn take_outgoing { mut value: Mailbox, mut mem: Mem, link: u32 } -> ![]mut u8 {
+        let heap = value.heap
+        let l = find_link{ &value, link }
+        let items = list::items{ list = l.outbox }
         let first = items[0]
         let mut h = heap::new{ &mem }
         let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = first.len }
         slice::copy(u8){ dst = copy, src = first }
         for i in 1..items.len { items[i - 1] = items[i] }
-        _ = list::pop{ list = &value.outbox }
-        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = first, count = 0 }
+        _ = list::pop{ list = &l.outbox }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = first, count = 0 }
         return copy
     }
 
@@ -369,5 +513,205 @@ namespace client {
         defer json::free{ &writer }
         try proto::write_to_server{ &writer, value = message }
         try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+
+    // ---- jobs
+
+    // Gives link `link`'s task (run_slot) a job, which cancels the one it runs: what it was told
+    // of the old one stays until the new one tells otherwise, but a pairing's starts afresh. The
+    // job's version.
+    fn give_job { mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job } -> u32 {
+        return sync::with{ guarded = &mailbox, run = set_job{ link, job, _ } }
+    }
+
+    fn set_job { mut value: Mailbox, link: u32, job: Job } -> u32 {
+        let l = find_link{ &value, link }
+        let version = l.job.version +% 1
+        l.job = job
+        l.job.version = version
+        l.retry_now = false
+        l.start_asked = false
+        if job.kind == JobKind::pair { l.pairing = Pairing{ job = version, .. } }
+        return version
+    }
+
+    fn has_new_job { value: Mailbox, link: u32, seen: u32 } -> bool { return list::items{ list = value.links }[link].job.version != seen }
+
+    fn take_job { mut value: Mailbox, link: u32 } -> !Job { return find_link{ &value, link }.job }
+
+    // Link `link`'s task: each job the window gives it (give_job), run until the next comes, until
+    // it is cancelled. A local job starts a server with `exe` on the data folder `data` (launch.ctx).
+    fn run_slot {
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut mailbox: sync::Guarded(Mailbox),
+        link: u32, data: []u8, exe: []u8, wake: &thread fn{},
+    } -> ! {
+        let mut seen: u32 = 0
+        while true {
+            let job = try sync::when{ &threads, guarded = &mailbox, ready = has_new_job{ link, seen, _ }, run = take_job{ link, _ } }
+            seen = job.version
+            if job.kind == JobKind::none { continue }
+            let mut running: task::Task(!)
+            try task::start_concurrent{ &threads, task = &running, run = run_job{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link, job, data, exe, wake, _ } }
+            try sync::when{ &threads, guarded = &mailbox, ready = has_new_job{ link, seen, _ }, run = notice{ _ } }
+            _ = task::cancel{ &threads, task = &running }
+        }
+    }
+
+    fn run_job {
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut mailbox: sync::Guarded(Mailbox),
+        link: u32, job: Job, data: []u8, exe: []u8, wake: &thread fn{},
+    } -> ! {
+        let host = job.host[..job.host_len]
+        match job.kind {
+            remote => { return try run_link{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address = job.address, host, token = job.token[..job.token_len] }, wake } }
+            local => { return try run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link, address = job.address, host, data, start = launch_server{ &proc, &fs, exe, data, address = job.address, _ }, wake } }
+            pair => { return try run_pair{ &net, &threads, &random, &mem, &mailbox, link, job, wake } }
+            none => {}
+        }
+    }
+
+    // ---- pairing
+
+    // A pairing (PLAN.md §5.2), as the Add a server dialog asks for it: connect to the job's
+    // address, send its code and this device's name, and take this device's token, each step told
+    // to the window (Pairing), within the job's time (PAIR_NS unless it says). The connection is closed once the token came; the
+    // link's next job uses it.
+    fn run_pair { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &thread fn{} } -> ! {
+        tell_pairing{ &mailbox, link, job = job.version, step = 1, wake }
+        let r = task::run_within{ cancel = &threads, nanoseconds = job.within_ns, run = pair_once{ &net, &threads, &random, &mem, &mailbox, link, job, wake, _ } }
+        let error = match r {
+            ok => { return }
+            err{ error } => error,
+        }
+        if error is task::cancelled { return error }
+        let mut buf: [240]u8
+        let mut f = fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+        let why = utf8::view{ b }.bytes
+        let failure = if error is refused{ reason } {
+            match reason { wrong_code => PairFailure::turned_down, wrong_version => PairFailure::version, else => PairFailure::other }
+        } else if error is task::deadline_passed or error is net::refused or error is net::unreachable or error is net::timed_out {
+            PairFailure::no_answer
+        } else { PairFailure::other }
+        let version = if error is refused{ version } { version } else { 0 }
+        if sync::with{ guarded = &mailbox, run = fail_pairing{ link, job = job.version, failure, version, why, _ } } { wake{} }
+    }
+
+    fn pair_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &fn{} } -> ! {
+        let tcp = try net::connect{ &net, address = job.address }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = job.host[..job.host_len], target = "/", protocols = [], headers = [] }
+        tell_pairing{ &mailbox, link, job = job.version, step = 2, wake }
+        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, code = job.code[..job.code_len], name = job.name[..job.name_len] } }
+        let mut into: [16384]u8
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        tell_pairing{ &mailbox, link, job = job.version, step = 3, wake }
+        let text{ text } = first else { return not_welcomed }
+        let mut rb: [16384]u8
+        let mut rf = fixed::new{ buf = rb[..] }
+        let mut reader = json::Reader{ input = text.bytes, .. }
+        let answer = proto::read_to_client{ &reader, heap = &rf, realloc = fixed::alloc } iferr { return not_welcomed }
+        if answer is refused{ reason, version } { return refused{ reason, version } }
+        let paired{ device, token, machine } = answer else { return not_welcomed }
+        _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "paired" } } iferr {}
+        if sync::with{ guarded = &mailbox, run = end_pairing{ link, job = job.version, device, token, machine = machine ifnull "", _ } } { wake{} }
+    }
+
+    fn tell_pairing { mut mailbox: sync::Guarded(Mailbox), link: u32, job: u32, step: u8, wake: &fn{} } {
+        if sync::with{ guarded = &mailbox, run = set_pair_step{ link, job, step, _ } } { wake{} }
+    }
+
+    // A pairing's step, its end and its failure are told for the job they are of (`job`, its
+    // version): one a newer job took the place of says nothing, however late it comes.
+    // Whether the window is to be woken.
+    fn set_pair_step { mut value: Mailbox, link: u32, job: u32, step: u8 } -> bool {
+        let p = &find_link{ &value, link }.pairing
+        if p.job != job or p.done { return false }
+        p.step = step
+        return mark_waiting{ &value }
+    }
+
+    // Whether the window is to be woken.
+    fn end_pairing { mut value: Mailbox, link: u32, job: u32, device: u32, token: []u8, machine: []u8 } -> bool {
+        let p = &find_link{ &value, link }.pairing
+        if p.job != job or p.done { return false }
+        p.done = true
+        p.device = device
+        let n = @min(token.len, p.token.len)
+        slice::copy(u8){ dst = p.token[..n], src = token[..n] }
+        p.token_len = n
+        p.machine_len = clean_name{ text = machine, into = p.machine[..] }.len
+        return mark_waiting{ &value }
+    }
+
+    // Whether the window is to be woken.
+    fn fail_pairing { mut value: Mailbox, link: u32, job: u32, failure: PairFailure, version: u32, why: []u8 } -> bool {
+        let p = &find_link{ &value, link }.pairing
+        if p.job != job or p.done { return false }
+        p.done = true
+        p.failure = failure
+        p.version = version
+        let n = @min(why.len, p.why.len)
+        slice::copy(u8){ dst = p.why[..n], src = why[..n] }
+        p.why_len = n
+        return mark_waiting{ &value }
+    }
+
+    // Link `link`'s pairing as it stands.
+    fn get_pairing { mut mailbox: sync::Guarded(Mailbox), link: u32 } -> Pairing {
+        return sync::with{ guarded = &mailbox, run = read_pairing{ link, _ } }
+    }
+
+    fn read_pairing { value: Mailbox, link: u32 } -> Pairing { return list::items{ list = value.links }[link].pairing }
+
+    // ---- pairing links
+
+    // Whether `code` is a pairing code as `zultree-server pair` shows one: ten letters and digits
+    // (ASCII), with dashes or spaces between them as it pleases, at most 32 bytes in all.
+    fn is_pair_code { code: []u8 } -> bool {
+        if code.len > 32 { return false }
+        let mut n: usize = 0
+        for c in code {
+            if c == '-' or c == ' ' { continue }
+            if not (c is 'a'..='z' or c is 'A'..='Z' or c is '0'..='9') { return false }
+            n = n + 1
+        }
+        return n == 10
+    }
+
+    // What a pairing link or code says (PLAN.md §5.2): `zultree://HOST:PORT/pair?code=CODE` (or
+    // `/pair/CODE`), as `zultree-server pair` shows it, gives the address and the code; anything
+    // else is a code alone, without spaces at its ends.
+    struct PairLink { address: []u8 = "", code: []u8 = "" }
+
+    fn read_pair_link { text: []u8 } -> PairLink from text {
+        let mut a: usize = 0
+        let mut z = text.len
+        while a < z and (text[a] == ' ' or text[a] == '\t' or text[a] == '\n' or text[a] == '\r') { a = a + 1 }
+        while z > a and (text[z - 1] == ' ' or text[z - 1] == '\t' or text[z - 1] == '\n' or text[z - 1] == '\r') { z = z - 1 }
+        let t = text[a..z]
+        let scheme: []u8 = "zultree://"
+        if t.len < scheme.len or t[..scheme.len] != scheme { return PairLink{ code = t, .. } }
+        let rest = t[scheme.len..]
+        let mut slash = rest.len
+        for c at i in rest {
+            if c == '/' {
+                slash = i
+                break
+            }
+        }
+        let address = rest[..slash]
+        let path = rest[slash..]
+        let mut code: []u8 = ""
+        let query: []u8 = "/pair?code="
+        let tail: []u8 = "/pair/"
+        if path.len >= query.len and path[..query.len] == query {
+            code = path[query.len..]
+        } else if path.len >= tail.len and path[..tail.len] == tail {
+            code = path[tail.len..]
+        }
+        return PairLink{ address, code }
     }
 }

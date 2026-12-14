@@ -6,13 +6,15 @@
 # dialog, all the changes, a diff of 50,000 lines), the composer (PLAN.md §6.3: the agent picker, the agent's model, Add
 # agent with a saved role, the @ list, a message's picture, what waits and its menu, a change that
 # applies next turn, running turn and Stop), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
-# card is out of view), the Todos panel (PLAN.md §6.4: notes, the menu, a drag), and a thread's
-# tab torn off into a window of its own by its menu. It drives the main window at its
+# card is out of view), the Todos panel (PLAN.md §6.4: notes, the menu, a drag), a thread's
+# tab torn off into a window of its own by its menu, and the servers (PLAN.md §6.1, M7 step 6:
+# the demo's three, a laptop that dropped unfolded and its thread's tab with the bar, a server's
+# menu, Add a server with a link pasted and a code turned down). It drives the main window at its
 # default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
 # pixel), with the thread given by --thread open; the torn-off window is in --shots' pictures
 # (zultree-dock-float1.png).
 #
-#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 3 --app-data ui/out/zultree-app --script zultree/desktop/tour.txt --shots ui/out
+#   kotor/tools/ctxc run zultree/desktop -- --demo 3 --headless --thread 3 --app-data ui/out/zultree-app --script zultree/desktop/tour.txt --shots ui/out
 
 frames 10
 
@@ -300,3 +302,33 @@ frames 3
 click "Open in a new window"
 frames 8
 shot ui/out/zultree-torn-off-main.png
+
+# Back in the main window: the servers. The laptop, which dropped, unfolded; its thread's tab
+# with the bar over it.
+click laptop
+frames 3
+click "notes: weekly"
+frames 4
+expect "link bar"
+shot ui/out/zultree-tour-servers-bar.png
+# The laptop's menu, by the Menu key on its row.
+click laptop
+frames 2
+key menu
+frames 3
+expect "reconnect item"
+shot ui/out/zultree-tour-servers-menu.png
+key escape
+frames 2
+# Add a server: a link pasted fills the address in; the demo turns the code WRONG-WRONG down.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=WRONG-WRONG"
+frames 2
+text "server address" "100.64.0.7:7421"
+click connect
+frames 4
+shot ui/out/zultree-tour-servers-add.png
+click cancel
+frames 3

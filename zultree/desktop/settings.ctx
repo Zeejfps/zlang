@@ -6,15 +6,19 @@
 // the folder `--app-data` names. It is written whole to `settings.json.new`, then renamed over the
 // old, whenever a setting or the layout changes.
 //
-//   {"version":2,"theme":"system","language":"","notifications":true,"current":1,
+//   {"version":3,"theme":"system","language":"","notifications":true,"current":1,
 //    "layouts":[{"name":"","saved":DOCK,"live":DOCK},{"name":"Review","saved":DOCK,"live":DOCK}],
-//    "folds":[{"server":HASH},{"server":HASH,"project":3}]}
+//    "folds":[{"server":HASH},{"server":HASH,"project":3}],
+//    "servers":[{"address":"100.64.0.7:7421","name":"build box","named":true}]}
 //
 // `language` is a BCP 47 tag, empty for the system's. `notifications`: whether a turn's end and an
 // agent's approval are notified of (ui/PLAN.md §12.17); a file without it (version 2's first
 // files) has them on. `folds` are the servers and projects folded
 // in Threads: a server by the hash of its address (hash_server), a project by its server's and its
-// id; version 1's files have none. The first layout is Default, whose name is
+// id; version 1's files have none. `servers` are the servers paired with (servers.ctx), in their
+// order, This machine not among them: each one's address, name, and whether the name was typed
+// (else it is the machine's the server said, or its address); their tokens are in tokens.json
+// (tokens.ctx), not here; versions 1 and 2's files have none. The first layout is Default, whose name is
 // the language's and whose saved form is the app's own (make_default_layout), so neither is read.
 // A DOCK is `ui::write_dock`'s, without thread tabs. Reading takes what it can: a value it does
 // not know is skipped, a layout that does not read (or that `mend_layout` cannot mend) is left
@@ -24,7 +28,7 @@
 use std::{Fs, Mem, Proc, alloc, fs, heap, json, list, proc, slice}
 
 namespace desk {
-    const SETTINGS_VERSION: i64 = 2
+    const SETTINGS_VERSION: i64 = 3
     const SETTINGS_FILE: []u8 = "settings.json"
     // The most folds kept; one more drops the oldest.
     const FOLDS_MOST: usize = 256
@@ -33,12 +37,19 @@ namespace desk {
     // the project's id (0: the server itself; a project's id is never 0).
     struct Fold { server: u64 = 0, project: u32 = 0 }
 
+    // The most servers remembered: room for them, This machine and a --server's in a run.
+    const REMEMBERED_MOST: usize = SERVERS_MOST - 2
+
+    // A server remembered: its address, its name, and whether the name was typed.
+    struct Remembered { address: [80]u8 = [0; 80], address_len: usize = 0, name: [128]u8 = [0; 128], name_len: usize = 0, named: bool = false }
+
     // The settings: the theme, the language's tag (empty: the system's), whether desktop
     // notifications are shown (notices.ctx), and what is folded in Threads, the oldest first.
     struct Settings {
         theme: ui::ThemeChoice = ui::ThemeChoice::system, lang: [16]u8 = [0; 16], lang_len: usize = 0,
         notify: bool = true,
         folds: [FOLDS_MOST]Fold = [Fold{ .. }; FOLDS_MOST], fold_count: usize = 0,
+        remembered: [SERVERS_MOST]Remembered = [Remembered{ .. }; SERVERS_MOST], remembered_count: usize = 0,
     }
 
     // ---- folds
@@ -197,6 +208,19 @@ namespace desk {
             try json::end_object{ &writer }
         }
         try json::end_array{ &writer }
+        try json::write_key{ &writer, key = "servers" }
+        try json::begin_array{ &writer }
+        for r in settings.remembered[..settings.remembered_count] {
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "address" }
+            try json::write_string{ &writer, s = r.address[..r.address_len] }
+            try json::write_key{ &writer, key = "name" }
+            try json::write_string{ &writer, s = r.name[..r.name_len] }
+            try json::write_key{ &writer, key = "named" }
+            try json::write_bool{ &writer, value = r.named }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
         try json::end_object{ &writer }
     }
 
@@ -317,6 +341,19 @@ namespace desk {
                     let got = try read_fold{ &reader }
                     if let f = got { _ = set_folded{ &settings, server = f.server, project = f.project, folded = true } }
                 }
+            } else if json::match_string{ text = name, s = "servers" } {
+                if not (try json::read_token{ &reader } is begin_array) { return bad_settings }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if not (item is begin_object) { return bad_settings }
+                    // One without an address, or past the most remembered, is left out.
+                    let got = try read_remembered{ &reader }
+                    if got.address_len > 0 and settings.remembered_count < REMEMBERED_MOST {
+                        settings.remembered[settings.remembered_count] = got
+                        settings.remembered_count = settings.remembered_count + 1
+                    }
+                }
             } else {
                 try json::skip_value{ &reader }
             }
@@ -390,6 +427,27 @@ namespace desk {
         let s = server ifnull { return null }
         if not whole or project > 4294967295 { return null }
         return Fold{ server = s, project = @as(u32, project) }
+    }
+
+    // A remembered server as read, its object's opening read.
+    fn read_remembered { mut reader: json::Reader } -> !Remembered {
+        let mut r = Remembered{ .. }
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_settings }
+            if json::match_string{ text = name, s = "address" } {
+                if let s = try read_string{ &reader, into = r.address[..] } { r.address_len = s.len }
+            } else if json::match_string{ text = name, s = "name" } {
+                if let s = try read_string{ &reader, into = r.name[..] } { r.name_len = s.len }
+            } else if json::match_string{ text = name, s = "named" } {
+                let value = try json::read_token{ &reader }
+                if value is boolean{ value } { r.named = value } else if value is begin_object or value is begin_array { return bad_settings }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        return r
     }
 
     // A string value, decoded into `into`; null for a value that is no string or does not fit.

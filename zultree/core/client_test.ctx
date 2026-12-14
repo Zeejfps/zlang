@@ -15,7 +15,7 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
         slice::copy(u8){ dst = copy, src = text }
-        try client::deliver{ &mailbox, bytes = copy, wake = count_wake{ &wakes, _ } }
+        try client::deliver{ &mailbox, link = 0, bytes = copy, wake = count_wake{ &wakes, _ } }
     }
 
     fn post { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> ! {
@@ -26,18 +26,18 @@ namespace client_tests {
     fn count_wake { mut wakes: u32 } { wakes = wakes + 1 }
 
     fn reconnect { mut value: client::Mailbox } -> ! {
-        _ = try client::welcome{ &value, device = 0 }
+        _ = try client::welcome{ &value, link = 0, device = 0, machine = "" }
     }
 
     // The outbox's messages, as text, one a line, and emptied.
     fn take_sent { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
-        for m in list::items{ list = value.outbox } {
+        for m in list::items{ list = client::find_link{ &value, link = 0 }.outbox } {
             for c in m { try list::push{ list = &out, item = c } }
             try list::push{ list = &out, item = '\n' }
         }
-        list::clear{ list = &value.outbox }
+        list::clear{ list = &client::find_link{ &value, link = 0 }.outbox }
         return try list::take{ list = &out }
     }
 
@@ -539,14 +539,14 @@ namespace client_tests {
         let mut wakes: u32 = 0
         let list = "{\"type\":\"threads\",\"threads\":[]}"
         for _ in 0..3 { try post_counting{ &mailbox, &mem, text = list, &wakes } }
-        client::tell_state{ &mailbox, state = client::State::down, why = "gone", wake = count_wake{ &wakes, _ } }
+        client::tell_state{ &mailbox, link = 0, state = client::State::down, why = "gone", wake = count_wake{ &wakes, _ } }
         @expect(&t, wakes == 1)
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, c.listings == 3 and c.state == client::State::down)
         // taken with nothing new: no wake is owed, and the next change wakes it
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, wakes == 1)
-        client::tell_state{ &mailbox, state = client::State::connecting, why = "", wake = count_wake{ &wakes, _ } }
+        client::tell_state{ &mailbox, link = 0, state = client::State::connecting, why = "", wake = count_wake{ &wakes, _ } }
         try post_counting{ &mailbox, &mem, text = list, &wakes }
         @expect(&t, wakes == 2)
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
@@ -677,7 +677,7 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
-        _ = try sync::with{ guarded = &mailbox, run = client::welcome{ device = 3, _ } }
+        _ = try sync::with{ guarded = &mailbox, run = client::welcome{ link = 0, device = 3, machine = "", _ } }
         try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"approvals\":2,\"asked\":6}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, c.device == 3 and list::items{ list = c.threads }[0].asked == 6)

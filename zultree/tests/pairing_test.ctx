@@ -1,0 +1,133 @@
+// Pairing a second device for real (PLAN.md §5.2, M7 step 6): the real zultree-server, as a
+// process, on a data folder of the test's own; `zultree-server pair` asked for a code, its link
+// read as the Add a server dialog reads it (client::read_pair_link); a link's task (run_slot)
+// given the pairing, as the dialog gives it, turned down with a wrong code, then given this
+// device's token, its device's number and the server's machine's name; the link then connecting
+// with that token, welcomed as that device, which the server lists by the name it paired with.
+//
+// zultree/server/build.ctx describes this program (e2e); it needs no git.
+
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, heap, list, net, proc, sync, task, test, utf8}
+
+namespace pairing_e2e_tests {
+    error no_link
+
+    fn ignore_wake {} {}
+    fn take_nothing { mut value: client::Mailbox } -> ! {}
+    fn is_paired { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.pairing.done }
+
+    // The pairing's end, waited for (at most 30 s).
+    fn wait_pairing { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32 } -> !client::Pairing {
+        try task::run_within{ cancel = &threads, nanoseconds = 30000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
+        return client::get_pairing{ &mailbox, link }
+    }
+
+    // A pairing job for `address` (`host`) with `code`, as the dialog makes it.
+    fn make_pair_job { address: net::Address, host: []u8, code: []u8 } -> client::Job {
+        let mut job = client::Job{ kind = client::JobKind::pair, address, .. }
+        for c at i in host { job.host[i] = c }
+        job.host_len = host.len
+        for c at i in code { job.code[i] = c }
+        job.code_len = code.len
+        let name: []u8 = "e2e laptop"
+        for c at i in name { job.name[i] = c }
+        job.name_len = name.len
+        return job
+    }
+
+    // `zultree-server pair`'s output, and the link in it (the first word that starts zultree://).
+    fn find_link { text: []u8 } -> ?[]u8 from text {
+        let mark: []u8 = "zultree://"
+        for i in 0..text.len {
+            if i + mark.len > text.len or text[i..i + mark.len] != mark { continue }
+            let mut end = i
+            while end < text.len and text[end] != ' ' and text[end] != '\n' and text[end] != '\r' { end = end + 1 }
+            return text[i..end]
+        }
+        return null
+    }
+
+    fn has_listed_device { c: client::Client } -> bool {
+        for d in list::items{ list = c.devices.list } {
+            let name: []u8 = list::items{ list = d.name }
+            if name == "e2e laptop" and d.you { return true }
+        }
+        return false
+    }
+
+    #test
+    fn a_device_pairs_and_connects_with_its_token { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "e2e_pairing_data" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+
+        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_link }
+        let mut line: [4096]u8
+        let address = try e2e_tests::read_address{ &proc, out, into = line[..] }
+
+        // `zultree-server pair`, as the owner runs it on the server's machine.
+        let mut port_digits: [8]u8
+        let port = utf8::fmt_u64{ n = @as(u64, address.port), into = port_digits[..] }.bytes
+        let pair_argv: [6][]u8 = [server, "pair", "--data", data, "--port", port]
+        let mut pairing = try proc::spawn{ &proc, argv = pair_argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, .. } }
+        let pipe = pairing.stdout ifnull { return no_link }
+        let mut said: [16384]u8
+        let n = client::read_pipe{ &proc, pipe, into = said[..], at = 0 }
+        @require(&t, try proc::wait{ &proc, child = &pairing } == 0)
+        let text = find_link{ text = said[..n] } ifnull {
+            @expect(&t, false)
+            return
+        }
+        let link = client::read_pair_link{ text }
+        @require(&t, link.address.len > 0 and link.code.len == 11)
+        let at = try net::parse_address{ text = link.address }
+        @expect(&t, at.port == address.port)
+
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 1, data = "", exe = "", wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+
+        // A wrong code is turned down.
+        _ = client::give_job{ &mailbox, link = 1, job = make_pair_job{ address = at, host = link.address, code = "ABCDE-ABCDE" } }
+        let wrong = try wait_pairing{ &threads, &mailbox, link = 1 }
+        @expect(&t, wrong.failure == client::PairFailure::turned_down)
+
+        // The code `pair` showed: this device's token, its number, and the server's machine.
+        _ = client::give_job{ &mailbox, link = 1, job = make_pair_job{ address = at, host = link.address, code = link.code } }
+        let p = try wait_pairing{ &threads, &mailbox, link = 1 }
+        @require(&t, p.failure == client::PairFailure::none and p.token_len == 64 and p.device == 1)
+        let mut mb: [128]u8
+        let machine = client::read_machine_name{ &proc, &fs, into = mb[..] }
+        @expect(&t, p.machine[..p.machine_len] == machine)
+
+        // The link with that token: welcomed as device 1, which the server lists as paired.
+        let mut remote = client::Job{ kind = client::JobKind::remote, address = at, .. }
+        for c at i in link.address { remote.host[i] = c }
+        remote.host_len = link.address.len
+        for c at i in p.token[..p.token_len] { remote.token[i] = c }
+        remote.token_len = p.token_len
+        _ = client::give_job{ &mailbox, link = 1, job = remote }
+        let mut c = client::new_client{ heap = &h }
+        c.link = 1
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_connected })
+        let named: []u8 = list::items{ list = c.machine }
+        @expect(&t, c.device == 1 and named == machine)
+        try client::ask_devices{ client = &c, &mailbox, &mem }
+        @expect(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_listed_device })
+    }
+
+    fn is_connected { c: client::Client } -> bool { return c.state == client::State::connected }
+}

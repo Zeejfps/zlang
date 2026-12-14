@@ -1,8 +1,9 @@
 // Made-up data for the Threads panel: main.ctx's --demo (pictures of the panel with what the
 // client does not know yet) and the panel's tests. The app's server, connected, has two projects:
 // zlang, its threads idle, running, and one an agent started that waits for an approval; and
-// kotor, folded, one of its threads running. With more servers, two more, folded: one connecting,
-// one down. Thread 9 has two agents (`--demo 1 --thread 9`, PLAN.md §6.2), its events at their
+// kotor, folded, one of its threads running. With more servers (--demo 2 to 5): a laptop that
+// dropped, reconnecting, with a project 1 and a thread 1 of its own; a build box not reached since
+// the app started; an old desktop whose token was refused; a VM of another protocol version. Thread 9 has two agents (`--demo 1 --thread 9`, PLAN.md §6.2), its events at their
 // times over the last forty minutes: Claude 1 thinks, reads a file, answers a question with code
 // blocks (coloured; ui/PLAN.md §12.15), runs a command and edits a file; Codex 2 is added, caught
 // up, runs the tests (a long output that fails, its command in Codex's PowerShell wrapper) and is
@@ -23,7 +24,7 @@
 // of thread 9's changes, a stop and a revert, answered here. No message goes anywhere: the data is
 // the client's alone.
 
-use std::{Mem, heap, json, list, sync}
+use std::{Mem, alloc, heap, json, list, sync}
 
 namespace desk {
     // Thread 9's slot's files, as the server would list them.
@@ -39,12 +40,12 @@ namespace desk {
         let reviewer = proto::RoleVersion{ n = 3, time = 1, by = proto::By::you, name = "Reviewer", agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "high", mode = proto::Mode::plan, copied = null, .. }
         let writer = proto::RoleVersion{ n = 1, time = 1, by = proto::By::you, name = "Doc writer", agent = proto::Agent::claude, model = "sonnet", effort = "", mode = null, copied = null, .. }
         let roles: [2]proto::Role = [proto::Role{ id = 1, versions = 3, latest = reviewer }, proto::Role{ id = 2, versions = 1, latest = writer }]
-        try client::set_roles{ client = &app.client, project = 1, roles = roles[..] }
+        try client::set_roles{ client = find_client{ &app, server = 0 }, project = 1, roles = roles[..] }
     }
 
     // Thread 9's slot's files, and its first message's picture as fetched: a blend made here.
     fn add_demo_composer { mut app: App } -> ! {
-        let f = &app.client.files
+        let f = &find_client{ &app, server = 0 }.files
         f.thread = 9
         f.have = true
         for p in DEMO_FILES {
@@ -64,10 +65,10 @@ namespace desk {
             }
         }
         let bytes = try png::encode_compressed(heap::Heap){ realloc = heap::alloc, heap = app.heap, image = png::Image{ width = pixels.width, height = pixels.height, rgba = pixels.rgba }, alpha = false }
-        let mut fetched = client::Fetched{ thread = 9, name = [0; 48], name_len = DEMO_PICTURE.len, request = 0, state = client::Fetch::have, media = proto::Media::png, bytes = client::new_text{ client = app.client } }
+        let mut fetched = client::Fetched{ thread = 9, name = [0; 48], name_len = DEMO_PICTURE.len, request = 0, state = client::Fetch::have, media = proto::Media::png, bytes = client::new_text{ client = get_client{ app, server = 0 } } }
         for c at i in DEMO_PICTURE { fetched.name[i] = c }
         try client::add_text{ text = &fetched.bytes, bytes }
-        try list::push{ list = &app.client.fetched, item = fetched }
+        try list::push{ list = &find_client{ &app, server = 0 }.fetched, item = fetched }
     }
 }
 
@@ -100,34 +101,124 @@ namespace desk {
         DemoSlot{ n = 5, state = proto::SlotState::busy, thread = 12, .. },
     ]
 
-    // The demo's data in `app`, its times before `app.now`, with `servers` servers (1 to 3).
-    fn add_demo_data { mut app: App, servers: u32 } -> ! {
-        try add_demo_project{ c = &app.client, id = 1, path = "C:/dev/zlang" }
-        try add_demo_slots{ c = &app.client }
-        try add_demo_project{ c = &app.client, id = 2, path = "C:/dev/kotor" }
-        for d in DEMO_THREADS { try add_demo_thread{ c = &app.client, d, now = app.now } }
+    // The demo's data in `app`, its times before `app.now`, with `servers` servers (1 to 5),
+    // This machine's connection lost where `down`. Each server's link is the server's place.
+    fn add_demo_data { mut app: App, servers: u32, down: bool } -> ! {
+        // This machine: the app's own where it has one (a test's), else one added.
+        let local = if let k = find_local_server{ app } { k } else { add_server{ &app, new = NewServer{ address = "127.0.0.1:7421", local = true, .. }, link = 0 } ifnull { return alloc::out_of_memory } }
+        let c = find_client{ &app, server = local }
+        try add_demo_project{ c, id = 1, path = "C:/dev/zlang" }
+        try add_demo_slots{ c }
+        try add_demo_project{ c, id = 2, path = "C:/dev/kotor" }
+        for d in DEMO_THREADS { try add_demo_thread{ c, d, now = app.now } }
         try add_demo_review{ &app }
         try add_demo_approvals{ &app }
         try add_demo_roles{ &app }
         try add_demo_composer{ &app }
         try add_demo_todos{ &app }
-        app.client.state = client::State::connected
-        app.client.listings = 1
-        let sh = hash_server{ address = app.server }
+        c.listings = 1
+        let s = find_server{ &app, server = local }
+        s.was = client::State::connected
+        if down {
+            s.reached = true
+            c.state = client::State::down
+            try client::add_text{ text = &c.why, bytes = "no answer from 127.0.0.1:7421 since 14:02" }
+            c.retry_ms = 4000
+            s.lost_at = app.now - 3 * MINUTE_MS
+            s.retry_at = app.now + 4000
+        } else {
+            c.state = client::State::connected
+        }
+        let sh = hash_server{ address = get_server_address{ app, server = local } }
         _ = set_folded{ settings = &app.settings, server = sh, project = 2, folded = true }
+        // A laptop that dropped: what arrived stays, greyed; its project and thread 1 have the
+        // same ids as This machine's.
         if servers < 2 { return }
-        let mut laptop = client::new_client{ heap = app.heap }
-        try add_demo_project{ c = &laptop, id = 1, path = "/home/me/notes" }
-        try add_demo_thread{ c = &laptop, d = DemoThread{ id = 1, project = 1, title = "notes: weekly", ago = 4 * DAY_MS, .. }, now = app.now }
-        try list::push{ list = &app.others, item = OtherServer{ address = "100.101.7.12:7421", client = laptop } }
-        _ = set_folded{ settings = &app.settings, server = hash_server{ address = "100.101.7.12:7421" }, project = 0, folded = true }
+        let laptop = try add_demo_server{ &app, address = "100.101.7.12:7421", name = "laptop", state = client::State::down, why = "the server closed the connection" }
+        let lc = find_client{ &app, server = laptop }
+        try add_demo_project{ c = lc, id = 1, path = "/home/me/notes" }
+        try add_demo_thread{ c = lc, d = DemoThread{ id = 1, project = 1, title = "notes: weekly", ago = 4 * DAY_MS, .. }, now = app.now }
+        try add_demo_thread{ c = lc, d = DemoThread{ id = 2, project = 1, title = "notes: reading list", ago = 2 * HOUR_MS, .. }, now = app.now }
+        lc.listings = 1
+        lc.retry_ms = 4000
+        let ls = find_server{ &app, server = laptop }
+        ls.reached = true
+        ls.lost_at = app.now - 2 * MINUTE_MS
+        ls.retry_at = app.now + 4000
+        // A build box not reached since the app started.
         if servers < 3 { return }
-        let mut build = client::new_client{ heap = app.heap }
-        build.state = client::State::down
-        try client::add_text{ text = &build.why, bytes = "no answer since 14:02, trying again" }
-        try add_demo_project{ c = &build, id = 1, path = "/srv/build" }
-        try list::push{ list = &app.others, item = OtherServer{ address = "10.0.0.5:7421", client = build } }
-        _ = set_folded{ settings = &app.settings, server = hash_server{ address = "10.0.0.5:7421" }, project = 0, folded = true }
+        let build = try add_demo_server{ &app, address = "10.0.0.5:7421", name = "build box", state = client::State::down, why = "connect: no route to the network or the host" }
+        find_client{ &app, server = build }.retry_ms = 30000
+        find_server{ &app, server = build }.retry_at = app.now + 12000
+        // An old desktop whose token was revoked.
+        if servers < 4 { return }
+        let old = try add_demo_server{ &app, address = "100.64.0.9:7421", name = "old desktop", state = client::State::refused, why = "this device was revoked on the server: it connects again once it pairs anew" }
+        find_client{ &app, server = old }.refusal = proto::Refusal::revoked
+        // A VM of another protocol.
+        if servers < 5 { return }
+        let vm = try add_demo_server{ &app, address = "100.64.0.12:7421", name = "vm", state = client::State::refused, why = "the server speaks protocol 15; this app speaks 16" }
+        let vc = find_client{ &app, server = vm }
+        vc.refusal = proto::Refusal::wrong_version
+        vc.server_version = 15
+    }
+
+    // A pairing the demo answers itself (add_server.ctx's dialog, its pictures): a code
+    // WRONG-WRONG is turned down, QUIET-QUIET gets no answer, OLDER-OLDER meets a server of the
+    // protocol before this one's, PAIRS-PAIRS is paired with a machine "workstation"; any other
+    // stays at its second step, sending the code.
+    fn answer_demo_pairing { app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+        let code = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }.code
+        sync::with{ guarded = &mailbox, run = put_demo_pairing{ link = app.pair.link, code, _ } }
+    }
+
+    fn put_demo_pairing { mut value: client::Mailbox, link: u32, code: []u8 } {
+        let l = client::find_link{ &value, link }
+        if l.pairing.done { return }
+        l.pairing.step = 2
+        let job = l.pairing.job
+        if code == "WRONG-WRONG" {
+            _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::turned_down, version = 0, why = "" }
+        } else if code == "QUIET-QUIET" {
+            _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::no_answer, version = 0, why = "deadline passed" }
+        } else if code == "OLDER-OLDER" {
+            _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::version, version = proto::VERSION - 1, why = "" }
+        } else if code == "PAIRS-PAIRS" {
+            let token: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            _ = client::end_pairing{ &value, link, job, device = 3, token, machine = "workstation" }
+        }
+    }
+
+    // A demo server of `name` at `address`, its link's state `state` (why: `why`), remembered.
+    fn add_demo_server { mut app: App, address: []u8, name: []u8, state: client::State, why: []u8 } -> !u32 {
+        let link = @as(u32, app.servers.len)
+        let server = add_server{ &app, new = NewServer{ address, name, named = true, remembered = true, .. }, link } ifnull { return alloc::out_of_memory }
+        let c = find_client{ &app, server }
+        c.state = state
+        try client::add_text{ text = &c.why, bytes = why }
+        find_server{ &app, server }.was = state
+        // Folded, as a server added and put away.
+        _ = set_folded{ settings = &app.settings, server = hash_server{ address }, project = 0, folded = true }
+        return server
+    }
+
+    // The demo's links as its servers' clients have them: nothing comes into them, so each frame's
+    // take_inbox reads what the demo set.
+    fn put_demo_links { app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+        for s in list::items{ list = app.servers } { sync::with{ guarded = &mailbox, run = put_demo_link{ c = s.client, _ } } }
+    }
+
+    fn put_demo_link { mut value: client::Mailbox, c: client::Client } {
+        let l = client::find_link{ &value, link = c.link }
+        l.state = c.state
+        let why: []u8 = list::items{ list = c.why }
+        let n = @min(why.len, l.why.len)
+        for b at i in why[..n] { l.why[i] = b }
+        l.why_len = n
+        l.refusal = c.refusal
+        l.server_version = c.server_version
+        l.retry_ms = c.retry_ms
+        l.tries = c.tries
+        l.connections = c.connections
     }
 
     // Thread 9's two agents, Claude 1 and Codex 2, as the thread list gives them (Claude 1
@@ -141,12 +232,12 @@ namespace desk {
     fn add_demo_review { mut app: App } -> ! {
         for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, running = true }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-6-preview", effort = "", mode = proto::Mode::ask, running = false }] {
             let mut agent = client::Agent{
-                thread = 9, number = a.number, agent = a.agent, model = client::new_text{ client = app.client }, effort = client::new_text{ client = app.client }, mode = a.mode, name = client::new_text{ client = app.client },
-                running = a.running, approvals = 0, process = a.running, removed = false, role = client::new_text{ client = app.client }, new_role = client::new_text{ client = app.client }, ..
+                thread = 9, number = a.number, agent = a.agent, model = client::new_text{ client = get_client{ app, server = 0 } }, effort = client::new_text{ client = get_client{ app, server = 0 } }, mode = a.mode, name = client::new_text{ client = get_client{ app, server = 0 } },
+                running = a.running, approvals = 0, process = a.running, removed = false, role = client::new_text{ client = get_client{ app, server = 0 } }, new_role = client::new_text{ client = get_client{ app, server = 0 } }, ..
             }
             try client::add_text{ text = &agent.model, bytes = a.model }
             try client::add_text{ text = &agent.effort, bytes = a.effort }
-            try list::push{ list = &app.client.agents, item = agent }
+            try list::push{ list = &find_client{ &app, server = 0 }.agents, item = agent }
         }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
         let no_files: [0]proto::FileChange = []
@@ -225,7 +316,7 @@ namespace desk {
             DemoEvent{ at = 2350, event = proto::Event::user_text{ text = "And write down what you changed in the PR text.", by = null, pictures = null } },
         ]
         for e in running { try add_demo_event{ app, &entries, &d, agent = 1, e } }
-        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = d.n, entries, .. } }
+        try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 9, received = d.n, entries, .. } }
     }
 
     struct DemoAgent { number: u32, agent: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, running: bool }
@@ -237,7 +328,7 @@ namespace desk {
 
     fn add_demo_event { app: App, mut entries: list::List(client::Entry, heap::Heap), mut d: DemoLog, agent: u32, e: DemoEvent } -> ! {
         d.n = d.n + 1
-        try client::apply_event{ client = app.client, &entries, n = d.n, agent, time = d.start + e.at * SECOND_MS, event = e.event }
+        try client::apply_event{ client = get_client{ app, server = 0 }, &entries, n = d.n, agent, time = d.start + e.at * SECOND_MS, event = e.event }
     }
 
     // What the demo's read of json.ctx gave back: forty-five lines.
@@ -280,8 +371,8 @@ namespace desk {
                 input = json::Raw{ text = "{\"command\":\"git log --oneline -20 -- zultree/server/src/conn.ctx\"}" }, patterns = no_patterns[..], call = "s4", why = "Look for when the reply's error text changed", sub_agent = true, root = null },
             proto::Event::user_text{ text = "Then run the end-to-end tests.", by = null, pictures = null },
         ]
-        for e at i in events { try client::apply_event{ time = 0, client = app.client, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
-        try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
+        for e at i in events { try client::apply_event{ time = 0, client = get_client{ app, server = 0 }, &entries, n = @as(u64, i) + 1, agent = 1, event = e } }
+        try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
     const DEMO_QUESTION: []u8 = "How does the reader skip whitespace? Show me, and the test."
@@ -315,21 +406,21 @@ namespace desk {
     // (a record, as the server would send it), and Claude 1's answer in thread 9 goes on (the
     // transcript's Latest button says more came): what --demo-notice does.
     fn end_demo_turn { mut app: App } -> ! {
-        if let tr = client::find_transcript{ client = app.client, thread = 9 } {
+        if let tr = client::find_transcript{ client = get_client{ app, server = 0 }, thread = 9 } {
             tr.received = tr.received + 1
             tr.changes = tr.changes +% 1
-            try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = proto::Event::text_delta{ item = 12, text = ": an empty input reads as `end_of_input`, and an input of spaces alone too." } }
+            try client::apply_event{ client = get_client{ app, server = 0 }, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = proto::Event::text_delta{ item = 12, text = ": an empty input reads as `end_of_input`, and an input of spaces alone too." } }
         }
-        if let p = client::find_todos{ client = app.client, project = 1 } {
+        if let p = client::find_todos{ client = get_client{ app, server = 0 }, project = 1 } {
             try todos::apply{ model = &p.model, record = proto::TodoRecord{ n = p.model.version + 1, time = app.now, by = proto::By::agent{ thread = 12, agent = 1 }, change = proto::TodoChange::set_state{ item = 6, state = proto::TodoState::done } } }
         }
         let usage = proto::Usage{ input_tokens = 18234, output_tokens = 2210, cost_usd = 0.0612 }
-        try list::push{ list = &app.client.finished, item = client::Finished{ thread = 12, ended = client::to_turn_ended{ turn = 4, end = proto::TurnEnd::done, usage } } }
-        for &t in list::items{ list = app.client.threads } {
+        try list::push{ list = &find_client{ &app, server = 0 }.finished, item = client::Finished{ thread = 12, ended = client::to_turn_ended{ turn = 4, end = proto::TurnEnd::done, usage } } }
+        for &t in list::items{ list = get_client{ app, server = 0 }.threads } {
             if t.id == 12 { t.running = false }
             if t.id == 3 { t.approvals = 1 }
         }
-        app.client.listings = app.client.listings + 1
+        find_client{ &app, server = 0 }.listings = get_client{ app, server = 0 }.listings + 1
     }
 
     fn add_demo_project { mut c: client::Client, id: u32, path: []u8 } -> ! {
@@ -409,7 +500,7 @@ namespace desk {
                 try todos::push_item{ model = &p.model, from = proto::TodoItem{ id = d.id, group = d.group, text = d.text, state = d.state, notes = d.notes, threads = d.links[..n], by = d.by, time } }
             }
             p.model.version = 40
-            try list::push{ list = &app.client.todos, item = p }
+            try list::push{ list = &find_client{ &app, server = 0 }.todos, item = p }
         }
     }
 }
@@ -448,7 +539,7 @@ namespace desk {
         while guard < 64 {
             guard = guard + 1
             let mut found: ?client::Pending = null
-            for p in list::items{ list = app.client.pending } {
+            for p in list::items{ list = get_client{ app, server = 0 }.pending } {
                 if found != null { continue }
                 if p.asked == client::Asked::changes or p.asked == client::Asked::file_diff or p.asked == client::Asked::stop { found = p }
             }
@@ -457,7 +548,7 @@ namespace desk {
                 changes => { try answer_demo_changes{ &app, p } }
                 file_diff => {
                     try answer_demo_page{ &app, p }
-                    try client::ask_diff_pages{ client = &app.client, &mailbox, &mem }
+                    try client::ask_diff_pages{ client = find_client{ &app, server = 0 }, &mailbox, &mem }
                 }
                 else => { try answer_demo_stop{ &app, p } }
             }
@@ -478,13 +569,13 @@ namespace desk {
         }
         let first = p.turn == 0
         let from: []u8 = if first { "3f2a1c0e9b8d7a6f5e4d3c2b1a0f9e8d7c6b5a49" } else { "a1" }
-        try client::apply{ client = &app.client, message = proto::ToClient::changes{ request = p.request, thread = p.thread, turn = p.turn, from, to = "b2", files = files[..n], first = 0, count = @as(u32, n), branch = if first { "main" } else { null } } }
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::changes{ request = p.request, thread = p.thread, turn = p.turn, from, to = "b2", files = files[..n], first = 0, count = @as(u32, n), branch = if first { "main" } else { null } } }
     }
 
     // A page of a file's diff, from where the last ended, at most proto::DIFF_MOST bytes cut where
     // a line ends (inside a line longer than a page, where a character starts).
     fn answer_demo_page { mut app: App, p: client::Pending } -> ! {
-        let c = app.client.changes
+        let c = get_client{ app, server = 0 }.changes
         let mut at: u64 = 0
         let mut file: u32 = 0
         let mut found = false
@@ -495,7 +586,7 @@ namespace desk {
             found = true
         }
         if not found or @as(usize, file) >= c.files.len {
-            try client::apply{ client = &app.client, message = proto::ToClient::reply{ request = p.request, error = "no such file", project = null, thread = null, question = null, agent = null, made = null } }
+            try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::reply{ request = p.request, error = "no such file", project = null, thread = null, question = null, agent = null, made = null } }
             return
         }
         let f = list::items{ list = c.files }[file]
@@ -513,43 +604,43 @@ namespace desk {
         }
         let next: ?u64 = if end < whole.len { @as(u64, end) } else { null }
         let page_at: ?u64 = if from > 0 { @as(u64, from) } else { null }
-        try client::apply{ client = &app.client, message = proto::ToClient::file_diff{ request = p.request, thread = p.thread, path, text = whole[from..end], size = @as(u64, whole.len), binary = f.binary, at = page_at, next } }
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::file_diff{ request = p.request, thread = p.thread, path, text = whole[from..end], size = @as(u64, whole.len), binary = f.binary, at = page_at, next } }
     }
 
     // Thread 9's running turn stopped: it ends, interrupted, and the thread is idle.
     fn answer_demo_stop { mut app: App, p: client::Pending } -> ! {
-        try client::apply{ client = &app.client, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = null, question = null, agent = null, made = null } }
-        let tr = client::find_transcript{ client = app.client, thread = p.thread } ifnull { return }
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = null, question = null, agent = null, made = null } }
+        let tr = client::find_transcript{ client = get_client{ app, server = 0 }, thread = p.thread } ifnull { return }
         tr.received = tr.received + 1
         tr.changes = tr.changes +% 1
         let turn = client::find_running_turn{ entries = tr.entries, agent = 1 }
         if turn == 0 { return }
-        try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 8120, output_tokens = 140, cost_usd = 0.0402 } } }
-        for &a in list::items{ list = app.client.agents } { if a.thread == p.thread { a.running = false } }
-        for &t in list::items{ list = app.client.threads } { if t.id == p.thread { t.running = false } }
-        app.client.listings = app.client.listings + 1
+        try client::apply_event{ client = get_client{ app, server = 0 }, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 8120, output_tokens = 140, cost_usd = 0.0402 } } }
+        for &a in list::items{ list = get_client{ app, server = 0 }.agents } { if a.thread == p.thread { a.running = false } }
+        for &t in list::items{ list = get_client{ app, server = 0 }.threads } { if t.id == p.thread { t.running = false } }
+        find_client{ &app, server = 0 }.listings = get_client{ app, server = 0 }.listings + 1
     }
 
     // A revert sent in a demo: a step every REVERT_DEMO_FRAMES frames of its dialog (saving, then
     // restoring), then its `reverted` event in the transcript and its reply.
     fn step_demo_revert { mut app: App } -> ! {
-        let r = app.client.reverting
+        let r = get_client{ app, server = 0 }.reverting
         if r.request == 0 or r.done { return }
         app.demo_frames = app.demo_frames + 1
         if app.demo_frames % REVERT_DEMO_FRAMES != 0 { return }
         let step = app.demo_frames / REVERT_DEMO_FRAMES
         if step <= 2 {
-            try client::apply{ client = &app.client, message = proto::ToClient::progress{ request = r.request, step, steps = 2, doing = if step == 1 { proto::RevertStep::saving } else { proto::RevertStep::restoring } } }
+            try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::progress{ request = r.request, step, steps = 2, doing = if step == 1 { proto::RevertStep::saving } else { proto::RevertStep::restoring } } }
             return
         }
         app.demo_frames = 0
-        if let tr = client::find_transcript{ client = app.client, thread = r.thread } {
+        if let tr = client::find_transcript{ client = get_client{ app, server = 0 }, thread = r.thread } {
             tr.received = tr.received + 1
             tr.changes = tr.changes +% 1
             let undo: ?u64 = if r.undo > 0 { r.undo } else { null }
-            try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 0, time = app.now, event = proto::Event::reverted{ turn = r.turn, commit = "b2", saved = "d4", ref = "refs/agent-ckpt/9/before-revert-1", undo } }
+            try client::apply_event{ client = get_client{ app, server = 0 }, entries = &tr.entries, n = tr.received, agent = 0, time = app.now, event = proto::Event::reverted{ turn = r.turn, commit = "b2", saved = "d4", ref = "refs/agent-ckpt/9/before-revert-1", undo } }
         }
-        try client::apply{ client = &app.client, message = proto::ToClient::reply{ request = r.request, error = null, project = null, thread = r.thread, question = null, agent = null, made = null } }
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::reply{ request = r.request, error = null, project = null, thread = r.thread, question = null, agent = null, made = null } }
     }
 
     // A file's whole diff as git would write it, for the demo's files.

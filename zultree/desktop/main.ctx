@@ -4,24 +4,32 @@
 // (settings.ctx), the windows' palettes, languages and titles, and the app's turns of a loop that
 // draws only when an event came, the connection woke it with a change to the client's data, or
 // the interface asked for a frame.
-// Beside it a task runs the connection to the server (zultree/core/link.ctx). A server on this
-// machine (any loopback --server, an IP address: 127.0.0.1, ::1; without --token) is connected
-// to with the local token, read before each connection. Where it is 127.0.0.1, where a server
-// listens, and none answers, the app offers to start one (start.ctx): `start` of the program
-// --server-exe, else zultree-server beside this one, else zultree-server on PATH
-// (client::find_server_exe), on the data folder and the --server's port.
+// Beside it a task for each link to a server (zultree/core/link.ctx's run_slot, LINKS_MOST of
+// them), each running the job the app gives it (servers.ctx): This machine with the local token,
+// read before each connection; a paired server with its token; a pairing. This machine is there
+// when the app has a data folder: the server on 127.0.0.1:7421, or on the loopback --server given
+// without --token. Where it is 127.0.0.1, where a server listens, and none answers, the app offers
+// to start one (start.ctx), unless it has other servers: `start` of the program --server-exe,
+// else zultree-server beside this one, else zultree-server on PATH (client::find_server_exe), on
+// the data folder and This machine's port. The servers paired with are in settings.json, their
+// tokens in tokens.json (tokens.ctx).
 //
 //   kotor/tools/ctxc run zultree/desktop                       a window; close it to quit
 //   kotor/tools/ctxc run zultree/desktop -- --headless --wait 2 --shot ui/out/zultree.png
 //
-//   --server HOST:PORT   the server (default 127.0.0.1:7421)
+//   --server HOST:PORT   a server for this run, besides the remembered ones: a loopback one without
+//                        --token is This machine at that port (default 127.0.0.1:7421); another,
+//                        a server the app remembers (its token, unless --token gives one), or
+//                        one with --token, for this run alone: never remembered
 //   --data DIR           the server's data folder, for the local token (default the server's own)
 //   --server-exe PATH    the server's program, to start one on this machine (default: beside this
 //                        program, else zultree-server on PATH)
-//   --token TOKEN        the token to say hello with, instead of the local one
-//   --thread ID          a thread whose tab opens at the start
-//   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 3),
-//                        for pictures of the Threads panel; no settings are written
+//   --token TOKEN        the token to say hello with to --server, for this run (not remembered)
+//   --thread ID          a thread of the first server (This machine, else the first listed) whose
+//                        tab opens at the start
+//   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 5:
+//                        the 2nd reconnecting, the 3rd offline, the 4th's token refused, the 5th
+//                        of another protocol), for pictures; no settings are written
 //   --demo-notice S      with --demo: S seconds after the start, the demo's running thread ends a
 //                        turn and an agent asks for an approval in another (demo.ctx), as the
 //                        client would hear them: the desktop notifications to try (notices.ctx);
@@ -53,10 +61,10 @@
 // Desktop notifications (notices.ctx, ui/PLAN.md §12.17): a turn's end in a followed thread and an
 // approval that appeared, shown at the turn they came while no window of the app has the focus
 // and the settings have them on; a click shows the thread's tab. The app names itself to the OS as
-// `zlang.zultree.` and its server's hash (on Windows its AppUserModelID, registered as
-// ui/sdl/notify_windows.ctx says).
+// `zlang.zultree.` and its folder's hash (on Windows its AppUserModelID, registered as
+// ui/sdl/notify_windows.ctx says): two runs on two app folders keep their notifications apart.
 //
-// The connection's task wakes the window (ui_sdl::wake, ui/PLAN.md §12.10) when it puts something
+// A link's task wakes the window (ui_sdl::wake, ui/PLAN.md §12.10) when it puts something
 // in a mailbox that held nothing the window had not taken; the loop's next turn takes the mailbox
 // whole. Idle, the loop waits for an event or a wake with no end, so it costs no time.
 //
@@ -75,15 +83,15 @@ const DRAFTS_MS: u64 = 1000
 // How long after a thread's age label turns its tick comes, in milliseconds.
 const AGE_SLACK_MS: u64 = 50
 const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
-// The app's name to the OS's notifications (Windows' AppUserModelID), followed by its server's
-// hash: two instances on two servers keep their notifications apart.
+// The app's name to the OS's notifications (Windows' AppUserModelID), followed by its folder's
+// hash: two instances on two app folders keep their notifications apart.
 const NOTICE_APP_ID: []u8 = "zlang.zultree."
 // The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
 const DOCK_UIS: usize = 10
 
 struct Options {
     host: ui_desk::Options,
-    server: []u8, data: ?[]u8, token: ?[]u8, thread: u64, server_exe: ?[]u8,
+    server: ?[]u8, data: ?[]u8, token: ?[]u8, thread: u64, server_exe: ?[]u8,
     demo: u32,                      // --demo's servers; 0: the real server
     demo_notice: f32,               // --demo-notice's seconds; 0: none
     demo_down: bool,                // --demo-link down: the demo's connection lost
@@ -100,25 +108,24 @@ fn main {
         io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
-    let address = net::parse_address{ text = opts.server } iferr {
-        io::eprint_fmt{ &io, text = @fmt("zultree: {} is not HOST:PORT with HOST an IP address\n", opts.server) }
-        return 2
-    }
-    // A server on this machine, with the local token: the app may start one. Another machine's
-    // needs its device's token.
-    let local = opts.token == null and net::is_loopback{ ip = address.ip }
-    if opts.token == null and not local and opts.demo == 0 {
-        io::eprint_fmt{ &io, text = @fmt("zultree: {} isn't this machine: give the token its server paired this device with (--token)\n", opts.server) }
-        return 2
-    }
-    let mut data_buf: [4096]u8
-    let data = client::find_data_folder{ &proc, given = opts.data, into = data_buf[..] } ifnull {
-        if local and opts.demo == 0 {
-            io::eprint_fmt{ &io, text = @fmt("zultree: no data folder for the local token: give --data DIR\n") }
-            return 1
+    // --server: This machine at a loopback address without --token; else a server of the run's.
+    let mut given: ?net::Address = null
+    if let text = opts.server {
+        given = net::parse_address{ text } iferr {
+            io::eprint_fmt{ &io, text = @fmt("zultree: {} is not HOST:PORT with HOST an IP address\n", text) }
+            return 2
         }
-        ""
     }
+    let local_given = if let g = given { opts.token == null and net::is_loopback{ ip = g.ip } } else { false }
+    let local_text = if local_given { opts.server ifnull SERVER_DEFAULT } else { SERVER_DEFAULT }
+    let local_address = net::parse_address{ text = local_text } iferr { return 2 }
+    let mut data_buf: [4096]u8
+    let found_data = client::find_data_folder{ &proc, given = opts.data, into = data_buf[..] }
+    if found_data == null and local_given and opts.demo == 0 {
+        io::eprint_fmt{ &io, text = @fmt("zultree: no data folder for the local token: give --data DIR\n") }
+        return 1
+    }
+    let data = found_data ifnull ""
     let mut exe_buf: [4096]u8
     let exe = client::find_server_exe{ &proc, &fs, given = opts.server_exe, into = exe_buf[..] }
     let mut folder_buf: [4096]u8
@@ -176,66 +183,95 @@ fn main {
     random::fill{ &random, into = seed[..] }
     let mut fresh: [48]u8
     let fresh_len = desk::make_fresh_name{ bytes = seed, into = &fresh }
-    let mut boxed = client::new_mailbox{ heap = &h }
-    // A demo has no connection: its mailbox says connected, and nothing comes into it.
-    if opts.demo > 0 {
-        boxed.state = if opts.demo_down { client::State::down } else { client::State::connected }
-        if opts.demo_down {
-            let why: []u8 = "no answer from 127.0.0.1:7421 since 14:02"
-            for c at i in why { boxed.why[i] = c }
-            boxed.why_len = why.len
-        }
-    }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = boxed }
-    // The task wakes the window's wait with SDL's thread-safe calls alone (ui_sdl::Waking).
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    // The tasks wake the window's wait with SDL's thread-safe calls alone (ui_sdl::Waking).
     let waker = ui_sdl::make_waker{ &sdl }
-    let mut link: task::Task(!)
+    let mut links = task::Group{ .. }
     let linked = opts.demo == 0
     if linked {
-        let started = if local {
-            task::start_concurrent{ &threads, task = &link, run = client::run_local{
-                &net, &threads, &random, &mem, &fs, &mailbox, address, host = opts.server, data,
-                start = client::launch_server{ &proc, &fs, exe, data, address, _ }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } }
-        } else {
-            task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token = opts.token ifnull "" }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } }
-        }
-        started iferr {
-            io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
-            return 1
+        for k in 0..client::LINKS_MOST {
+            task::start_concurrent_in{ &threads, group = &links, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = @as(u32, k), data, exe, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
+                io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connections' tasks" } }
+                task::cancel_all{ &threads, group = &links }
+                return 1
+            }
         }
     }
-    let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
-    app.can_start = local and linked and client::can_start_at{ address }
+    let mut app = desk::make_app{ heap = &h, layouts, settings }
+    let mut machine_buf: [128]u8
+    let machine = client::read_machine_name{ &proc, &fs, into = machine_buf[..] }
+    app.device_name_len = desk::copy_into{ into = app.device_name[..], text = machine }
     app.start_data = data
     app.demo = opts.demo > 0
     if opts.demo > 0 {
         let wall = clock::read_wall{ &clock }
         app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
-        desk::add_demo_data{ &app, servers = opts.demo } iferr {
+        desk::add_demo_data{ &app, servers = opts.demo, down = opts.demo_down } iferr {
             io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
             return 1
         }
+        // A demo has no connection: its links say what its servers' clients do, and nothing
+        // comes into them.
+        desk::put_demo_links{ app, &mailbox }
+    } else {
+        // This machine, the servers remembered, and --server's. A loopback --server with --token
+        // at This machine's own address is that server with that token, for the run, in This
+        // machine's place.
+        let token_here = if let g = given { opts.token != null and not local_given and g == local_address } else { false }
+        if found_data != null and not token_here { _ = desk::add_server{ &app, new = desk::NewServer{ address = local_text, local = true, .. }, link = 0 } }
+        for r in settings.remembered[..settings.remembered_count] {
+            let link = @as(u32, app.servers.len)
+            if desk::add_server{ &app, new = desk::NewServer{ address = r.address[..r.address_len], name = r.name[..r.name_len], named = r.named, remembered = true, .. }, link } == null {
+                // read_into keeps no more than there is room for beside This machine and one more.
+                io::eprint_fmt{ &io, text = @fmt("zultree: no room for the server {} the settings remember: the app takes {} servers\n", r.address[..r.address_len], desk::SERVERS_MOST) }
+                task::cancel_all{ &threads, group = &links }
+                return 1
+            }
+        }
+        desk::load_tokens{ &io, &fs, &mem, &app, dir = folder }
+        if let text = opts.server {
+            if not local_given {
+                if let k = desk::find_server_at{ app, address = text } {
+                    // A remembered server: its token for this run, where --token gives one.
+                    if let token = opts.token { desk::use_token{ &app, server = k, token } }
+                } else {
+                    let token = opts.token ifnull {
+                        io::eprint_fmt{ &io, text = @fmt("zultree: {} isn't this machine: give the token its server paired this device with (--token), or pair the app with it (Add a server…)\n", text) }
+                        task::cancel_all{ &threads, group = &links }
+                        return 2
+                    }
+                    let link = @as(u32, app.servers.len)
+                    if desk::add_server{ &app, new = desk::NewServer{ address = text, token, .. }, link } == null {
+                        io::eprint_fmt{ &io, text = @fmt("zultree: no room for {}: the app takes {} servers, and has as many\n", text, desk::SERVERS_MOST) }
+                        task::cancel_all{ &threads, group = &links }
+                        return 2
+                    }
+                }
+            }
+        }
+        if desk::find_local_server{ app } != null { app.can_start = client::can_start_at{ address = local_address } }
+        desk::link_servers{ &app, &mailbox }
     }
     // The drafts kept on disk (a demo's are its own: none are read).
     if opts.demo == 0 { _ = desk::load_drafts{ &fs, &mem, &app, dir = folder } }
-    if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
+    if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ server = 0, id = opts.thread } } }
     // What waits before the first turn is no news (notices.ctx).
     desk::start_notices{ &app } iferr {}
     let mut log: [16384]u8
     let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
-        if linked { _ = task::cancel{ &threads, task = &link } }
+        task::cancel_all{ &threads, group = &links }
         return 1
     }
-    if linked { _ = task::cancel{ &threads, task = &link } }
+    task::cancel_all{ &threads, group = &links }
     io::flush{ &io }
     return code
 }
 
-// The app's id to the OS's notifications: NOTICE_APP_ID and its server's hash in hex.
-fn write_notice_app_id { server: []u8, mut into: [64]u8 } -> usize {
+// The app's id to the OS's notifications: NOTICE_APP_ID and its folder's hash in hex.
+fn write_notice_app_id { folder: []u8, mut into: [64]u8 } -> usize {
     for c at i in NOTICE_APP_ID { into[i] = c }
-    let hex = utf8::fmt_hex{ n = desk::hash_server{ address = server }, into = into[NOTICE_APP_ID.len..] }
+    let hex = utf8::fmt_hex{ n = desk::hash_server{ address = folder }, into = into[NOTICE_APP_ID.len..] }
     return NOTICE_APP_ID.len + hex.bytes.len
 }
 
@@ -251,7 +287,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = SERVER_DEFAULT, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = null, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -285,7 +321,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.thread = @as(u64, n)
         } else if slice::eq_bytes{ a, b = "--demo" } {
             let n = ui_test::parse_int{ s = v } ifnull { return null }
-            if n < 1 or n > 3 { return null }
+            if n < 1 or n > 5 { return null }
             o.demo = @as(u32, n)
         } else if slice::eq_bytes{ a, b = "--demo-notice" } {
             let s = ui_test::parse_decimal{ s = v } ifnull { return null }
@@ -332,6 +368,7 @@ struct Shell {
     age_at: u64,                                    // when a thread's age label changes next (wall clock, ms; 0: none)
     drafts_at: u64,                                 // when drafts.json was last written (wall clock, ms)
     drafts_failed: bool,                            // a write of the drafts failed (said once)
+    tokens_failed: bool, tokens_retry_at: u64,      // a write of the tokens failed (said once), and when to try again (wall clock, ms)
 }
 
 fn run {
@@ -343,7 +380,7 @@ fn run {
     // The app as its desktop notifications name it.
     let mut host_opts = opts.host
     let mut notice_id: [64]u8
-    let id_len = write_notice_app_id{ server = opts.server, into = &notice_id }
+    let id_len = write_notice_app_id{ folder, into = &notice_id }
     host_opts.notices = ui_sdl::NoticeApp{ id = notice_id[..id_len], name = tr::window_title{ lang }, .. }
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host_opts, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ desk = &d, &sdl }
@@ -363,12 +400,15 @@ fn run {
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
         given = [null; 10], titles = [0; 8], titled = [null; 8],
         notice_in = opts.demo_notice, notice_at = 0.0, folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
-        drafts_at = 0, drafts_failed = false,
+        drafts_at = 0, drafts_failed = false, tokens_failed = false, tokens_retry_at = 0,
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
     let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &mailbox, &mem, &clock, _ } }
     shell.retry_at = 0
+    if desk::note_remembered{ app = &shell.app } { shell.app.dirty = true }
+    shell.tokens_retry_at = 0
+    save_tokens_if_dirty{ &shell, desk = &d, &sdl, &io, &fs, &mem }
     save_if_dirty{ &shell, desk = &d, &sdl, &io, &fs, &mem }
     shell.drafts_at = 0
     save_drafts_if_dirty{ &shell, desk = &d, &sdl, &io, &fs, &mem }
@@ -401,7 +441,16 @@ fn take_turn {
             // The transcript's times are local: the offset in force now, and at each quarter hour a
             // frame showed a time in and the app had none for.
             shell.app.utc_offset = ui_sdl::read_utc_offset{ &sdl, unix_ms = shell.app.now }
-            let mut changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
+            // Each server's mailbox's link taken.
+            let mut changed = false
+            for k in 0..shell.app.servers.len {
+                if client::take_inbox{ client = desk::find_client{ app = &shell.app, server = @as(u32, k) }, &mem, &mailbox } iferr { true } { changed = true }
+            }
+            if desk::follow_links{ app = &shell.app } { changed = true }
+            // A pairing's steps and its end, which came with a wake.
+            if desk::follow_pairing{ app = &shell.app, &mailbox, lang = pick_lang{ forced = shell.forced, settings = shell.app.settings, system_lang = shell.system_lang } } { changed = true }
+            if follow_retries{ &shell, &desk, &sdl } { changed = true }
+            if desk::note_remembered{ app = &shell.app } { shell.app.dirty = true }
             if read_wanted_zones{ app = &shell.app, &sdl } { changed = true }
             // Messages on their way the server answered (composer.ctx), whatever tab is shown.
             let sending = shell.app.sending.len
@@ -417,6 +466,7 @@ fn take_turn {
             if follow_ages{ &shell, &desk, &sdl } { changed = true }
             if follow_demo_notice{ &shell, &desk, &sdl } { changed = true }
             notify_wanted{ &shell, &desk, &sdl, &mem }
+            save_tokens_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             save_drafts_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed, quit = shell.app.quit }
@@ -490,8 +540,8 @@ fn read_wanted_zones { mut app: desk::App, mut sdl: ui_sdl::Sdl } -> bool {
 fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut mem: Mem } {
     desk::collect_notices{ app = &shell.app } iferr {}
     for thread in std::list::items{ list = shell.app.taken_back } {
-        let mut tag: [32]u8
-        let n = desk::write_notice_tag{ thread, into = &tag }
+        let mut tag: [64]u8
+        let n = desk::write_notice_tag{ app = shell.app, thread, into = &tag }
         _ = ui_desk::take_back_notice{ &desk, &sdl, tag = tag[..n] }
     }
     std::list::clear{ list = &shell.app.taken_back }
@@ -502,12 +552,51 @@ fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::S
     defer list::free{ list = &b.bytes }
     for w in std::list::items{ list = shell.app.wanted } {
         let text = desk::write_notice_text{ app = shell.app, wanted = w, lang, text = &b } ifnull { continue }
-        let mut tag: [32]u8
-        let n = desk::write_notice_tag{ thread = w.thread, into = &tag }
+        let mut tag: [64]u8
+        let n = desk::write_notice_tag{ app = shell.app, thread = w.thread, into = &tag }
         let shown = ui_desk::notify{ &desk, &sdl, notice = ui_sdl::Notice{ tag = tag[..n], title = text.title, body = text.body } }
         if shown == ui_desk::Notified::shown or shown == ui_desk::Notified::kept { desk::note_notice_shown{ app = &shell.app, wanted = w } iferr {} }
     }
     std::list::clear{ list = &shell.app.wanted }
+}
+
+// The servers' countdowns ("reconnecting in 4 s"): a tick asked for when the next one shows
+// another number. Whether one changed since the last tick.
+fn follow_retries { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl } -> bool {
+    let next = desk::find_retry_change{ app = shell.app } ifnull { return false }
+    ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, next) / 1000.0 }
+    return true
+}
+
+// This run's token changes written to tokens.json (tokens.ctx) when there are some (never in a run
+// that writes no settings, nor over a file that couldn't be read); a write that failed is said
+// once and tried again a little later, at a tick asked of the loop, until it works.
+fn save_tokens_if_dirty { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    if not shell.app.tokens_dirty { return }
+    if shell.frozen or shell.app.tokens_frozen {
+        shell.app.tokens_dirty = false
+        return
+    }
+    if shell.app.now < shell.tokens_retry_at {
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, shell.tokens_retry_at - shell.app.now) / 1000.0 }
+        return
+    }
+    // This run's tag: its settings file's in writing (settings.json.TAG.new).
+    let tag = shell.fresh[desk::SETTINGS_FILE.len + 1..shell.fresh.len - 4]
+    desk::save_tokens{ &fs, &mem, app = &shell.app, dir = shell.folder, tag } iferr err{ error } {
+        if shell.app.tokens_frozen {
+            io::print_fmt{ &io, text = @fmt("zultree: can't read the servers' tokens in {} ({}): the file is kept as it is, and no token is written this run\n", shell.folder, error) }
+            shell.app.tokens_dirty = false
+            return
+        }
+        if not shell.tokens_failed { io::print_fmt{ &io, text = @fmt("zultree: can't write the servers' tokens in {}: {}; trying again\n", shell.folder, error) } }
+        shell.tokens_failed = true
+        shell.tokens_retry_at = shell.app.now + RETRY_MS
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, RETRY_MS) / 1000.0 }
+        return
+    }
+    shell.tokens_failed = false
+    shell.app.tokens_dirty = false
 }
 
 // --demo-notice: the demo's turn ends when its time comes in the desk's time (a tick asked for then).
@@ -618,8 +707,8 @@ fn set_title { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, 
     let mut title: []u8 = tr::window_title{ lang }
     if root == 0 {
         let followed = desk::find_followed_thread{ app }
-        if let th = desk::find_thread{ client = app.client, id = followed } {
-            let project = if let p = desk::find_project{ client = app.client, id = th.project } { desk::get_project_name{ path = std::list::items{ list = p.path } } } else { "" }
+        if let th = desk::find_thread{ app, thread = followed } {
+            let project = if let p = desk::find_project{ client = desk::get_client{ app, server = followed.server }, id = th.project } { desk::get_project_name{ path = std::list::items{ list = p.path } } } else { "" }
             ui::write_fmt{ &ui, text = tr::window_title_thread{ lang, thread = desk::get_thread_title{ th, lang }, project, _ } }
             title = ui::take_text{ &ui }
         }
@@ -628,7 +717,7 @@ fn set_title { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, 
         if g != ui::DOCK_NONE {
             let shown = app.layouts.layout.nodes[g].shown
             let name = if let thread = desk::get_tab_thread{ tabs = app.tabs, tab = shown } {
-                if let th = desk::find_thread{ client = app.client, id = thread } { desk::get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+                if let th = desk::find_thread{ app, thread } { desk::get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
             } else {
                 match shown { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
             }

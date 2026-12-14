@@ -43,6 +43,84 @@ namespace client {
         for c at i in text[..64] { into[i] = c }
     }
 
+    // This machine's name, into `into`: what a server says it is in its welcome, and the name a
+    // device pairs with (PLAN.md §5.2). COMPUTERNAME on Windows; elsewhere HOSTNAME, else the
+    // first line of /etc/hostname, else /proc/sys/kernel/hostname. Empty where none says it.
+    // (std has no call for the system's host name.)
+    fn read_machine_name { mut proc: Proc, mut fs: Fs, into: []mut u8 } -> []u8 from into {
+        let windows = proc::os{ &proc } == std::Os::windows
+        if let v = proc::env{ &proc, name = if windows { "COMPUTERNAME" } else { "HOSTNAME" } } {
+            let line = take_first_line{ text = v }
+            if line.len > 0 { return clean_name{ text = line, into } }
+        }
+        if windows { return into[..0] }
+        for path in ["/etc/hostname", "/proc/sys/kernel/hostname"] {
+            let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr { continue }
+            let mut text: [256]u8
+            let got = fs::read{ &fs, file, into = text[..] } iferr { 0 }
+            _ = fs::close{ &fs, file } iferr {}
+            let line = take_first_line{ text = text[..got] }
+            if line.len > 0 { return clean_name{ text = line, into } }
+        }
+        return into[..0]
+    }
+
+    // `text`'s first line, without spaces at its ends.
+    fn take_first_line { text: []u8 } -> []u8 from text {
+        let mut end: usize = 0
+        while end < text.len and text[end] != '\n' and text[end] != '\r' { end = end + 1 }
+        let mut start: usize = 0
+        while start < end and text[start] == ' ' { start = start + 1 }
+        while end > start and text[end - 1] == ' ' { end = end - 1 }
+        return text[start..end]
+    }
+
+    // The most characters a name is shown with (clean_name).
+    const NAME_MOST_CHARS: usize = 64
+
+    // A name as it may be shown (a server's machine, a device, a server as named), into `into`:
+    // `text` without control characters (C0, DEL, C1), invisible formatting ones (zero-width
+    // spaces and joiners, the bidi marks, embeddings, overrides and isolates, the word joiner and
+    // its kin, the byte order mark) and bytes that aren't UTF-8, spaces at its ends dropped, at
+    // most NAME_MOST_CHARS characters and as much as fits in `into`.
+    fn clean_name { text: []u8, into: []mut u8 } -> []u8 from into {
+        let mut n: usize = 0
+        let mut chars: usize = 0
+        let mut i: usize = 0
+        while i < text.len and chars < NAME_MOST_CHARS {
+            let c = text[i]
+            let len: usize = if c < 0x80 { 1 } else if c & 0xE0 == 0xC0 { 2 } else if c & 0xF0 == 0xE0 { 3 } else if c & 0xF8 == 0xF0 { 4 } else { 0 }
+            if len == 0 or i + len > text.len {
+                i = i + 1
+                continue
+            }
+            let mut cp: u32 = if len == 1 { @as(u32, c) } else if len == 2 { @as(u32, c & 0x1F) } else if len == 3 { @as(u32, c & 0x0F) } else { @as(u32, c & 0x07) }
+            let mut whole = true
+            for k in 1..len {
+                let b = text[i + k]
+                if b & 0xC0 != 0x80 { whole = false }
+                cp = (cp << 6) | @as(u32, b & 0x3F)
+            }
+            if not whole {
+                i = i + 1
+                continue
+            }
+            let hidden = cp < 0x20 or (cp >= 0x7F and cp <= 0x9F) or (cp >= 0x200B and cp <= 0x200F) or (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2060 and cp <= 0x206F) or cp == 0xFEFF
+            if not hidden {
+                if n + len > into.len { break }
+                // No space to begin with.
+                if not (n == 0 and cp == 0x20) {
+                    slice::copy(u8){ dst = into[n..n + len], src = text[i..i + len] }
+                    n = n + len
+                    chars = chars + 1
+                }
+            }
+            i = i + len
+        }
+        while n > 0 and into[n - 1] == ' ' { n = n - 1 }
+        return into[..n]
+    }
+
     // Makes `dir` and each folder on the way to it that isn't there.
     fn make_dirs { mut fs: Fs, dir: []u8 } -> ! {
         for c at i in dir {

@@ -1,0 +1,310 @@
+// Several links in one mailbox (link.ctx): each client's messages, outbox and state its own; a
+// link's waits between tries, doubling from 1 s up to 30 s, cut short when asked; a pairing link
+// or code read; and a link's task (run_slot) on its jobs, with a fake server: a pairing that gets
+// this device's token and the server's machine, then the link connecting with that token; a code
+// turned down; a server that doesn't answer in time; the protocol's other version.
+
+use std::{Fs, Mem, Net, Proc, Test, Threads, alloc, heap, http, net, slice, sync, task, utf8, websocket}
+
+namespace links_tests {
+    fn deliver_to { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, link: u32, text: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = copy, src = text }
+        try client::deliver{ &mailbox, link, bytes = copy, wake = ignore_wake }
+    }
+
+    fn ignore_wake {} {}
+
+    fn welcome_link { mut value: client::Mailbox, link: u32, machine: []u8 } -> ! { _ = try client::welcome{ &value, link, device = link, machine } }
+
+    fn count_outbox { value: client::Mailbox, link: u32 } -> usize { return client::get_link{ value, link }.outbox.len }
+
+    // Two clients on links 0 and 1 of one mailbox, each with a thread 1 and a project 1: each
+    // takes only its own link's messages and state, and its requests go out on its own link.
+    #test
+    fn each_link_keeps_its_own { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut a = client::new_client{ heap = &h }
+        let mut b = client::new_client{ heap = &h }
+        b.link = 1
+        try sync::with{ guarded = &mailbox, run = welcome_link{ link = 0, machine = "here", _ } }
+        try sync::with{ guarded = &mailbox, run = welcome_link{ link = 1, machine = "build box", _ } }
+        try deliver_to{ &mailbox, &mem, link = 0, text = "{\"type\":\"threads\",\"threads\":[{\"id\":1,\"project\":1,\"title\":\"on a\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10}]}" }
+        try deliver_to{ &mailbox, &mem, link = 1, text = "{\"type\":\"threads\",\"threads\":[{\"id\":1,\"project\":1,\"title\":\"on b\",\"status\":\"running\",\"last_event\":3,\"last_time\":10}]}" }
+        _ = try client::take_inbox{ client = &a, &mem, &mailbox }
+        _ = try client::take_inbox{ client = &b, &mem, &mailbox }
+        @require(&t, a.threads.len == 1 and b.threads.len == 1)
+        let ta: []u8 = std::list::items{ list = std::list::items{ list = a.threads }[0].title }
+        let tb: []u8 = std::list::items{ list = std::list::items{ list = b.threads }[0].title }
+        @expect(&t, ta == "on a" and tb == "on b")
+        let ma: []u8 = std::list::items{ list = a.machine }
+        let mb: []u8 = std::list::items{ list = b.machine }
+        @expect(&t, ma == "here" and mb == "build box" and a.device == 0 and b.device == 1)
+        @expect(&t, a.state == client::State::connected and b.state == client::State::connected)
+        // A link's state is its own.
+        client::tell_state{ &mailbox, link = 1, state = client::State::down, why = "gone", wake = ignore_wake }
+        _ = try client::take_inbox{ client = &a, &mem, &mailbox }
+        _ = try client::take_inbox{ client = &b, &mem, &mailbox }
+        @expect(&t, a.state == client::State::connected and b.state == client::State::down)
+        // Requests on each client's own link (the welcome's follows went out too: emptied first).
+        let before_a = sync::with{ guarded = &mailbox, run = count_outbox{ link = 0, _ } }
+        let before_b = sync::with{ guarded = &mailbox, run = count_outbox{ link = 1, _ } }
+        try client::follow{ client = &b, &mailbox, &mem, thread = 1 }
+        @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ link = 0, _ } } == before_a)
+        @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ link = 1, _ } } == before_b + 1)
+    }
+
+    fn get_wait { value: client::Mailbox, link: u32 } -> [2]u64 {
+        let l = client::get_link{ value, link }
+        return [l.retry_ms, l.tries]
+    }
+
+    fn has_tries { value: client::Mailbox, link: u32, tries: u64 } -> bool { return client::get_link{ value, link }.tries >= tries }
+    fn take_nothing { mut value: client::Mailbox } -> ! {}
+
+    // A link to an address nothing listens on: each try fails at once, and its waits double from
+    // 1 s up to 30 s; the window's Retry cuts each short.
+    #test
+    fn a_links_waits_double_up_to_thirty_seconds { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let address = try find_free_address{ &net }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 3, server = client::Server{ address, host = "127.0.0.1", token = "t" }, wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+        let want: [7]u64 = [1000, 2000, 4000, 8000, 16000, 30000, 30000]
+        for ms at i in want {
+            try task::run_within{ cancel = &threads, nanoseconds = 10000000000, run = sync::when{ &threads, guarded = &mailbox, ready = has_tries{ link = 3, tries = @as(u64, i) + 1, _ }, run = take_nothing{ _ }, _ } }
+            let w = sync::with{ guarded = &mailbox, run = get_wait{ link = 3, _ } }
+            @expect(&t, w[0] == ms)
+            client::ask_retry{ &mailbox, link = 3 }
+        }
+        @expect(&t, sync::with{ guarded = &mailbox, run = get_state{ link = 3, _ } } != client::State::connected)
+    }
+
+    fn get_state { value: client::Mailbox, link: u32 } -> client::State { return client::get_link{ value, link }.state }
+
+    // `zultree-server pair`'s link, the wireframes' form, and a code alone.
+    #test
+    fn reads_a_pairing_link_or_code { mut t: Test } {
+        let a = client::read_pair_link{ text = "  zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK\n" }
+        @expect(&t, a.address == "100.64.0.7:7421" and a.code == "ABCDE-FGHJK")
+        let b = client::read_pair_link{ text = "zultree://[fd7a:115c:a1e0::7]:7421/pair/K7Q2M-ABCDE" }
+        @expect(&t, b.address == "[fd7a:115c:a1e0::7]:7421" and b.code == "K7Q2M-ABCDE")
+        let c = client::read_pair_link{ text = " abcde-fghjk " }
+        @expect(&t, c.address == "" and c.code == "abcde-fghjk")
+        let d = client::read_pair_link{ text = "zultree://10.0.0.5:7421/devices" }
+        @expect(&t, d.address == "10.0.0.5:7421" and d.code == "")
+    }
+
+    // ---- a link's task on its jobs, with a fake server
+
+    const CODE: []u8 = "ABCDE-FGHJK"
+    const GIVEN: []u8 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+    // A server that pairs CODE, giving GIVEN, and welcomes a hello with GIVEN, naming its machine
+    // "fakebox"; a wrong code it refuses after a second, as the server does. `version`: the
+    // protocol it says it speaks (another: every first message refused so); `mute`: it takes
+    // connections and never answers.
+    fn serve_pairing { mut net: Net, mut threads: Threads, listener: net::Listener, version: u32, mute: bool } -> ! {
+        while true {
+            let socket = try net::accept{ &net, listener }
+            defer net::close{ &net, socket }
+            if mute {
+                std::thread::sleep{ &threads, nanoseconds = 3000000000 }
+                continue
+            }
+            let mut buffer: [16384]u8
+            let mut fields: [100]http::Header
+            let mut headers = fields[..]
+            let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
+            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_pairing{ &threads, version, _ } } iferr {}
+        }
+    }
+
+    fn answer_pairing { mut threads: Threads, version: u32, mut net: Net, exchange: http::Exchange } -> ! {
+        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let mut into: [4096]u8
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let text{ text } = first else { return }
+        let said: []u8 = text.bytes
+        let mut ob: [512]u8
+        let mut f = std::fixed::new{ buf = ob[..] }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+        if version != proto::VERSION {
+            try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":{}}}", version) }
+        } else if has_part{ text = said, part = "\"type\":\"pair\"" } {
+            if has_part{ text = said, part = CODE } and has_part{ text = said, part = "\"name\":\"my laptop\"" } {
+                try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"paired\",\"version\":{},\"device\":4,\"token\":\"{}\",\"machine\":\"fakebox\"}}", version, GIVEN) }
+            } else {
+                std::thread::sleep{ &threads, nanoseconds = 1000000000 }
+                try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":{}}}", version) }
+            }
+        } else if has_part{ text = said, part = GIVEN } {
+            try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"welcome\",\"version\":{},\"device\":4,\"machine\":\"fakebox\"}}", version) }
+        } else {
+            try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_token\",\"version\":{}}}", version) }
+        }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = utf8::view{ b }.bytes } }
+        while true {
+            let m = websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } iferr { return }
+            if m is close { return }
+        }
+    }
+
+    fn has_part { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn find_free_address { mut net: Net } -> !net::Address {
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        let at = try net::listener_address{ &net, listener }
+        net::close_listener{ &net, listener }
+        return at
+    }
+
+    // A pairing job for `address` with `code`, waiting `within_ns` for the server.
+    fn make_pair_job { address: net::Address, code: []u8, within_ns: u64 } -> client::Job {
+        let mut job = client::Job{ kind = client::JobKind::pair, address, within_ns, .. }
+        for c at i in "127.0.0.1" { job.host[i] = c }
+        job.host_len = 9
+        for c at i in code { job.code[i] = c }
+        job.code_len = code.len
+        for c at i in "my laptop" { job.name[i] = c }
+        job.name_len = 9
+        return job
+    }
+
+    fn is_paired { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.pairing.done }
+    fn is_linked { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.state == client::State::connected }
+
+    // The pairing's end, waited for (at most 20 s).
+    fn wait_pairing { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32 } -> !client::Pairing {
+        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
+        return client::get_pairing{ &mailbox, link }
+    }
+
+    // A pairing on link 2 gets this device's token and the server's machine, all three steps
+    // told; a remote job with that token then connects. A wrong code is turned down.
+    #test
+    fn a_link_pairs_then_connects_with_its_token { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_pairing{ &net, &threads, listener, version = proto::VERSION, mute = false, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 2, data = "", exe = "", wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+
+        // A wrong code: turned down, after the server's wait.
+        let wrong = client::give_job{ &mailbox, link = 2, job = make_pair_job{ address, code = "XXXXX-XXXXX", within_ns = 10000000000 } }
+        let no = try wait_pairing{ &threads, &mailbox, link = 2 }
+        @expect(&t, no.job == wrong and no.failure == client::PairFailure::turned_down and no.token_len == 0)
+
+        let job = client::give_job{ &mailbox, link = 2, job = make_pair_job{ address, code = CODE, within_ns = 10000000000 } }
+        let p = try wait_pairing{ &threads, &mailbox, link = 2 }
+        @expect(&t, p.job == job and p.failure == client::PairFailure::none and p.step == 3 and p.device == 4)
+        @expect(&t, p.token[..p.token_len] == GIVEN and p.machine[..p.machine_len] == "fakebox")
+
+        // The link with the token it was given.
+        let mut remote = client::Job{ kind = client::JobKind::remote, address, .. }
+        for c at i in "127.0.0.1" { remote.host[i] = c }
+        remote.host_len = 9
+        for c at i in p.token[..p.token_len] { remote.token[i] = c }
+        remote.token_len = p.token_len
+        _ = client::give_job{ &mailbox, link = 2, job = remote }
+        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_linked{ link = 2, _ }, run = take_nothing{ _ }, _ } }
+        let mut c = client::new_client{ heap = &h }
+        c.link = 2
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let machine: []u8 = std::list::items{ list = c.machine }
+        @expect(&t, c.state == client::State::connected and c.device == 4 and machine == "fakebox")
+    }
+
+    // No answer within the job's time, and a server of another protocol version: each said so.
+    #test
+    fn a_pairing_says_why_it_failed { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 0, data = "", exe = "", wake = ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+
+        let mute = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener = mute }
+        let quiet = try net::listener_address{ &net, listener = mute }
+        let mut silent: task::Task(!)
+        try task::start_concurrent{ &threads, task = &silent, run = serve_pairing{ &net, &threads, listener = mute, version = proto::VERSION, mute = true, _ } }
+        defer _ = task::cancel{ &threads, task = &silent }
+        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = quiet, code = CODE, within_ns = 500000000 } }
+        let p = try wait_pairing{ &threads, &mailbox, link = 0 }
+        @expect(&t, p.failure == client::PairFailure::no_answer)
+
+        // Nothing listens: no answer either.
+        let nobody = try find_free_address{ &net }
+        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = nobody, code = CODE, within_ns = 5000000000 } }
+        let q = try wait_pairing{ &threads, &mailbox, link = 0 }
+        @expect(&t, q.failure == client::PairFailure::no_answer)
+
+        let old = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener = old }
+        let at = try net::listener_address{ &net, listener = old }
+        let mut aged: task::Task(!)
+        try task::start_concurrent{ &threads, task = &aged, run = serve_pairing{ &net, &threads, listener = old, version = proto::VERSION - 1, mute = false, _ } }
+        defer _ = task::cancel{ &threads, task = &aged }
+        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = at, code = CODE, within_ns = 5000000000 } }
+        let r = try wait_pairing{ &threads, &mailbox, link = 0 }
+        @expect(&t, r.failure == client::PairFailure::version and r.version == proto::VERSION - 1)
+    }
+}
+
+// #1 of the review: a pairing's late step, end or failure, of a job a newer one took the place
+// of, changes nothing of the newer one's.
+namespace links_review_tests {
+    fn end_old { mut value: client::Mailbox, job: u32 } -> [3]bool {
+        let token: []u8 = "old"
+        let a = client::set_pair_step{ &value, link = 0, job, step = 3 }
+        let b = client::end_pairing{ &value, link = 0, job, device = 1, token, machine = "old" }
+        let c = client::fail_pairing{ &value, link = 0, job, failure = client::PairFailure::turned_down, version = 0, why = "" }
+        return [a, b, c]
+    }
+
+    fn read { value: client::Mailbox } -> client::Pairing { return client::get_link{ value, link = 0 }.pairing }
+
+    #test
+    fn a_late_pairing_result_is_dropped { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = std::heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let old = client::give_job{ &mailbox, link = 0, job = client::Job{ kind = client::JobKind::pair, .. } }
+        let new = client::give_job{ &mailbox, link = 0, job = client::Job{ kind = client::JobKind::pair, .. } }
+        @expect(&t, new != old)
+        _ = sync::with{ guarded = &mailbox, run = end_old{ job = old, _ } }
+        let p = sync::with{ guarded = &mailbox, run = read{ _ } }
+        @expect(&t, p.job == new and not p.done and p.step == 0 and p.token_len == 0)
+        // The newer one's own end is taken, once.
+        _ = sync::with{ guarded = &mailbox, run = end_old{ job = new, _ } }
+        let q = sync::with{ guarded = &mailbox, run = read{ _ } }
+        @expect(&t, q.done and q.step == 3 and q.failure == client::PairFailure::none and q.machine[..q.machine_len] == "old")
+    }
+
+    // Names cleaned: control and invisible characters out, at most 64 characters, cut where a
+    // character starts.
+    #test
+    fn cleans_a_name { mut t: Test } {
+        let mut into: [128]u8
+        @expect(&t, client::clean_name{ text = " a\tb\x1bc\u{200B}d\u{0090}e ", into = into[..] } == "abcde")
+        let wide: []u8 = "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        let cut = client::clean_name{ text = wide, into = into[..] }
+        @expect(&t, cut.len == 128)
+        let mut small: [4]u8
+        @expect(&t, client::clean_name{ text = "éée", into = small[..] } == "éé")
+    }
+}

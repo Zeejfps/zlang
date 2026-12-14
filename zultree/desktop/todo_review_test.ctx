@@ -115,7 +115,7 @@ namespace todo_review_tests {
     // Kotor's lists made over as zlang's ids: list 1, four groups, ten items, at version 43 (40
     // xor project 1 is 43 xor project 2).
     fn add_twin_project { mut app: desk::App } -> ! {
-        let p = client::find_todos{ client = app.client, project = 2 } ifnull { return }
+        let p = client::find_todos{ client = desk::get_client{ app = app, server = 0 }, project = 2 } ifnull { return }
         todos::clear{ model = &p.model }
         try todos::push_list{ model = &p.model, from = proto::TodoList{ id = 1, name = "Twin" } }
         for g in 1..5 { try todos::push_group{ model = &p.model, from = proto::TodoGroup{ id = @as(u64, g), list = 1, name = "Twin group" } } }
@@ -162,7 +162,7 @@ namespace todo_review_tests {
         todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
         let sent: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
         @expect(&t, sent == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"edit_item\",\"item\":1,\"text\":\"Mine\"}}\n")
-        @expect(&t, app.todos.editing.project == 2 and app.todos.editing.id == 1)
+        @expect(&t, app.todos.editing.project == desk::ProjectRef{ id = 2, .. } and app.todos.editing.id == 1)
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
@@ -354,7 +354,7 @@ namespace todo_review_tests {
         @expect(&t, now.role == ui::Role::list_row and now.label == "Revert to this turn from the diff")
         // a list of no groups: Tab from New list reaches Add group
         try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":42,\"time\":6,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"add_list\",\"name\":\"Empty\",\"id\":4}}]}" }
-        desk::set_todo_list{ panel = &app.todos, project = 1, list = 4 }
+        desk::set_todo_list{ panel = &app.todos, project = desk::ProjectRef{ id = 1, .. }, list = 4 }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
         let new_list = todo_tests::find_node{ ui = p.ui, role = ui::Role::button, label = "new list" } ifnull { return }
         ui::set_focus{ ui = &p.ui, id = new_list.id }
@@ -377,7 +377,7 @@ namespace todo_review_tests {
         let mut p = try todo_tests::make_pane{ heap = &h }
         try start{ &p, &app, &mailbox, &mem }
         @expect(&t, not app.todos.rebuilt)
-        desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_list, project = 1, list = 1, group = 0, name = "M7: the desktop app" }
+        desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_list, project = desk::ProjectRef{ id = 1, .. }, list = 1, group = 0, name = "M7: the desktop app" }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
         let counted = app.todos.dialog.counted
         @expect(&t, counted != 0 and app.todos.dialog.group_count == 3 and app.todos.dialog.item_count == 9)
@@ -416,10 +416,10 @@ namespace todo_review_tests {
         for k in 0..1000 { long[k] = if k % 6 == 5 { ' ' } else { 'w' } }
         for xa in [false, true] {
             if xa { p.ui.lang = l10n::pick_tag{ tag = "en-XA" } }
-            desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_group, project = 1, list = 1, group = 3, name = "Diff view" }
+            desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_group, project = desk::ProjectRef{ id = 1, .. }, list = 1, group = 3, name = "Diff view" }
             todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
             let short = todo_tests::find_node{ ui = p.ui, role = ui::Role::dialog, label = "" } ifnull { return }
-            desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_group, project = 1, list = 1, group = 3, name = long[..] }
+            desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_group, project = desk::ProjectRef{ id = 1, .. }, list = 1, group = 3, name = long[..] }
             todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
             let big = todo_tests::find_node{ ui = p.ui, role = ui::Role::dialog, label = "" } ifnull { return }
             @expect(&t, big.rect == short.rect)

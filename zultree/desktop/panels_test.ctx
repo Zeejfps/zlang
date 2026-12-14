@@ -24,11 +24,11 @@ fn finds_the_soonest_age_change_among_the_threads { mut t: Test, mut mem: Mem } 
     let mut app = try make_test_app{ heap = &h }
     app.now = 10 * desk::DAY_MS
     @expect(&t, desk::find_age_change{ app } == null)
-    try add_thread{ c = &app.client, id = 1, project = 1 }
-    try add_thread{ c = &app.client, id = 2, project = 1 }
-    try add_thread{ c = &app.client, id = 3, project = 1 }
-    try add_thread{ c = &app.client, id = 4, project = 1 }
-    let threads = list::items{ list = app.client.threads }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 1, project = 1 }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 2, project = 1 }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 3, project = 1 }
+    try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = 4, project = 1 }
+    let threads = list::items{ list = desk::get_client{ app = app, server = 0 }.threads }
     threads[0].last_time = app.now - 2 * desk::HOUR_MS - 10 * desk::MINUTE_MS     // "2h": 50 minutes
     threads[1].last_time = app.now - 3 * desk::MINUTE_MS - 20000                 // "3m": 40 seconds
     threads[2].last_time = app.now - 1000                                        // running: no age shown

@@ -47,13 +47,13 @@ namespace desk {
     // files' diffs read (DiffDoc), the file shown (its place among the changes' files), the file
     // list's rows and their keys; what the next frame does (the picked file's row takes the focus
     // and comes into view, the diff takes the focus, a hunk to bring to the view's top: 1 the
-    // next, -1 the one before); the thread whose all changes the panel asked for by itself; and
-    // the split's sizes.
+    // next, -1 the one before); the thread whose all changes the panel asked for by itself; the
+    // server whose client's changes it shows (its followed thread's); and the split's sizes.
     struct ChangesPanel {
         request: u32 = 0, docs: list::List(DiffDoc, heap::Heap), picked: u32 = NO_FILE,
         files: ui::RowCache, keys: list::List(u64, heap::Heap),
         focus_file: bool = false, reveal_file: bool = false, focus_diff: bool = false, jump: i32 = 0,
-        asked_for: u64 = 0,
+        asked_for: ThreadRef = ThreadRef{ .. }, server: u32 = 0,
         sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = FILES_WIDTH }, ui::SplitSize::share{ fraction = 1.0 }],
     }
 
@@ -61,32 +61,40 @@ namespace desk {
         return ChangesPanel{ docs = list::new(DiffDoc){ realloc = heap::alloc, heap }, files = ui::make_row_cache{ heap, guess = 26.0, follow = false }, keys = list::new(u64){ realloc = heap::alloc, heap }, .. }
     }
 
-    fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: u64 } {
+    fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
         let lang = ui.lang
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         show_changes_head{ &ui, app, followed }
-        if followed == 0 {
+        if followed.id == 0 {
             add_changes_note{ &ui, text = tr::changes_no_thread{ lang }, danger = false }
             ui::end{ &ui, scope = col }
             return
         }
+        // Another server's thread: its client's changes, the docs read of the other's dropped
+        // (their requests are the other server's numbers).
+        if app.changes.server != followed.server {
+            app.changes.server = followed.server
+            drop_diff_docs{ &app }
+            app.changes.request = 0
+            app.changes.picked = NO_FILE
+        }
         // A thread the panel hasn't shown: all its changes, asked for once.
-        if app.client.changes.thread != followed and app.changes.asked_for != followed {
+        if get_client{ app, server = followed.server }.changes.thread != followed.id and app.changes.asked_for != followed {
             app.changes.asked_for = followed
-            client::ask_changes{ client = &app.client, &mailbox, &mem, thread = followed, turn = 0 } iferr {}
+            client::ask_changes{ client = find_client{ &app, server = followed.server }, &mailbox, &mem, thread = followed.id, turn = 0 } iferr {}
         }
         if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
         follow_changes{ &app, &mailbox, &mem }
         if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
-        let c = app.client.changes
-        let mine = c.thread == followed and c.request != 0
+        let c = get_client{ app, server = app.changes.server }.changes
+        let mine = c.thread == followed.id and c.request != 0
         show_changes_pick{ &ui, &app, &mailbox, &mem, followed, mine }
-        let answer = client::get_answer{ client = app.client, asked = client::Asked::changes }
+        let answer = client::get_answer{ client = get_client{ app, server = app.changes.server }, asked = client::Asked::changes }
         if not mine {
-            add_changes_note{ &ui, text = tr::changes_loading{ lang }, danger = false }
+            add_changes_note{ &ui, text = if is_cut_off{ app, server = followed.server } { tr::changes_offline{ lang } } else { tr::changes_loading{ lang } }, danger = false }
         } else if not c.have {
             let failed = answer.done and answer.error.len > 0 and answer.request == c.request
-            add_changes_note{ &ui, text = if failed { list::items{ list = answer.error } } else { tr::changes_loading{ lang } }, danger = failed }
+            add_changes_note{ &ui, text = if failed { list::items{ list = answer.error } } else if is_cut_off{ app, server = followed.server } { tr::changes_offline{ lang } } else { tr::changes_loading{ lang } }, danger = failed }
         } else if c.count == 0 {
             add_changes_note{ &ui, text = tr::changes_none{ lang }, danger = false }
         } else {
@@ -105,7 +113,7 @@ namespace desk {
     }
 
     // The panel's head, of one height: "Changes · thread title".
-    fn show_changes_head { mut ui: ui::Ui, app: App, followed: u64 } {
+    fn show_changes_head { mut ui: ui::Ui, app: App, followed: ThreadRef } {
         let t = ui.theme
         let lang = ui.lang
         let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 12.0 }, padding = ui::Insets{ left = 12.0, right = 12.0, .. }, gap = 6.0, align_y = ui::Align::center,
@@ -113,7 +121,7 @@ namespace desk {
         ui::add_icon{ &ui, icon = ui::lucide::file_diff, size = t.font_size, color = t.text_muted }
         let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
         ui::add_text{ &ui, text = tr::changes_title{ lang }, style = ui::TextStyle{ font = bold, .. }, box = ui::Box{ .. } }
-        if let th = find_thread{ client = app.client, id = followed } {
+        if let th = find_thread{ app, thread = followed } {
             ui::add_text{ &ui, text = "·", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::add_text{ &ui, text = get_thread_title{ th, lang }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         }
@@ -131,7 +139,7 @@ namespace desk {
     // The docs and the pick follow the changes: another request's (or other changes) drop the
     // docs and pick the first file; the picked file's diff asked for, and what came of it read.
     fn follow_changes { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let c = app.client.changes
+        let c = get_client{ app, server = app.changes.server }.changes
         if app.changes.request != c.request {
             drop_diff_docs{ &app }
             app.changes.request = c.request
@@ -142,13 +150,13 @@ namespace desk {
         if not c.have or c.files.len == 0 { return }
         if app.changes.picked == NO_FILE or @as(usize, app.changes.picked) >= c.files.len { app.changes.picked = 0 }
         let file = app.changes.picked
-        client::ask_file_diff{ client = &app.client, &mailbox, &mem, file } iferr {}
+        client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem, file } iferr {}
         _ = find_diff_doc{ &app, file }
     }
 
     // The picked file's doc, made the first time, with what came of its diff read.
     fn find_diff_doc { mut app: App, file: u32 } -> ?*mut DiffDoc from app {
-        let c = app.client.changes
+        let c = get_client{ app, server = app.changes.server }.changes
         if @as(usize, file) >= c.files.len { return null }
         let d = client::find_diff{ changes = c, file } ifnull { return null }
         let mut doc: ?*mut DiffDoc = null
@@ -174,10 +182,10 @@ namespace desk {
     // ---- the pick
 
     // The pick, its stale note, Revert…, and the line under it; the turn menu.
-    fn show_changes_pick { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: u64, mine: bool } {
+    fn show_changes_pick { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef, mine: bool } {
         let t = ui.theme
         let lang = ui.lang
-        let c = app.client.changes
+        let c = get_client{ app, server = app.changes.server }.changes
         let turn = if mine { c.turn } else { 0 }
         let mut ask: ?u32 = null
         let mut revert = false
@@ -205,7 +213,7 @@ namespace desk {
             if turn > 0 {
                 ui::write_fmt{ &ui, text = tr::changes_revert_tip{ lang, turn = @as(i64, turn), _ } }
                 let tip = ui::take_text{ &ui }
-                let live = if let th = find_thread{ client = app.client, id = followed } { not th.archived } else { false }
+                let live = if let th = find_thread{ app, thread = followed } { not th.archived } else { false }
                 if ui::add_button{ &ui, label = tr::changes_revert{ lang }, opts = ui::Opts{ id = "revert turn", icon = ui::lucide::undo_2, tip, enabled = live, .. } } { revert = true }
             }
             ui::end{ &ui, scope = row }
@@ -215,7 +223,7 @@ namespace desk {
         ui::add_text{ &ui, text = line, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.3 }, .. } }
         ui::end{ &ui, scope = bar }
         if let n = ask {
-            client::ask_changes{ client = &app.client, &mailbox, &mem, thread = followed, turn = n } iferr {}
+            client::ask_changes{ client = find_client{ &app, server = followed.server }, &mailbox, &mem, thread = followed.id, turn = n } iferr {}
             app.changes.asked_for = followed
         }
         if revert { open_revert{ &app, thread = followed, turn, undo = 0 } }
@@ -243,9 +251,9 @@ namespace desk {
 
     // The turn menu's items: the thread's turns whose checkpoints changed files, newest first,
     // each with its file count, the one shown checked. The turn picked, if one was.
-    fn add_turn_items { mut ui: ui::Ui, app: App, thread: u64, now: u32 } -> ?u32 {
+    fn add_turn_items { mut ui: ui::Ui, app: App, thread: ThreadRef, now: u32 } -> ?u32 {
         let lang = ui.lang
-        let tr = client::find_transcript{ client = app.client, thread } ifnull {
+        let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } ifnull {
             _ = ui::add_menu_item{ &ui, label = tr::changes_no_turns{ lang }, opts = ui::Opts{ enabled = false, .. } }
             return null
         }
@@ -272,9 +280,9 @@ namespace desk {
     // The line under the pick, in the frame's text: for all changes, the branch and the commit
     // the thread began from and the file count; for a turn, who ran it, your message that started
     // it (its first line) and the file count; nothing until the changes come.
-    fn write_changes_line { mut ui: ui::Ui, app: App, followed: u64, mine: bool } -> []u8 {
+    fn write_changes_line { mut ui: ui::Ui, app: App, followed: ThreadRef, mine: bool } -> []u8 {
         let lang = ui.lang
-        let c = app.client.changes
+        let c = get_client{ app, server = app.changes.server }.changes
         if not mine or not c.have { return "" }
         let count = @as(i64, c.count)
         if c.turn == 0 {
@@ -290,14 +298,14 @@ namespace desk {
             }
             return ui::take_text{ &ui }
         }
-        let tr = client::find_transcript{ client = app.client, thread = followed } ifnull { return "" }
+        let tr = client::find_transcript{ client = get_client{ app, server = followed.server }, thread = followed.id } ifnull { return "" }
         let entries = list::items{ list = tr.entries }
-        let agents = list::items{ list = app.client.agents }
-        let kind = if let th = find_thread{ client = app.client, id = followed } { th.agent } else { proto::Agent::claude }
+        let agents = list::items{ list = get_client{ app, server = followed.server }.agents }
+        let kind = if let th = find_thread{ app, thread = followed } { th.agent } else { proto::Agent::claude }
         let mut start: ?client::Entry = null
         for e in entries { if e.kind == client::Kind::turn_start and e.item == c.turn { start = e } }
         let s = start ifnull { return "" }
-        let who = write_agent_label{ &ui, agents, thread = followed, number = s.agent, kind, several = has_several_agents{ agents, thread = followed } }
+        let who = write_agent_label{ &ui, agents, thread = followed.id, number = s.agent, kind, several = has_several_agents{ agents, thread = followed.id } }
         let mut message: []u8 = ""
         if s.message != 0 {
             for e in entries { if e.kind == client::Kind::you and e.message == s.message { message = get_message_line{ text = list::items{ list = e.text } } } }
@@ -324,7 +332,7 @@ namespace desk {
     fn show_change_files { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
-        let c = app.client.changes
+        let c = get_client{ app, server = app.changes.server }.changes
         let shown = c.files.len
         let more = @as(usize, c.count) > shown
         let rows_count = shown + @as(usize, more)
@@ -363,7 +371,7 @@ namespace desk {
         }
         ui::end{ &ui, scope = rows.scope }
         // Near the end, the next page of files.
-        if more and @as(usize, rows.last) + 20 >= shown { client::ask_more_files{ client = &app.client, &mailbox, &mem } iferr {} }
+        if more and @as(usize, rows.last) + 20 >= shown { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem } iferr {} }
         if let i = clicked { pick_file{ &app, &mailbox, &mem, file = i, focus = false } }
         if moved != 0 and picked != NO_FILE {
             let next = @as(i64, picked) + @as(i64, moved)
@@ -476,7 +484,7 @@ namespace desk {
         app.changes.reveal_file = true
         app.changes.focus_file = focus
         app.changes.jump = 0
-        client::ask_file_diff{ client = &app.client, &mailbox, &mem, file } iferr {}
+        client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem, file } iferr {}
     }
 
     // ---- the diff
@@ -485,7 +493,7 @@ namespace desk {
     fn show_file_diff { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
         let lang = ui.lang
-        let c = app.client.changes
+        let c = get_client{ app, server = app.changes.server }.changes
         let file = app.changes.picked
         if file == NO_FILE or @as(usize, file) >= c.files.len {
             add_changes_note{ &ui, text = tr::changes_pick_file{ lang }, danger = false }

@@ -11,9 +11,9 @@ use std::{Mem, Test, Threads, heap, list, sync}
 // A turn's end whose checkpoint is in, `files` files changed, as thread 9's transcript.
 fn add_saved_turn { mut app: desk::App, files: u32 } -> ! {
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
-    try list::push{ list = &entries, item = client::Entry{ kind = client::Kind::turn, text = client::new_text{ client = app.client }, item = 0, whole = true, failed = false,
+    try list::push{ list = &entries, item = client::Entry{ kind = client::Kind::turn, text = client::new_text{ client = desk::get_client{ app = app, server = 0 } }, item = 0, whole = true, failed = false,
         ended = client::TurnEnded{ turn = 3, end = proto::TurnEnd::done, input_tokens = 1, output_tokens = 2, cost_usd = null }, saved = true, files, .. } }
-    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
+    try list::push{ list = &desk::find_client{ app = &app, server = 0 }.transcripts, item = client::Transcript{ thread = 9, received = 0, entries, .. } }
 }
 
 fn has_drawn { ui: ui::Ui, text: []u8 } -> bool {
@@ -55,13 +55,13 @@ fn a_turns_end_says_what_it_changed { mut t: Test, mut mem: Mem } -> ! {
     try add_saved_turn{ &app, files = 4 }
     let mut ui = try make_transcript_ui{ heap = &h }
     let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
-    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     @expect(&t, has_drawn{ ui, text = "Turn 3 changed 4 files" })
     // The line is a link to the turn's changes.
-    @require(&t, ui_test::click{ &d, &ui, path = "Turn 3 changed 4 files", show = desk::show_transcript{ &app, thread = 9, _ } })
+    @require(&t, ui_test::click{ &d, &ui, path = "Turn 3 changed 4 files", show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } })
     @expect(&t, app.entry_act == desk::EntryAct::turn{ turn = 3, revert = false })
     app.entry_act = null
-    @require(&t, ui_test::click{ &d, &ui, path = "revert", show = desk::show_transcript{ &app, thread = 9, _ } })
+    @require(&t, ui_test::click{ &d, &ui, path = "revert", show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } })
     @expect(&t, app.entry_act == desk::EntryAct::turn{ turn = 3, revert = true })
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
 }
@@ -74,11 +74,11 @@ fn the_link_brings_changes_at_its_turn { mut t: Test, mut threads: Threads, mut 
     let mut app = try make_test_app{ heap = &h }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     @require(&t, ui::hide_dock_tab{ layout = &app.layouts.layout, tab = desk::TAB_CHANGES })
-    desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = desk::EntryAct::turn{ turn = 3, revert = false }, lang = l10n::Lang{ .. } }
+    desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = desk::EntryAct::turn{ turn = 3, revert = false }, lang = l10n::Lang{ .. } }
     @expect(&t, desk::has_panel{ layout = app.layouts.layout, tab = desk::TAB_CHANGES } and app.want == desk::TAB_CHANGES)
-    @expect(&t, app.client.changes.thread == 9 and app.client.changes.turn == 3)
-    desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = desk::EntryAct::turn{ turn = 3, revert = true }, lang = l10n::Lang{ .. } }
-    @expect(&t, app.revert.open and app.revert.thread == 9 and app.revert.turn == 3 and app.revert.undo == 0)
+    @expect(&t, desk::get_client{ app = app, server = 0 }.changes.thread == 9 and desk::get_client{ app = app, server = 0 }.changes.turn == 3)
+    desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = desk::EntryAct::turn{ turn = 3, revert = true }, lang = l10n::Lang{ .. } }
+    @expect(&t, app.revert.open and app.revert.thread == desk::ThreadRef{ id = 9, .. } and app.revert.turn == 3 and app.revert.undo == 0)
 }
 
 // The demo's app, its Changes following thread 9.
@@ -87,7 +87,7 @@ struct Scene { app: desk::App, ui: ui::Ui, d: ui_test::Driver }
 fn make_scene { mut heap: heap::Heap, width: i32, height: i32 } -> !Scene {
     let mut app = try make_test_app{ &heap }
     app.demo = true
-    try desk::add_demo_data{ &app, servers = 1 }
+    try desk::add_demo_data{ &app, servers = 1, down = false }
     let mut ui = try make_transcript_ui{ &heap }
     // The palette's diff fills and code colours, the test font kept.
     let font = ui.theme.font
@@ -98,7 +98,7 @@ fn make_scene { mut heap: heap::Heap, width: i32, height: i32 } -> !Scene {
 }
 
 fn show_changes { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-    desk::show_changes_panel{ &ui, &app, &mailbox, &mem, followed = 9 }
+    desk::show_changes_panel{ &ui, &app, &mailbox, &mem, followed = desk::ThreadRef{ id = 9, .. } }
 }
 
 fn step_changes { mut s: Scene, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, frames: u32 } {
@@ -131,7 +131,7 @@ fn the_panel_shows_all_changes_and_a_files_diff { mut t: Test, mut threads: Thre
     let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     step_changes{ &s, &mailbox, &mem, frames = 6 }
-    @expect(&t, s.app.client.changes.thread == 9 and s.app.client.changes.turn == 0 and s.app.client.changes.have)
+    @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.thread == 9 and desk::get_client{ app = s.app, server = 0 }.changes.turn == 0 and desk::get_client{ app = s.app, server = 0 }.changes.have)
     @expect(&t, has_drawn{ ui = s.ui, text = "Changes" } and has_drawn{ ui = s.ui, text = "std: json reader" })
     @expect(&t, has_drawn{ ui = s.ui, text = "All changes" } and has_drawn{ ui = s.ui, text = "Turn" })
     @expect(&t, has_drawn{ ui = s.ui, text = "Against main at 3f2a1c0, where the thread began · 8 files" })
@@ -178,14 +178,14 @@ fn the_pick_shows_a_turns_changes { mut t: Test, mut threads: Threads, mut mem: 
     @expect(&t, has_drawn{ ui = s.ui, text = "Turn 2 · 1 file" } and has_drawn{ ui = s.ui, text = "Turn 1 · 2 files" })
     @require(&t, click_text{ &s, &mailbox, &mem, text = "Turn 1 · 2 files" })
     step_changes{ &s, &mailbox, &mem, frames = 4 }
-    @expect(&t, s.app.client.changes.turn == 1 and s.app.client.changes.count == 2)
+    @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.turn == 1 and desk::get_client{ app = s.app, server = 0 }.changes.count == 2)
     @expect(&t, has_drawn{ ui = s.ui, text = "Turn 1" })
     @expect(&t, has_drawn_part{ ui = s.ui, part = "How does the reader skip whitespace? Show me, and the test." } and has_drawn_part{ ui = s.ui, part = "2 files" })
     @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "revert turn", show = show_changes{ app = &s.app, &mailbox, &mem, _ } })
-    @expect(&t, s.app.revert.open and s.app.revert.turn == 1 and s.app.revert.thread == 9)
+    @expect(&t, s.app.revert.open and s.app.revert.turn == 1 and s.app.revert.thread == desk::ThreadRef{ id = 9, .. })
     @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "all changes", show = show_changes{ app = &s.app, &mailbox, &mem, _ } })
     step_changes{ &s, &mailbox, &mem, frames = 3 }
-    @expect(&t, s.app.client.changes.turn == 0 and s.app.client.changes.count == 8)
+    @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.turn == 0 and desk::get_client{ app = s.app, server = 0 }.changes.count == 8)
     @expect(&t, s.d.unclean == 0)
 }
 
@@ -278,7 +278,7 @@ fn a_long_diff_costs_a_frame_what_shows { mut t: Test, mut threads: Threads, mut
     step_changes{ &s, &mailbox, &mem, frames = 6 }
     @require(&t, click_text{ &s, &mailbox, &mem, text = "large.json" })
     step_changes{ &s, &mailbox, &mem, frames = 4 }
-    let d = client::find_diff{ changes = s.app.client.changes, file = 2 } ifnull { return }
+    let d = client::find_diff{ changes = desk::get_client{ app = s.app, server = 0 }.changes, file = 2 } ifnull { return }
     // Paged: more than one page came, and all of it.
     @expect(&t, d.size > @as(u64, proto::DIFF_MOST) and d.next == 0 and not d.asking and @as(u64, d.text.len) == d.size)
     let doc = desk::find_diff_doc{ app = &s.app, file = 2 } ifnull { return }
@@ -331,7 +331,7 @@ fn the_revert_dialog_says_what_happens { mut t: Test, mut threads: Threads, mut 
     let mut h = heap::new{ &mem }
     let mut s = try make_scene{ heap = &h, width = 1000, height = 700 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    desk::open_revert{ app = &s.app, thread = 9, turn = 1, undo = 0 }
+    desk::open_revert{ app = &s.app, thread = desk::ThreadRef{ id = 9, .. }, turn = 1, undo = 0 }
     step_revert{ &s, &mailbox, &mem, frames = 3 }
     @expect(&t, has_drawn{ ui = s.ui, text = "Revert to the end of turn 1?" })
     // Claude 1 runs turn 5: amber, Stop turn 5.
@@ -349,7 +349,7 @@ fn the_revert_dialog_says_what_happens { mut t: Test, mut threads: Threads, mut 
     @expect(&t, ready == running)
     // Revert: it works, step by step, the buttons disabled.
     @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "go", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
-    @expect(&t, s.app.client.reverting.request != 0 and s.app.revert.request == s.app.client.reverting.request)
+    @expect(&t, desk::get_client{ app = s.app, server = 0 }.reverting.request != 0 and s.app.revert.request == desk::get_client{ app = s.app, server = 0 }.reverting.request)
     step_revert{ &s, &mailbox, &mem, frames = 25 }
     @expect(&t, has_drawn{ ui = s.ui, text = "1 of 2 · saving what is there now" })
     let working = get_dialog_rect{ ui = s.ui } ifnull { return }
@@ -362,23 +362,23 @@ fn the_revert_dialog_says_what_happens { mut t: Test, mut threads: Threads, mut 
     step_revert{ &s, &mailbox, &mem, frames = 25 }
     // Done: closed, all the changes asked for, the revert in the transcript.
     @expect(&t, not s.app.revert.open)
-    @expect(&t, s.app.client.changes.turn == 0 and s.app.client.changes.thread == 9)
-    let tr = client::find_transcript{ client = s.app.client, thread = 9 } ifnull { return }
+    @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.turn == 0 and desk::get_client{ app = s.app, server = 0 }.changes.thread == 9)
+    let tr = client::find_transcript{ client = desk::get_client{ app = s.app, server = 0 }, thread = 9 } ifnull { return }
     let last = list::items{ list = tr.entries }[tr.entries.len - 1]
     @expect(&t, last.kind == client::Kind::reverted and last.item == 1 and last.event > 0)
     // The transcript's line: Undo.
-    for _ in 0..6 { ui_test::step_frame{ d = &s.d, ui = &s.ui, show = desk::show_transcript{ app = &s.app, thread = 9, _ } } }
+    for _ in 0..6 { ui_test::step_frame{ d = &s.d, ui = &s.ui, show = desk::show_transcript{ app = &s.app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     @expect(&t, has_drawn_part{ ui = s.ui, part = "Reverted to the end of turn 1." })
-    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "Undo", show = desk::show_transcript{ app = &s.app, thread = 9, _ } })
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "Undo", show = desk::show_transcript{ app = &s.app, thread = desk::ThreadRef{ id = 9, .. }, _ } })
     let act = s.app.entry_act ifnull { return }
     @expect(&t, act == desk::EntryAct::undo{ event = last.event, turn = 1 })
     s.app.entry_act = null
-    desk::take_entry_act{ app = &s.app, &mailbox, &mem, thread = 9, act, lang = l10n::Lang{ .. } }
+    desk::take_entry_act{ app = &s.app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act, lang = l10n::Lang{ .. } }
     step_revert{ &s, &mailbox, &mem, frames = 3 }
     @expect(&t, has_drawn{ ui = s.ui, text = "Undo the revert to the end of turn 1?" } and has_drawn{ ui = s.ui, text = "Undo" })
     // A refusal: the server's words.
     @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "go", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
-    try client::apply{ client = &s.app.client, message = proto::ToClient::reply{ request = s.app.client.reverting.request, error = "the thread's slot is busy: try again in a moment", project = null, thread = null, question = null, agent = null, made = null } }
+    try client::apply{ client = desk::find_client{ app = &s.app, server = 0 }, message = proto::ToClient::reply{ request = desk::get_client{ app = s.app, server = 0 }.reverting.request, error = "the thread's slot is busy: try again in a moment", project = null, thread = null, question = null, agent = null, made = null } }
     step_revert{ &s, &mailbox, &mem, frames = 3 }
     @expect(&t, s.app.revert.open and has_drawn{ ui = s.ui, text = "the thread's slot is busy: try again in a moment" })
     let failed = get_dialog_rect{ ui = s.ui } ifnull { return }
@@ -393,7 +393,7 @@ fn a_stop_that_ends_over_revert_reverts_nothing { mut t: Test, mut threads: Thre
     let mut h = heap::new{ &mem }
     let mut s = try make_scene{ heap = &h, width = 1000, height = 700 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    desk::open_revert{ app = &s.app, thread = 9, turn = 1, undo = 0 }
+    desk::open_revert{ app = &s.app, thread = desk::ThreadRef{ id = 9, .. }, turn = 1, undo = 0 }
     step_revert{ &s, &mailbox, &mem, frames = 3 }
     let node = ui::find_node{ ui = s.ui, path = "stop turn" } ifnull {
         @expect(&t, false)
@@ -409,20 +409,20 @@ fn a_stop_that_ends_over_revert_reverts_nothing { mut t: Test, mut threads: Thre
     @expect(&t, ui::find_node{ ui = s.ui, path = "go" } != null)
     _ = ui_test::push_button{ ui = &s.ui, button = 0, down = false, clicks = 1 }
     step_revert{ &s, &mailbox, &mem, frames = 3 }
-    @expect(&t, s.app.client.reverting.request == 0 and s.app.revert.request == 0)
+    @expect(&t, desk::get_client{ app = s.app, server = 0 }.reverting.request == 0 and s.app.revert.request == 0)
     let mut stops: u32 = 0
-    for p in list::items{ list = s.app.client.pending } { if p.asked == client::Asked::stop { stops = stops + 1 } }
+    for p in list::items{ list = desk::get_client{ app = s.app, server = 0 }.pending } { if p.asked == client::Asked::stop { stops = stops + 1 } }
     @expect(&t, stops == 0 and s.app.revert.open)
 }
 
 // Thread 9's running turn ends, as its events and a thread list would say.
 fn end_running_turn { mut app: desk::App } -> ! {
-    let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+    let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
     tr.received = tr.received + 1
     tr.changes = tr.changes +% 1
-    try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 1, time = 1, event = proto::Event::turn_ended{ turn = 5, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } } }
-    for &a in list::items{ list = app.client.agents } { if a.thread == 9 { a.running = false } }
-    for &th in list::items{ list = app.client.threads } { if th.id == 9 { th.running = false } }
+    try client::apply_event{ client = desk::get_client{ app = app, server = 0 }, entries = &tr.entries, n = tr.received, agent = 1, time = 1, event = proto::Event::turn_ended{ turn = 5, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } } }
+    for &a in list::items{ list = desk::get_client{ app = app, server = 0 }.agents } { if a.thread == 9 { a.running = false } }
+    for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } { if th.id == 9 { th.running = false } }
 }
 
 // The base branch is said unless it is the commit itself (by its whole id): a branch whose name
@@ -433,10 +433,10 @@ fn the_base_branch_is_said_by_its_whole_name { mut t: Test, mut threads: Threads
     let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     step_changes{ &s, &mailbox, &mem, frames = 6 }
-    try client::set_text{ text = &s.app.client.changes.branch, bytes = "3f2a1c0-feature" }
+    try client::set_text{ text = &desk::find_client{ app = &s.app, server = 0 }.changes.branch, bytes = "3f2a1c0-feature" }
     step_changes{ &s, &mailbox, &mem, frames = 2 }
     @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0-feature at 3f2a1c0, where the thread began · 8 files" })
-    try client::set_text{ text = &s.app.client.changes.branch, bytes = "3f2a1c0e9b8d7a6f5e4d3c2b1a0f9e8d7c6b5a49" }
+    try client::set_text{ text = &desk::find_client{ app = &s.app, server = 0 }.changes.branch, bytes = "3f2a1c0e9b8d7a6f5e4d3c2b1a0f9e8d7c6b5a49" }
     step_changes{ &s, &mailbox, &mem, frames = 2 }
     @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0, where the thread began · 8 files" })
 }

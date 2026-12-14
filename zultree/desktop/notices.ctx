@@ -18,7 +18,10 @@
 //     OS's list (`app.taken_back`, which the host takes back by its tag), unless a turn's end of
 //     the thread was shown after it, in its place.
 //
-// One notification a thread: its tag is the thread's (`thread-ID`), so a newer one replaces the
+// Each server's turns and lists are taken on their own, its threads named with it (ThreadRef).
+//
+// One notification a thread: its tag is the thread's (`thread-HASH-ID`: its server's address's
+// hash, servers.ctx, and its id there), so a newer one replaces the
 // older on the desktop, and what is wanted in one turn of the loop is one a thread, the last.
 // Its title is the thread's; its text is written into a buffer of the caller's (the app's heap),
 // never a window's frame, whose text a minimised window would not reset. A click on it shows the
@@ -30,56 +33,36 @@ use std::{Mem, heap, list, sync, utf8}
 namespace desk {
     // What a thread had waiting when the last thread list came, and the number of its latest
     // approval then.
-    struct Asking { thread: u64, approvals: u32, asked: u32 = 0 }
+    struct Asking { thread: ThreadRef, approvals: u32, asked: u32 = 0 }
 
     // What a notification is about: a turn that ended, or approvals waiting.
     union NoticeKind { turn{ ended: client::TurnEnded }, approval{ count: u32 } }
 
     // A notification wanted for a thread.
-    struct WantedNotice { thread: u64, kind: NoticeKind }
+    struct WantedNotice { thread: ThreadRef, kind: NoticeKind }
 
     const NOTICE_TAG_PREFIX: []u8 = "thread-"
 
     // The approvals as they are before the app's first turn (a demo's, a list already there): what
     // waits then is not news. A later list's are compared with these.
     fn start_notices { mut app: App } -> ! {
-        if app.client.listings == 0 { return }
         let notify = app.settings.notify
         app.settings.notify = false
-        app.asked_listings = 0
+        for &s in list::items{ list = app.servers } { s.asked_listings = 0 }
         try collect_notices{ &app }
         app.settings.notify = notify
     }
 
     // What came since the last look, as the notifications wanted (`app.wanted`, one a thread, the
-    // last), taken from the client: its turns that ended and the approvals that rose. With the
-    // setting off, nothing is wanted (what came is dropped all the same).
+    // last), taken from each server's client: its turns that ended and the approvals that rose.
+    // With the setting off, nothing is wanted (what came is dropped all the same).
     fn collect_notices { mut app: App } -> ! {
-        for f in list::items{ list = app.client.finished } {
-            if app.settings.notify { try want_notice{ &app, wanted = WantedNotice{ thread = f.thread, kind = NoticeKind::turn{ ended = f.ended } } } }
-        }
-        list::clear{ list = &app.client.finished }
-        if app.client.listings == app.asked_listings { return }
-        let first = app.asked_listings == 0
-        app.asked_listings = app.client.listings
-        let mut seen = list::new(Asking){ realloc = heap::alloc, heap = app.heap }
-        defer list::free{ list = &seen }
-        for th in list::items{ list = app.client.threads } {
-            let before = find_asking{ app, thread = th.id }
-            let was = if let b = before { b } else { Asking{ thread = th.id, approvals = if first { th.approvals } else { 0 }, asked = if first { th.asked } else { 0 } } }
-            let new_one = th.approvals > was.approvals or (th.approvals > 0 and th.asked > was.asked)
-            if new_one and app.settings.notify {
-                try want_notice{ &app, wanted = WantedNotice{ thread = th.id, kind = NoticeKind::approval{ count = th.approvals } } }
-            }
-            try list::push{ list = &seen, item = Asking{ thread = th.id, approvals = th.approvals, asked = th.asked } }
-        }
-        list::clear{ list = &app.asking }
-        for a in list::items{ list = seen } { try list::push{ list = &app.asking, item = a } }
+        for k in 0..app.servers.len { try collect_server_notices{ &app, server = @as(u32, k) } }
         // An approval's notification shown whose thread has none waiting now: taken back.
         let mut kept: usize = 0
         let noticed = list::items{ list = app.noticed }
         for thread in noticed {
-            let waiting = if let th = find_thread{ client = app.client, id = thread } { th.approvals > 0 } else { false }
+            let waiting = if let th = find_thread{ app, thread } { th.approvals > 0 } else { false }
             if waiting {
                 noticed[kept] = thread
                 kept = kept + 1
@@ -90,7 +73,43 @@ namespace desk {
         app.noticed.len = kept
     }
 
-    fn find_asking { app: App, thread: u64 } -> ?Asking {
+    // collect_notices for `server`.
+    fn collect_server_notices { mut app: App, server: u32 } -> ! {
+        let c = find_client{ &app, server }
+        let gone = list::items{ list = app.servers }[server].gone
+        for f in list::items{ list = c.finished } {
+            if app.settings.notify and not gone { try want_notice{ &app, wanted = WantedNotice{ thread = ThreadRef{ server, id = f.thread }, kind = NoticeKind::turn{ ended = f.ended } } } }
+        }
+        list::clear{ list = &c.finished }
+        let s = find_server{ &app, server }
+        if gone or c.listings == 0 or c.listings == s.asked_listings { return }
+        let first = s.asked_listings == 0
+        s.asked_listings = c.listings
+        let mut seen = list::new(Asking){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &seen }
+        for th in list::items{ list = c.threads } {
+            let thread = ThreadRef{ server, id = th.id }
+            let before = find_asking{ app, thread }
+            let was = if let b = before { b } else { Asking{ thread, approvals = if first { th.approvals } else { 0 }, asked = if first { th.asked } else { 0 } } }
+            let new_one = th.approvals > was.approvals or (th.approvals > 0 and th.asked > was.asked)
+            if new_one and app.settings.notify {
+                try want_notice{ &app, wanted = WantedNotice{ thread, kind = NoticeKind::approval{ count = th.approvals } } }
+            }
+            try list::push{ list = &seen, item = Asking{ thread, approvals = th.approvals, asked = th.asked } }
+        }
+        // This server's asking replaced; the others' kept.
+        let mut kept: usize = 0
+        let asking = list::items{ list = app.asking }
+        for a in asking {
+            if a.thread.server == server { continue }
+            asking[kept] = a
+            kept = kept + 1
+        }
+        app.asking.len = kept
+        for a in list::items{ list = seen } { try list::push{ list = &app.asking, item = a } }
+    }
+
+    fn find_asking { app: App, thread: ThreadRef } -> ?Asking {
         for a in list::items{ list = app.asking } { if a.thread == thread { return a } }
         return null
     }
@@ -123,19 +142,36 @@ namespace desk {
         try list::push{ list = &app.wanted, item = wanted }
     }
 
-    // The tag of `thread`'s notifications, into `into`.
-    fn write_notice_tag { thread: u64, mut into: [32]u8 } -> usize {
+    // The tag of `thread`'s notifications, into `into`: its server's address's hash and its id.
+    fn write_notice_tag { app: App, thread: ThreadRef, mut into: [64]u8 } -> usize {
         let prefix = NOTICE_TAG_PREFIX
         for c at i in prefix { into[i] = c }
-        return prefix.len + utf8::fmt_u64{ n = thread, into = into[prefix.len..] }.bytes.len
+        let mut n = prefix.len
+        n = n + utf8::fmt_hex{ n = hash_server{ address = get_server_address{ app, server = thread.server } }, into = into[n..] }.bytes.len
+        into[n] = '-'
+        n = n + 1
+        return n + utf8::fmt_u64{ n = thread.id, into = into[n..] }.bytes.len
     }
 
-    // The thread a notification's tag names, or null for a tag that is no thread's.
-    fn read_notice_tag { tag: []u8 } -> ?u64 {
+    // The thread a notification's tag names, among the app's servers, or null for a tag that is
+    // no thread's.
+    fn read_notice_tag { app: App, tag: []u8 } -> ?ThreadRef {
         let prefix = NOTICE_TAG_PREFIX
         if tag.len <= prefix.len or tag[..prefix.len] != prefix { return null }
-        let n = utf8::parse_u64{ s = utf8::of{ chars = tag[prefix.len..] } } ifnull { return null }
-        return if n == 0 { null } else { n }
+        let rest = tag[prefix.len..]
+        let mut dash = rest.len
+        for c at i in rest { if c == '-' and dash == rest.len { dash = i } }
+        if dash == rest.len { return null }
+        let n = utf8::parse_u64{ s = utf8::of{ chars = rest[dash + 1..] } } ifnull { return null }
+        if n == 0 { return null }
+        for k in 0..app.servers.len {
+            let server = @as(u32, k)
+            if not is_server_live{ app, server } { continue }
+            let mut hb: [64]u8
+            let hex = utf8::fmt_hex{ n = hash_server{ address = get_server_address{ app, server } }, into = hb[..] }.bytes
+            if hex == rest[..dash] { return ThreadRef{ server, id = n } }
+        }
+        return null
     }
 
     // A wanted notification's text in `lang`: the thread's title, and what happened, written into
@@ -143,7 +179,7 @@ namespace desk {
     struct NoticeText { title: []u8, body: []u8 }
 
     fn write_notice_text { app: App, wanted: WantedNotice, lang: l10n::Lang, mut text: utf8::Builder(heap::Heap) } -> ?NoticeText from app and text {
-        let th = find_thread{ client = app.client, id = wanted.thread } ifnull { return null }
+        let th = find_thread{ app, thread = wanted.thread } ifnull { return null }
         let title = get_thread_title{ th, lang }
         list::clear{ list = &text.bytes }
         let written = match wanted.kind {
@@ -157,8 +193,8 @@ namespace desk {
     // A notification's click: the thread its tag names shown, its tab focused and its window
     // brought forward (show_thread). Whether the tag named a thread the server lists.
     fn take_notice_click { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tag: []u8 } -> bool {
-        let thread = read_notice_tag{ tag } ifnull { return false }
-        if find_thread{ client = app.client, id = thread } == null { return false }
+        let thread = read_notice_tag{ app, tag } ifnull { return false }
+        if find_thread{ app, thread } == null { return false }
         show_thread{ &app, &mailbox, &mem, thread }
         return true
     }

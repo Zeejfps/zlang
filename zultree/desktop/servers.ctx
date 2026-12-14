@@ -1,0 +1,699 @@
+// The servers the app connects to (PLAN.md §5, §6.1): This machine and those it paired with,
+// each with its own client's data (zultree/core's Client) and its own link in the mailbox
+// (core/link.ctx), which a task of main.ctx's runs (client::run_slot) on the job the app gives it.
+//
+//  - A server is named by its place in App.servers (`server`), for as long as the app runs: a
+//    server removed stays there, gone. Everything of a server's the app names carries it: a
+//    thread is a ThreadRef (its server and its id there), a project a ProjectRef, since ids are
+//    each server's own.
+//  - This machine is there when the app has a data folder for the local token: the server on this
+//    machine's loopback address, reached with the local token, read before each connection. The
+//    others are remembered in settings.json (name, address) and their tokens in tokens.json
+//    (tokens.ctx); `--server` and `--token` add one for the run alone, unremembered.
+//  - A server that drops keeps what it had: its projects and threads stay, greyed, and its link
+//    tries again, after 1 s, then twice as long each time up to 30 s (client::run_link), at once
+//    on Retry.
+//
+// This file: the model, the links' jobs, how a server stands (in words, its colour and icon), the
+// Threads tree's server row and its menu, the bar over a thread tab of a server that can't be
+// reached, and the dialogs to rename and remove a server. add_server.ctx has the Add a server
+// dialog (pairing).
+
+use std::{Mem, ascii, heap, list, net, slice, sync}
+
+namespace desk {
+    // A thread of a server the app knows: the server (its place in App.servers) and the thread's
+    // id on it. Id 0: none.
+    struct ThreadRef { server: u32 = 0, id: u64 = 0 }
+
+    // A project of a server the app knows, as ThreadRef. Id 0: none.
+    struct ProjectRef { server: u32 = 0, id: u32 = 0 }
+
+    // The most servers the app knows in a run, removed ones among them (a link each).
+    const SERVERS_MOST: usize = client::LINKS_MOST
+
+    // A server the app knows: its client's data and its link in the mailbox (`link`); its name, as
+    // the user gave it (`named`) or as the server's machine says it, else its address (HOST:PORT);
+    // a paired server's token (tokens.ctx: `stored` is what tokens.json keeps of it, which a
+    // --token for the run leaves as it was); This machine's (`local`: the local token, which the
+    // link reads itself). `remembered`: kept in settings.json (not a --server's for the run);
+    // `gone`: removed from this app. What the app follows of its link: the list the tabs were
+    // last matched to and the approvals last looked at (notices.ctx); the client's tries (a wait
+    // each), when the next try is (`retry_at`, wall clock ms); whether it was ever connected this
+    // run (`reached`) and when it last dropped (`lost_at`); the job the link was last given.
+    struct Server {
+        client: client::Client,
+        link: u32,
+        name: [128]u8 = [0; 128], name_len: usize = 0, named: bool = false,
+        address: [80]u8 = [0; 80], address_len: usize = 0,
+        token: [64]u8 = [0; 64], token_len: usize = 0, stored: [64]u8 = [0; 64], stored_len: usize = 0,
+        local: bool = false, remembered: bool = false, gone: bool = false,
+        listings: u64 = 0, asked_listings: u64 = 0,
+        tries: u64 = 0, retry_at: u64 = 0, reached: bool = false, lost_at: u64 = 0, was: client::State = client::State::connecting,
+        job: u32 = 0,
+    }
+
+    // A server as it is added: its address, name (empty: none yet), token (empty for This
+    // machine's), whether it is This machine's and whether it is remembered.
+    struct NewServer { address: []u8, name: []u8 = "", named: bool = false, token: []u8 = "", local: bool = false, remembered: bool = false }
+
+    // Adds a server with a client of its own on the app's heap and link `link`: its place, or
+    // null when there is no room (SERVERS_MOST) or no memory.
+    fn add_server { mut app: App, new: NewServer, link: u32 } -> ?u32 {
+        if app.servers.len >= SERVERS_MOST { return null }
+        let mut c = client::new_client{ heap = app.heap }
+        c.link = link
+        let mut s = Server{ client = c, link, local = new.local, remembered = new.remembered, named = new.named, .. }
+        s.address_len = client::clean_name{ text = new.address, into = s.address[..] }.len
+        s.name_len = client::clean_name{ text = new.name, into = s.name[..] }.len
+        s.named = new.named and s.name_len > 0
+        s.token_len = copy_into{ into = s.token[..], text = new.token }
+        s.stored_len = copy_into{ into = s.stored[..], text = new.token }
+        list::push{ list = &app.servers, item = s } iferr { return null }
+        return @as(u32, app.servers.len - 1)
+    }
+
+    // As much of `text` as fits in `into`, cut where a character starts: how much.
+    fn copy_into { into: []mut u8, text: []u8 } -> usize {
+        let mut n = @min(text.len, into.len)
+        while n > 0 and n < text.len and (text[n] & 0xC0) == 0x80 { n = n - 1 }
+        slice::copy(u8){ dst = into[..n], src = text[..n] }
+        return n
+    }
+
+    // `token` used for `server` this run (--token): tokens.json keeps what it had.
+    fn use_token { mut app: App, server: u32, token: []u8 } {
+        let s = find_server{ &app, server }
+        s.token_len = copy_into{ into = s.token[..], text = token }
+    }
+
+    // A new token of `server`'s (paired again), kept in tokens.json too.
+    fn set_token { mut app: App, server: u32, token: []u8 } {
+        let s = find_server{ &app, server }
+        s.token_len = copy_into{ into = s.token[..], text = token }
+        s.stored_len = copy_into{ into = s.stored[..], text = token }
+        let address = s.address
+        let address_len = s.address_len
+        note_token{ &app, address = address[..address_len], token }
+    }
+
+    // Server `server`, to change.
+    fn find_server { mut app: App, server: u32 } -> *mut Server from app {
+        return &list::items{ list = app.servers }[server]
+    }
+
+    // Server `server`'s client's data, to read (an empty one for a server the app hasn't).
+    fn get_client { app: App, server: u32 } -> client::Client {
+        let items = list::items{ list = app.servers }
+        return if @as(usize, server) < items.len { items[server].client } else { app.none }
+    }
+
+    // Server `server`'s client's data, to change.
+    fn find_client { mut app: App, server: u32 } -> *mut client::Client from app {
+        return &list::items{ list = app.servers }[server].client
+    }
+
+    // Whether `server` is one the app has and hasn't removed.
+    fn is_server_live { app: App, server: u32 } -> bool {
+        let items = list::items{ list = app.servers }
+        return @as(usize, server) < items.len and not items[server].gone
+    }
+
+    // How many servers the app has, removed ones left out.
+    fn count_servers { app: App } -> u32 {
+        let mut n: u32 = 0
+        for s in list::items{ list = app.servers } { if not s.gone { n = n + 1 } }
+        return n
+    }
+
+    // The servers the app has, removed ones left out, in their order: their places, into `into`;
+    // how many.
+    fn list_servers { app: App, mut into: [SERVERS_MOST]u32 } -> usize {
+        let mut n: usize = 0
+        for s at k in list::items{ list = app.servers } {
+            if s.gone or n == into.len { continue }
+            into[n] = @as(u32, k)
+            n = n + 1
+        }
+        return n
+    }
+
+    fn get_server_address { app: App, server: u32 } -> []u8 from app {
+        let items = list::items{ list = app.servers }
+        if @as(usize, server) >= items.len { return "" }
+        return items[server].address[..items[server].address_len]
+    }
+
+    // A server as it is named: This machine; else its name; else its machine's, as its welcome
+    // said; else its address.
+    fn get_server_name { app: App, server: u32, lang: l10n::Lang } -> []u8 from app {
+        let items = list::items{ list = app.servers }
+        if @as(usize, server) >= items.len { return "" }
+        let s = &items[server]
+        if s.local { return tr::server_local{ lang } }
+        if s.name_len > 0 { return s.name[..s.name_len] }
+        let machine: []u8 = list::items{ list = s.client.machine }
+        if machine.len > 0 { return machine }
+        return s.address[..s.address_len]
+    }
+
+    // The server at `address`, not removed; null when the app has none.
+    fn find_server_at { app: App, address: []u8 } -> ?u32 {
+        for s at k in list::items{ list = app.servers } {
+            if not s.gone and s.address[..s.address_len] == address { return @as(u32, k) }
+        }
+        return null
+    }
+
+    // Whether the server at `address` was removed in this run and isn't there again.
+    fn is_forgotten { app: App, address: []u8 } -> bool {
+        let mut gone = false
+        for s in list::items{ list = app.servers } {
+            if s.address[..s.address_len] != address { continue }
+            if not s.gone { return false }
+            gone = true
+        }
+        return gone
+    }
+
+    // This machine's server, when the app has it.
+    fn find_local_server { app: App } -> ?u32 {
+        for s at k in list::items{ list = app.servers } { if s.local and not s.gone { return @as(u32, k) } }
+        return null
+    }
+
+    // Thread `thread` as its server lists it; null when it doesn't (or no such server).
+    fn find_thread { app: App, thread: ThreadRef } -> ?client::Thread {
+        if not is_server_live{ app, server = thread.server } { return null }
+        return find_client_thread{ client = get_client{ app, server = thread.server }, id = thread.id }
+    }
+
+    // A thread of a client by its id.
+    fn find_client_thread { client: client::Client, id: u64 } -> ?client::Thread {
+        for th in list::items{ list = client.threads } { if th.id == id { return th } }
+        return null
+    }
+
+    // Project `project` as its server lists it.
+    fn find_project_of { app: App, project: ProjectRef } -> ?client::Project {
+        if not is_server_live{ app, server = project.server } { return null }
+        return find_project{ client = get_client{ app, server = project.server }, id = project.id }
+    }
+
+    // Whether the app can ask `server` anything now: it is connected.
+    fn has_link { app: App, server: u32 } -> bool {
+        return is_server_live{ app, server } and get_client{ app, server }.state == client::State::connected
+    }
+
+    // Whether the app has lost `server`, or can't reach it: not connected, after it was this run,
+    // or in a state other than connecting (the first try, as the app starts, isn't losing it).
+    fn is_cut_off { app: App, server: u32 } -> bool {
+        if not is_server_live{ app, server } { return false }
+        let s = list::items{ list = app.servers }[server]
+        let state = s.client.state
+        if state == client::State::connected { return false }
+        return s.reached or state != client::State::connecting
+    }
+
+    // ---- the links
+
+    // Server `server`'s link given its job (client::give_job): This machine's local token, a
+    // paired server's token, or none for a server removed.
+    fn link_server { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } {
+        let s = find_server{ &app, server }
+        let mut job = client::Job{ .. }
+        if not s.gone {
+            let address = net::parse_address{ text = s.address[..s.address_len] } iferr { return }
+            job.kind = if s.local { client::JobKind::local } else { client::JobKind::remote }
+            job.address = address
+            job.host_len = copy_into{ into = job.host[..], text = s.address[..s.address_len] }
+            job.token_len = copy_into{ into = job.token[..], text = s.token[..s.token_len] }
+        }
+        s.job = client::give_job{ &mailbox, link = s.link, job }
+    }
+
+    // Every server's link given its job, as the app starts.
+    fn link_servers { mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+        for k in 0..app.servers.len { link_server{ &app, &mailbox, server = @as(u32, k) } }
+    }
+
+    // Reconnect now, and Retry: the link given its job again, which ends what it was doing (a
+    // connection, a stalled handshake, a wait, a refusal) and connects at once, its waits from
+    // the first again.
+    fn reconnect_server { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } {
+        link_server{ &app, &mailbox, server }
+    }
+
+    // What the app follows of each server's link, at each turn: when it dropped and when its next
+    // try is (from the client's tries, each a wait it began), and whether it was ever connected.
+    // Whether anything shown changed.
+    fn follow_links { mut app: App } -> bool {
+        let mut changed = false
+        for &s in list::items{ list = app.servers } {
+            let state = s.client.state
+            if state == client::State::connected { s.reached = true }
+            if state != s.was {
+                if s.was == client::State::connected { s.lost_at = app.now }
+                s.was = state
+                changed = true
+            }
+            if s.client.tries != s.tries {
+                s.tries = s.client.tries
+                s.retry_at = app.now + s.client.retry_ms
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    // Milliseconds until a server's countdown ("reconnecting in 4 s") shows another number: the
+    // soonest of the servers that wait; null when none does.
+    fn find_retry_change { app: App } -> ?u64 {
+        let mut soonest: ?u64 = null
+        for s in list::items{ list = app.servers } {
+            if s.gone or not is_waiting{ s } or s.retry_at <= app.now { continue }
+            let left = s.retry_at - app.now
+            let next = left % 1000 + 1
+            if let x = soonest { if next < x { soonest = next } } else { soonest = next }
+        }
+        return soonest
+    }
+
+    // ---- how a server stands
+
+    // How a server stands, as the app tells it: connected; connecting; down after it was reached
+    // (`reconnecting`, a countdown) or never reached this run (`offline`); This machine with no
+    // server (`absent`), starting one, or one that didn't start; refused for its token (revoked or
+    // unknown), for the protocol's version, or for another reason.
+    enum Standing: u8 { connected, connecting, reconnecting, offline, absent, starting, start_failed, revoked, mismatch, refused }
+
+    fn get_standing { s: Server } -> Standing {
+        return match s.client.state {
+            connected => Standing::connected,
+            connecting => Standing::connecting,
+            down => if s.reached { Standing::reconnecting } else { Standing::offline },
+            absent => Standing::absent,
+            starting => Standing::starting,
+            start_failed => Standing::start_failed,
+            refused => match s.client.refusal ifnull proto::Refusal::unknown {
+                wrong_token | revoked => Standing::revoked,
+                wrong_version => Standing::mismatch,
+                else => Standing::refused,
+            },
+        }
+    }
+
+    // Whether a server's link waits for its next try.
+    fn is_waiting { s: Server } -> bool {
+        return s.client.state == client::State::down or s.client.state == client::State::absent
+    }
+
+    // Whole seconds until a server's next try, at least 1 while it waits.
+    fn count_retry_seconds { app: App, s: Server } -> i64 {
+        if s.retry_at <= app.now { return 1 }
+        return @as(i64, (s.retry_at - app.now + 999) / 1000)
+    }
+
+    // The icon of how a server stands: a plug while connected, a plug with a spark while it
+    // connects or waits to, a plug pulled apart while it can't.
+    fn get_standing_icon { standing: Standing } -> ui::Icon {
+        return match standing {
+            connected => ui::lucide::plug,
+            connecting | reconnecting | starting => ui::lucide::plug_zap,
+            else => ui::lucide::unplug,
+        }
+    }
+
+    fn get_standing_color { ui: ui::Ui, standing: Standing } -> ui::Color {
+        let t = ui.theme
+        return match standing {
+            connected => t.success,
+            connecting | starting => t.info,
+            reconnecting => t.warning,
+            offline | absent => t.text_muted,
+            start_failed | revoked | mismatch | refused => t.danger,
+        }
+    }
+
+    // How a server stands, in a word or two, in the frame's text: "connected", "reconnecting in
+    // 4 s", "offline", "no server"…
+    fn write_standing_word { mut ui: ui::Ui, app: App, s: Server } -> []u8 {
+        let lang = ui.lang
+        return match get_standing{ s } {
+            connected => tr::server_connected{ lang },
+            connecting => tr::server_connecting{ lang },
+            reconnecting => {
+                ui::write_fmt{ &ui, text = tr::server_reconnecting{ lang, seconds = count_retry_seconds{ app, s }, _ } }
+                ui::take_text{ &ui }
+            }
+            offline => tr::server_down{ lang },
+            absent => tr::server_absent{ lang },
+            starting => tr::server_starting{ lang },
+            start_failed => tr::server_start_failed{ lang },
+            revoked => tr::server_revoked{ lang },
+            mismatch => tr::server_mismatch{ lang },
+            refused => tr::server_refused{ lang },
+        }
+    }
+
+    // What more there is to say of how a server stands, a line under its row (empty: nothing):
+    // when it was lost, that it wasn't reached, its token, the protocol's versions, why.
+    fn write_standing_more { mut ui: ui::Ui, app: App, s: Server } -> []u8 {
+        let lang = ui.lang
+        let why: []u8 = list::items{ list = s.client.why }
+        match get_standing{ s } {
+            reconnecting => {
+                let when = When{ now = app.now, offset = app.utc_offset, zones = list::items{ list = app.zones } }
+                ui::write_fmt{ &ui, text = tr::server_more_lost{ lang, time = write_clock_time{ &ui, ms = s.lost_at, when }, _ } }
+            }
+            offline => {
+                ui::write_fmt{ &ui, text = tr::server_more_offline{ lang, seconds = @as(i64, s.client.retry_ms / 1000), _ } }
+            }
+            revoked => { return tr::server_more_revoked{ lang } }
+            mismatch => {
+                ui::write_fmt{ &ui, text = tr::server_more_mismatch{ lang, server = @as(i64, s.client.server_version), app = @as(i64, proto::VERSION), _ } }
+            }
+            refused | start_failed => { return why }
+            else => { return "" }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // A server's standing, whole, for a tooltip: its word, and why where there is a why.
+    fn write_standing_tip { mut ui: ui::Ui, app: App, s: Server } -> []u8 {
+        let lang = ui.lang
+        let word = write_standing_word{ &ui, app, s }
+        let why: []u8 = list::items{ list = s.client.why }
+        let more = write_standing_more{ &ui, app, s }
+        let said = if more.len > 0 { more } else { why }
+        if said.len == 0 or s.client.state == client::State::connected { return word }
+        ui::write_fmt{ &ui, text = tr::server_tip_why{ lang, state = word, why = said, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // Whether the app offers to try a server again now (Retry): while it waits, or was refused.
+    fn can_retry { s: Server } -> bool {
+        let standing = get_standing{ s }
+        return standing == Standing::reconnecting or standing == Standing::offline or standing == Standing::refused or standing == Standing::mismatch
+    }
+
+    // ---- the server's row in Threads
+
+    // A server's row: its chevron, its plug in the colour of how it stands, its name (cut with
+    // dots), how it stands in a word on the right, and Retry, Start… or Pair again… where they
+    // help; under it, what more there is to say of how it stands. Its tooltip says it whole.
+    // Whether its menu opened.
+    fn show_server_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), r: TreeRow, index: u32, top: f32 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let s = list::items{ list = app.servers }[r.server]
+        let name = get_server_name{ app, server = r.server, lang }
+        let standing = get_standing{ s }
+        let id = ui::make_id{ ui, name = "server" }
+        let touch = press_tree_row{ &ui, &app, id, index, menu = true }
+        let col = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 4.0, top, bottom = 4.0 }, gap = 2.0, ..
+        } }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+        add_chevron{ &ui, folded = r.folded }
+        {
+            let state_id = ui::make_id{ ui, name = "state" }
+            let icon = ui::begin_element{ &ui, id = state_id, axis = ui::Axis::row, box = ui::Box{ padding = ui::inset{ by = 1.0 }, .. } }
+            ui::add_icon{ &ui, icon = get_standing_icon{ standing }, size = t.font_size, color = get_standing_color{ ui, standing } }
+            ui::end{ &ui, scope = icon }
+            _ = ui::press{ &ui, id = state_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+            ui::add_tooltip{ &ui, anchor = state_id, text = write_standing_tip{ &ui, app, s } }
+        }
+        let mut caps: [128]u8
+        let n = @min(name.len, caps.len)
+        for ch at k in name[..n] { caps[k] = ascii::to_upper{ c = ch } }
+        // The name keeps some room whatever the word beside it says; the word gives up the rest.
+        ui::add_text{ &ui, text = caps[..n], style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, min = 56.0, .. }, .. } }
+        let word = write_standing_word{ &ui, app, s }
+        ui::add_text{ &ui, text = word, style = ui::TextStyle{ color = get_standing_color{ ui, standing }, size = t.font_size * 0.8, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let mut retry = false
+        let mut start = false
+        let mut pair = false
+        if s.local and (standing == Standing::absent or standing == Standing::start_failed) and app.can_start {
+            start = add_link_button{ &ui, name = "start", label = tr::server_start{ lang }, tip = tr::status_start_tooltip{ lang } }
+        } else if standing == Standing::revoked and not s.local {
+            pair = add_link_button{ &ui, name = "pair again", label = tr::server_pair_again{ lang }, tip = tr::server_pair_again_tip{ lang } }
+        } else if can_retry{ s } {
+            retry = add_link_button{ &ui, name = "retry", label = tr::server_retry{ lang }, tip = tr::server_retry_tip{ lang } }
+        }
+        ui::end{ &ui, scope = row }
+        let more = write_standing_more{ &ui, app, s }
+        if more.len > 0 {
+            let line = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. }, .. } }
+            let danger = standing == Standing::revoked or standing == Standing::mismatch or standing == Standing::refused or standing == Standing::start_failed
+            ui::add_text{ &ui, text = more, style = ui::TextStyle{ color = if danger { t.danger } else { t.text_muted }, size = t.font_size * 0.8, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = line }
+        }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = col }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
+        ui::add_tooltip{ &ui, anchor = id, text = name }
+        if retry { reconnect_server{ &app, &mailbox, server = r.server } }
+        if start { app.start_open = true }
+        if pair { open_pair_again{ &app, server = r.server } }
+        if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
+        if touch.menu { app.tree_menu = r }
+        move_tree_focus{ &app, index, key = touch.key }
+        return touch.menu
+    }
+
+    // A small button of a row that looks like a link, in the link colour; whether it was clicked.
+    fn add_link_button { mut ui: ui::Ui, name: []u8, label: []u8, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ tab_stop = false, .. } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ left = 4.0, right = 4.0, top = 1.0, bottom = 1.0 }, radius = ui::round{ radius = 3.0 },
+            fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.accent, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked
+    }
+
+    // A server's menu (the tree's, on its row): Reconnect now (Start server on This machine when
+    // nothing answers there), Pair again…, Rename…, Devices…, Add a project…, Remove from this
+    // app…; then the folds.
+    fn add_server_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32 } {
+        let lang = ui.lang
+        let s = list::items{ list = app.servers }[server]
+        let standing = get_standing{ s }
+        if s.local and (standing == Standing::absent or standing == Standing::start_failed) {
+            if ui::add_menu_item{ &ui, label = tr::start_start{ lang }, opts = ui::Opts{ id = "start item", icon = ui::lucide::play, enabled = app.can_start, .. } } { app.start_open = true }
+        } else {
+            if ui::add_menu_item{ &ui, label = tr::server_menu_reconnect{ lang }, opts = ui::Opts{ id = "reconnect item", icon = ui::lucide::refresh_cw, .. } } { reconnect_server{ &app, &mailbox, server } }
+        }
+        if ui::add_menu_item{ &ui, label = tr::server_menu_pair{ lang }, opts = ui::Opts{ id = "pair item", icon = ui::lucide::key_round, enabled = not s.local, tip = if s.local { tr::server_menu_local_tip{ lang } } else { "" }, .. } } { open_pair_again{ &app, server } }
+        if ui::add_menu_item{ &ui, label = tr::server_menu_rename{ lang }, opts = ui::Opts{ id = "rename item", icon = ui::lucide::pencil, enabled = not s.local, tip = if s.local { tr::server_menu_local_tip{ lang } } else { "" }, .. } } { open_rename_server{ &app, server, lang } }
+        if ui::add_menu_item{ &ui, label = tr::menu_devices{ lang }, opts = ui::Opts{ id = "devices item", icon = ui::lucide::monitor_smartphone, enabled = has_link{ app, server }, .. } } { open_devices{ &app, &mailbox, &mem, server } }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::server_menu_add_project{ lang }, opts = ui::Opts{ id = "add project item", icon = ui::lucide::folder_plus, enabled = has_link{ app, server }, .. } } { open_add_project{ &app, server } }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::server_menu_remove{ lang }, opts = ui::Opts{ id = "remove item", icon = ui::lucide::trash_2, enabled = not s.local, tip = if s.local { tr::server_menu_local_tip{ lang } } else { "" }, .. } } {
+            app.removing = server
+            app.removing_open = true
+        }
+        ui::add_menu_separator{ &ui }
+    }
+
+    // A square button of an icon alone, a control's height, `tip` its tooltip and its name to the
+    // accessibility tree; whether it was clicked (or Enter and Space).
+    fn add_icon_button { mut ui: ui::Ui, id: []u8, icon: ui::Icon, tip: []u8 } -> bool {
+        let t = ui.theme
+        return ui::add_button{ &ui, label = "", opts = ui::Opts{ id, icon, tip, box = ui::Box{ width = ui::fix{ size = t.control_height }, .. }, .. } }
+    }
+
+    // ---- a thread tab of a server that can't be reached
+
+    // The bar between a thread tab's strip and its transcript while its server isn't connected:
+    // "build box can't be reached · reconnecting in 4 s · what you see may be behind", on the
+    // warning surface, with Retry where it helps. One line, of a fixed height. Whether it shows
+    // (approvals can't be answered while it does).
+    fn show_link_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } -> bool {
+        if not is_cut_off{ app, server } { return false }
+        let s = list::items{ list = app.servers }[server]
+        let t = ui.theme
+        let lang = ui.lang
+        let name = get_server_name{ app, server, lang }
+        let word = write_standing_word{ &ui, app, s }
+        ui::write_fmt{ &ui, text = tr::link_bar{ lang, server = name, state = word, _ } }
+        let text = ui::take_text{ &ui }
+        let bar = ui::begin_row{ &ui, opts = ui::Opts{ id = "link bar", box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = 36.0 }, padding = ui::Insets{ left = 12.0, right = 12.0, .. }, gap = 8.0, align_y = ui::Align::center,
+            fill = ui::get_warning_surface{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+        }, .. } }
+        let standing = get_standing{ s }
+        ui::add_icon{ &ui, icon = get_standing_icon{ standing }, size = t.font_size, color = t.warning }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.warning, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let tip = write_standing_tip{ &ui, app, s }
+        ui::add_tooltip{ &ui, anchor = ui::make_id{ ui, name = "link bar" }, text = tip }
+        if can_retry{ s } {
+            if ui::add_button{ &ui, label = tr::server_retry{ lang }, opts = ui::Opts{ id = "retry link", tip = tr::server_retry_tip{ lang }, box = ui::Box{ height = ui::fix{ size = 24.0 }, .. }, .. } } { reconnect_server{ &app, &mailbox, server } }
+        } else if s.local and app.can_start and (standing == Standing::absent or standing == Standing::start_failed) {
+            if ui::add_button{ &ui, label = tr::server_start{ lang }, opts = ui::Opts{ id = "start link", tip = tr::status_start_tooltip{ lang }, box = ui::Box{ height = ui::fix{ size = 24.0 }, .. }, .. } } { app.start_open = true }
+        }
+        ui::end{ &ui, scope = bar }
+        return true
+    }
+
+    // ---- rename and remove
+
+    // The Rename dialog for `server`, its field holding the name it has.
+    fn open_rename_server { mut app: App, server: u32, lang: l10n::Lang } {
+        let name = get_server_name{ app, server, lang }
+        app.renaming = server
+        app.rename_len = copy_into{ into = app.rename[..], text = name }
+        app.renaming_open = true
+    }
+
+    // Rename…: a name for a server, kept in the settings; empty goes back to its machine's name
+    // (or its address). A fixed line says what an empty name does.
+    fn show_rename_server { mut ui: ui::Ui, mut app: App } {
+        if not app.renaming_open { return }
+        let t = ui.theme
+        let lang = ui.lang
+        if not is_server_live{ app, server = app.renaming } {
+            app.renaming_open = false
+            return
+        }
+        let d = ui::begin_dialog{ &ui, title = tr::rename_server_title{ lang }, open = &app.renaming_open, opts = ui::Opts{ id = "rename server", box = get_dialog_box{ width = 420.0 }, .. } }
+        if d.open {
+            let mut text = ui::TextBuf{ bytes = app.rename[..], len = app.rename_len }
+            let entered = ui::add_text_field{ &ui, label = "server name", text = &text, rules = ui::TextRules{ hint = get_server_address{ app, server = app.renaming }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.rename_len = text.len
+            let name = trim{ text = app.rename[..app.rename_len] }
+            add_status_line{ &ui, text = if name.len == 0 { tr::rename_server_empty{ lang } } else { "" }, color = t.text_muted }
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.renaming_open = false }
+            let save = add_fixed_button{ &ui, label = tr::button_save{ lang }, id = "save", enabled = true }
+            ui::end{ &ui, scope = buttons }
+            if save or entered {
+                let s = find_server{ &app, server = app.renaming }
+                s.name_len = client::clean_name{ text = name, into = s.name[..] }.len
+                s.named = s.name_len > 0
+                app.dirty = true
+                app.renaming_open = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Remove from this app…: asks first. Its link stops, its tabs close, it leaves the settings
+    // and its token is forgotten; the server and its threads go on as they were.
+    fn show_remove_server { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+        if not app.removing_open { return }
+        let t = ui.theme
+        let lang = ui.lang
+        if not is_server_live{ app, server = app.removing } {
+            app.removing_open = false
+            return
+        }
+        let name = get_server_name{ app, server = app.removing, lang }
+        let d = ui::begin_dialog{ &ui, title = tr::remove_server_title{ lang }, open = &app.removing_open, opts = ui::Opts{ id = "remove server", box = get_dialog_box{ width = 440.0 }, .. } }
+        if d.open {
+            ui::write_fmt{ &ui, text = tr::remove_server_text{ lang, server = name, _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 5.5 }, .. } }
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.removing_open = false }
+            let remove = add_danger_button{ &ui, label = tr::remove_server_go{ lang }, id = "remove", enabled = true, icon = ui::lucide::trash_2 }
+            ui::end{ &ui, scope = buttons }
+            if remove {
+                remove_server{ &app, &mailbox, server = app.removing }
+                app.removing_open = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Forgets `server` here: its link given no job, its tabs closed, its drafts and views let go
+    // (as a thread the server no longer lists), its place kept, gone.
+    fn remove_server { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), server: u32 } {
+        let s = find_server{ &app, server }
+        s.gone = true
+        s.token_len = 0
+        s.stored_len = 0
+        let address = s.address
+        let address_len = s.address_len
+        let remembered = s.remembered
+        link_server{ &app, &mailbox, server }
+        close_server_tabs{ &app, server }
+        drop_unlisted_views{ &app }
+        app.dirty = true
+        app.drafts_dirty = true
+        if remembered { note_token{ &app, address = address[..address_len], token = "" } }
+    }
+
+    // Every thread tab of `server` closed.
+    fn close_server_tabs { mut app: App, server: u32 } {
+        let mut i: usize = 0
+        while i < @as(usize, app.layouts.layout.tab_count) {
+            let tab = app.layouts.layout.tabs[i]
+            i = i + 1
+            let thread = get_tab_thread{ tabs = app.tabs, tab } ifnull { continue }
+            if thread.server != server { continue }
+            if ui::close_dock_tab{ layout = &app.layouts.layout, tab } { i = i - 1 }
+        }
+    }
+
+    // The status bar's connection summary: with one server how it stands (its plug, name and
+    // word, and Start… for This machine); with several, how many are connected, the plug of the
+    // worst, its tooltip each server's standing a line.
+    fn show_status_servers { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut places: [SERVERS_MOST]u32
+        let n = list_servers{ app, into = &places }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "servers", box = ui::Box{ gap = t.gap * 0.75, align_y = ui::Align::center, .. }, .. } }
+        if n == 1 {
+            let s = list::items{ list = app.servers }[places[0]]
+            let standing = get_standing{ s }
+            ui::add_icon{ &ui, icon = get_standing_icon{ standing }, size = t.font_size, color = get_standing_color{ ui, standing } }
+            ui::add_text{ &ui, text = get_server_name{ app, server = places[0], lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = write_standing_word{ &ui, app, s }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+        } else if n > 1 {
+            let mut connected: i64 = 0
+            let mut worst = Standing::connected
+            for k in 0..n {
+                let s = list::items{ list = app.servers }[places[k]]
+                let standing = get_standing{ s }
+                if standing == Standing::connected { connected = connected + 1 }
+                if rank_standing{ standing } > rank_standing{ standing = worst } { worst = standing }
+            }
+            ui::add_icon{ &ui, icon = get_standing_icon{ standing = worst }, size = t.font_size, color = get_standing_color{ ui, standing = worst } }
+            ui::write_fmt{ &ui, text = tr::status_servers{ lang, connected, count = @as(i64, n), _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = row }
+        if n > 1 {
+            // Each server's standing, a line, in the tooltip.
+            let mut tip = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &tip }
+            for k in 0..n {
+                let s = list::items{ list = app.servers }[places[k]]
+                ui::write_fmt{ &ui, text = tr::status_server_line{ lang, server = get_server_name{ app, server = places[k], lang }, state = write_standing_word{ &ui, app, s }, _ } }
+                let line = ui::take_text{ &ui }
+                if k > 0 { list::push{ list = &tip, item = '\n' } iferr {} }
+                for c in line { list::push{ list = &tip, item = c } iferr {} }
+            }
+            ui::write_fmt{ &ui, text = @fmt("{}", list::items{ list = tip }) }
+            let text = ui::take_text{ &ui }
+            ui::add_tooltip{ &ui, anchor = ui::make_id{ ui, name = "servers" }, text }
+        }
+        add_start_button{ &ui, &app }
+    }
+
+    // How bad a standing is, for the status bar's plug: the higher, the worse.
+    fn rank_standing { standing: Standing } -> u8 {
+        return match standing {
+            connected => 0, connecting | starting => 1, reconnecting => 2, offline | absent => 3,
+            start_failed | refused | revoked | mismatch => 4,
+        }
+    }
+}

@@ -16,6 +16,7 @@ menu-window = Window
 menu-help = Help
 menu-new-thread = New thread
 menu-add-project = Add project…
+menu-add-server = Add a server…
 menu-quit = Quit
 menu-settings = Settings…
 # A named layout in the View menu; $name is the layout's name.
@@ -56,6 +57,42 @@ server-tip-starting = Starting a server on this machine…
 server-tip-start-failed = The server didn't start
 # The same, with why ($why: the connection's words).
 server-tip-why = { $state }: { $why }
+# Down after it was connected this run: its next try in $seconds.
+# @arg seconds: i64
+server-reconnecting = reconnecting in { $seconds } s
+# Refused for its token (revoked, or one it doesn't know), or for the protocol's version.
+server-revoked = token refused
+server-mismatch = other version
+# A line under a server's row in Threads: more of how it stands. $time: when it was lost, as
+# 10:42.
+server-more-lost = Lost at { $time } · showing what arrived before
+# Never reached this run: what it does meanwhile.
+# @arg seconds: i64
+server-more-offline = Not reached since the app started · trying again every { $seconds } s
+server-more-revoked = This device's token was revoked or is unknown: pair again
+# @arg server: i64
+# @arg app: i64
+server-more-mismatch = The server speaks protocol { $server }; this app speaks { $app }. Update one of them.
+# Buttons on a server's row and in a thread tab's bar.
+server-retry = Retry
+server-retry-tip = Try to connect now
+server-start = Start…
+server-pair-again = Pair again…
+server-pair-again-tip = Pair this app with the server again, with a new code from zultree-server pair
+# A server's menu in Threads.
+server-menu-reconnect = Reconnect now
+server-menu-pair = Pair again…
+server-menu-rename = Rename…
+server-menu-add-project = Add a project…
+server-menu-remove = Remove from this app…
+server-menu-local-tip = This machine is always here, reached with its own token
+# The bar over a thread tab whose server can't be reached ($state: how it stands, as
+# "reconnecting in 4 s").
+link-bar = { $server } can't be reached · { $state } · what you see may be behind
+# Threads with no server at all.
+threads-no-servers = No servers yet.
+threads-add-server = Add a server…
+    .tooltip = Pair this app with a server on another machine
 threads-no-projects = No projects yet. Add a git repo with Add project… below.
 threads-no-threads = No threads.
 threads-no-match = No thread matches.
@@ -144,10 +181,12 @@ composer-applies = applies next turn
 # @arg who: []u8
 composer-applies-tip = { $who }'s new model, effort or mode applies from its next turn
 composer-queue-hint = Enter queues for the next turn
-# The connection's trouble ($state: connecting, down, refused, absent, starting, start_failed).
+# The connection's trouble ($state: connecting, down, refused, absent, starting, start_failed;
+# $seconds: down, until the next try).
+# @arg seconds: i64
 composer-link = { $state ->
     [connecting] Connecting · draft kept
-    [down] Connection lost · retrying every 2 s · draft kept
+    [down] Connection lost · reconnecting in { $seconds } s · draft kept
     [refused] The server refused this app · draft kept
     [absent] No server on this computer · draft kept
     [starting] Starting the server…
@@ -632,6 +671,8 @@ changes-revert = Revert…
 # @arg turn: i64
 changes-revert-tip = Revert the files to the end of turn { $turn }…
 changes-loading = Reading the changes…
+# The followed thread's server can't be reached, and its changes never came.
+changes-offline = Its server can't be reached: the changes come once it is back.
 changes-none = No files changed.
 # @arg count: i64
 changes-more-files = { $count ->
@@ -657,11 +698,14 @@ changes-cut = Too large to show whole: only the first { $shown } bytes of its di
 changes-diff-failed = The diff couldn't be read: { $why }
 ## Todos (PLAN.md §6.4): a project's todo lists, their groups and items.
 todos-loading = Reading the todo lists…
+todos-offline = Its server can't be reached: the lists come once it is back.
 todos-no-project = No project yet: add one in Threads.
 # @arg project: []u8
 todos-no-lists = { $project } has no todo lists yet.
 todos-new-list = New list
 todos-new-list-tip = Make a new todo list in this project
+# A project in the Todos bar's menu, with several servers: its server's name, then its own.
+todos-project-of = { $server } · { $project }
 todos-project-tip = The project whose lists show
 todos-list-tip = The list shown
 todos-list-menu-tip = The list's actions
@@ -799,6 +843,11 @@ status-approvals = { $count ->
    *[other] { $count } approvals waiting
 }
 status-approvals-tip = Show the next thread waiting for an approval
+# With several servers: how many are connected; the tooltip has each one's state, a line.
+# @arg connected: i64
+# @arg count: i64
+status-servers = { $connected } of { $count } servers connected
+status-server-line = { $server }: { $state }
 # The layout shown; a button that opens the layouts' menu.
 status-layout = Layout: { $name }
 # While no server answers on this machine: opens the dialog that starts one.
@@ -820,6 +869,42 @@ add-project-hint = Path to a git repo
 add-project-server = Server
 # The server picked is one this app has no connection to, so the project can't be added there.
 add-project-no-link = This app has no connection to { $server }.
+add-project-no-server = This app has no server yet: add one first.
+
+## A server's dialogs: Add a server (pairing), Pair again, Rename, Remove.
+add-server-title = Add a server
+pair-again-title = Pair again
+add-server-code = Pairing link or code
+add-server-code-hint = zultree://100.64.0.7:7421/pair?code=…
+add-server-address = Address
+add-server-address-hint = 100.64.0.7:7421
+add-server-name = Name
+add-server-name-hint = The server's machine's name
+add-server-hint = On that machine run zultree-server pair and paste the link it shows. The code works once, for 10 minutes.
+add-server-bad-code = That isn't a pairing code: ten letters and digits, as ABCDE-FGHJK.
+add-server-bad-address = The address is an IP address and a port, as 100.64.0.7:7421.
+# @arg server: []u8
+add-server-have = This app has { $server } at that address already.
+add-server-full = This app has as many servers as it takes.
+add-server-connect = Connect
+add-server-connecting = Connecting…
+# A pairing's steps: $step of 3, and what it does.
+# @arg step: i64
+add-server-step = { $step } of 3 · { $doing }
+add-server-step-connect = connecting
+add-server-step-code = sending the code
+add-server-step-token = getting this device's token
+add-server-turned-down = The server turned the code down. It may be used or over 10 minutes old. Run zultree-server pair again for a new one.
+add-server-no-answer = No answer from { $address } in 10 s. Is the tunnel up? The server listens only on loopback and Tailscale unless started with --insecure-bind.
+# @arg server: i64
+# @arg app: i64
+add-server-version = The server speaks protocol { $server }; this app speaks { $app }. Update one of them.
+add-server-failed = Can't pair: { $why }
+rename-server-title = Rename server
+rename-server-empty = Empty: the server is named by its machine's name, else its address.
+remove-server-title = Remove from this app
+remove-server-text = Forget { $server } here? Its threads go on running on it; this app stops connecting to it and forgets its token. Pairing again brings it back.
+remove-server-go = Remove
 save-layout-title = Save layout as
 save-layout-hint = Layout name
 save-layout-replaces = A layout of this name is there: saving replaces it.
@@ -853,6 +938,7 @@ start-retry = Retry
 
 ## The paired devices (PLAN.md §5.2): File, Devices….
 devices-title = Devices
+devices-title-of = Devices of { $server }
 devices-text = The devices paired with this server. Revoking one closes its connections at once, and its token works no more; it can pair again with a code from zultree-server pair.
 devices-asking = Asking the server…
 devices-none = No devices are paired.
