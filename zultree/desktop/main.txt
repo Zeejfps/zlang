@@ -1,0 +1,37 @@
+# M8 step 1's pictures of the main window (PLAN.md §6.1): the default layout, thread 9's tab in
+# front (two agents, Claude 1 working: Stop, its agents' chips, the reading column), review:
+# conn.ctx's (an approval waiting, amber) and ui: multi-line editor's (idle, grey) beside it in
+# the thread group, whose strip ends with + (a new thread); Threads, Changes and Todos following
+# thread 9; the status bar. It names no node by a message's words, so it runs in every language
+# and palette; run it once each, renaming the picture after each run:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --app-data DIR --script zultree/desktop/main.txt
+#   (then with --theme light, with --lang en-XA, and with --size 1000x700)
+#
+# The pictures go to ui/out/zultree-main.png and, with Threads, Changes and Todos closed (the
+# thread's tab across the window: its transcript and composer a column in the middle, the room
+# beside it empty), ui/out/zultree-main-wide.png.
+
+frames 10
+
+# Two more thread tabs, from Threads; then thread 9's in front again.
+click "review: conn.ctx"
+frames 6
+click "ui: multi-line editor"
+frames 6
+click "std: json reader"
+frames 12
+move 0 0
+frames 2
+shot ui/out/zultree-main.png
+
+# Threads, Changes and Todos closed, each by its tab's ×: the thread group takes the window.
+click "#1/.close"
+frames 4
+click "#2/.close"
+frames 4
+click "#3/.close"
+frames 12
+move 0 0
+frames 2
+shot ui/out/zultree-main-wide.png

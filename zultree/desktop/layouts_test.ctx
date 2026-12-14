@@ -20,8 +20,35 @@ fn get_group_of { layout: ui::DockLayout, tab: u64 } -> u8 {
 // The default layout's groups laid out in a 1432 by 860 pixel dock at scale 1: each group's rect.
 fn place_default { layout: ui::DockLayout } -> [64]ui::Rect {
     let mut rects: [64]ui::Rect = [ui::Rect{ .. }; 64]
-    ui::place_dock_nodes{ layout, node = layout.roots[0], rect = ui::Rect{ x = 0, y = 0, w = 1432, h = 860 }, scale = 1.0, least = ui::DockLeast{ w = 200.0, h = 120.0 }, rects = rects[..] }
+    ui::place_dock_nodes{ layout, node = layout.roots[0], rect = ui::Rect{ x = 0, y = 0, w = 1432, h = 860 }, scale = 1.0, least = ui::DockLeast{ w = 200.0, h = 120.0, .. }, rects = rects[..] }
     return rects
+}
+
+// The default layout in a narrow window, 1000 by 700 (the dock 984 by 640 inside its padding):
+// the side panels give room up in proportion to their sizes and the thread group keeps 45% of the
+// row (CENTRE_SHARE); at 1440 by 900 they keep their sizes. Their sizes in the layout stay.
+#test
+fn the_thread_group_keeps_its_share_of_a_narrow_window { mut t: Test } {
+    let layout = desk::make_default_layout{}
+    let threads = get_group_of{ layout, tab = desk::TAB_THREADS }
+    let changes = get_group_of{ layout, tab = desk::TAB_CHANGES }
+    let middle = desk::find_thread_group{ layout }
+    let least = ui::DockLeast{ w = 200.0, h = 120.0, share = desk::CENTRE_SHARE }
+    let mut narrow: [64]ui::Rect = [ui::Rect{ .. }; 64]
+    ui::place_dock_nodes{ layout, node = layout.roots[0], rect = ui::Rect{ x = 0, y = 0, w = 984, h = 640 }, scale = 1.0, least, rects = narrow[..] }
+    // narrow: the thread group 45% of the row (the bars aside) at least, the panels smaller,
+    // Threads to the right column as 272 to 440
+    let room = 984 - 2 * 4
+    @expect(&t, narrow[middle].w >= room * 45 / 100)
+    @expect(&t, narrow[threads].w < 272 and narrow[changes].w < 440 and narrow[threads].w >= 200)
+    let ratio = @as(f32, narrow[threads].w) / @as(f32, narrow[changes].w)
+    @expect(&t, ratio > 0.6 and ratio < 0.64)
+    let mut wide: [64]ui::Rect = [ui::Rect{ .. }; 64]
+    ui::place_dock_nodes{ layout, node = layout.roots[0], rect = ui::Rect{ x = 0, y = 0, w = 1424, h = 840 }, scale = 1.0, least, rects = wide[..] }
+    // wide: the panels their sizes, the thread group the rest
+    @expect(&t, wide[threads].w == 272 and wide[changes].w == 440 and wide[middle].w == 1424 - 272 - 440 - 8)
+    // the layout keeps the panels' sizes as they were
+    @expect(&t, layout == desk::make_default_layout{})
 }
 
 #test

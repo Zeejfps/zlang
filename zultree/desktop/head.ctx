@@ -1,0 +1,528 @@
+// A thread tab's header (PLAN.md §6.1, M8 step 1), above its transcript, in two rows:
+//
+//  - The thread's title; its branch and slot in a mono chip ("agent/9 · zlang-pool/1", the slot's
+//    folder in full in its tooltip) where the header is PLACE_ROOM wide or more; and, while one of
+//    its agents works, Stop, which stops every agent working in it (a thread listed without its
+//    agents, by an older server: its first agent).
+//  - A chip for each of its agents not taken out, in the agent's colour: its name as the
+//    transcript gives it, its program where it has a name of its own, its role, its model and its
+//    mode ("● Claude 1 · opus · Auto-edit"). A click picks it in the composer (the agent the
+//    message goes to) and gives the composer the keys; the picked one's chip is outlined in its
+//    colour. Its tooltip says how it stands: working, its process open between turns, or closed.
+//    The chips share the row (less Add agent's room) alike, each one's words cut with dots past
+//    its share; where too short for that, Add agent is a "+" alone, and then the chips that don't
+//    fit go in an "N more ▾" chip's menu (the picked one stays): nothing is cut off. An archived
+//    thread takes no agent: Add agent is off. Its menu (a right click, or the Menu key): Write to it, Rename…, Take out of the
+//    thread… (not the thread's last agent). The model, effort and mode stay the composer's, which
+//    shows the picked agent's. A thread listed without its agents (a server from before several
+//    agents) has one chip, of its agent as the thread list gives it. Then "+ Add agent", which
+//    opens Add agent.
+//
+// Rename… and Take out… are dialogs of a fixed size (show_rename_agent, show_remove_agent), their
+// words clipped to a fixed area. The server takes out only an idle agent: while it works, an
+// approval of its or a message of yours waits for it, Take out… says so in place of its question,
+// with Stop its turn while it works, and its Take out is off until the agent is idle.
+
+use std::{Mem, list, sync}
+
+namespace desk {
+    // The bytes an agent's name field holds: a name shown has at most 64 characters (§6.1), of up
+    // to four bytes each.
+    const AGENT_NAME_ROOM: usize = 256
+
+    // The agent dialogs: Rename… (`renaming`, its field) and Take out… (`removing`), of agent
+    // `agent` of `thread`.
+    struct AgentEdit {
+        renaming: bool = false, removing: bool = false, thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0,
+        name: [AGENT_NAME_ROOM]u8 = [0; AGENT_NAME_ROOM], name_len: usize = 0,
+    }
+
+    // How wide the header must be, in logical units, for the branch and slot to show beside the
+    // title (narrower, the title has the room); how much room "+ Add agent" takes in the chips'
+    // row as a "+" alone; a chip besides its words (its padding, dot and gap), for sharing the row
+    // out; the least and the most an agent chip's words take.
+    const PLACE_ROOM: f32 = 520.0
+    const ADD_AGENT_LEAST: f32 = 30.0
+    const CHIP_FRAME: f32 = 40.0
+    const CHIP_WORDS_LEAST: f32 = 60.0
+    const CHIP_WORDS_MOST: f32 = 320.0
+
+    fn show_thread_head { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        // The header's width less its padding as the last frame laid it out (0 before), what its
+        // rows share out; a frame more when it changed, so the rows follow a resize at once.
+        let head_id = ui::make_id{ ui, name = "thread head" }
+        let width = if let r = ui::get_rect{ ui, id = head_id } { @as(f32, r.w) / ui::get_scale{ ui } - 32.0 } else { 0.0 }
+        let seen_id = ui::make_part_id{ id = head_id, part = "\x00width" }
+        let mut seen = ui::load_state{ &ui, id = seen_id }
+        if seen.f[0] != width {
+            seen.f[0] = width
+            ui::store_state{ &ui, id = seen_id, values = seen }
+            ui::set_animating{ &ui }
+        }
+        let head = ui::begin_column{ &ui, opts = ui::Opts{ id = "thread head", box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 10.0 }, gap = 8.0,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
+        let th = find_thread{ app, thread }
+        let agents = list::items{ list = get_client{ app, server = thread.server }.agents }
+        // The first row: the title, the branch and slot, Stop.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 2.0 }, gap = 10.0, align_y = ui::Align::center, .. }, .. } }
+            let title = if let x = th { get_thread_title{ th = x, lang } } else { tr::thread_untitled{ lang } }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            if width >= PLACE_ROOM {
+                if let x = th { add_place_chip{ &ui, app, server = thread.server, th = x } }
+            }
+            ui::add_spacer{ &ui }
+            // Stop: every listed agent that works; a thread listed without its agents (an older
+            // server) or none of whose listed agents works yet runs: its first agent.
+            let mut working = false
+            for a in agents { if a.thread == thread.id and a.running and not a.removed { working = true } }
+            let running = if let x = th { x.running } else { false }
+            if (working or running) and has_link{ app, server = thread.server } {
+                if add_stop_button{ &ui, name = "stop all", label = tr::head_stop{ lang }, tip = tr::head_stop_tooltip{ lang } } {
+                    let c = find_client{ &app, server = thread.server }
+                    if working {
+                        client::ask_stop_all{ client = c, &mailbox, &mem, thread = thread.id } iferr {}
+                    } else {
+                        client::ask_stop{ client = c, &mailbox, &mem, thread = thread.id, agent = client::get_first_agent{ client = c.*, thread = thread.id } } iferr {}
+                    }
+                }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        // The second row: the agents, Add agent.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, clip = true, .. }, .. } }
+            let kind = if let x = th { x.agent } else { proto::Agent::claude }
+            let several = has_several_agents{ agents, thread = thread.id }
+            let picked = if let d = find_draft{ &app, thread } { get_picked_agent{ app, draft = d.*, thread } } else { 0 }
+            let mut present: u32 = 0
+            for a in agents { if a.thread == thread.id and not a.removed { present = present + 1 } }
+            let chips = @max(present, 1)
+            let fit = fit_agent_chips{ &ui, width, chips }
+            // The agents past what fits, in the "N more" chip's menu; the picked one is shown
+            // always, the others in their order until the row is full.
+            let mut hidden: u32 = 0
+            for a in agents {
+                if a.thread != thread.id or a.removed { continue }
+                if not is_agent_shown{ agents, thread = thread.id, picked, count = fit.count, number = a.number } {
+                    hidden = hidden + 1
+                    continue
+                }
+                let scope = ui::push_key{ &ui, key = @as(u64, a.number) }
+                show_agent_chip{ &ui, &app, thread, a, kind, several, picked = a.number == picked, last = present <= 1, most = fit.most }
+                ui::end{ &ui, scope }
+            }
+            if hidden > 0 { show_more_agents{ &ui, &app, thread, kind, several, picked, count = fit.count, hidden } }
+            // A thread listed without its agents (a server from before several agents): its one
+            // agent, as the thread list gives it.
+            if present == 0 {
+                if let x = th {
+                    let who = write_agent_label{ &ui, agents, thread = thread.id, number = 0, kind = x.agent, several = false }
+                    if add_thread_agent_chip{ &ui, who, mode = x.mode, most = fit.most } { app.composer_focus = thread }
+                }
+            }
+            // An archived thread takes no agent (the server refuses one): Add agent is off.
+            let archived = if let x = th { x.archived } else { false }
+            if add_add_agent_chip{ &ui, enabled = is_thread_listed{ app, thread } and not archived, short = fit.short } { open_add_agent{ &app, thread } }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = head }
+    }
+
+    // How the agents' chips share the row: how many are shown (`count`), the widest each one's
+    // words are (`most`), and whether Add agent is a "+" alone (`short`).
+    struct ChipFit { count: u32, most: f32, short: bool }
+
+    // The chips' share of a row `width` units wide (0: not laid out yet, every chip shown) for
+    // `chips` agents: all of them, their words an equal share of the row less Add agent; where
+    // that leaves less than CHIP_WORDS_LEAST, Add agent is a "+" alone; where that is still short,
+    // as many at CHIP_WORDS_LEAST as fit beside the "+" and the "N more" chip (none, past that),
+    // the others in its menu. Nothing is cut off.
+    fn fit_agent_chips { mut ui: ui::Ui, width: f32, chips: u32 } -> ChipFit {
+        if width <= 0.0 { return ChipFit{ count = chips, most = CHIP_WORDS_MOST, short = false } }
+        let n = @as(f32, chips)
+        let add_room = measure_add_agent_chip{ &ui } + 6.0
+        if (width - add_room) / n - CHIP_FRAME >= CHIP_WORDS_LEAST {
+            return ChipFit{ count = chips, most = @min((width - add_room) / n - CHIP_FRAME, CHIP_WORDS_MOST), short = false }
+        }
+        if (width - ADD_AGENT_LEAST) / n - CHIP_FRAME >= CHIP_WORDS_LEAST {
+            return ChipFit{ count = chips, most = @min((width - ADD_AGENT_LEAST) / n - CHIP_FRAME, CHIP_WORDS_MOST), short = true }
+        }
+        let room = width - ADD_AGENT_LEAST - measure_more_chip{ &ui, count = chips } - 6.0
+        let count = if room <= 0.0 { 0 } else { @as(u32, room / (CHIP_FRAME + CHIP_WORDS_LEAST)) }
+        return ChipFit{ count = @min(count, chips - 1), most = CHIP_WORDS_LEAST, short = true }
+    }
+
+    // Whether agent `number`'s chip is one of the `count` the row shows: the picked one first,
+    // then the others in their order.
+    fn is_agent_shown { agents: []client::Agent, thread: u64, picked: u32, count: u32, number: u32 } -> bool {
+        if count == 0 { return false }
+        let mut has_picked = false
+        for a in agents { if a.thread == thread and not a.removed and a.number == picked { has_picked = true } }
+        if has_picked and number == picked { return true }
+        let mut others = if has_picked { count - 1 } else { count }
+        for a in agents {
+            if a.thread != thread or a.removed or (has_picked and a.number == picked) { continue }
+            if others == 0 { return false }
+            if a.number == number { return true }
+            others = others - 1
+        }
+        return false
+    }
+
+    // The "N more" chip's width, in logical units, for at most `count` agents past the row.
+    fn measure_more_chip { mut ui: ui::Ui, count: u32 } -> f32 {
+        let t = ui.theme
+        let size = ui::to_font_size{ ui, size = t.font_size - 1.0 }
+        ui::write_fmt{ &ui, text = tr::head_more_agents{ lang = ui.lang, count = @as(i64, count), _ } }
+        let words = ui::take_text{ &ui }
+        let w = ui::measure_text{ &ui, font = t.font, size, text = words }
+        return @as(f32, w) / ui::get_scale{ ui } + (t.font_size - 1.0) + 4.0 + 18.0
+    }
+
+    // "N more ▾": the `hidden` agents the row has no room for (is_agent_shown's others of `count`),
+    // a menu of them by their dots; picking one picks it in the composer, and the row then shows
+    // its chip.
+    fn show_more_agents { mut ui: ui::Ui, mut app: App, thread: ThreadRef, kind: proto::Agent, several: bool, picked: u32, count: u32, hidden: u32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let agents = list::items{ list = get_client{ app, server = thread.server }.agents }
+        ui::write_fmt{ &ui, text = tr::head_more_agents{ lang, count = @as(i64, hidden), _ } }
+        let label = ui::take_text{ &ui }
+        let id = ui::make_id{ ui, name = "more agents" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 4.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = (t.control_height - 4.0) * 0.5 }, ..
+        } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size - 1.0, .. }, box = ui::Box{ .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = t.font_size - 1.0, color = t.text_muted }
+        if it.focused { ui::add_focus_ring{ &ui, radius = (t.control_height - 4.0) * 0.5 } }
+        ui::end{ &ui, scope = chip }
+        ui::describe{ &ui, id, role = ui::Role::combo, label = "more agents", value = @as(f32, hidden), flags = 0 }
+        let open = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        ui::write_fmt{ &ui, text = @fmt("more agents {} {}", thread.server, thread.id) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = id, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            for a in agents {
+                if a.thread != thread.id or a.removed { continue }
+                if is_agent_shown{ agents, thread = thread.id, picked, count, number = a.number } { continue }
+                let scope = ui::push_key{ &ui, key = @as(u64, a.number) }
+                let who = write_agent_label{ &ui, agents, thread = thread.id, number = a.number, kind, several }
+                let words = write_agent_chip_text{ &ui, a, who }
+                if ui::add_menu_dot_item{ &ui, label = words, dot = get_agent_mark{ theme = t, number = a.number }.color, check = false, opts = ui::Opts{ id = "agent item", .. } } { pick_agent{ &app, thread, number = a.number } }
+                ui::end{ &ui, scope }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // ---- the branch and slot
+
+    // The chip of a thread's branch and slot, mono on a dim fill, when its project lists the slot
+    // it works in (its own, or its host's: a thread an agent started in another's slot); its
+    // tooltip the slot's folder in full. None for a thread of no slot (archived, or of the
+    // project's own folder).
+    fn add_place_chip { mut ui: ui::Ui, app: App, server: u32, th: client::Thread } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = find_project{ client = get_client{ app, server }, id = th.project } ifnull { return }
+        let holder = if th.host != 0 { th.host } else { th.id }
+        let mut found: ?client::Slot = null
+        for s in list::items{ list = p.slots } { if s.thread == holder { found = s } }
+        let slot = found ifnull { return }
+        let path: []u8 = list::items{ list = slot.path }
+        // The server names a thread's branch `agent/` and the thread holding the slot (PLAN.md
+        // §4.8, New thread).
+        ui::write_fmt{ &ui, text = @fmt("agent/{}", slot.thread) }
+        let branch = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::head_place{ lang, branch, slot = get_slot_name{ path }, _ } }
+        let label = ui::take_text{ &ui }
+        let id = ui::make_id{ ui, name = "place" }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            padding = ui::Insets{ left = 6.0, right = 6.0, top = 2.0, bottom = 2.0 }, fill = t.control, radius = ui::round{ radius = t.radius }, ..
+        } }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ font = mono, size = t.font_size - 2.0, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = chip }
+        _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+        ui::write_fmt{ &ui, text = tr::head_place_tooltip{ lang, path, _ } }
+        let tip = ui::take_text{ &ui }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+    }
+
+    // ---- the agents
+
+    // An agent's chip (above); its menu. Its tooltip says what a click does.
+    // `most`: the widest its words are, in logical units.
+    fn show_agent_chip { mut ui: ui::Ui, mut app: App, thread: ThreadRef, a: client::Agent, kind: proto::Agent, several: bool, picked: bool, last: bool, most: f32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let agents = list::items{ list = get_client{ app, server = thread.server }.agents }
+        let who = write_agent_label{ &ui, agents, thread = thread.id, number = a.number, kind, several }
+        let label = write_agent_chip_text{ &ui, a, who }
+        let id = ui::make_id{ ui, name = "agent chip" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let mark = get_agent_mark{ theme = t, number = a.number }
+        let edge = if picked or it.hovered { mark.color } else { ui::get_mark_border{ theme = t, mark } }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill = ui::get_mark_fill{ theme = t, mark }, border = ui::color_sides{ color = edge }, border_width = ui::inset{ by = t.border_width },
+            radius = ui::round{ radius = (t.control_height - 4.0) * 0.5 }, ..
+        } }
+        add_dot{ &ui, color = mark.color }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = ui::get_mark_text{ theme = t, mark }, size = t.font_size - 1.0, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = most, .. }, .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = (t.control_height - 4.0) * 0.5 } }
+        ui::end{ &ui, scope = chip }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "agent chip", value = @as(f32, a.number), flags = if picked { ui::NODE_SELECTED } else { 0 } }
+        ui::write_fmt{ &ui, text = tr::head_agent_tooltip{ lang, who, state = get_agent_state{ lang, a }, _ } }
+        let tip = ui::take_text{ &ui }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { pick_agent{ &app, thread, number = a.number } }
+        ui::write_fmt{ &ui, text = @fmt("agent chip {} {} {}", thread.server, thread.id, a.number) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_context_menu{ &ui, id = popup, target = id, opts = ui::Opts{ .. } }
+        if menu.open {
+            ui::write_fmt{ &ui, text = tr::head_agent_write{ lang, who, _ } }
+            let write = ui::take_text{ &ui }
+            if ui::add_menu_dot_item{ &ui, label = write, dot = mark.color, check = picked, opts = ui::Opts{ id = "write", .. } } { pick_agent{ &app, thread, number = a.number } }
+            ui::add_menu_separator{ &ui }
+            let listed = is_thread_listed{ app, thread }
+            if ui::add_menu_item{ &ui, label = tr::head_agent_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, enabled = listed, .. } } {
+                open_agent_edit{ &app, thread, a, renaming = true }
+            }
+            if ui::add_menu_item{ &ui, label = tr::head_agent_remove{ lang }, opts = ui::Opts{ id = "remove", icon = ui::lucide::user_minus, enabled = listed and not last, .. } } {
+                open_agent_edit{ &app, thread, a, renaming = false }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The chip of a thread's one agent where the thread list has no agents of it: `who` and its
+    // mode, in the first agent's colour, picked; no menu. Whether it was clicked (the composer
+    // takes the keys then).
+    fn add_thread_agent_chip { mut ui: ui::Ui, who: []u8, mode: proto::Mode, most: f32 } -> bool {
+        let t = ui.theme
+        let mode_name = if mode == proto::Mode::unknown { "" } else { get_mode_name{ &ui, mode } }
+        if mode_name.len > 0 { ui::write_fmt{ &ui, text = @fmt("{} · {}", who, mode_name) } } else { ui::write_fmt{ &ui, text = @fmt("{}", who) } }
+        let label = ui::take_text{ &ui }
+        let id = ui::make_id{ ui, name = "agent chip" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let mark = get_agent_mark{ theme = t, number = 1 }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill = ui::get_mark_fill{ theme = t, mark }, border = ui::color_sides{ color = mark.color }, border_width = ui::inset{ by = t.border_width },
+            radius = ui::round{ radius = (t.control_height - 4.0) * 0.5 }, ..
+        } }
+        add_dot{ &ui, color = mark.color }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = ui::get_mark_text{ theme = t, mark }, size = t.font_size - 1.0, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = most, .. }, .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = (t.control_height - 4.0) * 0.5 } }
+        ui::end{ &ui, scope = chip }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "agent chip", value = 0.0, flags = ui::NODE_SELECTED }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // How an agent stands, in its chip's tooltip: working, its process open between turns, or
+    // closed (after the server's idle time; its next message starts it again, PLAN.md §4.1).
+    fn get_agent_state { lang: l10n::Lang, a: client::Agent } -> []u8 {
+        return if a.running { tr::head_agent_working{ lang } } else if a.process { tr::thread_open{ lang } } else { tr::thread_closed{ lang } }
+    }
+
+    // An agent's chip's words, `who` first: its program where it has a name of its own, its role
+    // (where it isn't its name), its model (none for the program's own), its mode.
+    fn write_agent_chip_text { mut ui: ui::Ui, a: client::Agent, who: []u8 } -> []u8 {
+        let lang = ui.lang
+        let name: []u8 = list::items{ list = a.name }
+        let role: []u8 = list::items{ list = a.role }
+        let model: []u8 = list::items{ list = a.model }
+        let mut program: []u8 = ""
+        if name.len > 0 {
+            ui::write_fmt{ &ui, text = tr::entry_agent_program{ lang, program = if a.agent == proto::Agent::codex { "codex" } else { "claude" }, _ } }
+            program = ui::take_text{ &ui }
+        }
+        let mode = if a.mode == proto::Mode::unknown { "" } else { get_mode_name{ &ui, mode = a.mode } }
+        let parts: [5][]u8 = [who, program, if role != name { role } else { "" }, model, mode]
+        let mut n: usize = 0
+        for p in parts {
+            if p.len == 0 { continue }
+            if n > 0 { ui::write_fmt{ &ui, text = @fmt(" · ") } }
+            ui::write_fmt{ &ui, text = @fmt("{}", p) }
+            n = n + 1
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // Agent `number` picked in the thread's composer, which takes the keys.
+    fn pick_agent { mut app: App, thread: ThreadRef, number: u32 } {
+        let d = find_draft{ &app, thread } ifnull { return }
+        if d.agent != number {
+            d.agent = number
+            app.drafts_dirty = true
+        }
+        app.composer_focus = thread
+    }
+
+    // "+ Add agent"'s width whole, in logical units: its words, its icon, its gap and padding.
+    fn measure_add_agent_chip { mut ui: ui::Ui } -> f32 {
+        let t = ui.theme
+        let size = ui::to_font_size{ ui, size = t.font_size - 1.0 }
+        let words = ui::measure_text{ &ui, font = t.font, size, text = tr::head_add_agent{ lang = ui.lang } }
+        return @as(f32, words) / ui::get_scale{ ui } + (t.font_size - 1.0) + 4.0 + 18.0
+    }
+
+    // "+ Add agent": a quiet chip, outlined, muted; `short`, the "+" alone. Whether it was clicked
+    // (or Enter and Space).
+    fn add_add_agent_chip { mut ui: ui::Ui, enabled: bool, short: bool } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "add agent chip" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let fill: ?ui::Color = if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 8.0, right = if short { 8.0 } else { 10.0 }, .. }, gap = 4.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = (t.control_height - 4.0) * 0.5 }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::plus, size = t.font_size - 1.0, color }
+        if not short { ui::add_text{ &ui, text = tr::head_add_agent{ lang }, style = ui::TextStyle{ color, size = t.font_size - 1.0, .. }, box = ui::Box{ .. } } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = (t.control_height - 4.0) * 0.5 } }
+        ui::end{ &ui, scope = chip }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "add agent chip", value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::composer_add_agent_tooltip{ lang } }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // ---- Rename… and Take out…
+
+    fn open_agent_edit { mut app: App, thread: ThreadRef, a: client::Agent, renaming: bool } {
+        let e = &app.agent_edit
+        e.thread = thread
+        e.agent = a.number
+        e.renaming = renaming
+        e.removing = not renaming
+        let name: []u8 = list::items{ list = a.name }
+        let n = @min(name.len, e.name.len)
+        for k in 0..n { e.name[k] = name[k] }
+        e.name_len = n
+    }
+
+    // The agent being edited, while it is listed and not taken out.
+    fn find_edited_agent { app: App } -> ?client::Agent {
+        let e = app.agent_edit
+        if not is_thread_listed{ app, thread = e.thread } { return null }
+        let a = find_agent{ agents = list::items{ list = get_client{ app, server = e.thread.server }.agents }, thread = e.thread.id, number = e.agent } ifnull { return null }
+        return if a.removed { null } else { a }
+    }
+
+    // The agent's label for a dialog's words.
+    fn write_edited_label { mut ui: ui::Ui, app: App, a: client::Agent } -> []u8 {
+        let thread = app.agent_edit.thread
+        let agents = list::items{ list = get_client{ app, server = thread.server }.agents }
+        let kind = if let th = find_thread{ app, thread } { th.agent } else { proto::Agent::claude }
+        return write_agent_label{ &ui, agents, thread = thread.id, number = a.number, kind, several = has_several_agents{ agents, thread = thread.id } }
+    }
+
+    // Rename…: the agent's name, empty for none (the transcript then names it by its program and
+    // number). Saved by Save or Enter.
+    fn show_rename_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        if not app.agent_edit.renaming { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let a = find_edited_agent{ app } ifnull {
+            app.agent_edit.renaming = false
+            return
+        }
+        let who = write_edited_label{ &ui, app, a }
+        let d = ui::begin_dialog{ &ui, title = tr::rename_agent_title{ lang }, open = &app.agent_edit.renaming, opts = ui::Opts{ id = "rename agent", box = get_dialog_box{ width = 420.0 }, .. } }
+        if d.open {
+            let mut text = ui::TextBuf{ bytes = app.agent_edit.name[..], len = app.agent_edit.name_len }
+            let entered = ui::add_text_field{ &ui, label = "agent name", text = &text, rules = ui::TextRules{ hint = who, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.agent_edit.name_len = text.len
+            let name = trim{ text = app.agent_edit.name[..app.agent_edit.name_len] }
+            add_status_line{ &ui, text = if name.len == 0 { tr::rename_agent_empty{ lang } } else { "" }, color = t.text_muted }
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.agent_edit.renaming = false }
+            let save = add_fixed_button{ &ui, label = tr::button_save{ lang }, id = "save", enabled = true }
+            ui::end{ &ui, scope = buttons }
+            if save or entered {
+                let mut clean: [AGENT_NAME_ROOM]u8
+                let kept = client::clean_name{ text = name, into = clean[..] }
+                let thread = app.agent_edit.thread
+                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = null, name = kept } iferr {}
+                app.agent_edit.renaming = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Take out…: asks first; the agent's turn stops if it works, and what it did stays in the
+    // transcript.
+    fn show_remove_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        if not app.agent_edit.removing { return }
+        let lang = ui.lang
+        let a = find_edited_agent{ app } ifnull {
+            app.agent_edit.removing = false
+            return
+        }
+        let thread = app.agent_edit.thread
+        let who = write_edited_label{ &ui, app, a }
+        // What keeps the server from taking it out now (it refuses while the agent works, or an
+        // approval of its or a message of yours waits for it): said instead of the question, and
+        // Take out is off until it is idle.
+        let entries: []client::Entry = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { list::items{ list = tr.entries } } else { [] }
+        let hold = find_removal_hold{ a, entries }
+        let d = ui::begin_dialog{ &ui, title = tr::remove_agent_title{ lang }, open = &app.agent_edit.removing, opts = ui::Opts{ id = "remove agent", box = get_dialog_box{ width = 440.0 }, .. } }
+        if d.open {
+            match hold {
+                none => { ui::write_fmt{ &ui, text = tr::remove_agent_text{ lang, who, _ } } }
+                working => { ui::write_fmt{ &ui, text = tr::remove_agent_working{ lang, who, _ } } }
+                asking => { ui::write_fmt{ &ui, text = tr::remove_agent_asking{ lang, who, _ } } }
+                waiting => { ui::write_fmt{ &ui, text = tr::remove_agent_waiting{ lang, who, _ } } }
+            }
+            let said = ui::take_text{ &ui }
+            add_fixed_text{ &ui, text = said, lines = 4.5 }
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.agent_edit.removing = false }
+            // While it works: Stop its turn, here (Take out comes on once it is idle).
+            if hold == RemovalHold::working {
+                if add_fixed_button{ &ui, label = tr::head_stop{ lang }, id = "stop agent", enabled = has_link{ app, server = thread.server } } {
+                    client::ask_stop{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number } iferr {}
+                }
+            }
+            let go = add_fixed_button{ &ui, label = tr::remove_agent_go{ lang }, id = "remove", enabled = hold == RemovalHold::none }
+            ui::end{ &ui, scope = buttons }
+            if go and hold == RemovalHold::none {
+                client::ask_remove_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number } iferr {}
+                app.agent_edit.removing = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // What keeps an agent in its thread for now (hub.ctx's remove_agent refuses then): nothing,
+    // its turn running, an approval of its waiting, or your messages waiting for it.
+    enum RemovalHold: u8 { none, working, asking, waiting }
+
+    // Agent `a`'s hold, by what the client has: its state, and the thread's transcript (`entries`;
+    // empty when not followed).
+    fn find_removal_hold { a: client::Agent, entries: []client::Entry } -> RemovalHold {
+        if a.running { return RemovalHold::working }
+        if a.approvals > 0 { return RemovalHold::asking }
+        for e in entries { if e.kind == client::Kind::you and e.waiting and not e.removed and e.agent == a.number { return RemovalHold::waiting } }
+        return RemovalHold::none
+    }
+
+    // A dialog's words in a fixed area `lines` text lines high, wrapped and clipped to it, with
+    // dots where they run past it: the dialog keeps its size and its buttons their place.
+    fn add_fixed_text { mut ui: ui::Ui, text: []u8, lines: f32 } {
+        let t = ui.theme
+        let area = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * lines }, clip = true, .. }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        ui::end{ &ui, scope = area }
+    }
+}

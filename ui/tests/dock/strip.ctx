@@ -1,14 +1,14 @@
 // A strip whose tabs overflow it (ui/widgets/dock.ctx, plan section 12.4), on main.ctx's scene:
 // the left group's Files, Search and Output in a row (`g0/.tabs`) narrower than they are. Every
 // tab is in it in order at its own width; the row scrolls across by the wheel, held to its range
-// when it is resized and kept in units through a scale change; it fades into the dock's colour at
+// when it is resized and kept in units through a scale change; it fades into the strip's colour at
 // an end its tabs run past (golden/dock-strip-1x, dock-strip-1.5x: the row scrolled to its
 // middle); the tab shown is brought whole into view on each way it comes to be shown; a drag
 // near an end of the row scrolls it, and the drop's preview is drawn where the tabs are drawn.
 //
-// The numbers, at scale 1: the row is the left group's 200 less ⋮ and ▾ (20 each) and half a
-// padding (4): 156 wide. Files is 51, Search and Output 78 each, 207 in all, so the row scrolls
-// 51 at most. A notch of the wheel is 40, a fade 24. At 1.5 the lengths are half as long again,
+// The numbers, at scale 1: the row is the left group's 200 less its frame (1 a side), ⋮ and ▾
+// (20 each) and half a padding (4): 154 wide. Files is 53, Search and Output 86 each, 225 in
+// all, so the row scrolls 71 at most. A notch of the wheel is 40, a fade 24. At 1.5 the lengths are half as long again,
 // but for the font's whole pixel sizes (the row and the headers are read from the frame).
 
 use std::{Fs, Io, Mem, Test, arena}
@@ -21,7 +21,7 @@ fn get_row { ui: ui::Ui } -> ui::ScrollView {
 
 // The fade the last frame drew at the start (`start`) or the end of `view` (the row as drawn):
 // how many of its pixels there are, each a rectangle a pixel wide and the row's height in the
-// dock's colour, whose alpha is the colour's times (2(W - d) - 1) / 2W, rounded, at d pixels from
+// strip's colour (the chrome), whose alpha is the colour's times (2(W - d) - 1) / 2W, rounded, at d pixels from
 // the edge of W; `exact` while every one found is at its place with its alpha.
 struct Fade { count: i32 = 0, exact: bool = true }
 
@@ -29,7 +29,7 @@ fn find_fade { ui: ui::Ui, view: ui::Rect, start: bool } -> Fade {
     let deep = ui::to_pixels{ ui, length = ui::DOCK_FADE }
     // the fade stops above the strip's rule along its foot, which stays whole under it
     let rule = ui::to_pixels{ ui, length = ui.theme.border_width }
-    let bg = ui.theme.background
+    let bg = ui::get_chrome{ theme = ui.theme }
     let lo = if start { view.x } else { view.x + view.w - deep }
     let mut f = Fade{ .. }
     for i in 0..@as(usize, ui.draw.count) {
@@ -48,7 +48,7 @@ fn find_fade { ui: ui::Ui, view: ui::Rect, start: bool } -> Fade {
 }
 
 // Whether the last frame drew a whole fade at the start or the end of the left group's row, and
-// nothing else in the dock's colour there.
+// nothing else in the strip's colour there.
 fn has_fade { ui: ui::Ui, start: bool } -> bool {
     let f = find_fade{ ui, view = find_rect{ ui, path = "g0/.tabs" }, start }
     return f.exact and f.count == ui::to_pixels{ ui, length = ui::DOCK_FADE }
@@ -58,10 +58,16 @@ fn has_no_fade { ui: ui::Ui, start: bool } -> bool {
     return find_fade{ ui, view = find_rect{ ui, path = "g0/.tabs" }, start }.count == 0
 }
 
+// The middle of the left group's row (over a tab, which passes the wheel to the row).
+fn find_row_middle { ui: ui::Ui } -> ui::Point {
+    let view = find_rect{ ui, path = "g0/.tabs" }
+    return ui::Point{ x = view.x + view.w / 2, y = view.y + view.h / 2 }
+}
+
 // The pointer over the left group's row, then the wheel turned (dx, dy) there and two frames.
 fn turn_over_row { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene, dx: f32, dy: f32 } {
     let show = show_dock_scene{ &s, _ }
-    let at = ui_test::find_center{ ui, path = "g0/.tabs" } ifnull ui::Point{ .. }
+    let at = find_row_middle{ ui }
     _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
     ui_test::step_frame{ &d, &ui, show }
     _ = ui_test::turn_wheel{ &ui, dx, dy }
@@ -306,8 +312,8 @@ fn shows_a_tab_focused_by_the_program { mut t: Test, mut mem: Mem } -> ! {
     let mut r = try make_rig{ &heap, scale = 1.0 }
     r.s.focus = 6
     ui_test::step_frames{ &r.d, &r.ui, show = show_dock_scene{ &r.s, _ }, count = 2 }
-    // focus_dock_tab: Output shown and whole, the row at its end (51)
-    @expect(&t, r.s.layout.nodes[0].shown == 6 and is_in_view{ ui = r.ui, path = "#6" } and get_row{ ui = r.ui }.x == 51)
+    // focus_dock_tab: Output shown and whole, the row at its end (71)
+    @expect(&t, r.s.layout.nodes[0].shown == 6 and is_in_view{ ui = r.ui, path = "#6" } and get_row{ ui = r.ui }.x == 71)
     @expect(&t, r.d.unclean == 0)
 }
 
@@ -356,7 +362,7 @@ fn shows_a_new_tab { mut t: Test, mut mem: Mem } -> ! {
     ui_test::step_frames{ &r.d, &r.ui, show = show_dock_scene{ &r.s, _ }, count = 2 }
     // a tab added at the end (which shows it): whole at the row's end
     @expect(&t, added and shown and is_in_view{ ui = r.ui, path = "#7" })
-    @expect(&t, get_row{ ui = r.ui }.x == get_row{ ui = r.ui }.max_x and get_row{ ui = r.ui }.x > 51)
+    @expect(&t, get_row{ ui = r.ui }.x == get_row{ ui = r.ui }.max_x and get_row{ ui = r.ui }.x > 71)
     @expect(&t, r.d.unclean == 0)
 }
 
@@ -479,7 +485,7 @@ fn takes_the_vertical_wheel_before_the_page { mut t: Test, mut mem: Mem } -> ! {
     let show = show_dock_in_page{ &s, _ }
     ui_test::step_frames{ &d, &ui, show, count = 3 }
     let page = ui::find_node{ ui, path = "page" } ifnull ui::Node{ .. }
-    let at = ui_test::find_center{ ui, path = "g0/.tabs" } ifnull ui::Point{ .. }
+    let at = find_row_middle{ ui }
     _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
     ui_test::step_frame{ &d, &ui, show }
     _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = -1.0 }
@@ -494,6 +500,6 @@ fn takes_the_vertical_wheel_before_the_page { mut t: Test, mut mem: Mem } -> ! {
     let moved = (ui::get_scroll{ ui, id = page.id } ifnull ui::ScrollView{ .. }).y
     // the row a notch, the page not; at the row's end the page
     @expect(&t, row == 40 and still == 0)
-    @expect(&t, end.x == end.max_x and end.max_x == 51 and moved == 40)
+    @expect(&t, end.x == end.max_x and end.max_x == 71 and moved == 40)
     @expect(&t, d.unclean == 0)
 }

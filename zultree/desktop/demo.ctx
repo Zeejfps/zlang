@@ -221,8 +221,8 @@ namespace desk {
         l.connections = c.connections
     }
 
-    // Thread 9's two agents, Claude 1 and Codex 2, as the thread list gives them (Claude 1
-    // working), and its transcript, as the client makes it of the events, each at its time in the
+    // Thread 9's two agents, Claude 1 and Codex 2 (of the role Reviewer), as the thread list gives
+    // them (Claude 1 working), and its transcript, as the client makes it of the events, each at its time in the
     // last forty minutes: Claude 1 answers with code, thinking first, reads the reader, runs the
     // tests and edits a file, its turn changing two files; Codex 2 is added, caught up on that
     // turn, runs the tests (a long output that fails) and is denied an edit, its turn changing one
@@ -230,13 +230,14 @@ namespace desk {
     // after fails; Claude 1's last turn runs (its search done, its text still coming), and two
     // messages of yours wait for it.
     fn add_demo_review { mut app: App } -> ! {
-        for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, running = true }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-6-preview", effort = "", mode = proto::Mode::ask, running = false }] {
+        for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, running = true, .. }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-6-preview", effort = "", mode = proto::Mode::ask, running = false, role = "Reviewer" }] {
             let mut agent = client::Agent{
                 thread = 9, number = a.number, agent = a.agent, model = client::new_text{ client = get_client{ app, server = 0 } }, effort = client::new_text{ client = get_client{ app, server = 0 } }, mode = a.mode, name = client::new_text{ client = get_client{ app, server = 0 } },
                 running = a.running, approvals = 0, process = a.running, removed = false, role = client::new_text{ client = get_client{ app, server = 0 } }, new_role = client::new_text{ client = get_client{ app, server = 0 } }, ..
             }
             try client::add_text{ text = &agent.model, bytes = a.model }
             try client::add_text{ text = &agent.effort, bytes = a.effort }
+            try client::add_text{ text = &agent.role, bytes = a.role }
             try list::push{ list = &find_client{ &app, server = 0 }.agents, item = agent }
         }
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
@@ -319,7 +320,7 @@ namespace desk {
         try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 9, received = d.n, entries, .. } }
     }
 
-    struct DemoAgent { number: u32, agent: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, running: bool }
+    struct DemoAgent { number: u32, agent: proto::Agent, model: []u8, effort: []u8, mode: proto::Mode, running: bool, role: []u8 = "" }
 
     // A made-up event and when it happened, seconds after its log's start; the log's last number
     // and its start (milliseconds since 1970).

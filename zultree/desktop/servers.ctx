@@ -641,21 +641,28 @@ namespace desk {
         }
     }
 
-    // The status bar's connection summary: with one server how it stands (its plug, name and
-    // word, and Start… for This machine); with several, how many are connected, the plug of the
-    // worst, its tooltip each server's standing a line.
+    // The status bar's connection summary: with one server how it stands (a dot in its standing's
+    // colour, its name, the word while it isn't connected, and Start… for This machine); with
+    // several, how many are connected, the dot of the worst, its tooltip each server's standing a
+    // line.
     fn show_status_servers { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
         let lang = ui.lang
+        let small = t.font_size - STATUS_SMALLER
         let mut places: [SERVERS_MOST]u32
         let n = list_servers{ app, into = &places }
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "servers", box = ui::Box{ gap = t.gap * 0.75, align_y = ui::Align::center, .. }, .. } }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "servers", box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. }, .. } }
         if n == 1 {
+            // A dot of how it stands and its name; the word only while it isn't connected.
             let s = list::items{ list = app.servers }[places[0]]
             let standing = get_standing{ s }
-            ui::add_icon{ &ui, icon = get_standing_icon{ standing }, size = t.font_size, color = get_standing_color{ ui, standing } }
-            ui::add_text{ &ui, text = get_server_name{ app, server = places[0], lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            ui::add_text{ &ui, text = write_standing_word{ &ui, app, s }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+            add_dot{ &ui, color = get_standing_color{ ui, standing } }
+            ui::add_text{ &ui, text = get_server_name{ app, server = places[0], lang }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+            if standing != Standing::connected {
+                let color = get_standing_color{ ui, standing }
+                let word = write_standing_word{ &ui, app, s }
+                ui::add_text{ &ui, text = word, style = ui::TextStyle{ color, size = small, .. }, box = ui::Box{ .. } }
+            }
         } else if n > 1 {
             let mut connected: i64 = 0
             let mut worst = Standing::connected
@@ -665,10 +672,10 @@ namespace desk {
                 if standing == Standing::connected { connected = connected + 1 }
                 if rank_standing{ standing } > rank_standing{ standing = worst } { worst = standing }
             }
-            ui::add_icon{ &ui, icon = get_standing_icon{ standing = worst }, size = t.font_size, color = get_standing_color{ ui, standing = worst } }
+            add_dot{ &ui, color = get_standing_color{ ui, standing = worst } }
             ui::write_fmt{ &ui, text = tr::status_servers{ lang, connected, count = @as(i64, n), _ } }
             let said = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
         }
         ui::end{ &ui, scope = row }
         if n > 1 {

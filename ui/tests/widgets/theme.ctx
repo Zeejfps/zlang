@@ -38,6 +38,10 @@ fn fills_every_null_and_keeps_every_set_role { mut t: Test } {
     @expect(&t, derived.diff_removed == ui::mix_color{ a = dark.danger, b = dark.background, amount = 0.82 })
     // themes: a diff count is its kind's colour
     @expect(&t, derived.diff_added_text == dark.success and derived.diff_removed_text == dark.danger)
+    // themes: the chrome is the surface most of the way to the background, and a focused peer's
+    // border the border part of the way to the focus ring
+    @expect(&t, derived.chrome == ui::mix_color{ a = dark.surface, b = dark.background, amount = 0.62 })
+    @expect(&t, derived.border_focused == ui::mix_color{ a = dark.border, b = dark.focus_ring, amount = 0.4 })
     // themes: nothing derived is null
     @expect(&t, has_every_role{ theme = derived })
     let mut set = dark
@@ -58,6 +62,7 @@ fn has_every_role { theme: ui::Theme } -> bool {
     if t.control_hovered == null or t.control_pressed == null or t.accent_hovered == null { return false }
     if t.success_surface == null or t.warning_surface == null or t.info_surface == null or t.danger_surface == null { return false }
     if t.diff_added == null or t.diff_removed == null or t.diff_added_text == null or t.diff_removed_text == null { return false }
+    if t.chrome == null or t.border_focused == null { return false }
     for m in t.marks { if m.fill == null or m.border == null or m.text == null { return false } }
     return true
 }

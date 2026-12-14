@@ -62,10 +62,16 @@ namespace ui {
     // past its end: the two beside the bar made the same size). `box` is laid over the split's
     // look, which grows both ways in its parent. `least_pixels`, when it has a part's entry, is that
     // part's least size in pixels instead (a dock's nested groups, whose least size is their
-    // children's pixels added up, each rounded as its own split rounds it).
+    // children's pixels added up, each rounded as its own split rounds it). `rule`: a rule down
+    // each bar's middle at rest, as a separator's; false leaves the bar's gap alone (a dock's
+    // groups, which are framed cards, are set apart by it). `share_least`: the part of the room
+    // (0 to 1) the parts that share keep together at least, each by its fraction, so kept parts
+    // (side panels) give room up in proportion as the room narrows rather than squeeze the
+    // shared ones (raise_share_least); their kept sizes stay as they were set, and come back as
+    // the room grows. A drag stops there too.
     struct SplitOpts {
         least: []f32 = [], least_pixels: []i32 = [], reset: []SplitSize = [],
-        enabled: bool = true, tab_stop: bool = true, box: Box = Box{ .. },
+        enabled: bool = true, tab_stop: bool = true, box: Box = Box{ .. }, rule: bool = true, share_least: f32 = 0.0,
     }
 
     // The most parts a split has; more are not shown and are counted as dropped.
@@ -91,7 +97,7 @@ namespace ui {
     // `pixels` each part's size along the axis; `changed` and `released` are this frame's (above).
     // `scope` is closed by `ui::end` after the loop.
     struct Split {
-        scope: Scope = Scope{ .. }, id: Id = NO_ID, axis: Axis = Axis::row, enabled: bool = true,
+        scope: Scope = Scope{ .. }, id: Id = NO_ID, axis: Axis = Axis::row, enabled: bool = true, rule: bool = true,
         count: u32 = 0, part: u32 = 0, next: u32 = 0, done: bool = false,
         pixels: [8]i32 = [0; 8], room: i32 = 0,
         bars: [7]Id = [NO_ID; 7], looks: [7]u8 = [0; 7],
@@ -112,7 +118,7 @@ namespace ui {
         let outer = begin_element{ &ui, id = split_id, axis, box = merge_box{ box = opts.box, base } }
         _ = push_id{ &ui, name = id }
         let holder_id = make_id{ ui, name = "\x00parts" }
-        let mut split = Split{ scope = outer, id = split_id, axis, enabled = opts.enabled, count = @as(u32, n), .. }
+        let mut split = Split{ scope = outer, id = split_id, axis, enabled = opts.enabled, rule = opts.rule, count = @as(u32, n), .. }
         let parts = sizes[..n]
 
         // The room: the holder's size along the axis in the last frame, less the bars.
@@ -127,6 +133,7 @@ namespace ui {
             let units = if k < opts.least.len { opts.least[k] } else { 0.0 }
             least[k] = pick_max_i32{ a = 0, b = if k < opts.least_pixels.len { opts.least_pixels[k] } else { to_pixels{ ui, length = units } } }
         }
+        raise_share_least{ sizes = parts, least = least[..n], room = split.room, share_least = opts.share_least }
         let scale = get_scale{ ui }
         share_split{ sizes = parts, least = least[..n], room = split.room, scale, pixels = split.pixels[..n] }
 
@@ -278,8 +285,9 @@ namespace ui {
             }
             let id = split.bars[k]
             let el = begin_element{ &ui, id, axis = split.axis, box }
-            // At rest (and disabled) a rule down its middle, as a separator's.
-            if not held and not hovered {
+            // At rest (and disabled) a rule down its middle, as a separator's, unless the split
+            // has none.
+            if split.rule and not held and not hovered {
                 let rule = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = if row {
                     Box{ width = thick, height = GROW, fill = get_rule_color{ theme = t }, .. }
                 } else {
@@ -348,6 +356,29 @@ namespace ui {
             if sizes[k] is share { pixels[k] = least[k] }
         }
         spread_kind{ sizes, least, room = r - shared_least, keeping = true, pixels }
+    }
+
+    // The least sizes (pixels) of the parts that share raised so that together they are at least
+    // `share_least` of `room` (0 to 1), each its fraction's part of that (alike where the fractions
+    // are 0); a least already above its part stays. Nothing with no part that shares, or 0.
+    fn raise_share_least { sizes: []SplitSize, least: []mut i32, room: i32, share_least: f32 } {
+        if share_least <= 0.0 or room <= 0 { return }
+        let floor = @as(f64, room) * @as(f64, @min(share_least, 1.0))
+        let mut total: f64 = 0.0
+        let mut shares: usize = 0
+        for s in sizes {
+            if s is share{ fraction } {
+                total = total + get_split_weight{ fraction }
+                shares = shares + 1
+            }
+        }
+        if shares == 0 { return }
+        for s at k in sizes {
+            if s is share{ fraction } {
+                let part = if total > 0.0 { floor * get_split_weight{ fraction } / total } else { floor / @as(f64, shares) }
+                least[k] = pick_max_i32{ a = least[k], b = floor_pixels{ v = @as(f32, part) } }
+            }
+        }
     }
 
     // `room` among the parts of one kind, by spread_pixels, into their `pixels`: the kept parts

@@ -22,7 +22,7 @@ use std::{Fs, Io, Mem, Test, arena, math}
 struct SplitScene {
     sizes: [9]ui::SplitSize, count: usize,
     least: [9]f32, reset: [9]ui::SplitSize, resets: usize,
-    axis: ui::Axis, enabled: bool,
+    axis: ui::Axis, enabled: bool, share_least: f32,
     split: ui::Split, went: u32,
 }
 
@@ -30,7 +30,7 @@ fn make_split_scene { axis: ui::Axis, sizes: []ui::SplitSize, least: []f32 } -> 
     let mut s = SplitScene{
         sizes = [ui::SplitSize::share{ fraction = 1.0 }; 9], count = sizes.len,
         least = [0.0; 9], reset = [ui::SplitSize::share{ fraction = 1.0 }; 9], resets = 0,
-        axis, enabled = true, split = ui::Split{ .. }, went = 0,
+        axis, enabled = true, share_least = 0.0, split = ui::Split{ .. }, went = 0,
     }
     for v at k in sizes { s.sizes[k] = v }
     for v at k in least { s.least[k] = v }
@@ -40,7 +40,7 @@ fn make_split_scene { axis: ui::Axis, sizes: []ui::SplitSize, least: []f32 } -> 
 // The split filling the surface: a label in each part, and in the second a button at its start.
 fn show_split_scene { mut ui: ui::Ui, mut s: SplitScene } {
     let mut split = ui::begin_split{ &ui, id = "main", axis = s.axis, sizes = s.sizes[..s.count], opts = ui::SplitOpts{
-        least = s.least[..s.count], reset = s.reset[..s.resets], enabled = s.enabled, ..
+        least = s.least[..s.count], reset = s.reset[..s.resets], enabled = s.enabled, share_least = s.share_least, ..
     } }
     while ui::next_split_part{ &ui, &split } {
         if split.part == 1 {
@@ -160,6 +160,37 @@ fn check_split_drag { mut t: Test, mut heap: arena::Arena, scale: f32 } -> ! {
     // split drag: and at the second's
     @expect(&t, s.split.pixels[1] == ui::to_pixels{ ui, length = 80.0 } and s.split.pixels[0] == room - s.split.pixels[1])
     // split drag: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+// A kept part, a share and a kept part, the share keeping 45% of the room at least
+// (SplitOpts.share_least): at 400 the kept parts give room up in proportion to their sizes, the
+// share at its floor, their kept sizes as they were; at 800 they are their sizes again; a drag
+// stops where the share would go under its floor.
+#test
+fn keeps_the_shares_part_of_a_narrow_room { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 400, height = 200, scale = 1.0 }
+    let mut s = make_split_scene{ axis = ui::Axis::row, sizes = [ui::SplitSize::keep{ size = 120.0 }, ui::SplitSize::share{ fraction = 1.0 }, ui::SplitSize::keep{ size = 160.0 }], least = [40.0, 40.0, 40.0] }
+    s.share_least = 0.45
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 3 }
+    let room = s.split.room
+    let floor = room * 45 / 100
+    // share floor: the share at 45% of the room, the kept parts the rest in proportion (120:160)
+    @expect(&t, s.split.pixels[1] >= floor and s.split.pixels[1] <= floor + 1)
+    @expect(&t, s.split.pixels[0] + s.split.pixels[1] + s.split.pixels[2] == room)
+    let ratio = @as(f32, s.split.pixels[0]) / @as(f32, s.split.pixels[2])
+    @expect(&t, ratio > 0.74 and ratio < 0.76)
+    // share floor: the kept sizes stored as they were
+    @expect(&t, get_kept{ s, k = 0 } == 120.0 and get_kept{ s, k = 2 } == 160.0)
+    d.info = ui::FrameInfo{ width = 800, height = 200, scale = 1.0, dt = d.info.dt }
+    ui_test::step_frames{ &d, &ui, show = show_split_scene{ &s, _ }, count = 3 }
+    // share floor: wide, the kept parts their sizes again
+    @expect(&t, s.split.pixels[0] == 120 and s.split.pixels[2] == 160)
+    _ = ui_test::drag{ &d, &ui, path = "main/.bar1", dx = 1000, dy = 0, show = show_split_scene{ &s, _ } }
+    // share floor: a drag stops at the share's floor
+    @expect(&t, s.split.pixels[1] >= s.split.room * 45 / 100 and s.split.pixels[1] <= s.split.room * 45 / 100 + 1)
     @expect(&t, d.unclean == 0)
 }
 

@@ -66,9 +66,21 @@ fn halve_rect { r: ui::Rect, side: ui::DockSide } -> ui::Rect {
     }
 }
 
-// The top strip of a veil, where its header of what is dragged is: a control high.
+// The top strip of a veil, where its header of what is dragged is: a strip high.
 fn get_veil_strip { ui: ui::Ui, veil: ui::Rect } -> ui::Rect {
-    return ui::Rect{ x = veil.x, y = veil.y, w = veil.w, h = ui::to_pixels{ ui, length = ui.theme.control_height } }
+    return ui::Rect{ x = veil.x, y = veil.y, w = veil.w, h = get_strip_pixels{ ui } }
+}
+
+// A strip's height in pixels.
+fn get_strip_pixels { ui: ui::Ui } -> i32 {
+    return ui::to_pixels{ ui, length = ui::get_dock_strip_height{ theme = ui.theme } }
+}
+
+// A group's content: the group less its frame and its strip.
+fn get_content_rect { ui: ui::Ui, group: ui::Rect } -> ui::Rect {
+    let frame = ui::to_pixels{ ui, length = ui.theme.border_width }
+    let strip = get_strip_pixels{ ui }
+    return ui::Rect{ x = group.x + frame, y = group.y + frame + strip, w = group.w - 2 * frame, h = group.h - 2 * frame - strip }
 }
 
 // Whether the last frame drew `tab`'s header in the top strip of the veil `veil`, over what is
@@ -81,7 +93,7 @@ fn has_veil_title { ui: ui::Ui, veil: ui::Rect, tab: []u8, under: u32 } -> bool 
 // The hint the last frame drew in `veil` below its top strip: its lines (the muted texts there,
 // in order) joined by spaces, into `into`.
 fn read_hint { ui: ui::Ui, veil: ui::Rect, into: []mut u8 } -> []u8 {
-    let top = ui::to_pixels{ ui, length = ui.theme.control_height }
+    let top = get_strip_pixels{ ui }
     let body = ui::Rect{ x = veil.x, y = veil.y + top, w = veil.w, h = veil.h - top }
     let mut n: usize = 0
     for i in 0..@as(usize, ui.draw.count) {
@@ -100,7 +112,7 @@ fn read_hint { ui: ui::Ui, veil: ui::Rect, into: []mut u8 } -> []u8 {
 // The tab a join draws in a strip: the strip's colour tinted by the accent, as the dock fills it.
 fn find_ghost_tab { ui: ui::Ui } -> ?ui::Rect {
     let t = ui.theme
-    let fill = ui::mix_color{ a = t.surface, b = t.accent, amount = @as(f32, ui::DOCK_TINT) / 255.0 }
+    let fill = ui::mix_color{ a = ui::get_chrome{ theme = t }, b = t.accent, amount = @as(f32, ui::DOCK_TINT) / 255.0 }
     for i in 0..@as(usize, ui.draw.count) {
         if ui.draw.cmds[i] is rect{ rect, style } and style.fill == fill { return rect }
     }
@@ -250,7 +262,8 @@ fn check_reorder { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let line = find_line{ ui }
     let ghost = find_ghost_tab{ ui } ifnull ui::Rect{ .. }
     let veiled = find_preview{ ui } != null
-    let ghosts = count_text_in{ ui, text = "todo.txt", r = header }
+    // todo.txt's labels in the header's top half: the drag's card, below the pointer, is not
+    let ghosts = count_text_in{ ui, text = "todo.txt", r = ui::Rect{ x = header.x, y = header.y, w = header.w, h = header.h / 2 } }
     let changes = s.changes
     drop_tab{ &d, &ui, &s }
     let tabs = list_tabs{ s, g = 1 }
@@ -290,16 +303,16 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
     let line = find_line{ ui }
     let ghost = find_ghost_tab{ ui } ifnull ui::Rect{ .. }
-    let strip = ui::scale_length{ length = 28.0, scale }
+    let strip = get_strip_pixels{ ui }
     let after = output.x + output.w
-    let slot = ui::Rect{ x = after, y = left.y, w = view.x + view.w - after, h = strip }
+    let slot = ui::Rect{ x = after, y = view.y, w = view.x + view.w - after, h = strip }
     let ghosts = count_text_in{ ui, text = "notes.txt", r = slot }
     let mut buffer: [128]u8
     let hinted = read_hint{ ui, veil = preview, into = buffer[..] } == ui::tr::dock_drop_tab{ lang = ui.lang }
     drop_tab{ &d, &ui, &s }
     let tabs = list_tabs{ s, g = 0 }
     // join: the veil is the group's content below its strip, as it is now
-    @expect(&t, preview == ui::Rect{ x = left.x, y = left.y + strip, w = left.w, h = left.h - strip })
+    @expect(&t, preview == get_content_rect{ ui, group = left })
     // join: the ghost tab after Output, the strip's last tab, whole in the row scrolled to its end
     // (the room kept for it), with notes.txt in it; no line; what letting go does, in the veil
     @expect(&t, ghost.x == after and line == null)
@@ -987,7 +1000,7 @@ fn previews_a_lone_tabs_join_in_the_layout_as_drawn { mut t: Test, mut mem: Mem 
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
     let right = find_group_rect{ ui, g = 1 }
     drop_tab{ &d, &ui, &s }
-    @expect(&t, preview == ui::Rect{ x = 0, y = 28, w = 200, h = 372 })
+    @expect(&t, preview == ui::Rect{ x = 1, y = 35, w = 198, h = 364 })
     // nothing moved before the release: main.ctx's group still drawn where it was
     @expect(&t, right == ui::Rect{ x = 204, y = 0, w = 436, h = 400 })
     @expect(&t, find_group_rect{ ui, g = 0 } == ui::Rect{ x = 0, y = 0, w = 640, h = 400 })
@@ -1041,6 +1054,108 @@ fn shows_no_tab_whose_drag_was_cancelled { mut t: Test, mut mem: Mem } -> ! {
 }
 
 #test
+fn puts_the_strip_button_after_the_tabs_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_strip_button{ &t, &mem, scale = 1.0 } }
+#test
+fn puts_the_strip_button_after_the_tabs_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_strip_button{ &t, &mem, scale = 1.5 } }
+
+// main.ctx's group with a strip button: the button right after todo.txt, its last tab, and ⋮ at
+// the strip's end; a click says the group once, after the walk, focuses that group and changes
+// nothing in the layout. The left group, which asked for none, has none.
+fn check_strip_button { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    s.adds = true
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let todo = find_rect{ ui, path = "#5" }
+    let add = find_rect{ ui, path = "g1/.add" }
+    let more = find_rect{ ui, path = "g1/.more" }
+    let strip = find_rect{ ui, path = "g1/.strip" }
+    // the button right after the last tab, ⋮ still at the strip's end; none in the left group
+    @expect(&t, add.x == todo.x + todo.w and add.w > 0 and more.x + more.w < strip.x + strip.w)
+    @expect(&t, more.x > add.x + add.w and not has_node{ ui, path = "g0/.add" })
+    let before = s.layout
+    @require(&t, ui_test::click{ &d, &ui, path = "g1/.add", show })
+    ui_test::step_frame{ &d, &ui, show }
+    // clicked: the group said once, it is the focused one, the layout as it was
+    @expect(&t, s.added == 1 and s.added_group == 1)
+    @expect(&t, s.layout == before and s.changes == 0)
+    @expect(&t, has_node_flag{ ui, path = "g1", flag = ui::NODE_FOCUSED })
+    @expect(&t, d.unclean == 0)
+}
+
+// A click on the strip button released in the frame Ctrl+Tab shows the group's next tab: the key
+// is the one the button was drawn with (main.ctx's), not the tab shown after the keys.
+#test
+fn gives_the_strip_buttons_key_as_it_was_drawn { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.adds = true
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let at = find_rect{ ui, path = "g1/.add" }
+    _ = ui_test::move_pointer{ &ui, x = at.x + at.w / 2, y = at.y + at.h / 2 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    // key: Ctrl+Tab showed notes.txt in that frame; the click says main.ctx, which it was drawn for
+    @expect(&t, s.layout.nodes[1].shown == 4)
+    @expect(&t, s.added == 1 and s.added_group == 1 and s.added_key == 3)
+    @expect(&t, d.unclean == 0)
+}
+
+// The strip button is a tab stop: Tab reaches it and Enter is a click, with its key.
+#test
+fn takes_the_strip_button_by_the_keys { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.adds = true
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    for _ in 0..12 {
+        if has_node_flag{ ui, path = "g1/.add", flag = ui::NODE_FOCUSED } { break }
+        _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+        ui_test::step_frames{ &d, &ui, show, count = 2 }
+    }
+    // keys: Tab reaches the button
+    @require(&t, has_node_flag{ ui, path = "g1/.add", flag = ui::NODE_FOCUSED })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    // keys: Enter clicks it, once, with its key
+    @expect(&t, s.added == 1 and s.added_group == 1 and s.added_key == 3)
+    @expect(&t, d.unclean == 0)
+}
+
+// A strip button that comes when the tab shown changes (the program draws it for that tab only)
+// narrows the row: the tab shown, at the row's end, is brought whole into view again.
+#test
+fn shows_the_tab_whole_when_the_strip_button_comes { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    s.focus = 6
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let before = is_in_view{ ui, path = "#6" }
+    s.adds_left = true
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    // reveal: Output whole in the row before, and again with the button taking room from it
+    @expect(&t, before and has_node{ ui, path = "g0/.add" } and is_in_view{ ui, path = "#6" })
+    @expect(&t, d.unclean == 0)
+}
+
+#test
 fn keeps_header_ids_apart_from_panel_ids { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try make_dock_ui{ &heap }
@@ -1051,7 +1166,7 @@ fn keeps_header_ids_apart_from_panel_ids { mut t: Test, mut mem: Mem } -> ! {
     start_dock_scene{ &d, &ui, &s }
     // main.ctx's panel starts with a button named `.close`, at the content's top left
     let content = find_group_rect{ ui, g = 1 }
-    _ = ui_test::move_pointer{ &ui, x = content.x + 6, y = content.y + 34 }
+    _ = ui_test::move_pointer{ &ui, x = content.x + 6, y = content.y + 40 }
     ui_test::step_frame{ &d, &ui, show }
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
     ui_test::step_frame{ &d, &ui, show }

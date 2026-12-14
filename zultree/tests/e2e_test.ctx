@@ -272,7 +272,7 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         @expect(&t, c.state == client::State::connected)
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent, base = null, role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent, base = null, role = null, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
@@ -733,7 +733,7 @@ namespace e2e_tests {
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
@@ -885,7 +885,7 @@ namespace e2e_tests {
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
@@ -1007,7 +1007,7 @@ namespace e2e_tests {
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }
@@ -1347,7 +1347,7 @@ namespace e2e_tests {
         @expect(&t, copied.latest.copied == proto::RoleSource{ project = one, role = id, version = 3 })
 
         // A thread with the role: its suggested program, model and mode.
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = one, agent = null, base = null, role = id, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = one, agent = null, base = null, role = id, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_agent_role{ thread, number = 1, role = "Reviewer", version = 3, new_role = "", _ } })
@@ -1361,7 +1361,7 @@ namespace e2e_tests {
         // Deleted: seen so; a thread with it is refused.
         _ = try client::ask_delete_role{ client = &c, &mailbox, &mem, project = one, role = id }
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 4, name = "Reviewer", restored = 0, deleted = true, _ } })
-        try client::ask_new_thread{ client = &c2, mailbox = &mailbox2, &mem, project = one, agent = null, base = null, role = id, new_role = null }
+        try client::ask_new_thread{ client = &c2, mailbox = &mailbox2, &mem, project = one, agent = null, base = null, role = id, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = new_thread_done })
         let refused: []u8 = list::items{ list = client::get_answer{ client = c2, asked = client::Asked::new_thread }.error }
         @expect(&t, refused == "role 1 is deleted: restore a version of it first")
@@ -1444,7 +1444,7 @@ namespace e2e_tests {
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
         let project = list::items{ list = c.projects }[0].id
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
         let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
         try client::follow{ client = &c, &mailbox, &mem, thread }

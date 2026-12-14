@@ -132,7 +132,7 @@ fn the_panel_shows_all_changes_and_a_files_diff { mut t: Test, mut threads: Thre
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     step_changes{ &s, &mailbox, &mem, frames = 6 }
     @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.thread == 9 and desk::get_client{ app = s.app, server = 0 }.changes.turn == 0 and desk::get_client{ app = s.app, server = 0 }.changes.have)
-    @expect(&t, has_drawn{ ui = s.ui, text = "Changes" } and has_drawn{ ui = s.ui, text = "std: json reader" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Follows the focused thread tab:" } and has_drawn{ ui = s.ui, text = "std: json reader" })
     @expect(&t, has_drawn{ ui = s.ui, text = "All changes" } and has_drawn{ ui = s.ui, text = "Turn" })
     @expect(&t, has_drawn{ ui = s.ui, text = "Against main at 3f2a1c0, where the thread began · 8 files" })
     @expect(&t, has_drawn{ ui = s.ui, text = "json.ctx" } and has_drawn{ ui = s.ui, text = "ctxlang/std" } and has_drawn{ ui = s.ui, text = "+9" } and has_drawn{ ui = s.ui, text = "−4" })
@@ -297,14 +297,65 @@ fn a_long_diff_costs_a_frame_what_shows { mut t: Test, mut threads: Threads, mut
     @expect(&t, count_texts{ ui = s.ui } < 5000)
     @expect(&t, s.ui.tree.count < 6000)
     @expect(&t, not has_drawn{ ui = s.ui, text = "1" })
-    // The megabyte's line: one paragraph, broken into thousands of lines, drawn a view at a time.
+    // The megabyte's line: never wrapped, one line, of which a frame draws the columns in view;
+    // scrolled across to its middle and to its end, the same few bytes.
     @require(&t, click_text{ &s, &mailbox, &mem, text = "app.min.js" })
     step_changes{ &s, &mailbox, &mem, frames = 4 }
     let min = desk::find_diff_doc{ app = &s.app, file = 7 } ifnull { return }
-    @expect(&t, min.code.len > 1000000 and ui::count_text_lines{ lines = min.lines } > 1000)
-    @expect(&t, count_texts{ ui = s.ui } < 5000)
+    @expect(&t, min.code.len > 1000000 and ui::count_text_lines{ lines = min.lines } < 10)
+    @expect(&t, count_texts{ ui = s.ui } < 5000 and count_drawn_bytes{ ui = s.ui } < 20000)
     @expect(&t, s.ui.tree.count < 6000)
+    _ = ui_test::move_pointer{ ui = &s.ui, x = 900, y = 300 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::turn_wheel{ ui = &s.ui, dx = 20000.0, dy = 0.0 }
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    @expect(&t, count_texts{ ui = s.ui } < 5000 and count_drawn_bytes{ ui = s.ui } < 20000)
+    _ = ui_test::turn_wheel{ ui = &s.ui, dx = 10000000.0, dy = 0.0 }
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    @expect(&t, count_texts{ ui = s.ui } < 5000 and count_drawn_bytes{ ui = s.ui } < 20000)
     @expect(&t, s.d.unclean == 0)
+}
+
+// How many bytes the last frame's text shapes hold.
+fn count_drawn_bytes { ui: ui::Ui } -> usize {
+    let mut n: usize = 0
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] { if c is text{ text = span } { n = n + ui::get_text{ ui, span }.len } }
+    return n
+}
+
+// A diff's long line never wraps: it scrolls across. Thread 9's json.ctx (its longest line wider
+// than the pane at 700): one line a paragraph; the wheel across moves its code a notch, its line
+// numbers staying where they were, and a bar along the view's bottom.
+#test
+fn a_long_diff_line_scrolls_and_does_not_wrap { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 700, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "json.ctx" })
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    let doc = desk::find_diff_doc{ app = &s.app, file = 0 } ifnull { return }
+    // no wrap: as many lines as paragraphs
+    @expect(&t, ui::count_text_lines{ lines = doc.lines } == doc.paras.len)
+    let numbers = find_shape_x{ ui = s.ui, text = "78" }
+    let code = find_shape_x{ ui = s.ui, text = "// ---- the reader" }
+    @require(&t, numbers >= 0 and code >= 0)
+    _ = ui_test::move_pointer{ ui = &s.ui, x = code + 40, y = 300 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui::push_event{ ui = &s.ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_SHIFT } }
+    _ = ui_test::turn_wheel{ ui = &s.ui, dx = 0.0, dy = -1.0 }
+    step_changes{ &s, &mailbox, &mem, frames = 3 }
+    _ = ui::push_event{ ui = &s.ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    // across: the numbers where they were, the code a notch left (a part of it drawn from there)
+    @expect(&t, find_shape_x{ ui = s.ui, text = "78" } == numbers)
+    @expect(&t, find_shape_x{ ui = s.ui, text = "// ---- the reader" } != code)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// The x of the last frame's first text shape whose bytes are `text`; -1 for none.
+fn find_shape_x { ui: ui::Ui, text: []u8 } -> i32 {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] { if c is text{ x, text = span } { if ui::get_text{ ui, span } == text { return x } } }
+    return -1
 }
 
 // ---- the revert dialog

@@ -456,7 +456,7 @@ namespace ui {
             let found = find_text_row{ &ui, key }
             let scope = if found != null { ui.select.open.id } else { @as(Id, id::get_seed{ ui }) }
             let id = make_text_id{ scope, key, part }
-            let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
+            let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version, look = view } ifnull { return }
             let row = found ifnull {
                 _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ diff, view, .. } }
                 return

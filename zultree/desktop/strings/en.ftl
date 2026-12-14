@@ -122,6 +122,30 @@ thread-open = agent open
 thread-closed = agent closed
 # A thread whose agent waits for an approval.
 thread-approval = approval
+
+## A thread tab's header: the thread's branch and slot, Stop, a chip for each agent.
+# The thread's branch and its slot, the last two folders of the slot's path ("zlang-pool/1").
+# @arg branch: []u8
+# @arg slot: []u8
+head-place = { $branch } · { $slot }
+# @arg path: []u8
+head-place-tooltip = Its branch, checked out in { $path }
+head-stop = Stop
+head-stop-tooltip = Stop every agent working in this thread
+# An agent's chip: how it stands (working, thread-open or thread-closed), and what a click does.
+head-agent-working = working
+# @arg state: []u8
+# @arg who: []u8
+head-agent-tooltip = { $who }, { $state }. Click to write to it; right-click for more.
+# The chip's menu.
+# @arg who: []u8
+head-agent-write = Write to { $who }
+head-agent-rename = Rename…
+head-agent-remove = Take out of the thread…
+head-add-agent = Add agent
+# The agents the header's row has no room for: a chip with a menu of them.
+# @arg count: i64
+head-more-agents = { $count } more
 # A thread's title before it has one.
 thread-untitled = New thread
 # How long ago a thread last did something: under a minute, minutes, hours, days.
@@ -152,6 +176,15 @@ composer-add-agent-tooltip = Add an agent to the thread: of a saved role, of a n
 # The agent's model and effort: their pickers and menus.
 composer-model-tooltip = The agent's model. A change applies from its next turn.
 composer-effort-tooltip = How hard the agent thinks. A change applies from its next turn.
+# The settings menu, where the composer's top row is too short for the three pickers: its
+# tooltip, and its submenus, each named with what it is now.
+composer-settings-tooltip = The agent's model, effort and mode
+# @arg model: []u8
+composer-model-menu = Model: { $model }
+# @arg effort: []u8
+composer-effort-menu = Effort: { $effort }
+# @arg mode: []u8
+composer-mode-menu = Mode: { $mode }
 composer-model-own = Default model
 composer-effort-own = Default effort
 composer-model-other = Other model…
@@ -625,7 +658,6 @@ tool-outcome-hits = { $hits ->
 follow-label = Follows the focused thread tab:
 follow-none = No thread tab focused yet.
 ## Changes (PLAN.md §6.5): what the followed thread changed, all of it or a turn's, file by file.
-changes-title = Changes
 changes-no-thread = No thread tab focused yet: Changes shows the changes of the thread tab focused last.
 changes-pick-all = All changes
 changes-pick-all-tip = Everything the thread changed, against where it began
@@ -905,6 +937,19 @@ rename-server-empty = Empty: the server is named by its machine's name, else its
 remove-server-title = Remove from this app
 remove-server-text = Forget { $server } here? Its threads go on running on it; this app stops connecting to it and forgets its token. Pairing again brings it back.
 remove-server-go = Remove
+rename-agent-title = Rename agent
+rename-agent-empty = Empty: the agent is named by its program and its number.
+remove-agent-title = Take out of the thread
+# @arg who: []u8
+remove-agent-text = Take { $who } out of this thread? What it did stays in the transcript.
+# Why it can't be taken out yet: the server takes out only an agent that is idle.
+# @arg who: []u8
+remove-agent-working = { $who } is working. Stop its turn, and take it out once it is idle.
+# @arg who: []u8
+remove-agent-asking = An approval of { $who } waits. Answer it, and take it out once nothing waits for it.
+# @arg who: []u8
+remove-agent-waiting = Your messages wait for { $who }. Take them out (the composer's queued menu), then take it out.
+remove-agent-go = Take out
 save-layout-title = Save layout as
 save-layout-hint = Layout name
 save-layout-replaces = A layout of this name is there: saving replaces it.

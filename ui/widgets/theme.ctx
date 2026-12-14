@@ -80,6 +80,8 @@ namespace ui {
         t.diff_removed = get_diff_removed{ theme }
         t.diff_added_text = get_diff_added_text{ theme }
         t.diff_removed_text = get_diff_removed_text{ theme }
+        t.chrome = get_chrome{ theme }
+        t.border_focused = get_border_focused{ theme }
         for i in 0..MARK_COUNT {
             let m = theme.marks[i]
             t.marks[i] = Mark{ color = m.color, fill = get_mark_fill{ theme, mark = m }, border = get_mark_border{ theme, mark = m }, text = get_mark_text{ theme, mark = m } }
@@ -185,6 +187,10 @@ namespace ui {
     const MARK_FILL_TOWARDS_BACKGROUND: f32 = 0.82
     const MARK_BORDER_TOWARDS_BACKGROUND: f32 = 0.5
     const MARK_TEXT_TOWARDS_TEXT: f32 = 0.3
+    // How far the surface goes towards the background for the chrome, and the border towards the
+    // focus ring for a focused peer's border.
+    const CHROME_TOWARDS_BACKGROUND: f32 = 0.62
+    const BORDER_TOWARDS_FOCUS: f32 = 0.4
 
     fn get_control_hovered { theme: Theme } -> Color {
         return theme.control_hovered ifnull mix_color{ a = theme.control, b = theme.text, amount = 0.06 }
@@ -225,6 +231,19 @@ namespace ui {
     fn get_diff_added_text { theme: Theme } -> Color { return theme.diff_added_text ifnull theme.success }
 
     fn get_diff_removed_text { theme: Theme } -> Color { return theme.diff_removed_text ifnull theme.danger }
+
+    // A strip or a bar around content (a dock's tab strips, a status bar): the surface most of the
+    // way to the background, so it reads as a frame of the content and not as content. With
+    // zultree's dark palette this is the wireframes' #17191e exactly.
+    fn get_chrome { theme: Theme } -> Color {
+        return theme.chrome ifnull mix_color{ a = theme.surface, b = theme.background, amount = CHROME_TOWARDS_BACKGROUND }
+    }
+
+    // The border of the one of several peers that has the focus (the focused dock group): the
+    // border part of the way to the focus ring, a tint and not a ring.
+    fn get_border_focused { theme: Theme } -> Color {
+        return theme.border_focused ifnull mix_color{ a = theme.border, b = theme.focus_ring, amount = BORDER_TOWARDS_FOCUS }
+    }
 
     fn get_mark_fill { theme: Theme, mark: Mark } -> Color {
         return mark.fill ifnull mix_color{ a = mark.color, b = theme.background, amount = MARK_FILL_TOWARDS_BACKGROUND }
@@ -435,8 +454,9 @@ namespace ui {
     // ships a palette checks it. Code's every role is text on the field, where code is drawn, and on
     // the selection over it, as seen (alpha composited). Not
     // listed, and why: `text_disabled` (WCAG asks no contrast of an inactive control); the resting
-    // `border`, a mark's `border` and the rule colour (they set groups apart that their fills and
-    // spacing already tell apart; the outline a control shows when it answers,
+    // `border`, a mark's `border`, the rule colour and `border_focused` (they set groups apart that
+    // their fills and spacing already tell apart, and the focused group's tab has its accent line
+    // too; the outline a control shows when it answers,
     // `get_border_strong`, is listed); `on_accent` on `accent_hovered` (a passing state; ZGF's dark
     // palette, which stays as it is, lightens it to 4.1 with white on it); `accent` as text (the
     // accent is a fill, and text of that kind is `info`); `scrim` (a veil, not something read).
@@ -449,6 +469,8 @@ namespace ui {
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on background", front = t.text_muted, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on surface", front = t.text_muted, back = t.surface, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on field", front = t.text_muted, back = t.field, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text on chrome", front = t.text, back = get_chrome{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on chrome", front = t.text_muted, back = get_chrome{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on accent", front = t.on_accent, back = t.accent, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on background", front = t.danger, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on surface", front = t.danger, back = t.surface, least = TEXT_CONTRAST, .. } }
@@ -469,6 +491,7 @@ namespace ui {
         n = put_pair{ out, n, pair = ContrastPair{ what = "accent on background", front = t.accent, back = t.background, least = MARK_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "focus_ring on background", front = t.focus_ring, back = t.background, least = MARK_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "focus_ring on field", front = t.focus_ring, back = t.field, least = MARK_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "focus_ring on chrome", front = t.focus_ring, back = get_chrome{ theme = t }, least = MARK_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "border_strong on background", front = get_border_strong{ theme = t }, back = t.background, least = MARK_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "border_strong on field", front = get_border_strong{ theme = t }, back = t.field, least = MARK_CONTRAST, .. } }
         // Code's roles as seen on the field and on the selection over it (alpha composited).

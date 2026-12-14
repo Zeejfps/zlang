@@ -167,7 +167,7 @@ namespace client_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = "/no/such" }
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null, role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null, role = null, new_role = null, tag = 0 }
         try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, agent = 1, text = "hi" }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"agent\":1,\"text\":\"hi\"}\n")
@@ -183,6 +183,25 @@ namespace client_tests {
         @expect(&t, c.pending.len == 1)
     }
 
+    // A new thread's tag is kept with its request, through a question and the yes that sends it
+    // again (a new request), and given back with the thread it made.
+    #test
+    fn a_new_threads_tag_comes_back_with_it { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 42 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 2 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"thread\":9}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        // tag: the thread made by the request sent again, with the first request's tag
+        @expect(&t, c.made_tag == 42)
+        @expect(&t, client::take_made_thread{ client = &c } == 9)
+    }
+
     // A reply's question keeps its request, which a yes sends again with `more` (or `discard`)
     // and a no drops; each kind of request's last reply is kept for the dialog that asked; a
     // project's slots, its settings, an archived thread and its transcript's lines come as sent.
@@ -191,7 +210,7 @@ namespace client_tests {
         let mut h = heap::new{ &mem }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
-        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = "dev", role = null, new_role = null }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = "dev", role = null, new_role = null, tag = 0 }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 2 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let q = client::get_question{ client = c }

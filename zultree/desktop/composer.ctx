@@ -1,5 +1,6 @@
 // A thread's composer (PLAN.md §6.3), at the bottom of its tab: a frame of three rows, as high
-// in every state.
+// in every state, as wide as the transcript's reading column at most (READING_MOST), under it in
+// the middle.
 //
 //  - The top row: the agent the message goes to ("To: ● Builder ▾", its dot and name as the
 //    transcript shows them; a menu of the thread's agents not taken out, and Add agent…), + Agent
@@ -72,7 +73,7 @@ namespace desk {
         // Files over the window: the composer shows it takes them (where the host can tell).
         let edge = if ui::is_dragging_files{ ui } { t.accent } else { t.border }
         let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 12.0 }, gap = 0.0,
-            border = ui::color_sides{ color = edge }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+            align_x = ui::Align::center, border = ui::color_sides{ color = edge }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
         follow_sends{ &app }
         let draft = find_draft{ &app, thread } ifnull {
             ui::end{ &ui, scope = foot }
@@ -87,35 +88,44 @@ namespace desk {
         let who = write_agent_label{ &ui, agents, thread = thread.id, number, kind, several }
         // A change asked while an agent's turn ran applies until that turn ends.
         prune_applies{ &app, thread }
+        // As wide as the transcript's column at most, in the middle under it.
         let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 6.0, fill = t.surface,
+            width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 6.0, fill = t.surface,
             border = ui::color_sides{ color = ui::get_border_strong{ theme = t } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
         }, .. } }
-        // The top row: who, + Agent, the turn running and Stop, the model, effort and mode.
+        // The top row: who, + Agent, the turn running and Stop, the model, effort and mode; where
+        // the row is too short for them all (fit_top_row), the three in one settings menu.
         {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-            show_agent_picker{ &ui, &app, draft, thread, number, kind, several, who }
-            if add_quiet_button{ &ui, name = "add agent", label = tr::composer_add_agent_short{ lang }, icon = ui::lucide::user_plus, tip = tr::composer_add_agent_tooltip{ lang }, enabled = is_thread_listed{ app, thread } } { open_add_agent{ &app, thread } }
+            let th = find_thread{ app, thread }
+            let mode = if let a = picked { a.mode } else if let x = th { x.mode } else { proto::Mode::unknown }
+            let fit = fit_top_row{ &ui, who, picked, mode, running }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "composer top", box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            show_agent_picker{ &ui, &app, draft, thread, number, kind, several, who, most = fit.who_most }
+            let add_label = if fit.short_add { "" } else { tr::composer_add_agent_short{ lang } }
+            if add_quiet_button{ &ui, name = "add agent", label = add_label, icon = ui::lucide::user_plus, tip = tr::composer_add_agent_tooltip{ lang }, enabled = is_thread_listed{ app, thread } } { open_add_agent{ &app, thread } }
             ui::add_spacer{ &ui }
             if running {
                 let turn = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { client::find_running_turn{ entries = tr.entries, agent = number } } else { 0 }
                 add_dot{ &ui, color = t.info }
                 ui::write_fmt{ &ui, text = tr::composer_running{ lang, turn = @as(i64, turn), _ } }
                 let said = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = fit.running_most, .. }, .. } }
                 ui::write_fmt{ &ui, text = tr::composer_stop_tip{ lang, who, _ } }
                 let tip = ui::take_text{ &ui }
-                if add_stop_button{ &ui, label = tr::composer_stop{ lang }, tip } { client::ask_stop{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number } iferr {} }
-            }
-            if let a = picked {
-                show_model_picker{ &ui, &app, &mailbox, &mem, thread, a }
-                show_effort_picker{ &ui, &app, &mailbox, &mem, thread, a }
+                if add_stop_button{ &ui, name = "stop", label = tr::composer_stop{ lang }, tip } { client::ask_stop{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number } iferr {} }
             }
             // The agent's mode as the thread list gives it; a thread listed without its agents
             // (from before several agents) has its first agent's.
-            let th = find_thread{ app, thread }
-            let mode = if let a = picked { a.mode } else if let x = th { x.mode } else { proto::Mode::unknown }
-            show_mode_picker{ &ui, &app, &mailbox, &mem, thread, number, mode, known = picked != null or th != null, running }
+            let known = picked != null or th != null
+            if fit.collapse {
+                show_settings_menu{ &ui, &app, &mailbox, &mem, thread, picked, number, mode, known, running }
+            } else {
+                if let a = picked {
+                    show_model_picker{ &ui, &app, &mailbox, &mem, thread, a }
+                    show_effort_picker{ &ui, &app, &mailbox, &mem, thread, a }
+                }
+                show_mode_picker{ &ui, &app, &mailbox, &mem, thread, number, mode, known, running }
+            }
             ui::end{ &ui, scope = row }
         }
         // The `@` completion takes its keys before the editor (ui/PLAN.md §12.18).
@@ -215,6 +225,113 @@ namespace desk {
         ui::end{ &ui, scope = foot }
     }
 
+    // How the composer's top row fits its width (as the last frame laid it out): `collapse`, the
+    // model, effort and mode in one settings menu; `short_add`, + Agent its icon alone; `who_most`,
+    // the widest the picked agent's name is; `running_most`, the widest the running turn's words
+    // are (cut with dots past it). The parts add up to the row's width at most, so nothing in it
+    // is cut off or squeezed: Stop and the agent picker always show.
+    struct TopRowFit { collapse: bool = false, short_add: bool = false, who_most: f32 = WHO_MOST, running_most: f32 = RUNNING_MOST }
+
+    // The widest the agent picker's name is, and the least it is cut to with dots.
+    const WHO_MOST: f32 = 160.0
+    const WHO_LEAST: f32 = 48.0
+    // The widest the running turn's words are, and the least room they keep beside Stop.
+    const RUNNING_MOST: f32 = 200.0
+    const RUNNING_LEAST: f32 = 24.0
+    // Room kept spare in the row against rounding.
+    const ROW_SPARE: f32 = 4.0
+
+    // The top row's fit (TopRowFit): everything at its width where the row holds it (the running
+    // words given what is left); else the settings menu for the three pickers; else + Agent's
+    // icon alone and the agent's name cut. Widths are measured from the words each part shows, as
+    // their buttons lay them out, so the choice is the same from one frame to the next.
+    fn fit_top_row { mut ui: ui::Ui, who: []u8, picked: ?client::Agent, mode: proto::Mode, running: bool } -> TopRowFit {
+        let t = ui.theme
+        let lang = ui.lang
+        let width = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "composer top" } } { @as(f32, r.w) / ui::get_scale{ ui } - ROW_SPARE } else { 0.0 }
+        if width <= 0.0 { return TopRowFit{ .. } }
+        let gap: f32 = 6.0
+        let who_w = @min(measure_words{ &ui, text = who, size = t.font_size * 0.9 }, WHO_MOST)
+        // The picker less its name: padding, "To:", the dot, the chevron, the gaps between them.
+        let picker = 8.0 + 6.0 + measure_words{ &ui, text = tr::composer_to{ lang }, size = t.font_size * 0.85 } + 8.0 + t.font_size * 0.8 + 3.0 * gap + 2.0
+        let add_full = 6.0 + 8.0 + ui::get_mark_size{ theme = t } + 4.0 + measure_words{ &ui, text = tr::composer_add_agent_short{ lang }, size = t.font_size * 0.9 }
+        let add_short = 6.0 + 8.0 + ui::get_mark_size{ theme = t }
+        // Running: the dot and Stop besides the words.
+        let stop = if running { 8.0 + gap + gap + 20.0 + t.font_size * 0.7 + 4.0 + measure_words{ &ui, text = tr::composer_stop{ lang }, size = t.font_size * 0.85 } + 2.0 + gap } else { 0.0 }
+        let least = if running { RUNNING_LEAST } else { 0.0 }
+        let mut menus: f32 = 0.0
+        if let a = picked {
+            let model: []u8 = list::items{ list = a.model }
+            let effort: []u8 = list::items{ list = a.effort }
+            menus = menus + measure_menu_button{ &ui, label = if model.len > 0 { model } else { tr::composer_model_own{ lang } }, most = 140.0 } + gap
+            menus = menus + measure_menu_button{ &ui, label = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }, most = 120.0 } + gap
+        }
+        menus = menus + measure_menu_button{ &ui, label = get_mode_name{ &ui, mode }, most = 120.0 } + gap
+        let settings = t.control_height - 4.0 + gap
+        let full = picker + who_w + gap + add_full + gap + stop + menus
+        if full + least <= width { return TopRowFit{ running_most = @min(width - full, RUNNING_MOST), .. } }
+        let gathered = picker + who_w + gap + add_full + gap + stop + settings
+        if gathered + least <= width { return TopRowFit{ collapse = true, running_most = @min(width - gathered, RUNNING_MOST), .. } }
+        let short = picker + gap + add_short + gap + stop + settings
+        let who_most = @clamp(width - short - least, WHO_LEAST, WHO_MOST)
+        return TopRowFit{ collapse = true, short_add = true, who_most, running_most = @max(width - short - @min(who_w, who_most), 0.0) }
+    }
+
+    // The width of `text` at `size` (logical units), in logical units.
+    fn measure_words { mut ui: ui::Ui, text: []u8, size: f32 } -> f32 {
+        let px = ui::measure_text{ &ui, font = ui.theme.font, size = ui::to_font_size{ ui, size }, text }
+        return @as(f32, px) / ui::get_scale{ ui }
+    }
+
+    // A menu button's width (add_menu_button's) for `label`, cut to `most`.
+    fn measure_menu_button { mut ui: ui::Ui, label: []u8, most: f32 } -> f32 {
+        let t = ui.theme
+        return 8.0 + 6.0 + t.font_size * 0.85 + 4.0 + @min(measure_words{ &ui, text = label, size = t.font_size * 0.85 }, most) + 4.0 + t.font_size * 0.8 + 2.0 * t.border_width
+    }
+
+    // The settings menu, where the top row is short (fit_top_row): an icon button whose menu holds
+    // the model, the effort and the mode, each a submenu named with what it is now. A failed turn's
+    // Pick a model opens it.
+    fn show_settings_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, picked: ?client::Agent, number: u32, mode: proto::Mode, known: bool, running: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "settings" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let side = t.control_height - 4.0
+        ui::add_title_button{ &ui, it, icon = ui::lucide::sliders_horizontal, size = t.font_size, side, label = "settings", enabled = true, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::composer_settings_tooltip{ lang } }
+        let mut open = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        if app.model_menu == thread {
+            app.model_menu = ThreadRef{ .. }
+            open = true
+        }
+        ui::write_fmt{ &ui, text = @fmt("settings {} {}", thread.server, thread.id) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = id, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            if let a = picked {
+                let model: []u8 = list::items{ list = a.model }
+                ui::write_fmt{ &ui, text = tr::composer_model_menu{ lang, model = if model.len > 0 { model } else { tr::composer_model_own{ lang } }, _ } }
+                let model_label = ui::take_text{ &ui }
+                let m = ui::begin_menu{ &ui, label = model_label, opts = ui::Opts{ id = "model menu", icon = ui::lucide::cpu, .. } }
+                if m.open { add_model_items{ &ui, &app, &mailbox, &mem, thread, a } }
+                ui::end{ &ui, scope = m }
+                let effort: []u8 = list::items{ list = a.effort }
+                ui::write_fmt{ &ui, text = tr::composer_effort_menu{ lang, effort = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }, _ } }
+                let effort_label = ui::take_text{ &ui }
+                let e = ui::begin_menu{ &ui, label = effort_label, opts = ui::Opts{ id = "effort menu", icon = ui::lucide::gauge, .. } }
+                if e.open { add_effort_items{ &ui, &app, &mailbox, &mem, thread, a } }
+                ui::end{ &ui, scope = e }
+            }
+            ui::write_fmt{ &ui, text = tr::composer_mode_menu{ lang, mode = get_mode_name{ &ui, mode }, _ } }
+            let mode_label = ui::take_text{ &ui }
+            let md = ui::begin_menu{ &ui, label = mode_label, opts = ui::Opts{ id = "mode menu", icon = ui::lucide::shield, enabled = known, .. } }
+            if md.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running } }
+            ui::end{ &ui, scope = md }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
     // How many lines the composer's editor shows; more scroll.
     const COMPOSER_LINES: u32 = 4
 
@@ -255,8 +372,8 @@ namespace desk {
         ui::add_tooltip{ &ui, anchor = id, text = write_standing_tip{ &ui, app, s } }
     }
 
-    // A flat button of the composer's top row, an icon and a short label, `tip` its tooltip and
-    // its label to the accessibility tree. Whether it was clicked (or Enter and Space).
+    // A flat button of the composer's top row, an icon and a short label (none: the icon alone),
+    // `tip` its tooltip and its name to the accessibility tree. Whether it was clicked (or Enter and Space).
     fn add_quiet_button { mut ui: ui::Ui, name: []u8, label: []u8, icon: ui::Icon, tip: []u8, enabled: bool } -> bool {
         let t = ui.theme
         let id = ui::make_id{ ui, name }
@@ -267,7 +384,7 @@ namespace desk {
             height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 6.0, right = 8.0, .. }, gap = 4.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, ..
         } }
         ui::add_icon{ &ui, icon, size = ui::get_mark_size{ theme = t }, color }
-        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+        if label.len > 0 { ui::add_text{ &ui, text = label, style = ui::TextStyle{ color, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = b }
         ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
@@ -275,10 +392,11 @@ namespace desk {
         return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
     }
 
-    // Stop: a button outlined in the danger colour, its label in it. Whether it was clicked.
-    fn add_stop_button { mut ui: ui::Ui, label: []u8, tip: []u8 } -> bool {
+    // Stop: a button outlined in the danger colour, its label in it, `name` its id. Whether it was
+    // clicked.
+    fn add_stop_button { mut ui: ui::Ui, name: []u8, label: []u8, tip: []u8 } -> bool {
         let t = ui.theme
-        let id = ui::make_id{ ui, name = "stop" }
+        let id = ui::make_id{ ui, name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let fill: ?ui::Color = if it.hovered { ui::get_danger_surface{ theme = t } } else { null }
         let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
@@ -289,7 +407,7 @@ namespace desk {
         ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = b }
-        ui::describe{ &ui, id, role = ui::Role::button, label = "stop", value = 0.0, flags = 0 }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
         ui::add_tooltip{ &ui, anchor = id, text = tip }
         return it.clicked or (it.focused and ui::take_activation{ &ui, it })
     }
@@ -485,7 +603,8 @@ namespace desk {
 
     // The agent picked, "To: ● Builder ▾": its dot and name in its colour; a click opens the menu
     // of the thread's agents not taken out (the one picked checked) and Add agent….
-    fn show_agent_picker { mut ui: ui::Ui, mut app: App, mut draft: Draft, thread: ThreadRef, number: u32, kind: proto::Agent, several: bool, who: []u8 } {
+    // `most`: the widest its name is, in logical units (fit_top_row).
+    fn show_agent_picker { mut ui: ui::Ui, mut app: App, mut draft: Draft, thread: ThreadRef, number: u32, kind: proto::Agent, several: bool, who: []u8, most: f32 } {
         let t = ui.theme
         let lang = ui.lang
         let id = ui::make_id{ ui, name = "agent" }
@@ -498,7 +617,7 @@ namespace desk {
         } }
         ui::add_text{ &ui, text = tr::composer_to{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         add_dot{ &ui, color = mark.color }
-        ui::add_text{ &ui, text = who, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = 160.0, .. }, .. } }
+        ui::add_text{ &ui, text = who, style = ui::TextStyle{ color = get_agent_color{ theme = t, number }, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = most, .. }, .. } }
         ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = t.font_size * 0.8, color = t.text_muted }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = b }
@@ -620,27 +739,33 @@ namespace desk {
         ui::write_fmt{ &ui, text = @fmt("model {} {} {}", thread.server, thread.id, a.number) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "model" }, open, opts = ui::Opts{ .. } }
-        if menu.open {
-            let mut models = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-            defer list::free{ list = &models }
-            list_models{ app, server = thread.server, program = a.agent, into = &models } iferr {}
-            let mut chosen: ?[]u8 = null
-            if ui::add_menu_item{ &ui, label = tr::composer_model_own{ lang }, opts = ui::Opts{ id = "own model", icon = if model.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
-            for m at i in list::items{ list = models } {
-                let scope = ui::push_key{ &ui, key = @as(u64, i) }
-                if ui::add_menu_item{ &ui, label = m, opts = ui::Opts{ icon = if m == model { ui::lucide::check } else { null }, .. } } { chosen = m }
-                ui::end{ &ui, scope }
-            }
-            ui::add_menu_separator{ &ui }
-            if ui::add_menu_item{ &ui, label = tr::composer_model_other{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, thread, agent = a.number, model } }
-            if let m = chosen {
-                if m != model {
-                    client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = m, effort = null, name = null } iferr {}
-                    note_change{ &app, thread, agent = a.number, running = a.running }
-                }
+        if menu.open { add_model_items{ &ui, &app, &mailbox, &mem, thread, a } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The model menu's items (its picker's, and the settings menu's Model submenu): the program's
+    // own, its models (the one it has checked), Other model…. A change applies from its next turn.
+    fn add_model_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
+        let lang = ui.lang
+        let model: []u8 = list::items{ list = a.model }
+        let mut models = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &models }
+        list_models{ app, server = thread.server, program = a.agent, into = &models } iferr {}
+        let mut chosen: ?[]u8 = null
+        if ui::add_menu_item{ &ui, label = tr::composer_model_own{ lang }, opts = ui::Opts{ id = "own model", icon = if model.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
+        for m at i in list::items{ list = models } {
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            if ui::add_menu_item{ &ui, label = m, opts = ui::Opts{ icon = if m == model { ui::lucide::check } else { null }, .. } } { chosen = m }
+            ui::end{ &ui, scope }
+        }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::composer_model_other{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, thread, agent = a.number, model } }
+        if let m = chosen {
+            if m != model {
+                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = m, effort = null, name = null } iferr {}
+                note_change{ &app, thread, agent = a.number, running = a.running }
             }
         }
-        ui::end{ &ui, scope = menu }
     }
 
     // The picked agent's effort: the program's own, then those its model takes. A change applies
@@ -653,25 +778,31 @@ namespace desk {
         ui::write_fmt{ &ui, text = @fmt("effort {} {} {}", thread.server, thread.id, a.number) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "effort" }, open, opts = ui::Opts{ .. } }
-        if menu.open {
-            let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-            defer list::free{ list = &efforts }
-            list_efforts{ app, server = thread.server, program = a.agent, model = list::items{ list = a.model }, into = &efforts } iferr {}
-            let mut chosen: ?[]u8 = null
-            if ui::add_menu_item{ &ui, label = tr::composer_effort_own{ lang }, opts = ui::Opts{ id = "own effort", icon = if effort.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
-            for e at i in list::items{ list = efforts } {
-                let scope = ui::push_key{ &ui, key = @as(u64, i) }
-                if ui::add_menu_item{ &ui, label = e, opts = ui::Opts{ icon = if e == effort { ui::lucide::check } else { null }, .. } } { chosen = e }
-                ui::end{ &ui, scope }
-            }
-            if let x = chosen {
-                if x != effort {
-                    client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = x, name = null } iferr {}
-                    note_change{ &app, thread, agent = a.number, running = a.running }
-                }
+        if menu.open { add_effort_items{ &ui, &app, &mailbox, &mem, thread, a } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The effort menu's items (its picker's, and the settings menu's Effort submenu): the
+    // program's own, then those its model takes. A change applies from its next turn.
+    fn add_effort_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
+        let lang = ui.lang
+        let effort: []u8 = list::items{ list = a.effort }
+        let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &efforts }
+        list_efforts{ app, server = thread.server, program = a.agent, model = list::items{ list = a.model }, into = &efforts } iferr {}
+        let mut chosen: ?[]u8 = null
+        if ui::add_menu_item{ &ui, label = tr::composer_effort_own{ lang }, opts = ui::Opts{ id = "own effort", icon = if effort.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
+        for e at i in list::items{ list = efforts } {
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            if ui::add_menu_item{ &ui, label = e, opts = ui::Opts{ icon = if e == effort { ui::lucide::check } else { null }, .. } } { chosen = e }
+            ui::end{ &ui, scope }
+        }
+        if let x = chosen {
+            if x != effort {
+                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = x, name = null } iferr {}
+                note_change{ &app, thread, agent = a.number, running = a.running }
             }
         }
-        ui::end{ &ui, scope = menu }
     }
 
     // The picker of the picked agent's mode (PLAN.md §4.9): the mode as the server lists it; one
@@ -682,15 +813,19 @@ namespace desk {
         ui::write_fmt{ &ui, text = @fmt("mode {} {}", thread.server, thread.id) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
-        if menu.open {
-            if let m = add_mode_items{ &ui, now = mode } {
-                if m != mode {
-                    client::ask_set_mode{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number, mode = m } iferr {}
-                    note_change{ &app, thread, agent = number, running }
-                }
+        if menu.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The mode menu's items (its picker's, and the settings menu's Mode submenu), the one picked
+    // asked for.
+    fn take_mode_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, running: bool } {
+        if let m = add_mode_items{ &ui, now = mode } {
+            if m != mode {
+                client::ask_set_mode{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number, mode = m } iferr {}
+                note_change{ &app, thread, agent = number, running }
             }
         }
-        ui::end{ &ui, scope = menu }
     }
 
     // ---- Other model…

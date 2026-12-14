@@ -246,7 +246,7 @@ namespace client {
     // device to revoke.
     enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files }
     const ASKED_COUNT: usize = 28
-    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0 }
+    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0, tag: u64 = 0 }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
     // (empty: it worked). A dialog follows its request so.
@@ -352,6 +352,7 @@ namespace client {
         retry_ms: u64, tries: u64,              // down or absent: the wait before the next try, and how many waits began
         note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
         made_thread: u64,                       // a thread the last new_thread made, 0 once taken
+        made_tag: u64,                          // the tag its new_thread was asked with (ask_new_thread)
         made_agent: u32,                        // an agent the last add_agent added, 0 once taken
         finished: list::List(Finished, heap::Heap),     // turns that ended in a followed thread since the app last took them
         answers: [ASKED_COUNT]Answer,           // each kind of request's last, and its reply
@@ -390,7 +391,7 @@ namespace client {
             why = list::new(u8){ realloc = heap::alloc, heap },
             machine = list::new(u8){ realloc = heap::alloc, heap }, refusal = null, server_version = 0, retry_ms = 0, tries = 0,
             note = list::new(u8){ realloc = heap::alloc, heap },
-            made_thread = 0,
+            made_thread = 0, made_tag = 0,
             made_agent = 0,
             finished = list::new(Finished){ realloc = heap::alloc, heap },
             answers = [Answer{ request = 0, done = false, error = list::new(u8){ realloc = heap::alloc, heap } }; ASKED_COUNT],
@@ -991,7 +992,10 @@ namespace client {
                     list::clear{ list = &client.note }
                     if asked == Asked::revoke { client.devices.stale = true }
                     if asked == Asked::new_thread {
-                        if let id = thread { client.made_thread = id }
+                        if let id = thread {
+                            client.made_thread = id
+                            client.made_tag = pending.tag
+                        }
                     }
                     if asked == Asked::add_agent {
                         if let number = agent { client.made_agent = number }
@@ -2365,8 +2369,10 @@ namespace client {
     // from `base` (null: the project's), with saved role `role` (its id) or a new role to research
     // (`new_role`, its description), or neither; its id comes back in `made_thread`. With every
     // slot busy and the project's most made, the reply asks first (get_question).
-    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: ?proto::Agent, base: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
-        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, role = role ifnull 0, .. }
+    // `tag` is the caller's, kept with the request (through a question too) and given back with
+    // the thread it made (`made_tag`): where the caller wants it shown, say.
+    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: ?proto::Agent, base: ?[]u8, role: ?u64, new_role: ?[]u8, tag: u64 } -> ! {
+        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, role = role ifnull 0, tag, .. }
         if let b = base {
             if b.len > pending.base.len { return alloc::out_of_memory }
             for c at i in b { pending.base[i] = c }

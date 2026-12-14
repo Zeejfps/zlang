@@ -22,6 +22,20 @@ fn keeps_the_wireframes_colours { mut t: Test } {
     // palette: the wireframes' background, diff fill and the orange agent's fill are kept
     @expect(&t, d.background == ui::Color{ r = 18, g = 20, b = 24, .. } and d.diff_added == ui::Color{ r = 29, g = 51, b = 37, .. })
     @expect(&t, d.marks[0].fill == ui::Color{ r = 58, g = 38, b = 25, .. })
+    // palette: the chrome derived from the surface and background is the wireframes' strip colour
+    @expect(&t, d.chrome == ui::Color{ r = 23, g = 25, b = 30, .. })
+}
+
+// The status bar's words, small on the chrome, have a text's contrast in both palettes: the
+// muted ones, the approvals' warning, Start…'s info, a note's danger.
+#test
+fn the_status_bars_words_read_on_the_chrome { mut t: Test } {
+    for theme in [desk::make_zultree_dark{}, desk::make_zultree_light{}] {
+        let chrome = ui::get_chrome{ theme }
+        // contrast: muted, warning, info and danger on the chrome, 4.5 at least
+        @expect(&t, ui::get_contrast{ a = theme.text_muted, b = chrome } >= 4.5 and ui::get_contrast{ a = theme.warning, b = chrome } >= 4.5)
+        @expect(&t, ui::get_contrast{ a = theme.info, b = chrome } >= 4.5 and ui::get_contrast{ a = theme.danger, b = chrome } >= 4.5)
+    }
 }
 
 // How many of `theme`'s pairs have less contrast than they need, each printed.

@@ -41,6 +41,9 @@
 //    right). A region that scrolls only across and asks for it (`ScrollLook.sideways`) takes the
 //    vertical wheel that way before any region around it that scrolls down, while it can move.
 //    A region that is not enabled takes neither the wheel nor a drag, and passes the wheel on.
+//    Shift and the vertical wheel is the wheel across (down is right): what scrolls across takes
+//    it, a region that scrolls only down never does, and with none it is left in the input for a
+//    widget that scrolls across of itself (`take_wheel_x`: an unwrapped diff view, lines.ctx).
 //
 // A region needs its size from outside (fixed, `take`, or GROW in a parent with a size): fitted,
 // or GROW in a parent that fits its content, it is as large as its content and has nothing to
@@ -943,6 +946,12 @@ namespace ui {
             ui.scroll.wheel_y_to = NO_ID
             ui.scroll.wheel_x = 0.0
             ui.scroll.wheel_y = 0.0
+            // Shift and the vertical wheel is the wheel across (down is right), as on every
+            // desktop: it goes to what scrolls across, and to nothing that scrolls only down.
+            if (get_mods{ ui } & MOD_SHIFT) != 0 and ui.input.now.wheel_y != 0.0 and ui.input.now.wheel_x == 0.0 {
+                ui.input.now.wheel_x = -ui.input.now.wheel_y
+                ui.input.now.wheel_y = 0.0
+            }
             let now = ui.input.now
             if not now.inside or (now.wheel_x == 0.0 and now.wheel_y == 0.0) { return }
             let inner = find_under{ ui, x = now.x, y = now.y }

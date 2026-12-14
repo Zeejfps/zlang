@@ -160,6 +160,7 @@ namespace desk {
         can_start: bool, start_data: []u8, start_open: bool, start_offered: bool, start_service: bool,
         devices_open: bool, devices_server: u32 = 0,    // the Devices dialog (devices.ctx), and its server
         adding_agent: AddAgent,             // the Add agent dialog (add_agent.ctx)
+        agent_edit: AgentEdit = AgentEdit{ .. },   // an agent's Rename… and Take out… dialogs (head.ctx)
         naming_model: ModelDialog,          // the Other model dialog (composer.ctx)
         shown: list::List(SentPicture, heap::Heap),    // your messages' pictures, decoded once fetched (composer.ctx)
         sent_view: usize,                   // the one shown whole (NO_VIEW: none)
@@ -253,6 +254,7 @@ namespace desk {
             +% @as(u64, app.pair.open) +% @as(u64, app.pair.job) +% @as(u64, app.renaming_open) +% @as(u64, app.removing_open) +% @as(u64, app.servers.len)
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
             +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open)
+            +% @as(u64, app.agent_edit.renaming) +% @as(u64, app.agent_edit.removing)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
             +% @as(u64, app.revert.open) +% @as(u64, app.revert.request) +% @as(u64, app.changes.picked)
     }
@@ -268,9 +270,17 @@ namespace desk {
     // window's next frame, that window brought forward with the keyboard; and follows its
     // transcript.
     fn show_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        show_thread_in{ &app, &mailbox, &mem, thread, group = ui::DOCK_NONE }
+    }
+
+    // As show_thread, a new tab opened in `group` where that is still a group of thread tabs
+    // (a strip's "+": the group it was pressed in), else in the one focused last.
+    fn show_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, group: u8 } {
         if not is_server_live{ app, server = thread.server } { return }
         let tab = take_thread_tab{ tabs = &app.tabs, thread } iferr { return }
-        let group = open_tab{ layout = &app.layouts.layout, focus = app.focus, tab } ifnull { return }
+        let mut focus = app.focus
+        if is_thread_group{ layout = app.layouts.layout, group } { focus.group = group }
+        let group = open_tab{ layout = &app.layouts.layout, focus, tab } ifnull { return }
         app.want = tab
         app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = group }
         app.dirty = true
@@ -392,14 +402,16 @@ namespace desk {
             open_add_project{ &app, server = find_followed_thread{ app }.server }
             return
         }
-        ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude }
+        ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude, group = ui::DOCK_NONE }
     }
 
     // A new thread in `project`, with an agent of `agent`, its tab opened and its row shown in
-    // Threads when it comes (take_made_thread).
-    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, agent: proto::Agent } {
+    // Threads when it comes (take_made_thread): in `group` (kept with the request as its tag,
+    // the group + 1), or with DOCK_NONE in the thread group focused last.
+    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, agent: proto::Agent, group: u8 } {
         if not has_link{ app, server = project.server } { return }
-        client::ask_new_thread{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent, base = null, role = null, new_role = null } iferr {}
+        let tag: u64 = if group == ui::DOCK_NONE { 0 } else { @as(u64, group) + 1 }
+        client::ask_new_thread{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent, base = null, role = null, new_role = null, tag } iferr {}
     }
 
     // Add project's dialog, opened on `server` (when the app has it; else the first).
@@ -455,9 +467,12 @@ namespace desk {
         let mut taken = false
         for k in 0..app.servers.len {
             let server = @as(u32, k)
+            let tag = get_client{ app, server }.made_tag
             let made = client::take_made_thread{ client = find_client{ &app, server } } ifnull { continue }
             let thread = ThreadRef{ server, id = made }
-            show_thread{ &app, &mailbox, &mem, thread }
+            // The group its request was asked from (ask_thread_in's tag), if any.
+            let group = if tag == 0 or tag > @as(u64, ui::DOCK_NODES) { ui::DOCK_NONE } else { @as(u8, tag - 1) }
+            show_thread_in{ &app, &mailbox, &mem, thread, group }
             app.tree_reveal = thread
             taken = true
         }
@@ -538,19 +553,27 @@ namespace desk {
             show_start_dialog{ &ui, &app, &mailbox }
             show_devices_dialog{ &ui, &app, &mailbox, &mem }
             show_add_agent{ &ui, &app, &mailbox, &mem }
+            show_rename_agent{ &ui, &app, &mailbox, &mem }
+            show_remove_agent{ &ui, &app, &mailbox, &mem }
             show_model_dialog{ &ui, &app, &mailbox, &mem }
             show_todo_dialog{ &ui, &app, &mailbox, &mem }
             show_question{ &ui, &app, &mailbox, &mem }
         }
     }
 
+    // The part of a split's room the dock's groups that share (the thread group, between the side
+    // panels) keep at least, however narrow the window.
+    const CENTRE_SHARE: f32 = 0.45
+
     // The dock of `root`: every tab's header, the panels, the empty thread group; the focus
     // noted after it (a press in a group, or the keys in a strip of the window that has them).
     fn show_dock { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
         let lang = ui.lang
+        // The groups that share (the thread group) keep CENTRE_SHARE of a split's room at least:
+        // side panels give room up in proportion as the window narrows, their sizes kept.
         let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layouts.layout, root, opts = ui::DockOpts{
-            windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, ..
+            windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 200.0, h = 120.0, share = CENTRE_SHARE }, ..
         } }
         if app.want != 0 {
             if ui::focus_dock_tab{ &ui, &dock, tab = app.want } { app.want = 0 }
@@ -567,6 +590,18 @@ namespace desk {
                         let waiting = if let x = th { x.approvals > 0 } else { false }
                         let dot = if not has_link{ app, server = thread.server } { t.text_disabled } else if waiting { t.warning } else if running { t.focus_ring } else { t.text_disabled }
                         ui::set_dock_tab{ &ui, &dock, label, dot, closable = true }
+                        // A group of thread tabs has "+" after its tabs: a new thread in the project
+                        // of the thread it shows (or of its first thread tab, while it shows a
+                        // panel, so "+" stays as the tab shown changes), keyed by that thread's tab.
+                        if id == pick_strip_thread_tab{ app, layout = app.layouts.layout, group = dock.group } {
+                            if let x = th {
+                                if let p = find_project{ client = get_client{ app, server = thread.server }, id = x.project } {
+                                    ui::write_fmt{ &ui, text = tr::threads_new_in{ lang, project = get_project_name{ path = list::items{ list = p.path } }, _ } }
+                                    let tip = ui::take_text{ &ui }
+                                    ui::set_dock_strip_button{ &ui, &dock, icon = ui::lucide::plus, tip, key = id }
+                                }
+                            }
+                        }
                         let menu = ui::begin_dock_tab_menu{ &ui, &dock }
                         if menu.open {
                             if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ icon = ui::lucide::list, .. } } { show_in_threads = thread }
@@ -597,11 +632,35 @@ namespace desk {
             settle_thread_groups{ layout = &app.layouts.layout }
             app.dirty = true
         }
+        // A strip's "+": a new thread in the project of the thread it was drawn for (its key, as
+        // the press found it, whatever the keys showed in the group since), on that thread's
+        // server, its tab opened in that group when the server makes it.
+        if dock.strip_clicked != ui::DOCK_NONE { ask_strip_thread{ &app, &mailbox, &mem, group = dock.strip_clicked, tab = dock.strip_key } }
         _ = note_focus{ focus = &app.focus, layout = app.layouts.layout, root, focused = pick_focused_group{ pressed = dock.pressed, keyed = dock.keyed, active } }
         if let thread = show_in_threads {
             app.tree_reveal = thread
             focus_panel{ &app, tab = TAB_THREADS }
         }
+    }
+
+    // A strip's "+" pressed in `group`, drawn for thread tab `tab`: a new thread in that thread's
+    // project, on its server, to open in `group`.
+    fn ask_strip_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, group: u8, tab: u64 } {
+        let thread = get_tab_thread{ tabs = app.tabs, tab } ifnull { return }
+        let th = find_thread{ app, thread } ifnull { return }
+        ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = thread.server, id = th.project }, agent = proto::Agent::claude, group }
+    }
+
+    // The thread tab of `group` its strip's "+" is drawn for: the tab shown when it is a thread's,
+    // else the group's first thread tab; 0 for a group with none.
+    fn pick_strip_thread_tab { app: App, layout: ui::DockLayout, group: u8 } -> u64 {
+        if not ui::is_dock_group{ layout, node = group } { return 0 }
+        let shown = layout.nodes[group].shown
+        if get_tab_thread{ tabs = app.tabs, tab = shown } != null { return shown }
+        let mut tabs: [256]u64 = [0; 256]
+        let n = ui::list_dock_tabs{ layout, group, into = tabs[..] }
+        for k in 0..n { if get_tab_thread{ tabs = app.tabs, tab = tabs[k] } != null { return tabs[k] } }
+        return 0
     }
 
     // The group a dock walk focused: a press in it, else the strip the keys are in, but only in
@@ -753,13 +812,22 @@ namespace desk {
 
     // ---- the status bar
 
+    // The status bar's height, and its text's size below the theme's, in logical units.
+    const STATUS_HEIGHT: f32 = 24.0
+    const STATUS_SMALLER: f32 = 2.0
+
+    // The status bar (PLAN.md §6.1): a strip of the chrome along the window's foot, its words
+    // small and muted. The connection (status_servers: with one server a dot of how it stands and
+    // its name; with several how many are connected), how many agents run, the approvals waiting
+    // in the warning colour (a button to the next thread waiting), a server's note; at the end the
+    // layout's name, a button with the layouts' menu.
     fn show_status { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
         let lang = ui.lang
         let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, height = ui::fix{ size = t.control_height },
-            padding = ui::Insets{ left = t.padding * 2.0, right = t.padding, .. }, gap = t.gap * 2.0, align_y = ui::Align::center,
-            fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
+            width = ui::GROW, height = ui::fix{ size = STATUS_HEIGHT },
+            padding = ui::Insets{ left = 12.0, right = 6.0, .. }, gap = 14.0, align_y = ui::Align::center,
+            fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
         } }
         show_status_servers{ &ui, &app }
         // Counted over every server not removed.
@@ -774,25 +842,48 @@ namespace desk {
             }
             if note.len == 0 { note = list::items{ list = s.client.note } }
         }
+        let small = t.font_size - STATUS_SMALLER
         ui::write_fmt{ &ui, text = tr::status_running{ lang, count = running, _ } }
         let counted = ui::take_text{ &ui }
-        ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = if running > 0 { t.info } else { t.text_muted }, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
         if approvals > 0 {
             // A button to the next thread waiting (show_next_asking, after the bar).
             ui::write_fmt{ &ui, text = tr::status_approvals{ lang, count = approvals, _ } }
             let waiting = ui::take_text{ &ui }
-            if ui::add_button{ &ui, label = waiting, opts = ui::Opts{ id = "next approval", icon = ui::lucide::bell_ring, tip = tr::status_approvals_tip{ lang }, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } } { app.next_asking = true }
+            if add_status_button{ &ui, name = "next approval", label = waiting, icon = null, color = t.warning, tip = tr::status_approvals_tip{ lang }, chevron = false } { app.next_asking = true }
         }
-        if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
         ui::add_spacer{ &ui }
         let name = get_layout_name{ layouts = app.layouts, at = app.layouts.current, lang }
         ui::write_fmt{ &ui, text = tr::status_layout{ lang, name, _ } }
         let label = ui::take_text{ &ui }
-        let open = ui::add_button{ &ui, label, opts = ui::Opts{ id = "layout", icon = ui::lucide::layout_dashboard, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } }
+        let open = add_status_button{ &ui, name = "layout", label, icon = null, color = t.text_muted, tip = "", chevron = true }
         let menu = ui::begin_button_menu{ &ui, id = "layout menu", anchor = ui::make_id{ ui, name = "layout" }, open, opts = ui::Opts{ .. } }
         if menu.open { show_layout_items{ &ui, &app } }
         ui::end{ &ui, scope = menu }
         ui::end{ &ui, scope = bar }
+    }
+
+    // A flat button of the status bar, `name` its id: an icon (if any), `label` in `color`, small,
+    // and with `chevron` a chevron after it (it opens a menu); a fill under the pointer; `tip` its
+    // tooltip (none when empty). Whether it was clicked (or Enter and Space).
+    fn add_status_button { mut ui: ui::Ui, name: []u8, label: []u8, icon: ?ui::Icon, color: ui::Color, tip: []u8, chevron: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let small = t.font_size - STATUS_SMALLER
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = STATUS_HEIGHT - 4.0 }, padding = ui::Insets{ left = 6.0, right = 6.0, .. }, gap = 4.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, ..
+        } }
+        if let i = icon { ui::add_icon{ &ui, icon = i, size = small, color } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = if it.hovered and color == t.text_muted { t.text } else { color }, size = small, .. }, box = ui::Box{ .. } }
+        if chevron { ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = small, color = t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
     }
 
     // The next thread waiting for an approval after the thread followed (round to the first), in

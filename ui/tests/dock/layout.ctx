@@ -294,7 +294,7 @@ fn has_every_tab_home { layout: ui::DockLayout } -> bool {
 fn lays_a_layout_out_as_the_splitter_does { mut t: Test } {
     let layout = make_sample_layout{}
     let mut rects: [64]ui::Rect
-    let least = ui::DockLeast{ w = 200.0, h = 120.0 }
+    let least = ui::DockLeast{ w = 200.0, h = 120.0, .. }
     ui::place_dock_nodes{ layout, node = layout.roots[0], rect = ui::Rect{ x = 0, y = 0, w = 640, h = 400 }, scale = 1.0, least, rects = rects[..] }
     let left = ui::find_dock_group{ layout, tab = 1 } ifnull 0
     let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
@@ -439,7 +439,7 @@ fn rounds_nested_least_sizes_as_their_splitters_do { mut t: Test } {
     let g3 = ui::find_dock_group{ layout, tab = 3 } ifnull 0
     _ = ui::add_dock_tab{ &layout, tab = 4, to = ui::DockPlace::beside{ group = g3, side = ui::DockSide::right } }
     let inner = layout.nodes[g3].parent
-    let least = ui::DockLeast{ w = 200.6, h = 120.0 }
+    let least = ui::DockLeast{ w = 200.6, h = 120.0, .. }
     // each group 201 pixels, so the inner row 201 + 4 + 201, not 200.6 + 4 + 200.6 rounded once
     @expect(&t, ui::get_dock_least{ layout, node = inner, least, scale = 1.0 }.w == 406)
 }

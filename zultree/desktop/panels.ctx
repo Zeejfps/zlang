@@ -10,7 +10,8 @@
 //    projects fold (the chevron or the name, Left and Right, the row's menu); the folds are kept
 //    in the settings; the filter shows what it takes in folded projects too. Add project… at the
 //    bottom. A click on a thread brings its tab to the front or opens it.
-//  - A thread's tab: its header (the title and the project), its transcript, and a multi-line
+//  - A thread's tab: its header (head.ctx: the title, the branch and slot, Stop, a chip for each
+//    agent), its transcript, a column READING_MOST wide at most in the middle, and a multi-line
 //    composer whose draft is the thread's own (composer.ctx, PLAN.md §6.3: who gets the message,
 //    adding an agent, the agent's model, effort and mode, what waits, pictures, `@` paths, Up's
 //    recall). An approval is a card in the transcript (as the wireframe's; approvals.ctx: what it
@@ -44,6 +45,11 @@
 use std::{Mem, ascii, fmt, heap, list, sync}
 
 namespace desk {
+    // The widest a transcript's column and the composer are, in logical units: longer lines are
+    // hard to read. On a wider tab the room beside them stays empty, the column in the middle.
+    const READING_MOST: f32 = 860.0
+    // The least room beside the column, either side.
+    const READING_SIDE: f32 = 20.0
     const FIRST_ENTRIES: usize = 40
     const ENTRIES_STEP: usize = 40
     const THREAD_ROW: f32 = 28.0
@@ -624,10 +630,10 @@ namespace desk {
         return is_folded{ settings = app.settings, server = sh, project = if r.kind == TreeKind::project { r.project } else { 0 } }
     }
 
-    // A project's row: its chevron, its icon, its name (cut with dots; its path in a tooltip), how
-    // many threads it has, and folded, what they are doing ("1 running", "1 approval"); then its
-    // new-thread button, whose menu picks the agent: Claude or Codex (M7 brings the full agent
-    // picker). Whether the row's menu opened.
+    // A project's row: its chevron, its icon, its name in bold (cut with dots; its path in a
+    // tooltip), how many threads it has, and folded, what they are doing ("1 running", "1
+    // approval"); then its new-thread button, whose menu picks the agent: Claude or Codex (M7
+    // brings the full agent picker). Whether the row's menu opened.
     fn show_project_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, index: u32, top: f32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
@@ -642,7 +648,8 @@ namespace desk {
         } }
         add_chevron{ &ui, folded = r.folded }
         ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.marks[2].color }
-        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = if has_link{ app, server = r.server } { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ font = bold, color = if has_link{ app, server = r.server } { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         ui::write_fmt{ &ui, text = @fmt("{}", r.count) }
         let count = ui::take_text{ &ui }
         ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = t.text_disabled, size = small, .. }, box = ui::Box{ .. } }
@@ -670,10 +677,10 @@ namespace desk {
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = button, open = asked, opts = ui::Opts{ .. } }
         if menu.open {
             if ui::add_menu_item{ &ui, label = tr::threads_new_with_claude{ lang }, opts = ui::Opts{ icon = ui::lucide::message_square_plus, .. } } {
-                ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project }, agent = proto::Agent::claude }
+                ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project }, agent = proto::Agent::claude, group = ui::DOCK_NONE }
             }
             if ui::add_menu_item{ &ui, label = tr::threads_new_with_codex{ lang }, opts = ui::Opts{ icon = ui::lucide::message_square_plus, .. } } {
-                ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project }, agent = proto::Agent::codex }
+                ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project }, agent = proto::Agent::codex, group = ui::DOCK_NONE }
             }
         }
         ui::end{ &ui, scope = menu }
@@ -854,30 +861,8 @@ namespace desk {
         let pane = ui::begin_column{ &ui, opts = ui::Opts{ id = "thread-pane", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         // Its server can't be reached: the bar under the tab strip (servers.ctx).
         _ = show_link_bar{ &ui, &app, &mailbox, server = thread.server }
-        // The header: the title and the project.
-        {
-            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 10.0 }, gap = 10.0,
-                align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
-            let th = find_thread{ app, thread }
-            let title = if let x = th { get_thread_title{ th = x, lang } } else { tr::thread_untitled{ lang } }
-            ui::add_text{ &ui, text = title, style = ui::TextStyle{ size = t.font_size * 1.25, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-            if let x = th {
-                if let p = find_project{ client = get_client{ app, server = thread.server }, id = x.project } {
-                    let chip = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ padding = ui::Insets{ left = 6.0, right = 6.0, top = 2.0, bottom = 2.0 }, fill = t.control, radius = ui::round{ radius = 4.0 }, .. }, .. } }
-                    ui::add_text{ &ui, text = get_project_name{ path = list::items{ list = p.path } }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-                    ui::end{ &ui, scope = chip }
-                }
-                if x.running {
-                    ui::add_text{ &ui, text = tr::thread_running{ lang }, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-                } else if not x.archived and x.last_event > 0 {
-                    // Between turns: whether the agent's process still runs (PLAN.md §4.1).
-                    let state = if x.process { tr::thread_open{ lang } } else { tr::thread_closed{ lang } }
-                    ui::add_text{ &ui, text = state, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-                }
-            }
-            ui::add_spacer{ &ui }
-            ui::end{ &ui, scope = head }
-        }
+        // The header: the title, the branch and slot, Stop, the agents (head.ctx).
+        show_thread_head{ &ui, &app, &mailbox, &mem, thread }
         show_transcript{ &ui, &app, thread }
         // Your messages' pictures the transcript showed and the client hasn't asked for, and one
         // shown whole (composer.ctx).
@@ -1047,8 +1032,11 @@ namespace desk {
         }
         // The list and, over its bottom, the Latest button.
         let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        // A column READING_MOST wide at most, in the middle of the list (as the last frame laid it
+        // out), the room beside it empty; the list's bar stays at its edge.
+        let side = get_reading_side{ ui, width = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "transcript" } } { r.w } else { 0 } }
         let rows = ui::begin_row_list{ &ui, id = "transcript", rows = &view.rows, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, ..
+            width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = side, right = side, top = 20.0, bottom = 20.0 }, ..
         }, .. } }
         let texts = list::items{ list = view.texts }
         let outputs = list::items{ list = view.outputs }
@@ -1129,6 +1117,14 @@ namespace desk {
             let who = write_agent_label{ &ui, agents, thread = thread.id, number = entries[k].agent, kind, several }
             show_approval_bar{ &ui, view, entries, waiting, who, several }
         }
+    }
+
+    // The room beside the reading column on either side, in logical units, of a list `width`
+    // pixels wide (0: not laid out yet): READING_SIDE, or more where the list is wider than the
+    // column and those sides.
+    fn get_reading_side { ui: ui::Ui, width: i32 } -> f32 {
+        let wide = @as(f32, width) / ui::get_scale{ ui }
+        return @max(READING_SIDE, (wide - READING_MOST) * 0.5)
     }
 
     // The Latest button, while the transcript is scrolled up from its end: over the list's bottom,

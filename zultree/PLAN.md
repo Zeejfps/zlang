@@ -1017,20 +1017,41 @@ Every agent has a mode, and the mode can change between turns:
   approval"), so nothing is hidden. Folds are kept with the settings. The filter shows matches
   inside folded projects; "Show in Threads" and a new thread unfold their project. The context
   menu has Fold all, Unfold all and Fold others.
-- **A thread tab:** a header with the title and the project, the thread's transcript, with the
-  composer at the bottom, whose draft is the thread's own. Its dot shows the thread's state: blue
-  running, amber waiting for an approval, grey idle.
-- **Changes** and **Todos** follow the thread tab focused last, and say which thread that is.
+- **A thread tab:** a header, the thread's transcript, with the composer at the bottom, whose
+  draft is the thread's own. Its dot shows the thread's state: blue running, amber waiting for an
+  approval, grey idle. The header (`desktop/head.ctx`) is two rows: the title (bold, a size up),
+  the branch and slot in a mono chip ("agent/9 · zlang-pool/1", the slot's folder in its
+  tooltip; shown where the header is 520 units wide or more, so a narrow tab keeps its title), and
+  Stop (outlined in red) while an agent works, which stops every agent working in the thread (a
+  thread an older server lists without its agents: its first agent); then
+  a chip for each agent in its colour ("● Claude 1 · opus · Auto-edit": its name, its program
+  where it has a name of its own, its role, model and mode) and "+ Add agent". A click on a chip
+  picks that agent in the composer, which takes the keys; the picked one is outlined in its
+  colour; its tooltip says whether it works, its process is open between turns, or closed. Its
+  menu: Write to it, Rename… and Take out of the thread… (dialogs of a fixed size, their words
+  clipped to a fixed area; not the last agent). The server takes out only an idle agent, so Take
+  out… says what holds it while it works (with Stop), an approval of its waits, or your messages
+  wait for it, and its Take out is off until the agent is idle. The chips share the row alike,
+  their words cut with dots past their share; "+ Add agent" is a "+" alone when that leaves too
+  little, and then the chips that still don't fit go in an "N more ▾" chip's menu (the picked one
+  stays in the row): nothing is cut off. An archived thread's Add agent is off (the server takes
+  no agent into one). A thread listed without its agents (an older server) has one chip, of its
+  agent as the list gives it. The transcript and the composer are a
+  column 860 units wide at most, in the middle of the tab, the room beside it empty.
+- **Changes** and **Todos** follow the thread tab focused last, and say which thread that is
+  ("Follows the focused thread tab: std: json reader", under the tab strip).
 - Threads, Changes and Todos exist once each. Closing one hides it (it stays in the layout with its
   place: ui's hidden dock tabs); Ctrl+1 to 3, or its check in the View menu, show it and focus it,
   wherever it is, or where it was when hidden. The thread group is kept when its
   last tab goes ("No thread open", "New thread · Ctrl+N"), so it never closes.
 - Ctrl+N starts a thread in the project of the thread followed, else the one picked in Threads,
   else the first.
-- A status bar: the connection (with one server its state; with several how many are connected,
-  each one's state in its tooltip), agents running and approvals waiting over every server
-  (a button to the next thread with one waiting, §6.2), the layout's name (a button with the
-  layouts' menu).
+- A status bar, 24 units high, of the chrome (the tab strips' colour), ruled along its top, its
+  words small and muted: the connection (with one server a dot in the colour of how it stands and
+  its name, the word only while it isn't connected; with several, the worst one's dot and how many
+  are connected, each one's state in its tooltip), agents running and approvals waiting over every
+  server (in amber, a flat button to the next thread with one waiting, §6.2), and at the end the
+  layout's name with a chevron (a flat button with the layouts' menu).
 - View menu: the three panels, named layouts, "Save layout as…", "Reset this layout". A layout
   holds where the groups and windows are and which panels are hidden, not which threads are open:
   switching layouts carries the open thread tabs into the new one's thread group, and a group or
@@ -1043,9 +1064,39 @@ Every agent has a mode, and the mode can change between turns:
   when what it holds changed (never over a later version's file).
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
+- **The main window's look** (M8 step 1, after the wireframes' Main board; ui/PLAN.md §12.1,
+  §12.3, §12.4): the dock 4 units in from the window's edges; the groups that share (the thread
+  group between the side panels) keep 45% of a split's room at least (`CENTRE_SHARE`,
+  `DockLeast.share`), so as the window narrows Threads and the right column give room up in
+  proportion to their widths (272 and 440 at 1440 wide; about 207 and 334 at 1000), their sizes
+  in the layout kept as they were set and given back as the window grows, a user's dragged sizes
+  too; each group a card (the surface,
+  framed, corners of 6), 4 units apart, no rule in the gaps; the focused group's frame tinted
+  towards the focus ring. A strip is 34 units high in the chrome (`#17191e` in dark), ruled along
+  its foot; tabs are flat, the shown one's label bright with a 2-unit line along its foot (the
+  accent in the focused group, grey in the others), the others muted; a thread tab has its dot
+  before its title; × (12 in a 20-unit square) on the shown tab and under the pointer. The thread
+  group's strip has + right after its tabs (a tab stop; a new thread in the project of the thread
+  it shows, or of its first thread tab while it shows a panel, on that thread's server, as the +
+  was drawn when it was pressed; opened in that group when the server makes it, the group kept
+  with the request as its tag, `client::ask_new_thread`'s `tag`, through a question too); ▾ (every tab) and ⋮ (the group's menu) at the strip's end. Threads: the
+  filter behind a search icon; projects' names in bold, their folder icon purple; thread rows a
+  dot, the title and a muted status on the right, the selected one on the selection's fill;
+  guides; Add project… at the foot. Where it departs from the board, for the better: the native
+  title bar (the owner's: custom title bars come later); ▾ only while a strip's tabs overflow it,
+  so it says some are hidden; "+ Add agent" outlined, not dashed (ui draws no dashed border; the
+  muted words and + set it apart); an agent chip's menu has no model, effort or mode, which stay
+  the composer's (a click picks the agent there, and the composer shows its own); the composer
+  is held to the transcript's reading column too, under it; the status bar's connection says
+  "connected" only by its dot; Changes has no heading of its own (its tab names it); the branch
+  and slot give way to the title in a narrow tab, and the chips share their row. The focused
+  frame is derived (the border 40% towards the focus ring, `#3f5b88`), near the board's
+  `#3d5a8f`. `desktop/main.txt` makes the pictures (`ui/out/zultree-main-*.png`): the default
+  layout with thread 9 in front (two agents, Claude 1 working), an approval waiting in another
+  tab, Changes and Todos; then the side panels closed, the column in the middle.
 - M6 step 7 built this; M7 step 1 the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4
   the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 6 several servers, M7 step 7 the
-  transcript's and the composer's look.
+  transcript's and the composer's look, M8 step 1 the main window's look.
 - The Threads tree hangs a thread under the thread that started it (core's `Thread`'s `parent`,
   which the thread list carries since M5 step 3). `--demo N` shows made-up data on N servers (1
   to 5: This machine; a laptop that dropped, with a project 1 and a thread 1 of its own; a build
@@ -1262,7 +1313,12 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   each by its dot and name, the one picked checked, and Add agent…. Then + Agent. On the right the
   picked agent's model ▾, effort ▾ and mode ▾. While the picked agent's turn runs, "● running turn
   10" in the info colour and Stop (outlined in the danger colour), which stops that agent's turn,
-  come before them.
+  come before them. The row never cuts anything off (M8 step 1, `composer.ctx`'s fit_top_row,
+  from the words each part shows): where it is too short for the three pickers they go in one
+  settings menu (a sliders icon; Model: opus ▸, Effort: high ▸, Mode: Auto-edit ▸, each its
+  picker's items; a failed turn's Pick a model opens it); shorter still, + Agent is its icon alone
+  and the agent's name is cut with dots; the running turn's words take what is left. Stop and the
+  agent picker always show.
 - **The text.** A multi-line editor of the thread's own draft, four lines high, scrolled past them:
   Enter sends, Shift+Enter starts a new line, Tab moves on. Once the message is on its way the
   draft is empty (Ctrl+Z brings the text back). Its hint names the agent it goes to.
@@ -1436,7 +1492,8 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
 
 - **The Changes tab** follows the thread tab focused last. A thread it hasn't shown asks for all
   its changes once.
-- **The head**, of one height: "Changes · thread title".
+- **The head**, of one height: "Follows the focused thread tab: thread title", as Todos' (none
+  while no thread tab was focused: the note in the body says so).
 - **The pick**, a segmented control: All changes, or Turn N ▾, a menu of the thread's turns that
   changed files, newest first, each with its file count ("Turn 7 · 2 files").
   - After it, while all the changes are stale (a checkpoint or a revert came since): "Changed
@@ -1458,9 +1515,12 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
     header (`@@ -140,6 +140,9 @@ fn send`) on a dim inset, a note (`\ No newline at end of
     file`) muted; old and new line numbers in a gutter on each line's first row; coloured by the
     file's language (`syntax/`, by its extension), each side read from its own state (a line both
-    have by both), afresh at each hunk; in the monospace face; tabs as spaces to the next stop of four; wrapped. Only the lines
-    in view are drawn, so a diff of 50,000 lines or a line of a megabyte costs a frame what
-    shows. Selectable and copyable: a copy is the head's path and the code, no numbers.
+    have by both), afresh at each hunk; in the monospace face; tabs as spaces to the next stop of
+    four. Lines never wrap (M8 step 1): a long one scrolls across, by Shift and the wheel, the
+    wheel across, Left and Right while the diff has the focus, or the bar along the bottom of the
+    view, the gutter staying where it is. Only the lines and the columns in view are drawn
+    (`ui/PLAN.md` §12.11's unwrapped diff view), so a diff of 50,000 lines or a minified line of
+    a megabyte costs a frame what shows, wherever it is scrolled. Selectable and copyable: a copy is the head's path and the code, no numbers.
   - The client reads each page once as it comes (`desk::DiffDoc`): its lines, numbers, spans and
     hunks; a line longer than what came is looked through once.
 - **Keys.** The file list is one tab stop (the picked row, or the first in view). Up and Down
@@ -1725,7 +1785,7 @@ not a spec: where a better look or layout is found, the app takes it and the fra
 match. The transcript and composer had their pass during M7. Each step compares one frame with the
 app, lists what differs, and changes the app (and `ui/` where it needs to).
 
-- [ ] 1. The main window: title area, Threads panel, tabs, status bar (Main).
+- [x] 1. The main window: title area, Threads panel, tabs, status bar (Main).
 - [ ] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
 - [ ] 3. The diff view and its states (MainDiff, DiffStates).
 - [ ] 4. Approvals (Approvals).

@@ -2883,7 +2883,14 @@ units rule of section 2.0 and the conventions of section 7.
   `diff_added_text`, `diff_removed_text` (a count's colour), and `marks: [8]Mark`, a small set of
   distinct colours a program gives to things it tells apart (zultree's agents), each `Mark` its
   `color` (the mark itself: a dot, an avatar) and a fill, a border and a text colour that read on
-  both the background and the fill (`MARK_COUNT` is 8).
+  both the background and the fill (`MARK_COUNT` is 8). Added for zultree's main window (its M8
+  step 1, 2026-12-14): `chrome`, the fill of a strip or a bar around content (a dock's tab strips,
+  a status bar), derived as the surface 62% of the way to the background (with zultree's dark
+  palette exactly the wireframes' `#17191e`), its pairs `text on chrome`, `text_muted on chrome`
+  and `focus_ring on chrome` (the shown tab's line) in `list_contrast_pairs`; and
+  `border_focused`, the border of the one of several peers that has the focus (the focused dock
+  group), the border 40% of the way to the focus ring, not listed (as the resting border: the
+  focused group's tab has its accent line too).
 - **Unset is `?Color`, not alpha 0.** Every role that `derive_theme` may fill in is `?Color`, null
   when unset; a role set to transparent stays transparent. The widgets read the derived theme, so
   `ui.theme` after `derive_theme` has no nulls; `derive_theme` runs when a theme is assigned
@@ -3083,9 +3090,18 @@ A package of its own at the repository's root, `l10n/`, because programs without
   part); a drag stops where either part beside the bar would be smaller, and when the room is
   smaller than all of them together, the parts share it by their least sizes. A double click puts
   the two parts beside the bar back to `SplitOpts.reset` (a slice of sizes), or, with none for them,
-  makes the two the same size. With the bar focused (it is a tab stop), the arrow keys along the
+  makes the two the same size. `SplitOpts.share_least` (zultree's M8 step 1, 2026-12-14) is the
+  part of the room the parts that share keep together at least, each by its fraction: their
+  least sizes are raised to it (`raise_share_least`) before anything else, so kept parts (side
+  panels) give room up in proportion to their sizes as the room narrows, a drag stops there, and
+  the kept sizes stored are never changed by it (a wider room gives them back). The dock passes
+  `DockLeast.share` to its splits and to `place_dock_nodes`, so its previews and least-size
+  checks lay out what it draws. `ui/tests/widgets` (`split.ctx`):
+  `keeps_the_shares_part_of_a_narrow_room`. With the bar focused (it is a tab stop), the arrow keys along the
   axis move it by 8 units. Each bar is a node, role `separator` as in WAI-ARIA, at `id/.bar1`,
-  `id/.bar2`, ..., its value the fraction of the room before it.
+  `id/.bar2`, ..., its value the fraction of the room before it. At rest a bar draws a rule down
+  its middle, as a separator does; `SplitOpts.rule = false` leaves the gap alone (the dock's
+  splits: its groups are framed cards, set apart by the gap). Hovered and held it fills as ever.
 - **Pixels.** The parts' pixels come from the split's room in the last frame and are declared as
   `fix_pixels` in a holder that is `take{ 1.0 }` of the split. Kept parts are their sizes by the
   length rule; the shared parts divide the rest in proportion, every edge between them at the
@@ -3171,8 +3187,28 @@ A package of its own at the repository's root, `l10n/`, because programs without
     the dock draws the node with `begin_split` and its loop.
   - A group whose last tab leaves closes, and its neighbours take the room, unless it is
     `keep_when_empty`, which shows the program's empty content instead.
-- **Strips.** Each tab has its label, an optional dot (a colour), and a close button on hover and
-  on the shown tab. A strip too narrow for its tabs keeps every one of them, as StickMotion's
+- **Groups are cards** (zultree's M8 step 1, 2026-12-14, after its wireframes' Main board): each
+  group is the surface framed by a border all round, its corners rounded (`DOCK_RADIUS`, 6 units),
+  its strip and content inside the frame; the focused group's frame is `border_focused`, tinted
+  towards the focus ring. The splits' bars draw no rule (`SplitOpts.rule`): the groups stand apart
+  by the bars' 4 units of the dock's colour, and the program's padding round the dock (zultree's
+  4) gives the same gap at the window's edge.
+- **Strips.** A strip is `get_dock_strip_height` high (a control and `DOCK_STRIP_MORE`, 6 units:
+  34 at the stock 28), filled with the `chrome` and ruled along its foot. Tabs are flat in it: the
+  shown tab's label in the text colour (the others muted) with a line `DOCK_LINE` (2 units) thick
+  along its foot, over the rule, in the focus ring's colour when its group is focused and the
+  strong border's when not; a hovered tab takes the hover fill. Each tab has its label, an
+  optional dot (a colour), and a close button on hover and
+  on the shown tab (Lucide's `x` at 12 units in a 20-unit square). A program may put a button
+  right after a group's tabs (`set_dock_strip_button{ &ui, &dock, icon, tip }` in a `tab` step:
+  zultree's "+", a new thread): it sits in the row right after the tabs while they fit with it,
+  and outside the row, before ▾, while they do not. It is a tab stop: a click, or Enter or Space
+  while it has the focus, is `dock.strip_clicked`, the group, with `dock.strip_key`, the key the
+  program gave it as it drew it (so what the program meant then, whatever the keys of that frame
+  showed in the group since), after the walk, and makes the group the focused one. The button
+  coming or going changes the row's room, so the tab shown is brought whole into view again then
+  (the button may follow the tab shown, which a click changes after the program was asked). Considered: ▾ shown always
+  (the wireframes'); kept only while tabs overflow, so it says some are hidden. A strip too narrow for its tabs keeps every one of them, as StickMotion's
   does (ZGF's `UiTabStrip`: horizontal scrolling with faded edges and a list of every tab):
   - **The row.** The tabs, in order, each at its own width, are a row that scrolls across: a
     scroll region (`.tabs`) between the strip's start and ▾ and ⋮, which stay at the strip's end
@@ -3181,8 +3217,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
     and its notch (40 units): the horizontal wheel or a trackpad's sideways move, and the vertical
     wheel too (down is right): the row asks for it (`ScrollLook.sideways`), so it takes the
     vertical wheel before a page around it that scrolls down, while it can move that way, and
-    passes it on at its end; Shift and the wheel is the vertical wheel, so it scrolls the strip
-    alike. A
+    passes it on at its end; Shift and the wheel is the wheel across (core/scroll.ctx, every
+    region's rule since zultree's M8 step 1), so it scrolls the strip alike. A
     smooth wheel's fractions of a pixel are kept and add up, as every region's do (12.11's list's
     too). **No bar**, as ZGF's strip has none: the strip is a control high and a bar would either
     cover the tabs' labels or make the strip taller; the fades and ▾ say there is more. The
@@ -3548,7 +3584,7 @@ text size thick) came out far too big: icons are Lucide's (lucide.dev, ISC), dra
   fold arrows: `chevron_right`, `chevron_down`; window and dialog close: `x`; a dock strip's ▾
   list and ⋮ menu: `chevron_down`, `ellipsis_vertical`; all at the mark size (`font_size + 2`)
   in their buttons (`get_title_button_side`, the mark and 4). A dock tab's close is quieter:
-  Lucide's `x` at 12 units in a 16-unit square that takes the pointer, `text_muted`, with the
+  Lucide's `x` at 12 units in a 20-unit square that takes the pointer, `text_muted`, with the
   hovered fill rounded (`DOCK_CLOSE_ICON`, `DOCK_CLOSE_SIDE`). The dock's menus: Close and Close
   every tab `x`, Split right `columns_2`, Split down `rows_2`, Open in a new window `app_window`,
   Dock back `panel_left_close`. A radio's dot, a slider's knob, a window's grip, the splitters and
@@ -3913,6 +3949,28 @@ held every element and line drawn and the app showed only its last 200 KB.
   colours, a note muted, the text past the gutter, Ctrl+A and Ctrl+C the bytes as they are),
   `draws_the_middle_of_fifty_thousand_lines` (scrolled to line 25,000: a few dozen lines drawn,
   their keyword coloured, line 25,001's numbers).
+- **Unwrapped, scrolling across** (zultree's M8 step 1, 2026-12-14: diffs never wrap).
+  `DiffLook.wrap = false` breaks the text at its newlines only (at `NO_WRAP`, a width no line
+  reaches), so a line is a paragraph however long, and the lines scroll across instead: the wheel
+  turned across (or Shift and the wheel, below), Left and Right while the widget `DiffLook.keys`
+  names has the focus (zultree's diff list), a notch (40 units) each; and a bar along the bottom
+  of what shows of the element (foreseen as its lines are, `LongView.shown_hi`; under the last
+  line when the text is shorter than the view; the element is a bar higher so it covers no line),
+  its thumb as long as the view's part of the widest line, dragged as a region's is, its track
+  clicked to move a view's width. The offset is the element's state (its part "\x00across"),
+  held to the widest line (`TextLines.widest`) less the view. The gutter and the left padding
+  stay: each line's code is drawn moved left by the offset, then the gutter's part of the line
+  painted over it (`DiffLook.ground`, then the line's fill) and its numbers on it. Only the
+  columns in view are drawn: a line's units from the view's left edge to its right
+  (`text::find_units_in`), found from the line's last mark before the view (`LineColumn`: every
+  `COLUMN_STEP`, 512 bytes, of a long line, its unit's start and its x, made once a break with
+  the widest line, `mark_columns`), so a minified line of a megabyte costs what shows and 512
+  bytes more, never the line, wherever it is scrolled. A pick and a selection go by the offset
+  (`get_line_x`). Shaping from a mark rather than from the line's start can move a kerned pair
+  across a mark by a fraction of a pixel; diffs are monospace, where it does not. `ui/tests/select`
+  (`diff.ctx`): `scrolls_an_unwrapped_diff_across_and_draws_only_what_shows` (100,000 bytes on a
+  line: four lines, a few hundred bytes drawn at its start and at its end; Shift and the wheel, the
+  wheel across and Right each a notch, the numbers where they were; the bar under the last line).
 - **Behind a modal** (found by M7 step 5, 2026-12-13). A scroll region behind a modal takes no
   pointer (its hit area is empty), and a long text in it foresaw its view from that area, so it
   drew none of its lines while a dialog was up. A hit now also says where it shows (`Hit.drawn`,

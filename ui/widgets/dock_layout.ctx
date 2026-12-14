@@ -151,7 +151,10 @@ namespace ui {
     }
 
     // The least size of a group, logical units (the program's; `DockOpts.least`).
-    struct DockLeast { w: f32 = 0.0, h: f32 = 0.0 }
+    // A node's least size, logical units; `share`: the part of a split's room its groups that share
+    // (not those docked at an edge, which keep their size) keep together at least
+    // (SplitOpts.share_least).
+    struct DockLeast { w: f32 = 0.0, h: f32 = 0.0, share: f32 = 0.0 }
     // A size in pixels: a node's least size at a scale (`get_dock_least`).
     struct DockSize { w: i32 = 0, h: i32 = 0 }
 
@@ -1059,6 +1062,7 @@ namespace ui {
             let c = get_dock_least{ layout, node = n.children[k], least, scale }
             mins[k] = if row { c.w } else { c.h }
         }
+        raise_share_least{ sizes = n.sizes[..count], least = mins[..count], room, share_least = least.share }
         let mut pixels: [8]i32 = [0; 8]
         share_split{ sizes = n.sizes[..count], least = mins[..count], room, scale, pixels = pixels[..count] }
         let mut at = if row { rect.x } else { rect.y }

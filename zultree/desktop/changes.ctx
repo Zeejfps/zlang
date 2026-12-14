@@ -1,7 +1,8 @@
 // The Changes panel (PLAN.md §6.1, §6.5): what the followed thread changed, all of it or one
 // turn's, as the client last asked for it (client::ask_changes).
 //
-//  - A head of one height: "Changes · thread title".
+//  - A head of one height, as the Todos panel's: "Follows the focused thread tab: thread title"
+//    (none while no thread tab was focused: the note in the body says so).
 //  - The pick, a segmented control: All changes, or Turn N ▾ (a menu of the thread's turns that
 //    changed files, newest first, each with its file count); after it, while the changes are
 //    stale, "Changed since" and Refresh; for a turn, Revert… (all changes have none: a revert goes
@@ -14,6 +15,9 @@
 //    change, a binary or added or deleted file, its pages coming, a diff too large to show whole,
 //    one that failed) and its text (diff.ctx's, drawn by ui::add_selectable_diff_view: the lines
 //    in view only, on their fills, their numbers in a gutter, coloured by the file's language).
+//    Lines never wrap: a long one scrolls across (Shift and the wheel, the wheel across, Left and
+//    Right while the diff has the focus, a bar along the bottom of the view), the gutter staying,
+//    and only the columns in view of a line are drawn, so a minified file costs what shows.
 //    The diff is selectable and copyable.
 //  - Keys: the file list is one tab stop (the picked row, or the first drawn): Up and Down pick
 //    the file before or after, Enter gives the diff the focus; with either focused, n and p, or
@@ -64,7 +68,8 @@ namespace desk {
     fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
         let lang = ui.lang
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
-        show_changes_head{ &ui, app, followed }
+        // The thread it follows; with none, the note below says so alone.
+        if followed.id != 0 { show_follow_head{ &ui, app, followed } }
         if followed.id == 0 {
             add_changes_note{ &ui, text = tr::changes_no_thread{ lang }, danger = false }
             ui::end{ &ui, scope = col }
@@ -110,22 +115,6 @@ namespace desk {
         }
         ui::end{ &ui, scope = col }
         if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
-    }
-
-    // The panel's head, of one height: "Changes · thread title".
-    fn show_changes_head { mut ui: ui::Ui, app: App, followed: ThreadRef } {
-        let t = ui.theme
-        let lang = ui.lang
-        let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 12.0 }, padding = ui::Insets{ left = 12.0, right = 12.0, .. }, gap = 6.0, align_y = ui::Align::center,
-            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
-        ui::add_icon{ &ui, icon = ui::lucide::file_diff, size = t.font_size, color = t.text_muted }
-        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
-        ui::add_text{ &ui, text = tr::changes_title{ lang }, style = ui::TextStyle{ font = bold, .. }, box = ui::Box{ .. } }
-        if let th = find_thread{ app, thread = followed } {
-            ui::add_text{ &ui, text = "·", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            ui::add_text{ &ui, text = get_thread_title{ th, lang }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        }
-        ui::end{ &ui, scope = head }
     }
 
     // A note in the body's place: what is coming, that there is nothing, or why it failed.
@@ -533,7 +522,10 @@ namespace desk {
             } else {
                 let digits = count_digits{ n = doc.most }
                 let gutter = 2.0 * (@as(f32, digits) * size * DIGIT_ROOM + GUTTER_PAD)
-                let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 } }
+                // Unwrapped: long lines scroll across (Shift and the wheel, the wheel across, Left
+                // and Right while the diff has the focus, the bar), the gutter staying.
+                let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 },
+                    wrap = false, keys = rows.id, ground = t.field }
                 ui::add_selectable_diff_view{ &ui, key = DIFF_TEXT, part = 0, text = list::items{ list = doc.code }, style = ui::TextStyle{ font = mono, size, .. },
                     box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 12.0, top = 4.0, bottom = 12.0, .. }, .. }, lines = &doc.lines, version = doc.version, look }
             }

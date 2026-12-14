@@ -104,8 +104,8 @@ fn drops_a_tab_into_another_window { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, f.windows.target_root == 1)
     // the content below the strip, in the floating window as it is drawn, and nothing in the main
     // window
-    let control = ui::to_pixels{ ui = b, length = b.theme.control_height }
-    @expect(&t, find_preview{ ui = b } == ui::Rect{ x = 0, y = control, w = 400, h = 300 - control })
+    let control = get_strip_pixels{ ui = b } + ui::to_pixels{ ui = b, length = b.theme.border_width }
+    @expect(&t, find_preview{ ui = b } == get_content_rect{ ui = b, group = ui::Rect{ x = 0, y = 0, w = 400, h = 300 } })
     // in the floating window's strip after todo.txt, notes.txt's header, which that window's dock
     // asked its program for; and the drag's ghost at the host's pointer (the main window's is out
     // of sight)

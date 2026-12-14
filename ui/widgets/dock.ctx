@@ -52,6 +52,10 @@
 //    group the tab leaves closed if it was its last.
 //  - A press anywhere in a group makes it the focused group, as focusing its strip does.
 //
+// A group is a card: the surface framed all round, its corners rounded (DOCK_RADIUS), its strip and
+// content inside the frame, which is `border_focused` for the focused group; the splits' bars
+// between groups draw no rule, so the groups stand apart by the gap. A strip is
+// get_dock_strip_height high, filled with the theme's chrome and ruled along its foot.
 // A strip: each tab its label, a dot when the program gives a colour, and a close button (when the
 // tab is closable) drawn while the pointer is over the tab and on the tab shown. Every tab is in
 // the strip, in order, at its own width (one wider than the strip is cut to it, its label
@@ -70,8 +74,12 @@
 // within DOCK_FADE units of a row's end (or past it in the strip) scrolls it that way, faster the
 // further in. The offset is the region's state, under the group's ids, so it lasts while the
 // group does; it is held to its range in every frame (a resize), and kept in logical units
-// through a change of scale (rescaled by the new scale over the last). The shown tab of the
-// focused group has an accent line along its top. The strip is a tab stop. A right click on a
+// through a change of scale (rescaled by the new scale over the last). The shown tab's label is in
+// the text colour (the others muted) with a line DOCK_LINE thick along its foot, over the rule: the
+// focus ring's colour in the focused group, the strong border's in the others. A program may put a
+// button right after a group's tabs (`set_dock_strip_button`, in a `tab` step: a new tab of the
+// group's kind), in the row while the tabs fit with it and before ▾ while they do not; its click is
+// `dock.strip_clicked`, the group, after the walk. The strip is a tab stop. A right click on a
 // tab opens its menu: Close, Close others in this group, Close tabs to the right, Split right,
 // Split down, then the program's items after a separator. The group's menu: Close every tab in
 // this group, Split right and Split down (of the tab shown); a split item is enabled only where a
@@ -131,7 +139,18 @@ namespace ui {
     // A tab's close button: its icon (Lucide's x) and the square it takes the pointer in, rounded
     // and filled under the pointer, in logical units; quieter than a title bar's.
     const DOCK_CLOSE_ICON: f32 = 12.0
-    const DOCK_CLOSE_SIDE: f32 = 16.0
+    const DOCK_CLOSE_SIDE: f32 = 20.0
+    // A group is a card: its corners' radius, in logical units. Its strip is DOCK_STRIP_MORE units
+    // higher than a control (get_dock_strip_height), and the shown tab's line along its bottom is
+    // DOCK_LINE units thick.
+    const DOCK_RADIUS: f32 = 6.0
+    const DOCK_STRIP_MORE: f32 = 6.0
+    const DOCK_LINE: f32 = 2.0
+    // A tab's padding before its dot or label and after its close button, and the gap between
+    // them, as parts of the theme's padding and gap.
+    const DOCK_TAB_LEFT: f32 = 1.5
+    const DOCK_TAB_RIGHT: f32 = 0.75
+    const DOCK_TAB_GAP: f32 = 0.75
     // A drop's veil (above): the surface at DOCK_VEIL alpha, under the accent at DOCK_TINT alpha.
     const DOCK_VEIL: u8 = 216
     const DOCK_TINT: u8 = 34
@@ -141,7 +160,7 @@ namespace ui {
 
     // `windows`: what the docks of the program's windows share, for floating windows; null for a
     // dock in one window (no drag leaves it, and the menu has no window items).
-    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0 }, box: Box = Box{ .. }, windows: ?*mut DockWindows = null }
+    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0, .. }, box: Box = Box{ .. }, windows: ?*mut DockWindows = null }
 
     // A drag between windows (above): a tab (`tab`) from the dock of root `root`, or every tab of a
     // floating root (`whole`: its window dragged by its title bar); and the size of what is dragged,
@@ -169,6 +188,11 @@ namespace ui {
 
     // A tab's header as the program gave it this frame; `menu`: its menu was begun.
     struct DockLabel { text: Span = Span{ .. }, dot: ?Color = null, closable: bool = true, menu: bool = false }
+
+    // A button the program puts in a group's strip right after its tabs (a new tab of the
+    // group's kind): its icon, its tooltip and the program's key for it, which a click gives back
+    // (`set_dock_strip_button`).
+    struct DockStripButton { icon: Icon, tip: Span = Span{ .. }, key: u64 = 0 }
 
     // A split being walked.
     struct DockLevel { node: u8 = DOCK_NONE, split: Split = Split{ .. } }
@@ -231,13 +255,16 @@ namespace ui {
         // over this one whose headers are asked after the walk.
         names: [256]?DockLabel = [null; 256],
         ghosts: [256]u64 = [0; 256], ghost_count: u32 = 0, ghost_asked: u32 = 0,
-        // The dock's colour (its box's fill), which a strip's fades go into; each group's row of
-        // tabs as the last frame drew it (by node; empty before it was), what shows of its tabs.
-        fill: Color = Color{ .. },
+        // Each group's row of tabs as the last frame drew it (by node; empty before it was), what
+        // shows of its tabs.
         views: [64]Rect = [Rect{ .. }; 64],
         // This frame: the group a drag's preview joins at its strip's end, whose row scrolls to its
         // end in the next frame, so the tab drawn there shows.
         ending: u8 = DOCK_NONE,
+        // The strip button the program asked for in the group being walked (null: none), and the
+        // group whose strip button was clicked this frame (DOCK_NONE: none) with the key the
+        // program gave it as it was drawn, known after the walk.
+        strip_button: ?DockStripButton = null, strip_clicked: u8 = DOCK_NONE, strip_key: u64 = 0,
     }
 
     // A dock named `id` showing root `root` of `layout`, which it changes. Record it in the loop of
@@ -251,7 +278,7 @@ namespace ui {
         let room = make_part_id{ id = dock_id, part = "\x00room" }
         _ = begin_element{ &ui, id = room, axis = Axis::column, box = Box{ width = GROW, height = GROW, .. } }
         _ = push_id{ &ui, name = id }
-        let mut dock = Dock{ scope = outer, id = dock_id, layout, root, opts, room, fill = box.fill ifnull ui.theme.background, .. }
+        let mut dock = Dock{ scope = outer, id = dock_id, layout, root, opts, room, .. }
         let v = load_state{ &ui, id = dock_id }
         dock.focused = find_focused_group{ dock, wanted = @as(i64, v.f[0]) - 1 }
         return dock
@@ -390,13 +417,14 @@ namespace ui {
             }
             let mut name: [8]u8
             let label = write_dock_name{ letter = 's', node, into = name[..] }
-            let split = begin_split{ &ui, id = label, axis = n.axis, sizes = dock.layout.nodes[node].sizes[..count], opts = SplitOpts{ least_pixels = least[..count], .. } }
+            let split = begin_split{ &ui, id = label, axis = n.axis, sizes = dock.layout.nodes[node].sizes[..count], opts = SplitOpts{ least_pixels = least[..count], rule = false, share_least = dock.opts.least.share, .. } }
             let d = @as(usize, dock.depth)
             dock.levels[d] = DockLevel{ node, split }
             dock.depth = dock.depth + 1
             return false
         }
         dock.group = node
+        dock.strip_button = null
         dock.count = @as(u32, list_dock_tabs{ layout = dock.layout.*, group = node, into = dock.tabs[..] })
         dock.asked = 0
         dock.phase = DOCK_ASK
@@ -443,6 +471,23 @@ namespace ui {
             dock.fixed[dock.fixed_count] = dock.tabs[k]
             dock.fixed_count = dock.fixed_count + 1
         }
+    }
+
+    // A button in the strip of the group being asked for, right after its tabs, with `icon` and
+    // `tip` (copied, so it may be a buffer of the program's): a new tab of the group's kind. Called
+    // in a `tab` step; once is enough for the group, the last call's icon, tip and key win. A click
+    // (or Enter or Space while it has the focus: it is a tab stop) is `dock.strip_clicked`, the
+    // group, and `dock.strip_key`, `key` as this frame drew the button, once `next_dock` has
+    // answered false: what the program meant when it drew it, whatever the keys of the same frame
+    // showed in the group since.
+    fn set_dock_strip_button { mut ui: Ui, mut dock: Dock, icon: Icon, tip: []u8, key: u64 } {
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
+        dock.strip_button = DockStripButton{ icon, tip = keep_text{ &ui, text = tip } ifnull Span{ .. }, key }
+    }
+
+    // A strip's height, in logical units: a control's and DOCK_STRIP_MORE.
+    fn get_dock_strip_height { theme: Theme } -> f32 {
+        return theme.control_height + DOCK_STRIP_MORE
     }
 
     // Keeps `tab`'s header for the frame (`names`).
@@ -557,7 +602,13 @@ namespace ui {
         let label = write_dock_name{ letter = 'g', node = g, into = name[..] }
         dock.group_scope = push_id{ &ui, name = label }
         let gid = make_dock_id{ dock, part = "group", node = g }
-        _ = begin_element{ &ui, id = gid, axis = Axis::column, box = Box{ width = GROW, height = GROW, clip = true, .. } }
+        // A card: the surface, framed (the focused group's frame tinted towards the focus ring),
+        // its corners rounded; its strip and content inside the frame.
+        let frame = if g == dock.focused { get_border_focused{ theme = t } } else { t.border }
+        _ = begin_element{ &ui, id = gid, axis = Axis::column, box = Box{
+            width = GROW, height = GROW, clip = true, padding = inset{ by = t.border_width }, fill = t.surface,
+            border = color_sides{ color = frame }, border_width = inset{ by = t.border_width }, radius = round{ radius = DOCK_RADIUS }, ..
+        } }
         describe{ &ui, id = gid, role = Role::panel, label = "", value = 0.0, flags = if g == dock.focused { NODE_FOCUSED } else { 0 } }
         if (is_pressed{ ui, button = 0 } or is_pressed{ ui, button = 1 }) and is_pointer_over{ ui, id = gid } { dock.pressed = g }
         add_dock_strip{ &ui, &dock }
@@ -566,8 +617,7 @@ namespace ui {
         let content = make_dock_id{ dock, part = "content", node = g }
         _ = begin_element{ &ui, id = content, axis = Axis::column, box = Box{
             width = GROW, height = GROW, clip = true, fill = t.surface,
-            border = color_sides{ color = t.border }, border_width = Insets{ left = t.border_width, right = t.border_width, bottom = t.border_width, .. },
-            radius = Corners{ bottom_left = t.radius, bottom_right = t.radius, .. }, ..
+            radius = Corners{ bottom_left = DOCK_RADIUS - t.border_width, bottom_right = DOCK_RADIUS - t.border_width, .. }, ..
         } }
         let layout = dock.layout.*
         let shown = layout.nodes[g].shown
@@ -634,12 +684,15 @@ namespace ui {
             }
         }
 
-        // The headers' widths, and the row's: the strip less ⋮ and its padding, and less ▾ when
-        // the tabs overflow that. A header wider than the row is cut to it (its label ellipsized),
-        // never below a control's height.
+        // The headers' widths, and the row's: the strip less ⋮ and the padding, and less ▾ and the
+        // program's strip button when the tabs overflow that. A header wider than the row is cut
+        // to it (its label ellipsized), never below a control's height.
         let side = get_title_button_side{ theme = t }
         let button = to_pixels{ ui, length = side }
+        let added = dock.strip_button
+        let add_room = if added != null { button } else { 0 }
         let least = to_pixels{ ui, length = t.control_height }
+        let strip_height = get_dock_strip_height{ theme = t }
         let mut widths: [256]i32
         let mut at: usize = count
         for k in 0..count {
@@ -649,25 +702,31 @@ namespace ui {
         let mut listed = false
         let mut view: ?i32 = null
         if let room = get_rect{ ui, id = strip_id } {
+            // The program's strip button is in the row after the tabs while they fit with it, and
+            // outside it, before ▾, while they do not.
             let whole = @as(i64, room.w) - @as(i64, to_pixels{ ui, length = t.padding * 0.5 }) - @as(i64, button)
-            if cut_dock_headers{ widths = widths[..count], room = whole, least } > whole {
+            let fits = whole - @as(i64, add_room)
+            if cut_dock_headers{ widths = widths[..count], room = fits, least } > fits {
                 listed = true
-                _ = cut_dock_headers{ widths = widths[..count], room = whole - @as(i64, button), least }
-                view = hold_pixels{ v = whole - @as(i64, button) }
+                _ = cut_dock_headers{ widths = widths[..count], room = fits - @as(i64, button), least }
+                view = hold_pixels{ v = fits - @as(i64, button) }
             } else {
                 view = hold_pixels{ v = whole }
             }
         }
 
-        let row = begin_element{ &ui, id = strip_id, axis = Axis::row, box = make_dock_strip_box{ theme = t } }
+        let mut strip_box = make_dock_strip_box{ theme = t }
+        strip_box.fill = get_chrome{ theme = t }
+        strip_box.radius = Corners{ top_left = DOCK_RADIUS - t.border_width, top_right = DOCK_RADIUS - t.border_width, .. }
+        let row = begin_element{ &ui, id = strip_id, axis = Axis::row, box = strip_box }
         let region = make_id{ ui, name = ".tabs" }
         if let r = get_rect{ ui, id = region } { dock.views[g] = r }
         let fade = to_pixels{ ui, length = DOCK_FADE }
         let drag = find_dock_drag_point{ &ui, dock }
-        keep_dock_strip_place{ &ui, &dock, region, widths = widths[..count], at, clicked, view, fade, focused = strip.focused, drag }
+        keep_dock_strip_place{ &ui, &dock, region, widths = widths[..count], at, clicked, view, fade, focused = strip.focused, drag, button = added != null }
         let tabs = begin_scroll_look{ &ui, id = ".tabs", axes = ScrollAxes::horizontal, axis = Axis::row, opts = Opts{
-            box = Box{ width = GROW, height = fix{ size = t.control_height }, align_y = Align::center, .. }, ..
-        }, look = ScrollLook{ bars = false, fade = dock.fill, fade_width = DOCK_FADE, fade_inset = Insets{ bottom = t.border_width, .. }, sideways = true } }
+            box = Box{ width = GROW, height = fix{ size = strip_height }, align_y = Align::center, .. }, ..
+        }, look = ScrollLook{ bars = false, fade = get_chrome{ theme = t }, fade_width = DOCK_FADE, fade_inset = Insets{ bottom = t.border_width, .. }, sideways = true } }
         for k in 0..count {
             add_dock_header{ &ui, &dock, k, it = hits[k], width = widths[k], on = dock.tabs[k] == shown, focused, strip_focused = strip.focused }
         }
@@ -675,10 +734,12 @@ namespace ui {
         // a join at the strip's end, which autoscrolling brings into view.
         if drag != null {
             let room = round_pixels{ v = load_state{ &ui, id = dock.id }.f[2] }
-            let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix_pixels{ size = room }, height = fix{ size = t.control_height }, .. } }
+            let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix_pixels{ size = room }, height = fix{ size = strip_height }, .. } }
             end{ &ui, scope = el }
         }
+        if let b = added { if not listed { add_dock_strip_button{ &ui, &dock, button = b } } }
         end{ &ui, scope = tabs }
+        if let b = added { if listed { add_dock_strip_button{ &ui, &dock, button = b } } }
         let mut buffer: [32]u8
         let gid = make_dock_id{ dock, part = "group", node = g }
         if listed {
@@ -721,6 +782,22 @@ namespace ui {
         describe{ &ui, id = strip_id, role = Role::tabs, label = ".strip", value = @as(f32, at), flags }
     }
 
+    // The program's button of the group's strip (set_dock_strip_button): its icon in a title
+    // button's square, its tooltip; a tab stop. A click, or Enter or Space while it has the focus,
+    // is `strip_clicked` with its key, and makes the group the focused one.
+    fn add_dock_strip_button { mut ui: Ui, mut dock: Dock, button: DockStripButton } {
+        let t = ui.theme
+        let add_id = make_id{ ui, name = ".add" }
+        let add = press{ &ui, id = add_id, opts = PressOpts{ focusable = true, tab_stop = true, .. } }
+        add_title_button{ &ui, it = add, icon = button.icon, size = get_mark_size{ theme = t }, side = get_title_button_side{ theme = t }, label = ".add", enabled = true, flags = 0 }
+        add_tooltip{ &ui, anchor = add_id, text = get_text{ ui, span = button.tip } }
+        if add.clicked or (add.focused and take_activation{ &ui, it = add }) {
+            dock.strip_clicked = dock.group
+            dock.strip_key = button.key
+            dock.pressed = dock.group
+        }
+    }
+
     // Cuts each of `widths` to `room` pixels, never below `least`; their sum after.
     fn cut_dock_headers { widths: []mut i32, room: i64, least: i32 } -> i64 {
         let most = @max(room, @as(i64, least))
@@ -734,15 +811,17 @@ namespace ui {
 
     // The strip's scroll offset before its row is begun (state under `region`'s "\x00seen" part:
     // i[0] the tab shown the last time it was looked at, i[1] 1 while the strip had the keyboard
-    // focus, f[0] the scale): kept in logical units when the scale changes; the header of tab `at`
-    // (the tab shown) brought whole into view when the tab shown changed or the strip took the
-    // focus, the one `clicked` when it was clicked; and while a drag's pointer (`drag`) is near an
+    // focus, f[0] the scale, f[1] whether the program's strip button was there, 1, or not, 2):
+    // kept in logical units when the scale changes; the header of tab `at` (the tab shown) brought
+    // whole into view when the tab shown changed, the strip button came or went (`button`: it is
+    // there), or the strip took the focus, the one `clicked` when it was clicked; and while a
+    // drag's pointer (`drag`) is near an
     // end of the row (within a fade of it, or past it in the strip), scrolled that way, as a
     // selection dragged past a region's edge does (`select::get_autoscroll`); at its end when a
     // drag's preview joined the group there in the last frame (`ending`). `view` is the
     // row's width (null before the strip was laid out, when the tab is brought into view in the
     // next frame).
-    fn keep_dock_strip_place { mut ui: Ui, mut dock: Dock, region: Id, widths: []i32, at: usize, clicked: ?usize, view: ?i32, fade: i32, focused: bool, drag: ?Point } {
+    fn keep_dock_strip_place { mut ui: Ui, mut dock: Dock, region: Id, widths: []i32, at: usize, clicked: ?usize, view: ?i32, fade: i32, focused: bool, drag: ?Point, button: bool } {
         let seen_id = make_part_id{ id = region, part = "\x00seen" }
         let mut seen = load_state{ &ui, id = seen_id }
         let scale = get_scale{ ui }
@@ -754,10 +833,16 @@ namespace ui {
         let shown = if at < widths.len { dock.tabs[at] } else { 0 }
         let took = focused and seen.i[1] == 0
         seen.i[1] = if focused { 1 } else { 0 }
+        // The program's strip button come or gone (it may follow the tab shown, which a click
+        // changes after the program was asked): the row's room changed, and the tab shown is
+        // brought into view again.
+        let had = seen.f[1]
+        seen.f[1] = if button { 1.0 } else { 2.0 }
+        let moved = had != 0.0 and had != seen.f[1]
         if let v = view {
             if let k = clicked {
                 scroll_to_dock_header{ &ui, region, widths, k, view = v, fade }
-            } else if at < widths.len and (@as(u64, seen.i[0]) != shown or took) {
+            } else if at < widths.len and (@as(u64, seen.i[0]) != shown or took or moved) {
                 scroll_to_dock_header{ &ui, region, widths, k = at, view = v, fade }
             }
             seen.i[0] = @as(i64, shown)
@@ -828,11 +913,11 @@ namespace ui {
         return Point{ x = wn.x, y = wn.y }
     }
 
-    // A strip's box: the group's width, a control high, a rule along its bottom.
+    // A strip's box: the group's width, get_dock_strip_height high, a rule along its bottom.
     fn make_dock_strip_box { theme: Theme } -> Box {
         let t = theme
         return Box{
-            width = GROW, height = fix{ size = t.control_height }, padding = Insets{ right = t.padding * 0.5, .. }, align_y = Align::center, clip = true,
+            width = GROW, height = fix{ size = get_dock_strip_height{ theme = t } }, padding = Insets{ right = t.padding * 0.5, .. }, align_y = Align::center, clip = true,
             border = color_sides{ color = t.border }, border_width = Insets{ bottom = t.border_width, .. }, ..
         }
     }
@@ -841,11 +926,11 @@ namespace ui {
     // button; at least a control's height.
     fn measure_dock_header { mut ui: Ui, info: DockLabel } -> i32 {
         let t = ui.theme
-        let gap = to_pixels{ ui, length = t.gap * 0.5 }
-        let pad = to_pixels{ ui, length = t.padding }
+        let gap = to_pixels{ ui, length = t.gap * DOCK_TAB_GAP }
         let size = to_font_size{ ui, size = t.font_size }
         let label = get_text{ ui, span = info.text }
-        let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * pad }
+        let pads = to_pixels{ ui, length = t.padding * DOCK_TAB_LEFT } + to_pixels{ ui, length = t.padding * DOCK_TAB_RIGHT }
+        let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = pads }
         if info.dot != null { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_DOT } + gap } }
         if info.closable { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_CLOSE_SIDE } + gap } }
         return pick_max_i32{ a = w, b = to_pixels{ ui, length = t.control_height } }
@@ -877,31 +962,30 @@ namespace ui {
         end{ &ui, scope }
     }
 
-    // A tab's header as it looks, `width` pixels wide: its dot, its label cut to fit, and, for a tab
-    // that closes, its close button (`close`, the button's interaction) or, with none, the button's
-    // room left empty. `on`: the tab shown, joined to its group's content, with an accent line along
-    // its top when `accent` (its group is focused); `over`: under the pointer; `ring`: the focus
-    // ring. `id` is the header's (NO_ID: a drop's preview, which takes no pointer).
-    // `ghost`: the tab as a drop previews it, filled with the colour given (transparent over a
-    // tinted veil, the strip's colour under the tint in a strip so the tab it covers does not show
-    // through), with no frame.
+    // A tab's header as it looks, `width` pixels wide and the strip high: its dot, its label cut to
+    // fit, and, for a tab that closes, its close button (`close`, the button's interaction) or, with
+    // none, the button's room left empty. `on`: the tab shown, its label in the text colour (the
+    // others muted) and a line DOCK_LINE thick along its bottom, over the strip's rule: the focus
+    // ring's colour when `accent` (its group is focused), the strong border's when not; `over`:
+    // under the pointer, a hover fill; `ring`: the focus ring. `id` is the header's (NO_ID: a drop's
+    // preview, which takes no pointer). `ghost`: the tab as a drop previews it, filled with the
+    // colour given (transparent over a tinted veil, the strip's colour under the tint in a strip so
+    // the tab it covers does not show through).
     fn add_dock_tab_look { mut ui: Ui, id: Id, info: DockLabel, width: i32, on: bool, accent: bool, over: bool, close: ?Interaction, ring: bool, ghost: ?Color } {
         let t = ui.theme
         let label = get_text{ ui, span = info.text }
         let mut box = Box{
-            width = fix_pixels{ size = width }, height = fix{ size = t.control_height },
-            padding = Insets{ left = t.padding, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, ..
+            width = fix_pixels{ size = width }, height = fix{ size = get_dock_strip_height{ theme = t } },
+            padding = Insets{ left = t.padding * DOCK_TAB_LEFT, right = t.padding * DOCK_TAB_RIGHT, .. }, gap = t.gap * DOCK_TAB_GAP, align_y = Align::center, ..
         }
         if let fill = ghost {
             box.fill = fill
-        } else if on {
-            box.fill = t.surface
-            box.border = SideColors{ top = if accent { t.accent } else { t.border }, left = t.border, right = t.border, bottom = t.surface }
-            box.border_width = Insets{ left = t.border_width, top = if accent { t.border_width * 2.0 } else { t.border_width }, right = t.border_width, .. }
-            box.radius = Corners{ top_left = t.radius, top_right = t.radius, .. }
-        } else if over {
+        } else if over and not on {
             box.fill = get_row_hover_color{ theme = t }
-            box.radius = Corners{ top_left = t.radius, top_right = t.radius, .. }
+        }
+        if on {
+            box.border = color_sides{ color = if accent { t.focus_ring } else { get_border_strong{ theme = t } } }
+            box.border_width = Insets{ bottom = DOCK_LINE, .. }
         }
         let header = begin_element{ &ui, id, axis = Axis::row, box }
         if let color = info.dot {
@@ -1270,7 +1354,7 @@ namespace ui {
         let space = get_rect{ ui, id = dock.room } ifnull { return false }
         let top = copy.roots[dock.root]
         let mut rects: [64]Rect
-        place_dock_nodes{ layout = copy, node = top, rect = space, scale = get_scale{ ui }, least = DockLeast{ .. }, rects = rects[..] }
+        place_dock_nodes{ layout = copy, node = top, rect = space, scale = get_scale{ ui }, least = DockLeast{ share = dock.opts.least.share, .. }, rects = rects[..] }
         let w = to_pixels{ ui, length = dock.opts.least.w }
         let h = to_pixels{ ui, length = dock.opts.least.h }
         for n in 0..DOCK_NODES {
@@ -1342,7 +1426,7 @@ namespace ui {
             box.clip = true
             box.align_y = Align::center
             let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
-            add_dock_ghost_tabs{ &ui, dock, load, fill = mix_color{ a = t.surface, b = t.accent, amount = @as(f32, DOCK_TINT) / 255.0 } }
+            add_dock_ghost_tabs{ &ui, dock, load, fill = mix_color{ a = get_chrome{ theme = t }, b = t.accent, amount = @as(f32, DOCK_TINT) / 255.0 } }
             end{ &ui, scope = row }
         }
         end{ &ui, scope = overlay }
@@ -1362,7 +1446,7 @@ namespace ui {
             fill = Color{ r = t.accent.r, g = t.accent.g, b = t.accent.b, a = DOCK_TINT },
             border = color_sides{ color = t.accent }, border_width = inset{ by = t.border_width }, radius = round{ radius = t.radius }, ..
         } }
-        let strip = to_pixels{ ui, length = t.control_height }
+        let strip = to_pixels{ ui, length = get_dock_strip_height{ theme = t } }
         if titled and @as(i64, rect.h) >= 3 * @as(i64, strip) {
             let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = make_dock_strip_box{ theme = t } }
             add_dock_ghost_tabs{ &ui, dock, load, fill = Color{ a = 0, .. } }

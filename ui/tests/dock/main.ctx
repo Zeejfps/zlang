@@ -21,8 +21,8 @@
 // the surface, 640 by 400 units: on the left a group that keeps 200 units (Files, which cannot be
 // closed, Search, Output: too many for its strip, whose row scrolls, Output cut at its end), on
 // the right one that shares the rest (main.ctx with a dot, notes.txt, whose panel scrolls,
-// todo.txt). Each tab's menu has the program's item Reveal. Node 0 is the left group (`g0`), node
-// 1 the right (`g1`), node 2 the split (`s2`).
+// todo.txt; with `adds`, a strip button, New file, keyed by the tab shown; `adds_left` gives the
+// left group one too). Each tab's menu has the program's item Reveal. Node 0 is the left group (`g0`), node 1 the right (`g1`), node 2 the split (`s2`).
 
 struct DockScene {
     layout: ui::DockLayout,
@@ -35,10 +35,15 @@ struct DockScene {
     revealed: u64,                  // the tab whose Reveal was picked
     focus: u64,                     // a tab to focus_dock_tab in the next frame, then 0
     hides: u64,                     // a tab marked keep_dock_tab_hidden (0: none)
+    adds: bool,                     // the right group has a strip button (New file), its key the tab shown
+    adds_left: bool,                // the left group has one too
+    added: u32,                     // frames whose dock said a strip button was clicked
+    added_group: u8,                // the group it said, the last time
+    added_key: u64,                 // and the key
 }
 
 fn make_dock_scene {} -> DockScene {
-    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0 }
+    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0, adds = false, adds_left = false, added = 0, added_group = ui::DOCK_NONE, added_key = 0 }
 }
 
 fn get_tab_label { id: u64 } -> []u8 {
@@ -58,6 +63,10 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
                 let dot: ?ui::Color = if id == 3 { t.success } else { null }
                 ui::set_dock_tab{ &ui, &dock, label = get_tab_label{ id }, dot, closable = id != 1 }
                 if id == s.hides { ui::keep_dock_tab_hidden{ &dock } }
+                let g = dock.group
+                if dock.layout.nodes[g].shown == id and ((s.adds and g == 1) or (s.adds_left and g == 0)) {
+                    ui::set_dock_strip_button{ &ui, &dock, icon = ui::lucide::plus, tip = "New file", key = id }
+                }
                 let menu = ui::begin_dock_tab_menu{ &ui, &dock }
                 if menu.open {
                     if ui::add_menu_item{ &ui, label = "Reveal", opts = ui::Opts{ .. } } { s.revealed = id }
@@ -76,6 +85,11 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
     }
     ui::end{ &ui, scope = dock.scope }
     if dock.changed { s.changes = s.changes + 1 }
+    if dock.strip_clicked != ui::DOCK_NONE {
+        s.added = s.added + 1
+        s.added_group = dock.strip_clicked
+        s.added_key = dock.strip_key
+    }
     for k in 0..@as(usize, dock.closed_count) {
         if s.closed_count < 32 {
             s.closed[s.closed_count] = dock.closed[k]

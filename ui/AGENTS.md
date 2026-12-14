@@ -531,7 +531,9 @@ ui/
                 break_long_text (broken before it is recorded), add_edited_text (EditMarks: selection, caret,
                 hint), find_text_line, locate_text_caret (TextCaret), pick_text_line; a tall element its caller
                 draws a view at a time (12.14, what the long text draws through): LongPlace, LongView,
-                find_long_place, begin_long_view, end_long_view
+                find_long_place, begin_long_view, end_long_view; a diff view unwrapped (DiffLook.wrap false:
+                its lines scroll across, take_shift; only the columns in view drawn from a line's marks,
+                LineColumn and mark_columns; its gutter painted over the code; its bar, add_across_bar)
     select.ctx  selectable text (12.12): TextSpot (END_PART, END_AT), TextSelection (the program's: make_text_selection,
                 has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
                 end_selection (true: Ctrl+C asked for a copy),
@@ -553,7 +555,7 @@ ui/
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
     theme.ctx   make_dark_theme, make_light_theme, set_theme (the one place derive_theme runs), derive_theme,
                 the derived roles' get_* (get_control_hovered, get_success_surface, get_diff_added, get_mark_fill,
-                ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
+                get_chrome: a strip's or a bar's fill, get_border_focused: the focused peer's frame, ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
                 find_low_contrast (PLAN.md section 12.1); code's colours (12.15): DARK_CODE, LIGHT_CODE, CODE_ROLES,
                 get_code_color (a role's colour, worked out, opaque, and held to 4.5 on the field and the
@@ -592,7 +594,8 @@ ui/
     plot.ctx    add_plot
     color.ctx   add_color_edit (its channel letters are messages, in a column as wide as the widest)
     nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state
-    split.ctx   SplitSize (keep units or share), SplitOpts (least in units, or least_pixels), MAX_SPLIT_SIZE, Split, begin_split, next_split_part (a loop over two to
+    split.ctx   SplitSize (keep units or share), SplitOpts (least in units, or least_pixels; `rule`: a bar's rule at rest; `share_least`: the room the
+                shared parts keep at least, raise_share_least), MAX_SPLIT_SIZE, Split, begin_split, next_split_part (a loop over two to
                 eight parts; the bars recorded after the parts, over their content); share_split, spread_pixels
                 (the parts' pixels: kept sizes, shares by edges at the nearest pixel), put_split_pixels (a move
                 written back into the program's sizes)
@@ -606,7 +609,10 @@ ui/
                 (a root in pixels, as the splitters lay it out: a drop's preview and its least-size check)
     dock.ctx    DockOpts (`windows`: the DockWindows the docks of several windows share), DockStep, Dock, begin_dock,
                 next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
-                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden; strips (a row of every tab that scrolls, faded where tabs are past its ends; ▾ list of every tab, ⋮ menu), drags (drag.ctx), drops, keys; across
+                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden, set_dock_strip_button (a program's button after
+                a group's tabs, a tab stop: `strip_clicked` and `strip_key` after the loop), get_dock_strip_height; groups as framed cards (the focused
+                one's frame border_focused), strips in the chrome (a row of every tab that scrolls, faded where tabs are
+                past its ends; the shown tab's line along its foot; ▾ list of every tab, ⋮ menu), drags (drag.ctx), drops, keys; across
                 windows (12.6): DockCarry (what is dragged), the drag published, another window's previewed, the tab
                 menu's Open in a new window and Dock back, add_dock_outline (the preview window's picture);
                 `changed` and `closed` after the loop
@@ -826,8 +832,8 @@ ui/
                                    find_rect, is_rect, hover_node, press_and_move, click_right, has_node_flag
   tests/dock/                      the dock (12.4, 12.6): main.ctx (the scene), layout.ctx (the calls without a Ui, the
                                    property test over random moves and the floating calls, pixels, saving), widget.ctx
-                                   (every behaviour at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x,
-                                   dock-en-XA), strip.ctx (a strip that overflows: the wheel, resizing, the scale, the fades,
+                                   (every behaviour at scales 1 and 1.5, the strip button; goldens golden/dock-1x,
+                                   dock-1.5x, dock-en-XA), strip.ctx (a strip that overflows: the wheel, resizing, the scale, the fades,
                                    the tab shown brought into view, autoscroll, the preview scrolled; goldens
                                    golden/dock-strip-1x, dock-strip-1.5x), float.ctx (floating roots, last places, saving version 2 without a
                                    Ui), hidden.ctx (hidden tabs: shown again where they were, saved, the widget hiding

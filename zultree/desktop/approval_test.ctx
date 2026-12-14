@@ -201,8 +201,8 @@ namespace approval_cards {
     const WAITING: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"one\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"two\"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"session_lost\",\"session\":\"s-1\",\"why\":\"No conversation found\"}}]}"
 
     // Your message waiting for the agent's turn says so, and Remove takes it out; once removed it
-    // says it won't run. A session lost says why. Between turns the header says whether the
-    // agent's process runs.
+    // says it won't run. A session lost says why. Between turns the agent's chip says whether its
+    // process runs.
     #test
     fn a_waiting_message_is_removed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -224,7 +224,10 @@ namespace approval_cards {
         @expect(&t, find_labeled{ ui = p.ui, label = "remove" } == null)
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":5,\"last_time\":10,\"process\":false,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\",\"process\":false}]}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
-        @expect(&t, has_shape{ ui = p.ui, text = "agent closed" })
+        // the agent's chip says its process closed, in its tooltip
+        let agent = desk::find_agent{ agents = list::items{ list = desk::get_client{ app, server = 0 }.agents }, thread = 4, number = 1 }
+        @require(&t, agent != null)
+        @expect(&t, desk::get_agent_state{ lang = p.ui.lang, a = agent } == "agent closed")
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
 

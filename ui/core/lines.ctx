@@ -44,12 +44,25 @@ namespace ui {
     // `hashed` says `hash` is of the text they were broken for (a splice leaves it unknown, and
     // the next version that only grew is then broken whole). `spare` is where a splice breaks the
     // lines it makes again.
+    // Unwrapped (a diff view that scrolls sideways, DiffLook.wrap false): `widest` is its widest
+    // line, and `columns` marks across its long lines (LineColumn), made for break `columns_for`.
     struct TextLines {
         lines: list::List(text::Line, heap::Heap),
         spare: list::List(text::Line, heap::Heap),
         width: i32 = -1, size: i32 = 0, font: Font = Font{ .. }, version: u32 = 0, len: usize = 0, hash: u64 = 0, hashed: bool = false, ready: bool = false,
         breaks: u32 = 0, from: usize = 0,
+        columns: list::List(LineColumn, heap::Heap), columns_for: u32 = 0, widest: i32 = 0,
     }
+
+    // A mark across a long unwrapped line: byte `at` (a unit's start) is `x` pixels from the line's
+    // start. A frame draws the part of the line in view from the last mark before it, so a
+    // minified line of a megabyte costs the bytes that show and COLUMN_STEP more, never the line.
+    struct LineColumn { at: u32 = 0, x: f32 = 0.0 }
+
+    // How many bytes apart a long line's marks are (a line of more has them).
+    const COLUMN_STEP: usize = 512
+    // The width an unwrapped text is broken at: none of its lines wraps.
+    const NO_WRAP: i32 = 1000000000
 
     // How many lines the breaks grow by at a time.
     const LINES_CHUNK: usize = 1024
@@ -58,12 +71,16 @@ namespace ui {
 
     // Empty breaks on `heap`, which must outlive them.
     fn make_text_lines { heap: *mut heap::Heap } -> TextLines {
-        return TextLines{ lines = list::new(text::Line){ realloc = heap::alloc, heap }, spare = list::new(text::Line){ realloc = heap::alloc, heap }, .. }
+        return TextLines{
+            lines = list::new(text::Line){ realloc = heap::alloc, heap }, spare = list::new(text::Line){ realloc = heap::alloc, heap },
+            columns = list::new(LineColumn){ realloc = heap::alloc, heap }, ..
+        }
     }
 
     fn free_text_lines { mut lines: TextLines } {
         list::free{ list = &lines.lines }
         list::free{ list = &lines.spare }
+        list::free{ list = &lines.columns }
         lines.ready = false
     }
 
@@ -78,7 +95,7 @@ namespace ui {
     // where it was.
     fn add_long_text { mut ui: Ui, id: []u8, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
         if not tree::can_record{ &ui } { return }
-        let long = text_lines::break_long{ &ui, own = make_id{ ui, name = id }, text, style, box, &lines, version } ifnull { return }
+        let long = text_lines::break_long{ &ui, own = make_id{ ui, name = id }, text, style, box, &lines, version, look = DiffLook{ .. } } ifnull { return }
         _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ .. } }
     }
 
@@ -112,9 +129,15 @@ namespace ui {
     // left of the text inside its padding (`gutter`, logical units); and the fill of a hunk's
     // header (`hunk`; added and removed lines are on the theme's diff fills). A note's paragraph
     // and the gutter's numbers are the theme's muted text.
+    // `wrap` false: its lines never wrap and scroll sideways instead (the wheel turned across, or
+    // with Shift; Left and Right while the widget `keys` names has the focus; a bar along the
+    // bottom of what shows of it, its thumb dragged or its track clicked), its gutter and padding
+    // staying where they are, on `ground` (the colour under the text; null: the theme's surface),
+    // and only the lines and the columns in view drawn.
     struct DiffLook {
         paras: []DiffPara = slice::empty(DiffPara){}, spans: []CodeSpan = slice::empty(CodeSpan){},
         gutter: f32 = 0.0, hunk: Color = Color{ r = 0, g = 0, b = 0, a = 0 },
+        wrap: bool = true, keys: Id = NO_ID, ground: ?Color = null,
     }
 
     // Where a byte of a long text stands: its line and how far across the line, in pixels from
@@ -126,14 +149,14 @@ namespace ui {
     // them (the editor, whose height follows its lines).
     fn break_long_text { mut ui: Ui, id: Id, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
         if not ui.in_frame { return }
-        _ = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version }
+        _ = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version, look = DiffLook{ .. } }
     }
 
     // A long text being edited, `id` its id (made by the caller): add_long_text's element with
     // `marks` drawn on the lines in view.
     fn add_edited_text { mut ui: Ui, id: Id, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, marks: EditMarks } {
         if not tree::can_record{ &ui } { return }
-        let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
+        let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version, look = DiffLook{ .. } } ifnull { return }
         _ = text_lines::draw_long{ &ui, long, text, box, lines, marks }
     }
 
@@ -207,7 +230,8 @@ namespace ui {
     // (from the content's top, inside the padding) to draw this frame: `lo` to `hi`, what its
     // view will show foreseen at the frame's start (as a long text foresees it) with a view's
     // height more each side, not held to the content.
-    struct LongView { scope: Scope = Scope{ .. }, element: u32 = tree::NONE, open: bool = false, lo: i64 = 0, hi: i64 = 0 }
+    // `shown_hi`: the bottom of what the view shows, foreseen, in the same pixels (no margin).
+    struct LongView { scope: Scope = Scope{ .. }, element: u32 = tree::NONE, open: bool = false, lo: i64 = 0, hi: i64 = 0, shown_hi: i64 = 0 }
 
     // Where the element `id`, laid out by `box`, is (LongPlace).
     fn find_long_place { ui: Ui, id: Id, box: Box } -> LongPlace {
@@ -260,7 +284,7 @@ namespace ui {
         b.height = fix_pixels{ size = hold_pixels{ v = height + pads_y } }
         let scope = begin_element{ &ui, id = place.id, axis = Axis::column, box = b }
         let element = tree::get_open{ ui }
-        return LongView{ scope, element, open = element != tree::NONE, lo = view_lo - top - margin, hi = view_hi - top + margin }
+        return LongView{ scope, element, open = element != tree::NONE, lo = view_lo - top - margin, hi = view_hi - top + margin, shown_hi = view_hi - top }
     }
 
     // Ends the element of `view`, noting the pixels of its content the caller drew (`drawn_lo` to
@@ -278,15 +302,20 @@ namespace ui {
     namespace text_lines {
         // A long text being recorded, once its breaks are made: how it draws, its line height,
         // and where it is (`place`: its id, padding, the width it was broken at).
+        // Unwrapped (`across`): the lines' offset sideways (`shift`, pixels) and the widest line,
+        // which a frame scrolls between; its element's id (`own`; its bar's parts' ids are of it).
         struct Long {
             font: Font, size: i32, color: Color, effect: TextEffect, align: Align,
             lh: i64, place: LongPlace,
+            across: bool = false, shift: i32 = 0, widest: i32 = 0, own: Id = NO_ID,
         }
 
         // A long text's look, where it was, and its breaks made at the width it will get: its
         // element's in the last frame, else its region's view's (less the padding). Null for a
         // font that is not registered (reported).
-        fn break_long { mut ui: Ui, own: Id, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } -> ?Long {
+        // `look`: a diff view's (unwrapped where look.wrap is false: broken at newlines only, its
+        // offset sideways moved by this frame's wheel, keys and bar, take_shift).
+        fn break_long { mut ui: Ui, own: Id, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, look: DiffLook } -> ?Long {
             let font = style.font ifnull ui.theme.font
             let size = to_font_size{ ui, size = style.size ifnull ui.theme.font_size }
             if not draw::has_font{ list = ui.draw, font } {
@@ -297,11 +326,19 @@ namespace ui {
             // Where it was laid out in the last frame (as the layout left it: its top and its inner
             // width, held at 0), which the check after the solve compares with too.
             let place = find_long_place{ ui, id = own, box }
-            break_text{ &ui, &lines, text, font, size, width = place.width, version }
-            return Long{
+            let across = not look.wrap
+            break_text{ &ui, &lines, text, font, size, width = if across { NO_WRAP } else { place.width }, version }
+            let mut long = Long{
                 font, size, color = style.color ifnull ui.theme.text, effect = to_pixel_effect{ ui, effect = style.effect }, align = style.align,
-                lh, place,
+                lh, place, own, ..
             }
+            if across {
+                mark_columns{ &ui, &lines, text, font, size }
+                long.across = true
+                long.widest = lines.widest
+                long.shift = take_shift{ &ui, own, keys = look.keys, widest = lines.widest, width = place.width }
+            }
+            return long
         }
 
         // Whether a line starting at byte `at` starts a paragraph: the text's start, or just after a
@@ -313,7 +350,77 @@ namespace ui {
         // Where line `index` of a long text starts across, from its element's left edge (its
         // padding and its alignment in the width it was broken at).
         fn get_line_x { long: Long, line: text::Line } -> i32 {
+            if long.across { return sub_pixels{ a = long.place.pad.left, b = long.shift } }
             return add_pixels{ a = long.place.pad.left, b = layout::align_spare{ spare = sub_pixels{ a = long.place.width, b = line.width }, align = long.align } }
+        }
+
+        // An unwrapped text's widest line and its long lines' marks (LineColumn), made once a
+        // break: a pass over each long line's units.
+        fn mark_columns { mut ui: Ui, mut lines: TextLines, text: []u8, font: Font, size: i32 } {
+            if lines.columns_for == lines.breaks and lines.ready { return }
+            list::clear{ list = &lines.columns }
+            lines.widest = 0
+            for line in list::items{ list = lines.lines } {
+                lines.widest = pick_max_i32{ a = lines.widest, b = line.width }
+                if @as(usize, line.end - line.start) <= COLUMN_STEP { continue }
+                let bytes = text[line.start..line.end]
+                let mut it = text::start_units{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes }
+                let mut x: f32 = 0.0
+                let mut last: usize = 0
+                while true {
+                    let u = text::next_unit{ &it } ifnull { break }
+                    if u.start >= last + COLUMN_STEP {
+                        list::push{ list = &lines.columns, item = LineColumn{ at = line.start + @as(u32, u.start), x } } iferr { break }
+                        last = u.start
+                    }
+                    x = x + u.advance
+                }
+            }
+            lines.columns_for = lines.breaks
+        }
+
+        // An unwrapped text's offset sideways this frame (state under its element's part
+        // "\x00across": i[0] the offset, i[1] the offset when the thumb was pressed, f[0] a smooth
+        // wheel's leftover, f[1] the thumb's travel in the last frame): moved by the wheel across
+        // over it (Shift and the wheel is the wheel across, core/scroll.ctx), by Left and Right
+        // while `keys` has the focus, by its bar's thumb dragged and its track clicked (a view's
+        // width towards the click), and held to the widest line less the view (`width`).
+        fn take_shift { mut ui: Ui, own: Id, keys: Id, widest: i32, width: i32 } -> i32 {
+            let state_id = scroll::get_part_id{ id = own, part = "\x00across" }
+            let thumb_id = scroll::get_part_id{ id = own, part = "\x00across_thumb" }
+            let track_id = scroll::get_part_id{ id = own, part = "\x00across_track" }
+            let mut v = load_state{ &ui, id = state_id }
+            let max = pick_max_i32{ a = 0, b = sub_pixels{ a = widest, b = width } }
+            let step = to_pixels{ ui, length = scroll::WHEEL_STEP }
+            let mut x = scroll::hold_offset{ v = v.i[0] }
+            let dx = take_wheel_x{ &ui, id = own }
+            if dx != 0.0 {
+                let turn = scroll::turn_wheel{ offset = x, notches = dx, rest = v.f[0], step, max }
+                x = turn.offset
+                v.f[0] = turn.rest
+            }
+            if keys != NO_ID and is_focused{ ui, id = keys } {
+                if take_key{ &ui, key = Key::left, mods = 0 } { x = sub_pixels{ a = x, b = step } }
+                if take_key{ &ui, key = Key::right, mods = 0 } { x = add_pixels{ a = x, b = step } }
+            }
+            let grip = PressOpts{ focusable = false, .. }
+            let thumb = press{ &ui, id = thumb_id, opts = grip }
+            if thumb.pressed { v.i[1] = @as(i64, x) }
+            if thumb.held {
+                x = scroll::drag_thumb{ start = scroll::hold_offset{ v = v.i[1] }, drag = thumb.drag_x, max, travel = round_pixels{ v = v.f[1] } }
+                hold_cursor{ &ui, cursor = Cursor::arrow }
+            }
+            let track = press{ &ui, id = track_id, opts = grip }
+            if track.clicked and not thumb.hovered {
+                if let tr = get_rect{ ui, id = thumb_id } {
+                    let p = get_pointer{ ui }
+                    if p.x < tr.x { x = sub_pixels{ a = x, b = width } } else if p.x >= add_pixels{ a = tr.x, b = tr.w } { x = add_pixels{ a = x, b = width } }
+                }
+            }
+            x = clamp_i32{ v = x, lo = 0, hi = max }
+            v.i[0] = @as(i64, x)
+            store_state{ &ui, id = state_id, values = v }
+            return x
         }
 
         // The element of a long text broken by break_long, laid out by `box`, and the lines of it
@@ -331,7 +438,10 @@ namespace ui {
             let most = (@as(i64, MAX_PIXELS) - pads_y) / lh
             let shown: usize = if @as(i64, n) > most { @as(usize, if most > 0 { most } else { 0 }) } else { n }
             if shown < n { report_drop{ &ui, kind = ProblemKind::lines_full } }
-            let full = @as(i64, shown) * lh
+            // Unwrapped and wider than its view: room for its bar below the last line.
+            let bar = long.across and long.widest > long.place.width
+            let bar_h = if bar { scroll::get_thickness{ ui } } else { 0 }
+            let full = @as(i64, shown) * lh + @as(i64, bar_h)
 
             let view = begin_long_view{ &ui, place = long.place, box, height = full, least = lh }
             let element = view.element
@@ -404,7 +514,7 @@ namespace ui {
                         let w = add_pixels{ a = add_pixels{ a = long.place.width, b = pad.left }, b = pad.right }
                         paint_rect{ &ui, rect = Rect{ x = 0, y, w, h = @as(i32, lh) }, style = RectStyle{ fill = f, .. } }
                     }
-                    if p.start == line.start and gutter_px > 0 {
+                    if p.start == line.start and gutter_px > 0 and not long.across {
                         let left = sub_pixels{ a = pad.left, b = gutter_px }
                         let half = gutter_px / 2
                         draw_number{ &ui, font, size, n = p.old, right = add_pixels{ a = left, b = half - @as(i32, lh / 3) }, y }
@@ -412,6 +522,13 @@ namespace ui {
                     }
                 }
                 i = i + 1
+                // Unwrapped: what shows of the line, then the gutter and the padding on its left
+                // painted over what scrolled under them, and its numbers.
+                if long.across {
+                    draw_across{ &ui, long, text, line, y, lo, hi, paras, spans, kind, all = lines }
+                    cover_gutter{ &ui, long, y, kind, look, gutter_px, first_line = paras.len > 0 and paras[para].start == line.start, p = if paras.len > 0 { paras[para] } else { DiffPara{ .. } } }
+                    continue
+                }
                 if line.end <= line.start { continue }
                 let x = get_line_x{ long, line }
                 // A line of more bytes than a view can show (spaces that hang past the edge) is drawn
@@ -455,8 +572,106 @@ namespace ui {
                     paint_rect{ &ui, rect = Rect{ x, y, w = marks.width, h = @as(i32, lh) }, style = RectStyle{ fill = marks.color, .. } }
                 }
             }
+            if bar and view.open { add_across_bar{ &ui, long, bottom = @min(view.shown_hi, full), bar_h } }
             end_long_view{ &ui, place = long.place, view, drawn_lo = first * lh, drawn_hi = stop * lh, full }
             return element
+        }
+
+        // What shows of an unwrapped line at `y`: its bytes in the view across (the offset to it
+        // and the view's width), found from the line's last mark before the view (LineColumn), so
+        // a long line costs what shows; their selected part (`lo` to `hi`) behind them; in their
+        // spans' colours (a diff view's, the first found by halving), else the text's.
+        fn draw_across { mut ui: Ui, long: Long, text: []u8, line: text::Line, y: i32, lo: usize, hi: usize, paras: []DiffPara, spans: []CodeSpan, kind: DiffLine, all: TextLines } {
+            if line.end <= line.start or line.width <= long.shift { return }
+            let font = long.font
+            let size = long.size
+            // The last mark of the line at or before the view's left edge.
+            let mut from = @as(usize, line.start)
+            let mut base: f32 = 0.0
+            let marks = list::items{ list = all.columns }
+            let mut a: usize = 0
+            let mut b = marks.len
+            while a < b {
+                let mid = (a + b) / 2
+                if marks[mid].at <= line.start { a = mid + 1 } else { b = mid }
+            }
+            let mut k = a
+            while k < marks.len and marks[k].at < line.end and floor_pixels{ v = marks[k].x } <= long.shift {
+                from = @as(usize, marks[k].at)
+                base = marks[k].x
+                k = k + 1
+            }
+            let base_px = floor_pixels{ v = base }
+            let bytes_all = text[from..line.end]
+            let u = text::find_units_in{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes_all, from = sub_pixels{ a = long.shift, b = base_px }, to = add_pixels{ a = sub_pixels{ a = long.shift, b = base_px }, b = long.place.width } }
+            if u.end <= u.start { return }
+            let start = from + u.start
+            let end = from + u.end
+            let bytes = text[start..end]
+            let x = add_pixels{ a = sub_pixels{ a = long.place.pad.left, b = long.shift }, b = add_pixels{ a = base_px, b = u.x } }
+            if hi > lo and hi > start and lo < end {
+                let s0 = if lo > start { lo - start } else { 0 }
+                let s1 = if hi < end { hi - start } else { end - start }
+                let px0 = text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes, index = s0 }
+                let px1 = text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes, index = s1 }
+                if px1 > px0 {
+                    paint_rect{ &ui, rect = Rect{ x = add_pixels{ a = x, b = px0 }, y, w = sub_pixels{ a = px1, b = px0 }, h = @as(i32, long.lh) }, style = RectStyle{ fill = ui.theme.selection, .. } }
+                }
+            }
+            if paras.len > 0 {
+                let color = if kind == DiffLine::note { ui.theme.text_muted } else { long.color }
+                _ = draw_spans{ &ui, font, size, x, y, bytes, from = @as(u32, start), spans, at_span = find_span{ spans, at = @as(u32, start) }, color }
+            } else {
+                paint_text{ &ui, font, size, x, y, text = bytes, color = long.color }
+            }
+        }
+
+        // An unwrapped diff line's gutter and left padding at `y`, painted over the code that
+        // scrolled under them: the ground, the line's fill, and on a paragraph's first line its
+        // numbers (`p`).
+        fn cover_gutter { mut ui: Ui, long: Long, y: i32, kind: DiffLine, look: DiffLook, gutter_px: i32, first_line: bool, p: DiffPara } {
+            let pad = long.place.pad
+            if pad.left <= 0 { return }
+            let h = @as(i32, long.lh)
+            paint_rect{ &ui, rect = Rect{ x = 0, y, w = pad.left, h }, style = RectStyle{ fill = look.ground ifnull ui.theme.surface, .. } }
+            let fill: ?Color = match kind { added => ui.theme.diff_added, removed => ui.theme.diff_removed, hunk => look.hunk, else => null }
+            if let f = fill { paint_rect{ &ui, rect = Rect{ x = 0, y, w = pad.left, h }, style = RectStyle{ fill = f, .. } } }
+            if first_line and gutter_px > 0 {
+                let left = sub_pixels{ a = pad.left, b = gutter_px }
+                let half = gutter_px / 2
+                draw_number{ &ui, font = long.font, size = long.size, n = p.old, right = add_pixels{ a = left, b = half - @as(i32, long.lh / 3) }, y }
+                draw_number{ &ui, font = long.font, size = long.size, n = p.new, right = add_pixels{ a = left, b = gutter_px - @as(i32, long.lh / 3) }, y }
+            }
+        }
+
+        // An unwrapped text's bar across, `bar_h` high, along the bottom of what shows of it
+        // (`bottom`, pixels of its content, foreseen): a track the width of its lines' view with a
+        // thumb as long as the view's part of the widest line, where the offset puts it; its
+        // parts' ids are the element's (take_shift reads them), its thumb's travel kept for the
+        // next frame's drag.
+        fn add_across_bar { mut ui: Ui, long: Long, bottom: i64, bar_h: i32 } {
+            let pad = long.place.pad
+            let w = long.place.width
+            if w <= 0 or bar_h <= 0 { return }
+            let y = hold_pixels{ v = @as(i64, pad.top) + bottom - @as(i64, bar_h) }
+            let thumb_id = scroll::get_part_id{ id = long.own, part = "\x00across_thumb" }
+            let track_id = scroll::get_part_id{ id = long.own, part = "\x00across_track" }
+            let widest = pick_max_i32{ a = 1, b = long.widest }
+            let least = to_pixels{ ui, length = scroll::MIN_THUMB }
+            let thumb_w = clamp_i32{ v = @as(i32, @as(i64, w) * @as(i64, w) / @as(i64, widest)), lo = @min(least, w), hi = w }
+            let travel = sub_pixels{ a = w, b = thumb_w }
+            let max = pick_max_i32{ a = 1, b = sub_pixels{ a = long.widest, b = w } }
+            let at = @as(i32, @as(i64, travel) * @as(i64, long.shift) / @as(i64, max))
+            let state_id = scroll::get_part_id{ id = long.own, part = "\x00across" }
+            let mut v = load_state{ &ui, id = state_id }
+            v.f[1] = @as(f32, travel)
+            store_state{ &ui, id = state_id, values = v }
+            let thumb_it = press{ &ui, id = thumb_id, opts = PressOpts{ focusable = false, .. } }
+            let fill = if thumb_it.held { ui.theme.accent } else if thumb_it.hovered { ui.theme.text_muted } else { ui.theme.border }
+            let track = begin_element{ &ui, id = track_id, axis = Axis::row, box = Box{ pixels = Rect{ x = pad.left, y, w, h = bar_h }, .. } }
+            let thumb = begin_element{ &ui, id = thumb_id, axis = Axis::row, box = Box{ pixels = Rect{ x = at, y = 0, w = thumb_w, h = bar_h }, fill, radius = round{ radius = ui.theme.scrollbar * 0.5 }, .. } }
+            end{ &ui, scope = thumb }
+            end{ &ui, scope = track }
         }
 
         // The paragraph a byte is in: the last whose start is at or before it.

@@ -52,7 +52,7 @@ namespace desk {
     fn add_start_button { mut ui: ui::Ui, mut app: App } {
         if not can_start_now{ app } or count_servers{ app } > 1 { return }
         let lang = ui.lang
-        if ui::add_button{ &ui, label = tr::status_start{ lang }, opts = ui::Opts{ id = "start", icon = ui::lucide::play, tip = tr::status_start_tooltip{ lang }, box = ui::Box{ height = ui::fix{ size = ui.theme.control_height - 4.0 }, .. }, .. } } {
+        if add_status_button{ &ui, name = "start", label = tr::status_start{ lang }, icon = ui::lucide::play, color = ui.theme.info, tip = tr::status_start_tooltip{ lang }, chevron = false } {
             app.start_open = true
         }
     }
