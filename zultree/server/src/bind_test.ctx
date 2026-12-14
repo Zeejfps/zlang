@@ -81,13 +81,18 @@ namespace bind_tests {
         @expect(&t, parse_options{ args = ["stop", "--insecure-bind"] } is bad_usage)
     }
 
+    fn find_place { args: [][]u8 } -> !bind::PairPlace {
+        let o = try parse_options{ args }
+        return bind::find_pair_place{ ips = o.binds[..o.binds_len] }
+    }
+
     fn parse_local { args: [][]u8 } -> !net::Address {
         return find_local_address{ options = try parse_options{ args } }
     }
 
     // This machine's commands reach the server through a loopback address it listens on, the
-    // loopback address of every address it listens on, else the first; pair's link names the
-    // first that is neither.
+    // loopback address of every address it listens on, else the first; a pairing's link names
+    // the first that is neither, and none on every address or loopback alone.
     #test
     fn commands_reach_the_server_through_a_local_address { mut t: Test } -> ! {
         @expect(&t, try parse_local{ args = ["stop"] } == net::Address{ ip = net::LOOPBACK_V4, port = 7421 })
@@ -95,15 +100,15 @@ namespace bind_tests {
         @expect(&t, try parse_local{ args = ["stop", "--bind", "100.64.0.7"] } == net::Address{ ip = try net::parse_ip{ text = "100.64.0.7" }, port = 7421 })
         @expect(&t, try parse_local{ args = ["stop", "--bind", "100.64.0.7", "--bind", "0.0.0.0"] } == net::Address{ ip = net::LOOPBACK_V4, port = 7421 })
         @expect(&t, try parse_local{ args = ["stop", "--bind", "[::]"] } == net::Address{ ip = net::LOOPBACK_V6, port = 7421 })
-        let mut hb: [64]u8
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "127.0.0.1", "--bind", "100.64.0.7"] }, into = hb[..] } == "100.64.0.7")
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "[::1]", "--bind", "[fd7a:115c:a1e0::1]"] }, into = hb[..] } == "fd7a:115c:a1e0::1")
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair"] }, into = hb[..] } == "127.0.0.1")
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "0.0.0.0"] }, into = hb[..] } == "127.0.0.1")
-        // Loopback alone: the address it listens on, not 127.0.0.1 where it doesn't.
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "[::1]"] }, into = hb[..] } == "::1")
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "127.0.0.2"] }, into = hb[..] } == "127.0.0.2")
-        @expect(&t, find_pair_host{ options = try parse_options{ args = ["pair", "--bind", "[::]"] }, into = hb[..] } == "::1")
+        // Where a pairing's link goes: the first address neither loopback nor every address; on
+        // every address, one the server can't name; on loopback alone, the loopback address.
+        @expect(&t, try find_place{ args = ["pair", "--bind", "127.0.0.1", "--bind", "100.64.0.7"] } == bind::PairPlace{ reach = proto::PairReach::host, ip = try net::parse_ip{ text = "100.64.0.7" } })
+        @expect(&t, try find_place{ args = ["pair", "--bind", "[::1]", "--bind", "[fd7a:115c:a1e0::1]"] } == bind::PairPlace{ reach = proto::PairReach::host, ip = try net::parse_ip{ text = "fd7a:115c:a1e0::1" } })
+        @expect(&t, try find_place{ args = ["pair"] } == bind::PairPlace{ reach = proto::PairReach::loopback, ip = net::LOOPBACK_V4 })
+        @expect(&t, try find_place{ args = ["pair", "--bind", "[::1]"] } == bind::PairPlace{ reach = proto::PairReach::loopback, ip = net::LOOPBACK_V6 })
+        @expect(&t, try find_place{ args = ["pair", "--bind", "0.0.0.0"] } == bind::PairPlace{ reach = proto::PairReach::every, .. })
+        @expect(&t, try find_place{ args = ["pair", "--bind", "[::]"] } == bind::PairPlace{ reach = proto::PairReach::every, .. })
+        @expect(&t, try find_place{ args = ["pair", "--bind", "0.0.0.0", "--bind", "100.64.0.7"] } == bind::PairPlace{ reach = proto::PairReach::host, ip = try net::parse_ip{ text = "100.64.0.7" } })
         let host = try parse_options{ args = ["pair", "--bind", "100.64.0.7", "--host", "relay.example"] }
         @expect(&t, host.host == "relay.example")
     }
@@ -368,8 +373,8 @@ namespace bind_tests {
         for text in ["100.64.0.7", "100.127.255.255"] { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::shared_range) }
         for text in ["0.0.0.0", "::"] { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::every) }
         for text in ["192.168.1.20", "100.128.0.1", "2001:db8::7"] { @expect(&t, bind::find_risk{ ip = try net::parse_ip{ text } } == bind::Risk::other) }
-        for host in ["192.168.1.20", "8.8.8.8", "2001:db8::7", "0.0.0.0"] { @expect(&t, is_exposed_host{ host }) }
-        for host in ["127.0.0.1", "::1", "100.64.0.7", "fd7a:115c:a1e0::1", "relay.example", "localhost"] { @expect(&t, not is_exposed_host{ host }) }
+        for host in ["192.168.1.20", "8.8.8.8", "2001:db8::7", "0.0.0.0"] { @expect(&t, bind::is_exposed_host{ host }) }
+        for host in ["127.0.0.1", "::1", "100.64.0.7", "fd7a:115c:a1e0::1", "relay.example", "localhost"] { @expect(&t, not bind::is_exposed_host{ host }) }
     }
 
     // Connections without a token shown are counted: at most `most` in all, and `peer_most` of a

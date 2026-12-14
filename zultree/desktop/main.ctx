@@ -600,10 +600,13 @@ fn notify_wanted { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::S
     std::list::clear{ list = &shell.app.wanted }
 }
 
-// The servers' countdowns ("reconnecting in 4 s"): a tick asked for when the next one shows
-// another number. Whether one changed since the last tick.
+// The servers' countdowns ("reconnecting in 4 s") and the Devices dialog's code's ("9:41
+// left"): a tick asked for when the next one shows another number. Whether one changed since the
+// last tick.
 fn follow_retries { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl } -> bool {
-    let next = desk::find_retry_change{ app = shell.app } ifnull { return false }
+    let retry = desk::find_retry_change{ app = shell.app }
+    let code = desk::find_code_change{ app = shell.app }
+    let next = if let r = retry { if let k = code { @min(r, k) } else { r } } else { code ifnull { return false } }
     ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, next) / 1000.0 }
     return true
 }

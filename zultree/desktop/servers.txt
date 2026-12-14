@@ -3,8 +3,9 @@
 # app started, an old desktop whose token was refused, a VM of the protocol before. The main
 # window at its default size (1440 by 900 units) at scale 1, headless: the Threads tree with each
 # server's state, the laptop's thread's tab with the bar over it, a server's menu, Rename and
-# Remove, and the Add a server dialog in each of its states (empty, a link pasted, connecting, a
-# code turned down, no answer, another protocol). The demo answers the pairings itself
+# Remove, Pair again, and the Add a server dialog in each of its states (empty, a link pasted,
+# connecting, a code turned down, no answer, another protocol); the dialogs are form.ctx's
+# (M8 step 8). devices.txt photographs the Devices dialog. The demo answers the pairings itself
 # (demo.ctx's answer_demo_pairing). It names no node by its words, so it runs in every language
 # and palette; run it once each, renaming the pictures after each run:
 #
@@ -41,6 +42,7 @@ key menu
 frames 3
 click "rename item"
 frames 4
+expect "server name" focused
 shot ui/out/zultree-servers-rename.png
 key escape
 frames 2
@@ -54,9 +56,24 @@ shot ui/out/zultree-servers-remove.png
 key escape
 frames 2
 
-# Add a server: empty, its hint.
+# Pair again…, from the old desktop's menu (its token was refused): the link or code with the
+# keys, its address filled in and held.
+click "old desktop"
+frames 2
+key menu
+frames 3
+click "pair item"
+frames 4
+expect "pairing code" focused
+expect "server address" disabled
+shot ui/out/zultree-servers-pair-again.png
+key escape
+frames 2
+
+# Add a server: empty, its hint; the link or code has the keys.
 click "add server"
 frames 4
+expect "pairing code" focused
 shot ui/out/zultree-servers-add-empty.png
 
 # A link pasted: the address filled in.

@@ -12,8 +12,9 @@
 //    Threads says "no server" with Start…, and with no other server the status bar has "Start…";
 //    each opens it again.
 //
-// The dialog keeps its size: a status line of its own height holds where the server listens, the
-// wait, or why it failed; its buttons stay where they are.
+// The dialog keeps its size (form.ctx, M8 step 8): a status line of its own height holds where the
+// server listens, the wait, or why it failed; its buttons stay where they are, each as wide as its
+// widest label, and Enter starts it.
 
 use std::sync
 
@@ -57,7 +58,9 @@ namespace desk {
         }
     }
 
-    // The start dialog (above).
+    // The start dialog (above), of form.ctx's kind (M8 step 8): what it does, the service's
+    // checkbox, the status line (where the server will listen and keep its data; the wait; why it
+    // failed), Not now (Close once asked) and Start server (Enter; Starting…, then Retry).
     fn show_start_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
         if not app.start_open { return }
         let t = ui.theme
@@ -69,25 +72,33 @@ namespace desk {
         let state = get_local_state{ app }
         let busy = state == client::State::starting
         let failed = state == client::State::start_failed
-        let d = ui::begin_dialog{ &ui, title = tr::start_title{ lang }, open = &app.start_open, opts = ui::Opts{ id = "start dialog", box = get_dialog_box{ width = 460.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title = tr::start_title{ lang }, open = &app.start_open, opts = ui::Opts{ id = "start dialog", box = get_dialog_box{ width = 480.0 }, .. } }
         if d.open {
-            ui::add_text{ &ui, text = tr::start_text{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = tr::start_text{ lang }, style = ui::TextStyle{ color = if busy { t.text_muted } else { t.text }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             _ = ui::add_checkbox{ &ui, label = tr::start_service{ lang }, value = &app.start_service, opts = ui::Opts{ id = "service", tip = tr::start_service_tooltip{ lang }, enabled = not busy, .. } }
             let mut status: []u8 = ""
+            let mut tone = Tone::hint
             if busy {
                 status = tr::start_waiting{ lang }
+                tone = Tone::busy
             } else if failed {
-                status = std::list::items{ list = get_client{ app, server = local }.why }
+                ui::write_fmt{ &ui, text = tr::start_failed{ lang, why = std::list::items{ list = get_client{ app, server = local }.why }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
             } else {
                 ui::write_fmt{ &ui, text = tr::start_where{ lang, address = get_server_address{ app, server = local }, data = app.start_data, _ } }
                 status = ui::take_text{ &ui }
             }
-            add_status_line{ &ui, text = status, color = if failed { t.danger } else if busy { t.info } else { t.text_muted } }
+            add_form_status{ &ui, id = "start status", text = status, tone, lines = 3 }
+            let close_labels: [2][]u8 = [tr::start_not_now{ lang }, tr::button_close{ lang }]
+            let close_width = measure_form_button{ &ui, labels = close_labels[..] }
+            let go_labels: [3][]u8 = [tr::start_start{ lang }, tr::start_starting{ lang }, tr::start_retry{ lang }]
+            let go_width = measure_form_button{ &ui, labels = go_labels[..] }
             let buttons = begin_buttons{ &ui }
-            let close = if busy or failed { tr::button_close{ lang } } else { tr::start_not_now{ lang } }
-            if add_fixed_button{ &ui, label = close, id = "close", enabled = true } { app.start_open = false }
-            let go = if busy { tr::start_starting{ lang } } else if failed { tr::start_retry{ lang } } else { tr::start_start{ lang } }
-            if add_fixed_button{ &ui, label = go, id = "go", enabled = can_start_now{ app } } { client::ask_start{ &mailbox, link = get_client{ app, server = local }.link, service = app.start_service } }
+            let close = if busy or failed { close_labels[1] } else { close_labels[0] }
+            if ui::add_button{ &ui, label = close, opts = ui::Opts{ id = "close", box = ui::Box{ width = ui::fix{ size = close_width }, .. }, .. } } { app.start_open = false }
+            let go = if busy { go_labels[1] } else if failed { go_labels[2] } else { go_labels[0] }
+            if add_go_button{ &ui, label = go, id = "go", width = go_width, enabled = can_start_now{ app } } { client::ask_start{ &mailbox, link = get_client{ app, server = local }.link, service = app.start_service } }
             ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }

@@ -74,6 +74,28 @@ namespace bind {
         return ips[0]
     }
 
+    // Where another device reaches the server listening on `ips`, as a pairing's link names it
+    // (proto::PairReach): at the first address that is neither a loopback address nor every
+    // address (a Tailscale one, or one --insecure-bind allowed); else, where it listens on every
+    // address of a family, at an address it can't name (no call of std's lists the machine's
+    // addresses: `--host` names one); else on loopback alone, at the loopback address it listens
+    // on: from this machine, or a device through a tunnel to this port (ssh -L).
+    struct PairPlace { reach: proto::PairReach, ip: ?net::Ip = null }
+
+    fn find_pair_place { ips: []net::Ip } -> PairPlace {
+        for ip in ips { if not net::is_loopback{ ip } and not is_any{ ip } { return PairPlace{ reach = proto::PairReach::host, ip } } }
+        for ip in ips { if is_any{ ip } { return PairPlace{ reach = proto::PairReach::every, .. } } }
+        return PairPlace{ reach = proto::PairReach::loopback, ip = find_local{ ips } }
+    }
+
+    // Whether a pairing link's `host` names an address a device's code and token would go to
+    // unencrypted past this machine and Tailscale: an IP address that is_allowed doesn't take. A
+    // name, as a tunnel's end, isn't judged.
+    fn is_exposed_host { host: []u8 } -> bool {
+        let ip = net::parse_ip{ text = host } iferr { return false }
+        return not is_allowed{ ip }
+    }
+
     // Where a program on this machine reaches a server listening on `ip`: `ip`, or for every
     // address of a family, that family's loopback address.
     fn find_reachable { ip: net::Ip } -> net::Ip {

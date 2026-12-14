@@ -1,6 +1,7 @@
 // What the New thread, Add project and Add agent dialogs share (PLAN.md §6.1, M8 step 6), and
 // since M8 step 7 the archive dialog, Project settings, the Roles panel's dialogs and an archived
-// thread's foot: a field's label above it, the status line, and the buttons.
+// thread's foot, since M8 step 8 the servers' dialogs and Devices: a field's label above it, the
+// status line (with a bar for work in steps, add_form_progress), and the buttons.
 //
 //  - A field is a column: its label small and muted above it, the field the column's width.
 //  - The status line is a box of a fixed height under the fields, whatever it says: a hint (muted
@@ -29,6 +30,16 @@ namespace desk {
     // The status line (above): `text` in `tone`, `lines` lines high (what is past them hidden, the
     // whole in its tooltip), named `id` (its node a label, its value the tone).
     fn add_form_status { mut ui: ui::Ui, id: []u8, text: []u8, tone: Tone, lines: u32 } {
+        add_status_box{ &ui, id, text, tone, lines, done = null }
+    }
+
+    // The status line with a bar under its words, `done` of it filled (0 to 1): work in steps
+    // (a pairing's). The bar is inside the line's fixed lines, so the line keeps its height.
+    fn add_form_progress { mut ui: ui::Ui, id: []u8, text: []u8, tone: Tone, lines: u32, done: f32 } {
+        add_status_box{ &ui, id, text, tone, lines, done }
+    }
+
+    fn add_status_box { mut ui: ui::Ui, id: []u8, text: []u8, tone: Tone, lines: u32, done: ?f32 } {
         let t = ui.theme
         let fill = match tone { hint => t.field, busy => ui::get_info_surface{ theme = t }, ask => ui::get_warning_surface{ theme = t }, bad => ui::get_danger_surface{ theme = t } }
         let color = match tone { hint => t.text_muted, busy => t.info, ask => t.warning, bad => t.danger }
@@ -43,8 +54,14 @@ namespace desk {
             fill, radius = ui::round{ radius = t.radius * 1.5 }, ..
         } }
         if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size, color } }
-        let words = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = high }, clip = true, .. } }
+        let words = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = high }, gap = 6.0, clip = true, .. } }
         ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if let part = done {
+            let track = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 4.0 }, fill = t.border, radius = ui::round{ radius = 2.0 }, .. } }
+            let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::take{ part = @clamp(part, 0.0, 1.0) }, height = ui::fix{ size = 4.0 }, fill = color, radius = ui::round{ radius = 2.0 }, .. } }
+            ui::end{ &ui, scope = bar }
+            ui::end{ &ui, scope = track }
+        }
         ui::end{ &ui, scope = words }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id = el_id, role = ui::Role::label, label = id, value = @as(f32, @as(u8, tone)), flags = 0 }

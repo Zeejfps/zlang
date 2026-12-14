@@ -230,7 +230,7 @@ namespace hub {
     // sent, the threads it follows, the projects whose todo lists it follows, the paired device it
     // is (0: the local token's, this machine's), and whether that device was revoked since (its
     // sending task then says so and closes it).
-    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false, seen_roles: u64 = 0 }
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false, seen_roles: u64 = 0, seen_devices: u64 = 0 }
 
     // A paired device (pair.ctx): its name, its token, when it paired and when it last said hello
     // (milliseconds since 1970; 0: never since it paired).
@@ -267,6 +267,7 @@ namespace hub {
         waits: list::List(Wait, heap::Heap),    // the zultree tools' waits under way (tools.ctx), a thread's for another's turn
         calls: list::List(Calls, heap::Heap),   // how many requests each zultree tools' caller has under way (mcp.ctx)
         roles_version: u64,                     // counts the changes to any project's roles (role.ctx)
+        devices_version: u64,                   // counts the changes to the paired devices (pair.ctx)
         unproven: conn::Unproven,               // the connections that haven't shown a token yet (conn.ctx)
         patches: list::List(ckpt::Patch, heap::Heap),   // files' diffs read for their pages (ckpt.ctx's write_file)
         patches_used: u64,                      // counts the pages taken of them
@@ -386,6 +387,7 @@ namespace hub {
             waits = list::new(Wait){ realloc = heap::alloc, heap },
             calls = list::new(Calls){ realloc = heap::alloc, heap },
             roles_version = 1,
+            devices_version = 1,
             unproven = conn::Unproven{ .. },
             patches = list::new(ckpt::Patch){ realloc = heap::alloc, heap }, patches_used = 0,
         }

@@ -6,6 +6,9 @@
 // where it sent nothing), and its last hello is kept. `zultree-server devices` lists the devices
 // and `zultree-server revoke DEVICE` removes one (main.ctx): through the running server, which
 // closes the device's connections at once (conn.ctx), or in the data folder when none runs.
+// Only the local token makes a code (conn.ctx): a paired device can't let another in. A change
+// of the devices (one paired, revoked, or saying hello) counts in the hub's devices_version, and
+// every connection is sent the list again (conn.ctx's take_bytes).
 //
 // A code is CODE_LEN letters and digits (50 bits), shown as two groups of five, good for
 // CODE_MS and for one pair. Wrong ones are refused after a delay (conn.ctx). The server keeps
@@ -13,7 +16,7 @@
 // folder's devices.json, tokens and all: whoever reads the data folder has the local token
 // anyway.
 
-use std::{Io, Mem, Net, Random, Threads, alloc, fixed, heap, io, list, net, random, utf8}
+use std::{Io, Mem, Net, Random, Threads, alloc, fixed, fmt, heap, io, list, net, random, utf8}
 
 namespace pair {
     // How long a code works: 10 minutes.
@@ -123,6 +126,7 @@ namespace pair {
         if id == 0 { return no_numbers }
         try push_device{ &value, id, name, token, added, seen = added }
         value.next_device = id +% 1
+        value.devices_version = value.devices_version + 1
         return id
     }
 
@@ -149,6 +153,7 @@ namespace pair {
     // Device `id` said hello at `now`.
     fn see_device { mut value: hub::Hub, id: u32, now: u64 } {
         for &d in list::items{ list = value.devices } { if d.id == id { d.seen = now } }
+        value.devices_version = value.devices_version + 1
     }
 
     error no_device
@@ -179,6 +184,7 @@ namespace pair {
         }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = gone.name, count = 0 }
         for &c in list::items{ list = value.conns } { if c.device == id { c.revoked = true } }
+        value.devices_version = value.devices_version + 1
     }
 
     // ---- `zultree-server pair`
@@ -187,9 +193,11 @@ namespace pair {
     error closed
 
     // Asks the server on this machine at `address` for a code, with the local `token`, and shows
-    // it, its link for a device that reaches the server at `host` on the same port, and the
-    // link's QR code.
-    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, token: []u8, address: net::Address, host: []u8 } -> ! {
+    // it, with its link and the link's QR code for a device that reaches the server at `host`
+    // (--host), else where the server says one does (pair_code's `host`), on the same port.
+    // Where neither names an address (the server listens on every address and can't name one),
+    // the code alone, and why there is no link; a link to loopback alone says what it reaches.
+    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, token: []u8, address: net::Address, host: ?[]u8 } -> ! {
         let room = cli::take_room{ &mem } ifnull { return alloc::out_of_memory }
         defer cli::give_room{ &mem, room }
         let port = address.port
@@ -198,20 +206,46 @@ namespace pair {
             if let why = error { io::eprint_fmt{ &io, text = @fmt("zultree-server: the server can't make a code: {}\n", why) } }
             return closed
         }
-        let pair_code{ code = got } = m else { return closed }
+        let pair_code{ code = got, host = answered, reach } = m else { return closed }
         let mut code: [11]u8
         if got.len != code.len { return closed }
         for c at i in got { code[i] = c }
-
         let mut lb: [1024]u8
-        let mut lf = fixed::new{ buf = lb[..] }
-        let mut link = utf8::builder{ realloc = fixed::alloc, heap = &lf }
-        let bracket = has_colon{ host }
-        try utf8::push_fmt{ b = &link, text = @fmt("zultree://{}{}{}:{}/pair?code={}", if bracket { "[" } else { "" }, host, if bracket { "]" } else { "" }, port, code[..]) }
-        let url = utf8::view{ b = link }.bytes
+        let url = try pick_link{ into = lb[..], given = host, answered, port, code = code[..] }
+        if url.len == 0 {
+            io::print_fmt{ &io, text = @fmt("Pair a device with this code, once, in the next 10 minutes:\n\n    {}\n\nThere is no link: {}\n", code[..], write_no_link{ reach, _ }) }
+            return
+        }
+        let named = host ifnull answered ifnull ""
+        if host == null and reach == proto::PairReach::loopback { io::eprint_fmt{ &io, text = @fmt("zultree-server: note: {}\n", write_no_link{ reach, _ }) } }
+        if bind::is_exposed_host{ host = named } { io::eprint_fmt{ &io, text = @fmt("zultree-server: warning: the link names {}, which is neither this machine (loopback) nor a Tailscale address: the code, and the token the device gets for it, go there unencrypted\n", named) } }
         let mut qr_code: qr::Code
         try qr::encode{ text = url, options = qr::Options{ .. }, code = &qr_code }
         io::print_fmt{ &io, text = @fmt("Pair a device with this code, once, in the next 10 minutes:\n\n    {}\n\nor with this link, or its QR code:\n\n    {}\n\n{}", code[..], url, qr::write_terminal{ code = qr_code, _ }) }
+    }
+
+    // pair's link, into `into`: to --host (`given`), else to where the server says a device
+    // reaches it (`answered`); empty where neither names one.
+    fn pick_link { into: []mut u8, given: ?[]u8, answered: ?[]u8, port: u16, code: []u8 } -> ![]u8 {
+        let host = given ifnull answered ifnull { return "" }
+        return try write_link{ into, host, port, code }
+    }
+
+    // A pairing link, an IPv6 host in brackets, into `into`.
+    fn write_link { into: []mut u8, host: []u8, port: u16, code: []u8 } -> ![]u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut link = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        let bracket = has_colon{ host }
+        try utf8::push_fmt{ b = &link, text = @fmt("zultree://{}{}{}:{}/pair?code={}", if bracket { "[" } else { "" }, host, if bracket { "]" } else { "" }, port, code) }
+        return utf8::view{ b = link }.bytes
+    }
+
+    // Why a code has no link, where the server names no address a device reaches it at.
+    fn write_no_link(E: error) { put: fmt::Put(E), reach: proto::PairReach } -> E! {
+        return match reach {
+            every => @fmt(put, "the server listens on every address and can't tell which one another device reaches; give it with --host, or start the server with --bind and that address"),
+            else => @fmt(put, "the server listens on this machine only (loopback): the link works here, or on a device through a tunnel to this port (ssh -L); for another device, start it with --bind and this machine's Tailscale address"),
+        }
     }
 
     fn has_colon { host: []u8 } -> bool {

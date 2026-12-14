@@ -164,6 +164,11 @@ namespace desk {
         // (demo.ctx's answer_demo_asks).
         demo: bool = false, demo_frames: u32 = 0,
         demo_waits: u32 = 0, demo_threads: u32 = 0,     // a dialog's request waiting, and the new threads asked (answer_demo_dialogs)
+        // This machine's paired devices (answer_demo_devices): those revoked (a bit a device), the
+        // frames a revoke has waited, the frames since a code was given (0: none given), whether
+        // the tablet paired with it, and the version of the list sent last.
+        demo_revoked: u32 = 0, demo_revoke_waits: u32 = 0, demo_code_frames: u32 = 0, demo_tablet: bool = false,
+        demo_devices_version: u64 = 0,
         // The demo's roles with every version (demo_manage.ctx), a change waiting, the unarchives asked.
         demo_roles: list::List(DemoRoleVersion, heap::Heap), demo_manage_waits: u32 = 0, demo_unarchives: u32 = 0,
         entry_act: ?EntryAct,               // what an entry of a transcript was asked to do this frame (panels.ctx)
@@ -173,7 +178,8 @@ namespace desk {
         // dialog says; whether that dialog is open, opened by itself already, and its "Start it
         // when I log in".
         can_start: bool, start_data: []u8, start_open: bool, start_offered: bool, start_service: bool,
-        devices_open: bool, devices_server: u32 = 0,    // the Devices dialog (devices.ctx), and its server
+        devices: DevicesDialog = DevicesDialog{ .. },  // the Devices dialog (devices.ctx)
+        devices_rows: ui::RowCache, devices_keys: list::List(u64, heap::Heap),    // its table's rows, and their keys
         adding_agent: AddAgent,             // the Add agent dialog (add_agent.ctx)
         agent_edit: AgentEdit = AgentEdit{ .. },   // an agent's Rename… and Take out… dialogs (head.ctx)
         naming_model: ModelDialog,          // the Other model dialog (composer.ctx)
@@ -184,12 +190,12 @@ namespace desk {
         draft_files: list::List(u8, heap::Heap),       // the pictures in drafts/ this run read or wrote, each name and a zero byte: the only ones it removes
         sending: list::List(Sending, heap::Heap),      // messages on their way, their pictures and text kept until the server answers (composer.ctx)
         files_at: u64,                      // when the slot's files were last asked for (the `@` list)
-        revoke_on: u64,                     // the connection (its server's client's count) its last Revoke was sent on
         // The servers' dialogs (servers.ctx, add_server.ctx): Add a server and Pair again; Rename
-        // (the server, its field); Remove from this app (the server). This machine's name, which a
+        // (the server, its field, whether the field is to take the keys); Remove from this app
+        // (the server). This machine's name, which a
         // pairing names this device by.
         pair: PairDialog = PairDialog{ .. },
-        renaming_open: bool = false, renaming: u32 = 0, rename: [128]u8 = [0; 128], rename_len: usize = 0,
+        renaming_open: bool = false, renaming: u32 = 0, rename: [128]u8 = [0; 128], rename_len: usize = 0, renaming_focus: bool = false,
         removing_open: bool = false, removing: u32 = 0,
         device_name: [128]u8 = [0; 128], device_name_len: usize = 0,
         // tokens.json (tokens.ctx): a token changed, to be written; the file is a later version's.
@@ -239,7 +245,8 @@ namespace desk {
             unarchives = list::new(Unarchive){ realloc = heap::alloc, heap },
             configuring_project = false, setting = ProjectRef{ .. }, fields = make_project_fields{ heap },
             changes = make_changes_panel{ heap }, entry_act = null, deny = DenyDraft{ .. },
-            can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
+            can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false,
+            devices_rows = ui::make_row_cache{ heap, guess = DEVICE_ROW, follow = false }, devices_keys = list::new(u64){ realloc = heap::alloc, heap },
             adding_agent = make_add_agent{ heap }, new_thread = make_new_thread{ heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
             draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
@@ -269,7 +276,8 @@ namespace desk {
             +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
             +% @as(u64, app.archiving) +% @hash(app.archive_thread) +% @as(u64, app.configuring_project)
             +% @as(u64, app.pair.open) +% @as(u64, app.pair.job) +% @as(u64, app.renaming_open) +% @as(u64, app.removing_open) +% @as(u64, app.servers.len)
-            +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
+            +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices.open)
+            +% @as(u64, @as(u8, app.devices.view)) +% @as(u64, app.devices.confirm) +% @as(u64, app.devices.code_request) +% @as(u64, app.devices.revoke_request) +% @as(u64, app.devices.copied)
             +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open) +% @as(u64, app.new_thread.open)
             +% @as(u64, app.agent_edit.renaming) +% @as(u64, app.agent_edit.removing)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
@@ -639,6 +647,7 @@ namespace desk {
             if app.demo {
                 answer_demo_dialogs{ &app } iferr {}
                 answer_demo_manage{ &app } iferr {}
+                answer_demo_devices{ &app } iferr {}
             }
             follow_unarchives{ &app }
             show_add_project{ &ui, &app, &mailbox, &mem }

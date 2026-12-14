@@ -487,12 +487,24 @@ namespace conn {
                 }
             }
             new_pair_code{ request } => {
+                // Only this machine's client lets another device in.
+                if device != 0 {
+                    try reply{ &net, &threads, &mem, &sender, request, error = "only the server's own machine makes pairing codes", project = null, thread = null }
+                    return
+                }
                 let code = pair::make_code{ &random }
                 let expires = agent::read_time{ &clock } + pair::CODE_MS
                 try sync::with{ guarded = &hub, run = pair::add_code{ code, expires, _ } }
                 let mut shown: [11]u8
                 pair::show_code{ code, into = &shown }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires } }
+                // Where a device reaches the server, as `zultree-server pair`'s link names it.
+                let mut hb: [64]u8
+                let mut hf = fixed::new{ buf = hb[..] }
+                let mut host = utf8::builder{ realloc = fixed::alloc, heap = &hf }
+                let place = bind::find_pair_place{ ips = server.listen }
+                if let x = place.ip { try utf8::push_fmt{ b = &host, text = @fmt("{}", net::push_ip{ ip = x, _ }) } }
+                let named: ?[]u8 = if place.ip != null { utf8::view{ b = host }.bytes } else { null }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires, host = named, reach = place.reach } }
             }
             changes{ request, thread, turn, first } => {
                 let mut h = heap::new{ &mem }
@@ -533,7 +545,7 @@ namespace conn {
             devices{ request } => {
                 let listed = try sync::with{ guarded = &hub, run = copy_devices{ &mem, asking = device, _ } }
                 defer free_devices{ &mem, listed }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::devices{ request, devices = listed.devices } }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::devices{ request, devices = listed.devices, version = listed.version } }
             }
             revoke{ request, device = gone, sure } => {
                 // A device revoking itself is asked first.
@@ -658,7 +670,8 @@ namespace conn {
 
     // The paired devices as a client is sent them, and their names one after another, which the
     // devices' names are in.
-    struct Listed { devices: []mut proto::Device, names: []mut u8 }
+    // `version`: the hub's devices_version they are of, which the client keeps the newest by.
+    struct Listed { devices: []mut proto::Device, names: []mut u8, version: u64 }
 
     // The paired devices as a client is sent them, `asking` the device that asks, in memory from
     // std's heap that free_devices gives back.
@@ -676,7 +689,7 @@ namespace conn {
             at = at + d.name.len
             out[i] = proto::Device{ id = d.id, name, added = d.added, seen = d.seen, you = d.id == asking }
         }
-        return Listed{ devices = out, names }
+        return Listed{ devices = out, names, version = value.devices_version }
     }
 
     fn free_devices { mut mem: Mem, listed: Listed } {
@@ -966,6 +979,7 @@ namespace conn {
             if c.revoked { return true }
             if c.seen_projects < value.projects_version or c.seen_threads < value.threads_version { return true }
             if c.seen_models < value.models_version or c.seen_roles < value.roles_version { return true }
+            if c.seen_devices < value.devices_version { return true }
             for s in list::items{ list = c.subs } {
                 for t in list::items{ list = value.threads } {
                     if t.id == s.thread and log::count{ lines = t.lines } > s.sent { return true }
@@ -1051,6 +1065,15 @@ namespace conn {
         if c.seen_models < value.models_version {
             c.seen_models = value.models_version
             return try copy{ &mem, bytes = list::items{ list = value.models } }
+        }
+        // The paired devices, unasked, once welcomed and after any change (request 0), `you` the
+        // connection's: a client that connects again has them as they are.
+        if c.seen_devices < value.devices_version {
+            c.seen_devices = value.devices_version
+            let listed = try copy_devices{ value, &mem, asking = c.device }
+            defer free_devices{ &mem, listed }
+            try proto::write_to_client{ &writer, value = proto::ToClient::devices{ request = 0, devices = listed.devices, version = listed.version } }
+            return try copy{ &mem, bytes = json::view{ writer } }
         }
         for &s in list::items{ list = c.subs } {
             let t = hub::find{ value, id = s.thread } ifnull { continue }

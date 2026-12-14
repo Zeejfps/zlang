@@ -244,8 +244,8 @@ namespace client {
     // base branch (`base`, if `has_base`), its agent's program (null: its role's) and role (`role`
     // its id, 0 for none; `new_role` a new role's description, if `new_role_len` isn't 0); the
     // device to revoke.
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files }
-    const ASKED_COUNT: usize = 28
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files, pair_code }
+    const ASKED_COUNT: usize = 29
     struct Pending {
         request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0, tag: u64 = 0,
         // A new thread's agent's mode, model, effort and name (null and empty: the request leaves
@@ -322,9 +322,21 @@ namespace client {
     // paired and when it last said hello (0: never since), and whether it is this client's.
     struct Device { id: u32, name: list::List(u8, heap::Heap), added: u64, seen: u64, you: bool }
 
-    // The paired devices, as the last `devices` answer had them: whether it came, and whether a
-    // device was revoked since (`stale`: a window showing them asks again).
-    struct Devices { have: bool, stale: bool, list: list::List(Device, heap::Heap) }
+    // The paired devices, the newest list of the connection the server sent (asked, or unasked as
+    // they changed, protocol 19): whether they came, and whether a device was revoked since
+    // (`stale`: a window showing them asks again). `from`: the server's version of the list kept,
+    // a list of an older one not taken (two lists of one connection may come out of order: an
+    // answer and a change sent meanwhile), and 0 again on a new connection (the server counts
+    // again as it starts). `version` counts the changes the client took. Each name as a name is
+    // shown (clean_name).
+    struct Devices { have: bool, stale: bool, list: list::List(Device, heap::Heap), version: u32 = 0, from: u64 = 0 }
+
+    // The code to pair a device with the last ask_pair_code asked for (PLAN.md §5.2): its
+    // request, whether it came, the code as the server shows it (ABCDE-FGHJK), when it stops
+    // working (milliseconds since 1970), and where a device reaches the server (`reach`; `host`,
+    // the IP address it names, empty for loopback alone or every address). A refusal is its
+    // answer's (get_answer, Asked::pair_code).
+    struct PairCode { request: u32 = 0, done: bool = false, code: list::List(u8, heap::Heap), host: list::List(u8, heap::Heap), expires: u64 = 0, reach: proto::PairReach = proto::PairReach::loopback }
 
     // A project's todo list, as the server last sent it: whether it is whole (`ready`: the last
     // piece of the list whole came, and every change since), and whether it is to be asked for
@@ -377,6 +389,7 @@ namespace client {
         changes: Changes,                       // the changes the last ask_changes asked for
         reverting: Reverting,                   // the revert the last send_revert sent
         devices: Devices,                       // the paired devices, as the last ask_devices had them
+        pair_code: PairCode,                    // the code the last ask_pair_code asked for
         listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
         todos: list::List(ProjectTodos, heap::Heap),    // each listed project's todo list
@@ -425,7 +438,8 @@ namespace client {
                 branch = list::new(u8){ realloc = heap::alloc, heap }, ..
             },
             reverting = Reverting{ error = list::new(u8){ realloc = heap::alloc, heap }, .. },
-            devices = Devices{ have = false, stale = false, list = list::new(Device){ realloc = heap::alloc, heap } },
+            devices = Devices{ have = false, stale = false, list = list::new(Device){ realloc = heap::alloc, heap }, .. },
+            pair_code = PairCode{ code = list::new(u8){ realloc = heap::alloc, heap }, host = list::new(u8){ realloc = heap::alloc, heap }, .. },
             listings = 0,
             changed = true,
             todos = list::new(ProjectTodos){ realloc = heap::alloc, heap },
@@ -496,6 +510,8 @@ namespace client {
             // left unanswered is settled after the inbox is taken (ask_again_after_drop).
             client.connections = link.connections
             client.device = link.device
+            // The devices' versions are the new connection's server's: any list it sends is taken.
+            client.devices.from = 0
             for tr in list::items{ list = client.transcripts } {
                 try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
                 for e in list::items{ list = tr.entries } { if let a = e.approval { a.sent = false } }
@@ -883,6 +899,19 @@ namespace client {
                     c.version = c.version +% 1
                 }
             }
+            pair_code{ request, code, expires, host, reach } => {
+                // Only the answer to the last ask_pair_code.
+                _ = take_pending{ &client, request } ifnull { return }
+                let answer = &client.answers[@as(u8, Asked::pair_code)]
+                if answer.request == request { answer.done = true }
+                let p = &client.pair_code
+                if p.request != request { return }
+                try set_text{ text = &p.code, bytes = code }
+                try set_text{ text = &p.host, bytes = host ifnull "" }
+                p.expires = expires
+                p.reach = reach
+                p.done = true
+            }
             progress{ request, step, steps, doing } => {
                 let r = &client.reverting
                 if r.request != request or r.done { return }
@@ -890,13 +919,18 @@ namespace client {
                 r.steps = steps
                 r.doing = doing
             }
-            devices{ request, devices } => {
-                // Only the answer to the last ask_devices.
-                _ = take_pending{ &client, request } ifnull { return }
-                let answer = &client.answers[@as(u8, Asked::devices)]
-                if answer.request != request { return }
-                answer.done = true
+            devices{ request, devices, version } => {
+                // An answer: the last ask_devices's is done (sent unasked, request 0, none is).
+                if request != 0 {
+                    _ = take_pending{ &client, request } ifnull { return }
+                    let answer = &client.answers[@as(u8, Asked::devices)]
+                    if answer.request != request { return }
+                    answer.done = true
+                }
+                // The list, unless the client has a newer one of this connection.
+                if client.devices.have and version < client.devices.from { return }
                 try set_devices{ &client, devices }
+                client.devices.from = version
             }
             todos{ project, version, groups, items, first, last } => {
                 let p = find_todos{ client, project } ifnull { return }
@@ -1026,7 +1060,7 @@ namespace client {
                         add_agent => " (adding an agent)", remove_agent => " (taking an agent out)", change_agent => " (changing an agent)",
                         change_todos => " (changing a todo list)",
                         save_role => " (saving a role)", restore_role => " (restoring a role)", delete_role => " (deleting a role)", copy_role => " (copying a role)", read_role => " (reading a role)",
-                        picture => " (fetching a picture)", list_files => " (listing the slot's files)",
+                        picture => " (fetching a picture)", list_files => " (listing the slot's files)", pair_code => " (making a pairing code)",
                     } }
                     if asked == Asked::read_role and client.role_read.request == request { client.role_read.changes = client.role_read.changes +% 1 }
                 } else {
@@ -1206,11 +1240,13 @@ namespace client {
         list::clear{ list = &d.list }
         for v in devices {
             let mut name = new_text{ client }
-            try add_text{ text = &name, bytes = v.name }
+            let mut nb: [256]u8
+            try add_text{ text = &name, bytes = clean_name{ text = v.name, into = nb[..] } }
             try list::push{ list = &d.list, item = Device{ id = v.id, name, added = v.added, seen = v.seen, you = v.you } }
         }
         d.have = true
         d.stale = false
+        d.version = d.version +% 1
     }
 
     // The models of `agent`, in place of those the client had.
@@ -2569,11 +2605,27 @@ namespace client {
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::devices{ request } }
     }
 
-    // Revokes paired device `device`: its token stops working and its connections close. The
-    // reply asks first (get_question) when it is this client's own device; a yes sends it again,
-    // sure. Once revoked, Client.devices is stale.
-    fn ask_revoke { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, device: u32 } -> ! {
-        try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::revoke, device, .. }, yes = false, changes = 0 }
+    // Revokes paired device `device`: its token stops working and its connections close. Not
+    // `sure`, the reply asks first (get_question) when it is this client's own device, and a yes
+    // sends it again, sure; `sure` is the yes the user gave already. Once revoked,
+    // Client.devices is stale.
+    fn ask_revoke { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, device: u32, sure: bool } -> ! {
+        try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::revoke, device, .. }, yes = sure, changes = 0 }
+    }
+
+    // Asks for a code another device pairs with (PLAN.md §5.2), into Client.pair_code, in place
+    // of the one asked for before. The server makes one for the local token alone, and refuses a
+    // paired device's ask.
+    fn ask_pair_code { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> !u32 {
+        let request = try take_request{ &client, asked = Asked::pair_code }
+        let p = &client.pair_code
+        p.request = request
+        p.done = false
+        p.expires = 0
+        list::clear{ list = &p.code }
+        list::clear{ list = &p.host }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::new_pair_code{ request } }
+        return request
     }
 
     // Asks what the thread changed in turn `turn` (0: all of it), into Client.changes, in place

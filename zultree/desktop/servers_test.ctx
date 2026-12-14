@@ -447,6 +447,77 @@ namespace servers_tests {
         try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
         @expect(&t, list::items{ list = app.tree_rows }[0].kind == desk::TreeKind::project)
     }
+
+    fn is_focused { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return (n.flags & ui::NODE_FOCUSED) != 0
+    }
+
+    fn get_status_tone { ui: ui::Ui, label: []u8 } -> f32 {
+        let n = find_labeled{ ui, label } ifnull { return -1.0 }
+        return n.value
+    }
+
+    // The servers' dialogs are form.ctx's (M8 step 8): Add a server's link or code has the keys
+    // as it opens, its status line a hint, the steps with a bar while it pairs, then why it
+    // failed, the dialog one size throughout; Pair again's line names its server, its address
+    // held; Rename's name has the keys and Enter saves it; Remove asks in its status line.
+    #test
+    fn the_servers_dialogs_are_forms { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut f = try make_frame{ heap = &h }
+        desk::open_add_server{ &app }
+        step{ &f, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, is_focused{ ui = f.ui, label = "pairing code" })
+        @expect(&t, get_status_tone{ ui = f.ui, label = "pair status" } == 0.0)
+        let first = devices_tests::get_dialog_rect{ ui = f.ui }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        // Enter in the field connects: its steps, busy, the dialog as it was.
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::enter, mods = 0 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, app.pair.job != 0 and get_status_tone{ ui = f.ui, label = "pair status" } == 1.0)
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "1 of 3 · connecting" } and has_shape{ ui = f.ui, text = "Connecting…" })
+        @expect(&t, devices_tests::get_dialog_rect{ ui = f.ui } == first)
+        sync::with{ guarded = &mailbox, run = fail_code{ link = app.pair.link, _ } }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, get_status_tone{ ui = f.ui, label = "pair status" } == 3.0 and approval_cards::has_shape_starting{ ui = f.ui, text = "The server turned the code down." })
+        @expect(&t, devices_tests::get_dialog_rect{ ui = f.ui } == first)
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::escape, mods = 0 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, not app.pair.open)
+
+        // Pair again: its line names the build box, its address held.
+        desk::open_pair_again{ &app, server = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "On build box's machine run zultree-server pair" })
+        @expect(&t, is_focused{ ui = f.ui, label = "pairing code" } and not is_enabled{ ui = f.ui, label = "server address" })
+        @expect(&t, devices_tests::get_dialog_rect{ ui = f.ui } == first)
+        app.pair.open = false
+
+        // Rename: the name has the keys; Enter saves what is typed.
+        desk::open_rename_server{ &app, server = 1, lang = l10n::Lang{ .. } }
+        step{ &f, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, is_focused{ ui = f.ui, label = "server name" })
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The name this app shows for it" })
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        _ = ui_test::type_text{ ui = &f.ui, text = "rack" }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::enter, mods = 0 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, not app.renaming_open and desk::get_server_name{ app, server = 1, lang = l10n::Lang{ .. } } == "rack")
+
+        // Remove: the question in the status line, a warning; Cancel keeps it.
+        app.removing = 1
+        app.removing_open = true
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "Remove rack from this app" } and get_status_tone{ ui = f.ui, label = "remove server status" } == 2.0)
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "cancel" })
+        @expect(&t, not app.removing_open and desk::is_server_live{ app, server = 1 })
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
 }
 
 // ---- the review's findings, each a test (M7 step 6)

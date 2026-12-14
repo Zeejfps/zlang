@@ -1,93 +1,577 @@
-// The Devices dialog (PLAN.md §5.2; File, Devices…, and a server's menu in Threads): the devices
-// paired with one server (App.devices_server), as it
-// lists them, each with its name, how long ago it paired and last said hello, "this device" for
-// the app's own, and Revoke. A revoked device's token stops working and its connections close
-// at once (the server's); the list is asked again after. Revoking the device the app is, the
-// server asks first (a question, pool.ctx). Any device may revoke any: there is one owner, with
-// several devices (§1).
+// The Devices dialog (PLAN.md §5.2, §6.1, M8 step 8; File, Devices…, and a server's menu in
+// Threads): the devices paired with one server, and a code to pair another with.
 //
-// The dialog keeps its size: the list scrolls inside it, and a status line of its own height
-// says why a revoke failed.
+//  - The list: a table of a fixed height, newest first, each device's name, under it when it
+//    paired ("this device · paired Dec 3, 15:11" for the app's own), when it last said hello, and
+//    Revoke…. On This machine the app itself is the first row ("This app", the local token: no
+//    pairing, nothing to revoke). A row list (ui's begin_row_list), so a long list records only
+//    the rows in view. The server sends the devices again as they change (protocol 19), so a
+//    device that pairs or says hello shows at once.
+//  - Revoke… asks first, in the dialog: the row on the danger's surface, the status line the
+//    question (the app's own device: that the app loses the server), Cancel and Revoke (the
+//    danger's). Revoking itself the app sends the revoke sure, its yes given here. Revoking…
+//    waits for the reply on the connection it was sent on (a reply the connection lost never
+//    comes); a refusal says why.
+//  - Pair a device… (This machine only: the server makes a code for the local token alone, and
+//    refuses a paired device's ask) shows a code in the same place: its QR code, the code, the
+//    link (`zultree://HOST:PORT/pair?code=…`, HOST where another device reaches the server, as
+//    the server says), Copy link; the status line counts down the code's 10 minutes, then offers
+//    a New code. A server listening on this machine alone, or a link to an address neither
+//    loopback nor Tailscale's, is said so. A device that pairs meanwhile takes the dialog back to
+//    the list, the new device at its top and marked: one newer than every device of the list
+//    the dialog had when the code was asked (Pair a device… waits for that list). Where the
+//    server names no address (it listens on every address, and can't tell which one another
+//    device reaches), the code shows without a link or QR code, and the line says why beside
+//    the count down; on loopback alone it says the link works here or through a tunnel. A code
+//    run out is drawn so at once (a tick asked for its end).
+//
+// The dialog is one size in every state (form.ctx): the table or the code in an area of a fixed
+// height, the status line of a fixed height, the buttons where they are.
 
-use std::{Mem, list, sync}
+use std::{Mem, list, net, sync}
 
 namespace desk {
-    // Opens the Devices dialog, the devices asked of the server.
+    // What the dialog shows: the devices, or a code to pair one with.
+    enum DevicesView: u8 { list, pair }
+
+    // The Devices dialog: whether it is open, its server, what it shows; the device whose
+    // Revoke… asks (0: none); the revoke sent (its device, request and the connection it went on;
+    // 0: none; its device kept after a refusal, whose why the status line says), and the last one
+    // done (its device's name, for the status line); the code asked
+    // for (its request, 0: none) and the highest device's number when it was, so a device that
+    // pairs after is told; a device that paired while the code showed (0: none); the code's QR
+    // code and the link it was made of (`qr_link`, its hash: made again only for another link);
+    // when the link was copied (0: not this code).
+    struct DevicesDialog {
+        open: bool = false, server: u32 = 0, view: DevicesView = DevicesView::list,
+        confirm: u32 = 0,
+        revoking: u32 = 0, revoke_request: u32 = 0, revoke_on: u64 = 0,
+        revoked: [128]u8 = [0; 128], revoked_len: usize = 0,
+        revoking_name: [128]u8 = [0; 128], revoking_len: usize = 0,
+        code_request: u32 = 0, known: u32 = 0, paired: u32 = 0, expired_shown: bool = false,
+        qr: qr::Code = qr::Code{ version = 0, size = 0, mask = 0, modules = [0; 31329] }, qr_link: u64 = 0,
+        copied: u32 = 0,
+    }
+
+    // The table's area and the code's, one height (logical units).
+    const DEVICES_AREA: f32 = 220.0
+    const DEVICES_WIDTH: f32 = 560.0
+    // The status line's lines, in both views: the count down and a warning beside it.
+    const DEVICES_STATUS_LINES: u32 = 3
+    // A device's row in the table.
+    const DEVICE_ROW: f32 = 44.0
+    // The QR code's side, its quiet zone included.
+    const QR_SIDE: f32 = 176.0
+    // The local row's key in the table (a device's is its number).
+    const LOCAL_ROW: u64 = 1 << 40
+
+    // Opens the Devices dialog on `server`, its list asked for.
     fn open_devices { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32 } {
         if not is_server_live{ app, server } { return }
-        app.devices_open = true
-        app.devices_server = server
+        app.devices = DevicesDialog{ open = true, server, .. }
         client::ask_devices{ client = find_client{ &app, server }, &mailbox, &mem } iferr {}
+    }
+
+    // Whether the app may show a code to pair with for `server`: it is This machine's, with the
+    // local token, and connected.
+    fn can_pair_device { app: App, server: u32 } -> bool {
+        if not has_link{ app, server } { return false }
+        return list::items{ list = app.servers }[server].local
+    }
+
+    // A code asked for `server`; the dialog shows it once it comes.
+    fn ask_device_code { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let server = app.devices.server
+        if not can_pair_device{ app, server } { return }
+        let c = get_client{ app, server }
+        // A new device is told by the list from before the code: none asked without it.
+        if not c.devices.have { return }
+        let mut known: u32 = 0
+        for d in list::items{ list = c.devices.list } { known = @max(known, d.id) }
+        let request = client::ask_pair_code{ client = find_client{ &app, server }, &mailbox, &mem } iferr { 0 }
+        if request == 0 { return }
+        app.devices.view = DevicesView::pair
+        app.devices.code_request = request
+        app.devices.known = known
+        app.devices.copied = 0
+        app.devices.confirm = 0
+        app.devices.expired_shown = false
+    }
+
+    // What the dialog follows of its server each frame: a revoke's reply (the name kept for the
+    // line), a device that paired while the code showed (the list back, the device marked).
+    fn follow_devices { mut app: App } {
+        let server = app.devices.server
+        let c = get_client{ app, server }
+        if app.devices.revoke_request != 0 {
+            let answer = client::get_answer{ client = c, asked = client::Asked::revoke }
+            let lost = app.devices.revoke_on != c.connections
+            if answer.request != app.devices.revoke_request or lost {
+                app.devices.revoke_request = 0
+                app.devices.revoking = 0
+            } else if answer.done {
+                if answer.error.len == 0 {
+                    // Its name as it was sent: the list without it may have come first.
+                    app.devices.revoked_len = copy_into{ into = app.devices.revoked[..], text = app.devices.revoking_name[..app.devices.revoking_len] }
+                    app.devices.revoking = 0
+                }
+                app.devices.revoke_request = 0
+            }
+        }
+        if app.devices.view == DevicesView::pair and app.devices.code_request != 0 {
+            let mut newest: u32 = 0
+            for d in list::items{ list = c.devices.list } { if d.id > app.devices.known { newest = @max(newest, d.id) } }
+            if newest != 0 {
+                app.devices.paired = newest
+                app.devices.view = DevicesView::list
+                app.devices.code_request = 0
+                app.devices.revoked_len = 0
+            }
+        }
+    }
+
+    // A device the client lists by its number.
+    fn find_device { client: client::Client, id: u32 } -> ?client::Device {
+        for d in list::items{ list = client.devices.list } { if d.id == id { return d } }
+        return null
     }
 
     // The Devices dialog (above).
     fn show_devices_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        if not app.devices_open { return }
-        let t = ui.theme
+        if not app.devices.open { return }
         let lang = ui.lang
-        let server = app.devices_server
+        let server = app.devices.server
         if not is_server_live{ app, server } {
-            app.devices_open = false
+            app.devices.open = false
             return
         }
+        follow_devices{ &app }
         let c = get_client{ app, server }
-        // A revoke changed them: asked again.
-        if c.devices.stale { client::ask_devices{ client = find_client{ &app, server }, &mailbox, &mem } iferr {} }
-        // Its title names the server, when the app has several.
-        let mut title: []u8 = tr::devices_title{ lang }
-        if count_servers{ app } > 1 {
-            ui::write_fmt{ &ui, text = tr::devices_title_of{ lang, server = get_server_name{ app, server, lang }, _ } }
-            title = ui::take_text{ &ui }
+        // A revoke changed them: asked again (a server before protocol 19 sends them only asked).
+        if c.devices.stale and has_link{ app, server } { client::ask_devices{ client = find_client{ &app, server }, &mailbox, &mem } iferr {} }
+        let name = get_server_name{ app, server, lang }
+        let pairing = app.devices.view == DevicesView::pair
+        if pairing {
+            ui::write_fmt{ &ui, text = tr::devices_pair_title{ lang, server = name, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::devices_title_of{ lang, server = name, _ } }
         }
-        let d = ui::begin_dialog{ &ui, title, open = &app.devices_open, opts = ui::Opts{ id = "devices", box = get_dialog_box{ width = 520.0 }, .. } }
-        if d.open {
-            ui::add_text{ &ui, text = tr::devices_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            let listed = client::get_answer{ client = c, asked = client::Asked::devices }
-            let revoking = client::get_answer{ client = c, asked = client::Asked::revoke }
-            // Waiting for a revoke's reply: only on the connection it was sent on, as a reply the
-            // connection lost never comes.
-            let busy = revoking.request != 0 and not revoking.done and app.revoke_on == c.connections
-            let area = ui::begin_scroll{ &ui, id = "device list", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 14.0 }, gap = t.gap, .. }, .. } }
-            let devices = list::items{ list = c.devices.list }
-            if not listed.done {
-                ui::add_text{ &ui, text = tr::devices_asking{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            } else if devices.len == 0 {
-                ui::add_text{ &ui, text = tr::devices_none{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            }
-            for dev in devices {
-                let key_scope = ui::push_key{ &ui, key = @as(u64, dev.id) }
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 1.5, align_y = ui::Align::center, .. }, .. } }
-                ui::add_icon{ &ui, icon = ui::lucide::monitor_smartphone, size = t.font_size, color = t.text_muted }
-                let words = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                let name: []u8 = list::items{ list = dev.name }
-                if dev.you {
-                    ui::write_fmt{ &ui, text = tr::devices_name_you{ lang, name, _ } }
-                    let named = ui::take_text{ &ui }
-                    ui::add_text{ &ui, text = named, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                } else {
-                    ui::add_text{ &ui, text = name, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                }
-                let paired = get_age{ &ui, ms = count_since{ now = app.now, then = dev.added } }
-                let seen: []u8 = if dev.seen == 0 { tr::devices_never{ lang } } else { get_age{ &ui, ms = count_since{ now = app.now, then = dev.seen } } }
-                ui::write_fmt{ &ui, text = tr::devices_ages{ lang, paired, seen, _ } }
-                let ages = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = ages, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-                ui::end{ &ui, scope = words }
-                if ui::add_button{ &ui, label = tr::devices_revoke{ lang }, opts = ui::Opts{ id = "revoke", tip = tr::devices_revoke_tooltip{ lang }, enabled = not busy, .. } } {
-                    client::ask_revoke{ client = find_client{ &app, server }, &mailbox, &mem, device = dev.id } iferr {}
-                    app.revoke_on = c.connections
-                }
-                ui::end{ &ui, scope = row }
-                ui::end{ &ui, scope = key_scope }
-            }
-            ui::end{ &ui, scope = area }
-            let failed: []u8 = if revoking.done { list::items{ list = revoking.error } } else { "" }
-            add_status_line{ &ui, text = failed, color = t.danger }
-            let buttons = begin_buttons{ &ui }
-            if add_fixed_button{ &ui, label = tr::button_close{ lang }, id = "close", enabled = true } { app.devices_open = false }
-            ui::end{ &ui, scope = buttons }
+        let title = ui::take_text{ &ui }
+        let mut open = true
+        let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id = "devices", box = get_dialog_box{ width = DEVICES_WIDTH }, .. } }
+        if not open { app.devices.open = false }
+        if d.open and app.devices.open {
+            if pairing { show_device_code{ &ui, &app, &mailbox, &mem } } else { show_device_list{ &ui, &app, &mailbox, &mem } }
         }
         ui::end{ &ui, scope = d }
+    }
+
+    // ---- the list
+
+    fn show_device_list { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let t = ui.theme
+        let lang = ui.lang
+        let server = app.devices.server
+        let c = get_client{ app, server }
+        let linked = has_link{ app, server }
+        let local = list::items{ list = app.servers }[server].local
+        let listed = client::get_answer{ client = c, asked = client::Asked::devices }
+        let busy = app.devices.revoke_request != 0
+        let devices = list::items{ list = c.devices.list }
+        let cols = measure_device_columns{ &ui }
+        // The table: its head, then the rows, newest first, This app first on This machine.
+        let table = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = DEVICES_AREA }, .. }, .. } }
+        add_device_head{ &ui, cols }
+        list::clear{ list = &app.devices_keys }
+        if local { list::push{ list = &app.devices_keys, item = LOCAL_ROW } iferr {} }
+        let mut k = devices.len
+        while k > 0 {
+            k = k - 1
+            list::push{ list = &app.devices_keys, item = @as(u64, devices[k].id) } iferr {}
+        }
+        let keys = list::items{ list = app.devices_keys }
+        let n = keys.len
+        ui::sync_rows{ rows = &app.devices_rows, keys } iferr {}
+        let body = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, height = ui::GROW, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ left = t.border_width, right = t.border_width, bottom = t.border_width, .. },
+            radius = ui::Corners{ bottom_left = t.radius, bottom_right = t.radius, .. }, clip = true, ..
+        } }
+        if not c.devices.have and not listed.done {
+            add_device_note{ &ui, text = tr::devices_asking{ lang } }
+        } else if n == 0 {
+            add_device_note{ &ui, text = tr::devices_none{ lang } }
+        }
+        let rows = ui::begin_row_list{ &ui, id = "device rows", rows = &app.devices_rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, tab_stop = false, .. } }
+        let last = @min(rows.last, @as(u32, n))
+        let mut revoke: ?client::Device = null
+        for i in rows.first..last {
+            let item = ui::begin_list_item{ &ui, rows = app.devices_rows, index = i, version = c.devices.version, box = ui::Box{ width = ui::GROW, .. } }
+            let key = keys[i]
+            if key == LOCAL_ROW {
+                _ = add_device_row{ &ui, name = tr::devices_local{ lang }, more = tr::devices_local_more{ lang }, seen = tr::age_now{ lang }, cols, look = RowLook::plain, mark = tr::devices_local_mark{ lang }, action = false, enabled = false }
+            } else if let dev = find_device{ client = c, id = @as(u32, key) } {
+                let when = write_clock_time{ &ui, ms = dev.added, when = When{ now = app.now, offset = app.utc_offset, zones = list::items{ list = app.zones } } }
+                if dev.you {
+                    ui::write_fmt{ &ui, text = tr::devices_paired_you{ lang, time = when, _ } }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::devices_paired{ lang, time = when, _ } }
+                }
+                let more = ui::take_text{ &ui }
+                let seen: []u8 = if dev.you { tr::age_now{ lang } } else if dev.seen == 0 { tr::devices_never{ lang } } else { get_age{ &ui, ms = count_since{ now = app.now, then = dev.seen } } }
+                let asked = app.devices.confirm == dev.id or (busy and app.devices.revoking == dev.id)
+                let look = if asked { RowLook::asked } else if app.devices.paired == dev.id { RowLook::fresh } else { RowLook::plain }
+                let mark: []u8 = if asked { tr::devices_revoking_mark{ lang } } else { "" }
+                let enabled = linked and not busy and app.devices.confirm == 0
+                if add_device_row{ &ui, name = list::items{ list = dev.name }, more, seen, cols, look, mark, action = not asked, enabled } { revoke = dev }
+            }
+            ui::end{ &ui, scope = item.scope }
+        }
+        ui::end{ &ui, scope = rows.scope }
+        ui::end{ &ui, scope = body }
+        ui::end{ &ui, scope = table }
+        if let dev = revoke {
+            app.devices.confirm = dev.id
+            app.devices.revoking = 0
+            app.devices.revoked_len = 0
+            app.devices.paired = 0
+        }
+        // The status line.
+        let confirming = find_device{ client = c, id = app.devices.confirm }
+        if app.devices.confirm != 0 and confirming == null { app.devices.confirm = 0 }
+        let revoke_answer = client::get_answer{ client = c, asked = client::Asked::revoke }
+        let mut status: []u8 = tr::devices_hint{ lang }
+        let mut tone = Tone::hint
+        if not linked {
+            ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server, lang }, _ } }
+            status = ui::take_text{ &ui }
+            tone = Tone::bad
+        } else if busy {
+            ui::write_fmt{ &ui, text = tr::devices_revoking{ lang, name = app.devices.revoking_name[..app.devices.revoking_len], _ } }
+            status = ui::take_text{ &ui }
+            tone = Tone::busy
+        } else if let dev = confirming {
+            let who: []u8 = list::items{ list = dev.name }
+            if dev.you {
+                ui::write_fmt{ &ui, text = tr::devices_confirm_you{ lang, name = who, server = get_server_name{ app, server, lang }, _ } }
+            } else {
+                ui::write_fmt{ &ui, text = tr::devices_confirm{ lang, name = who, _ } }
+            }
+            status = ui::take_text{ &ui }
+            tone = Tone::ask
+        } else if app.devices.revoking != 0 and revoke_answer.done and revoke_answer.error.len > 0 {
+            // A revoke refused: why (its device stays `revoking` only for this line).
+            status = list::items{ list = revoke_answer.error }
+            tone = Tone::bad
+        } else if app.devices.revoked_len > 0 {
+            ui::write_fmt{ &ui, text = tr::devices_revoked{ lang, name = app.devices.revoked[..app.devices.revoked_len], _ } }
+            status = ui::take_text{ &ui }
+        } else if let dev = find_device{ client = c, id = app.devices.paired } {
+            ui::write_fmt{ &ui, text = tr::devices_paired_now{ lang, name = list::items{ list = dev.name }, _ } }
+            status = ui::take_text{ &ui }
+        }
+        add_form_status{ &ui, id = "devices status", text = status, tone, lines = DEVICES_STATUS_LINES }
+        // The buttons: Pair a device… on the left; Close, or Cancel and Revoke while one asks.
+        let pair_labels: [1][]u8 = [tr::devices_pair{ lang }]
+        let pair_width = measure_form_button{ &ui, labels = pair_labels[..] }
+        let close_labels: [2][]u8 = [tr::button_close{ lang }, tr::button_cancel{ lang }]
+        let close_width = measure_form_button{ &ui, labels = close_labels[..] }
+        let can_pair = can_pair_device{ app, server }
+        let mut tip: []u8 = tr::devices_pair_tooltip{ lang }
+        if not local {
+            ui::write_fmt{ &ui, text = tr::devices_pair_remote{ lang, server = get_server_name{ app, server, lang }, _ } }
+            tip = ui::take_text{ &ui }
+        }
+        let buttons = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = t.gap, .. }, gap = t.gap, .. }, .. } }
+        let pair = ui::add_button{ &ui, label = pair_labels[0], opts = ui::Opts{ id = "pair device", icon = ui::lucide::qr_code, tip, enabled = can_pair and c.devices.have and app.devices.confirm == 0 and not busy, box = ui::Box{ width = ui::fix{ size = pair_width + 20.0 }, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let mut go = false
+        if app.devices.confirm != 0 {
+            if ui::add_button{ &ui, label = close_labels[1], opts = ui::Opts{ id = "cancel", box = ui::Box{ width = ui::fix{ size = close_width }, .. }, .. } } { app.devices.confirm = 0 }
+            go = add_danger_button{ &ui, label = tr::devices_revoke_go{ lang }, id = "revoke go", enabled = linked and not busy, icon = ui::lucide::unplug, filled = true, width = DangerWidth::fit }
+        } else {
+            if ui::add_button{ &ui, label = close_labels[0], opts = ui::Opts{ id = "close", box = ui::Box{ width = ui::fix{ size = close_width }, .. }, .. } } { app.devices.open = false }
+        }
+        ui::end{ &ui, scope = buttons }
+        if pair { ask_device_code{ &app, &mailbox, &mem } }
+        if go {
+            if let dev = confirming {
+                // The app's own device: the yes is given here, so it goes sure.
+                let before = client::get_answer{ client = c, asked = client::Asked::revoke }.request
+                client::ask_revoke{ client = find_client{ &app, server }, &mailbox, &mem, device = dev.id, sure = dev.you } iferr {}
+                let after = get_client{ app, server }
+                let request = client::get_answer{ client = after, asked = client::Asked::revoke }.request
+                if request != before {
+                    app.devices.revoking = dev.id
+                    app.devices.revoking_len = copy_into{ into = app.devices.revoking_name[..], text = list::items{ list = dev.name } }
+                    app.devices.revoke_request = request
+                    app.devices.revoke_on = after.connections
+                }
+                app.devices.confirm = 0
+            }
+        }
+    }
+
+    // How a device's row looks: as any, asked about (Revoke… pressed, or revoking), or the device
+    // that just paired.
+    enum RowLook: u8 { plain, asked, fresh }
+
+    // The table's columns that keep their widths, as wide as their words in the language shown:
+    // when a device was last seen ("never" and the heads among them), and the action's (Revoke…,
+    // or the mark that takes its place). The device takes the rest.
+    struct DeviceColumns { seen: f32 = 0.0, action: f32 = 0.0 }
+
+    fn measure_device_columns { mut ui: ui::Ui } -> DeviceColumns {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut seen: f32 = 0.0
+        let seen_words: [3][]u8 = [tr::devices_seen{ lang }, tr::devices_never{ lang }, tr::age_now{ lang }]
+        for w in seen_words { seen = @max(seen, measure_words{ &ui, text = w, size = t.font_size }) }
+        let mut action: f32 = 0.0
+        let action_words: [4][]u8 = [tr::devices_revoke{ lang }, tr::devices_revoking_mark{ lang }, tr::devices_you_mark{ lang }, tr::devices_local_mark{ lang }]
+        for w in action_words { action = @max(action, measure_words{ &ui, text = w, size = t.font_size }) }
+        return DeviceColumns{ seen = @min(seen + 8.0, 140.0), action = @min(action + 16.0, 150.0) }
+    }
+
+    // The table's head: on the chrome, small and muted, framed but along its foot.
+    fn add_device_head { mut ui: ui::Ui, cols: DeviceColumns } {
+        let t = ui.theme
+        let lang = ui.lang
+        let w = t.border_width
+        let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 12.0, right = 8.0, .. }, gap = 10.0, align_y = ui::Align::center,
+            fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = w },
+            radius = ui::Corners{ top_left = t.radius, top_right = t.radius, .. }, ..
+        }, .. } }
+        let style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }
+        ui::add_text{ &ui, text = tr::devices_device{ lang }, style, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = tr::devices_seen{ lang }, style, box = ui::Box{ width = ui::fix{ size = cols.seen }, .. } }
+        let room = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.action }, .. }, .. } }
+        ui::end{ &ui, scope = room }
+        ui::end{ &ui, scope = head }
+    }
+
+    // A line of the table's area where it has no rows: asking, or none paired.
+    fn add_device_note { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 12.0, bottom = 4.0 }, .. } }
+    }
+
+    // A device's row: its icon, its name over `more`, when it was last seen, and Revoke… (where
+    // `action`) or `mark`; ruled along its foot. Whether Revoke… was clicked.
+    fn add_device_row { mut ui: ui::Ui, name: []u8, more: []u8, seen: []u8, cols: DeviceColumns, look: RowLook, mark: []u8, action: bool, enabled: bool } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let fill: ?ui::Color = match look { asked => ui::get_danger_surface{ theme = t }, fresh => ui::get_success_surface{ theme = t }, plain => null }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = DEVICE_ROW }, padding = ui::Insets{ left = 12.0, right = 8.0, .. }, gap = 10.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+        }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::monitor_smartphone, size = t.font_size, color = t.text_muted }
+        let words = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = more, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = words }
+        ui::add_text{ &ui, text = seen, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::fix{ size = cols.seen }, .. } }
+        let cell = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.action }, align_x = ui::Align::end, .. }, .. } }
+        let mut clicked = false
+        if action {
+            clicked = add_text_button{ &ui, name = "revoke", label = tr::devices_revoke{ lang }, enabled }
+            ui::add_tooltip{ &ui, anchor = ui::make_id{ ui, name = "revoke" }, text = tr::devices_revoke_tooltip{ lang } }
+        } else {
+            let color = if look == RowLook::asked { t.danger } else { t.text_muted }
+            ui::add_text{ &ui, text = mark, style = ui::TextStyle{ color, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ padding = ui::Insets{ right = 6.0, .. }, .. } }
+        }
+        ui::end{ &ui, scope = cell }
+        ui::end{ &ui, scope = row }
+        return clicked
+    }
+
+    // ---- the code
+
+    fn show_device_code { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let t = ui.theme
+        let lang = ui.lang
+        let server = app.devices.server
+        let c = get_client{ app, server }
+        let linked = has_link{ app, server }
+        let p = c.pair_code
+        let answer = client::get_answer{ client = c, asked = client::Asked::pair_code }
+        let mine = p.request == app.devices.code_request
+        let have = mine and p.done
+        let refused = answer.request == app.devices.code_request and answer.done and answer.error.len > 0
+        let left: u64 = if have and p.expires > app.now { p.expires - app.now } else { 0 }
+        let code: []u8 = if have { list::items{ list = p.code } } else { "" }
+        let host: []u8 = if have { list::items{ list = p.host } } else { "" }
+        // The link, to the address the server named, on the port the app reaches it at; none
+        // where it names none (loopback alone, or every address: it can't tell which one).
+        let address = get_server_address{ app, server }
+        let parsed = net::parse_address{ text = address } iferr { null }
+        let port: u16 = if let a = parsed { a.port } else { 0 }
+        let linked_code = have and left > 0 and host.len > 0
+        let link = if linked_code { write_pair_link{ &ui, host, port, code } } else { "" }
+        if linked_code { set_device_qr{ &app, link } }
+        if have and left == 0 { app.devices.expired_shown = true }
+
+        let area = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = DEVICES_AREA }, gap = 20.0, align_y = ui::Align::center, padding = ui::Insets{ left = 4.0, right = 4.0, .. }, .. }, .. } }
+        add_device_qr{ &ui, app, shown = linked_code }
+        let words = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, .. }, .. } }
+        let label = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        ui::add_text{ &ui, text = tr::devices_code{ lang }, style = label, box = ui::Box{ .. } }
+        let shown_code: []u8 = if have and left > 0 { code } else { "·····-·····" }
+        ui::add_text{ &ui, text = shown_code, style = ui::TextStyle{ font = mono, size = t.font_size * 1.8, color = if have and left > 0 { t.text } else { t.text_disabled }, .. }, box = ui::Box{ padding = ui::Insets{ bottom = 6.0, .. }, .. } }
+        ui::add_text{ &ui, text = tr::devices_link{ lang }, style = label, box = ui::Box{ .. } }
+        if have and left > 0 and not linked_code {
+            ui::add_text{ &ui, text = tr::devices_no_link{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        } else {
+            ui::add_text{ &ui, text = if linked_code { link } else { "zultree://…" }, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        let copied = app.devices.copied != 0 and app.devices.copied == app.devices.code_request
+        let copy_label = if copied { tr::devices_link_copied{ lang } } else { tr::devices_copy_link{ lang } }
+        let copy = ui::add_button{ &ui, label = copy_label, opts = ui::Opts{ id = "copy link", icon = if copied { ui::lucide::check } else { ui::lucide::copy }, enabled = linked_code, .. } }
+        ui::end{ &ui, scope = words }
+        ui::end{ &ui, scope = area }
+        if copy and linked_code {
+            ui::copy_text{ &ui, text = link }
+            app.devices.copied = app.devices.code_request
+        }
+        // The status line: the wait and its count down, the code run out, a refusal; with the
+        // count down, why there is no link or that the link goes past this machine and Tailscale
+        // unencrypted.
+        let mut status: []u8 = tr::devices_asking_code{ lang }
+        let mut tone = Tone::busy
+        if not linked {
+            ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server, lang }, _ } }
+            status = ui::take_text{ &ui }
+            tone = Tone::bad
+        } else if refused {
+            status = list::items{ list = answer.error }
+            tone = Tone::bad
+        } else if have and left == 0 {
+            status = tr::devices_expired{ lang }
+            tone = Tone::hint
+        } else if have {
+            let seconds = (left + 999) / 1000
+            ui::write_fmt{ &ui, text = @fmt("{}:{:02}", seconds / 60, seconds % 60) }
+            let clock = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::devices_waiting{ lang, left = clock, _ } }
+            let waiting = ui::take_text{ &ui }
+            status = waiting
+            let mut warning: []u8 = ""
+            if host.len == 0 {
+                warning = tr::devices_every{ lang }
+            } else if p.reach == proto::PairReach::loopback {
+                warning = tr::devices_loopback{ lang }
+            } else if is_exposed_host{ host } {
+                ui::write_fmt{ &ui, text = tr::devices_exposed{ lang, host, _ } }
+                warning = ui::take_text{ &ui }
+            }
+            if warning.len > 0 {
+                ui::write_fmt{ &ui, text = tr::devices_waiting_warned{ lang, waiting, warning, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::ask
+            }
+        }
+        add_form_status{ &ui, id = "devices status", text = status, tone, lines = DEVICES_STATUS_LINES }
+        let new_labels: [1][]u8 = [tr::devices_new_code{ lang }]
+        let new_width = measure_form_button{ &ui, labels = new_labels[..] }
+        let back_labels: [1][]u8 = [tr::devices_back{ lang }]
+        let back_width = measure_form_button{ &ui, labels = back_labels[..] }
+        let buttons = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = t.gap, .. }, gap = t.gap, .. }, .. } }
+        let again = ui::add_button{ &ui, label = new_labels[0], opts = ui::Opts{ id = "new code", icon = ui::lucide::refresh_cw, enabled = linked and (have or refused), box = ui::Box{ width = ui::fix{ size = new_width + 20.0 }, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let back = ui::add_button{ &ui, label = back_labels[0], opts = ui::Opts{ id = "back", box = ui::Box{ width = ui::fix{ size = back_width }, .. }, .. } }
+        ui::end{ &ui, scope = buttons }
+        if again { ask_device_code{ &app, &mailbox, &mem } }
+        if back {
+            app.devices.view = DevicesView::list
+            app.devices.code_request = 0
+        }
+    }
+
+    // `link`'s QR code made, unless it is the one made last.
+    fn set_device_qr { mut app: App, link: []u8 } {
+        let hash = hash_text{ text = link }
+        if app.devices.qr_link == hash { return }
+        qr::encode{ text = link, options = qr::Options{ ecc = qr::Ecc::medium, .. }, code = &app.devices.qr } iferr {
+            app.devices.qr_link = 0
+            return
+        }
+        app.devices.qr_link = hash
+    }
+
+    // The QR code, dark on white in every palette (as a reader wants it), its quiet zone of four
+    // modules, each module whole device pixels, the code in the middle of its square; an empty
+    // square while there is no code (`shown`). Each row's dark modules painted as runs.
+    fn add_device_qr { mut ui: ui::Ui, app: App, shown: bool } {
+        let t = ui.theme
+        let white = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+        let dark = ui::Color{ r = 17, g = 17, b = 17, a = 255 }
+        let square = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "pairing qr" }, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = QR_SIDE }, height = ui::fix{ size = QR_SIDE }, fill = if shown { white } else { t.field }, radius = ui::round{ radius = 6.0 },
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = if shown { 0.0 } else { t.border_width } }, ..
+        } }
+        let code = &app.devices.qr
+        if shown and app.devices.qr_link != 0 and code.size > 0 {
+            let side = ui::to_pixels{ ui, length = QR_SIDE }
+            let modules = @as(i32, code.size) + 8
+            let unit = @max(side / modules, 1)
+            let at = (side - unit * @as(i32, code.size)) / 2
+            for y in 0..code.size {
+                let mut x: usize = 0
+                while x < code.size {
+                    if not qr::is_dark{ code = code.*, x, y } {
+                        x = x + 1
+                        continue
+                    }
+                    let from = x
+                    while x < code.size and qr::is_dark{ code = code.*, x, y } { x = x + 1 }
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x = at + unit * @as(i32, from), y = at + unit * @as(i32, y), w = unit * @as(i32, x - from), h = unit }, style = ui::RectStyle{ fill = dark, .. } }
+                }
+            }
+        }
+        ui::end{ &ui, scope = square }
+        ui::describe{ &ui, id = ui::make_id{ ui, name = "pairing qr" }, role = ui::Role::label, label = "pairing qr", value = if shown { 1.0 } else { 0.0 }, flags = 0 }
+    }
+
+    // A pairing link, as `zultree-server pair` writes it: an IPv6 host in brackets.
+    fn write_pair_link { mut ui: ui::Ui, host: []u8, port: u16, code: []u8 } -> []u8 {
+        let mut colon = false
+        for ch in host { if ch == ':' { colon = true } }
+        ui::write_fmt{ &ui, text = @fmt("zultree://{}{}{}:{}/pair?code={}", if colon { "[" } else { "" }, host, if colon { "]" } else { "" }, port, code) }
+        return ui::take_text{ &ui }
+    }
+
+    // The host of HOST:PORT (an IPv6 one without its brackets).
+    fn get_address_host { address: []u8 } -> []u8 from address {
+        let mut end = address.len
+        while end > 0 and address[end - 1] != ':' { end = end - 1 }
+        if end == 0 { return address }
+        let host = address[..end - 1]
+        if host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']' { return host[1..host.len - 1] }
+        return host
+    }
+
+    // Whether a link to `host` sends a code and its token past this machine and Tailscale
+    // unencrypted: an IP address neither loopback nor in Tailscale's ranges (100.64.0.0/10,
+    // fd7a:115c:a1e0::/48). A name isn't judged.
+    fn is_exposed_host { host: []u8 } -> bool {
+        let ip = net::parse_ip{ text = host } iferr { return false }
+        if net::is_loopback{ ip } { return false }
+        return match ip {
+            v4{ octets } => not (octets[0] == 100 and (octets[1] & 0xC0) == 64),
+            v6{ octets } => not (octets[0] == 0xFD and octets[1] == 0x7A and octets[2] == 0x11 and octets[3] == 0x5C and octets[4] == 0xA1 and octets[5] == 0xE0),
+        }
+    }
+
+    // Milliseconds until the code's count down shows another second: null while none shows.
+    // Once it ran out, 0 until a frame has shown it so (the tick that came at its end draws it).
+    fn find_code_change { app: App } -> ?u64 {
+        if not app.devices.open or app.devices.view != DevicesView::pair { return null }
+        let p = get_client{ app, server = app.devices.server }.pair_code
+        if not p.done or p.request != app.devices.code_request { return null }
+        if p.expires <= app.now { return if app.devices.expired_shown { null } else { 0 } }
+        return (p.expires - app.now) % 1000 + 1
     }
 
     // Milliseconds from `then` to `now`; 0 for a `then` after it (a clock set back).

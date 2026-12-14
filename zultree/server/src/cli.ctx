@@ -53,6 +53,8 @@ namespace cli {
             let mut reader = json::Reader{ input = text.bytes, .. }
             let m = try proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc }
             if m is refused{ reason } { return pair::refused{ reason } }
+            // The devices sent unasked, as they change, answer nothing.
+            if m is devices{ request == 0 } { continue }
             if m is reply or m is devices or m is pair_code {
                 _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
                 return m

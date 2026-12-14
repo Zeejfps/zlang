@@ -1,0 +1,70 @@
+# The Devices dialog (M8 step 8, PLAN.md §5.2, §6.1) on This machine, of the demo's three servers:
+# the list (This app first, then the paired devices newest first), Revoke… asked in the dialog,
+# Revoking… and the device gone, a code to pair with (its QR code, the code, the link and its
+# count down), a tablet pairing with it and the list back, the new device marked; then the least
+# window the app allows (760 by 480), where the dialog still fits. The demo answers the dialog's
+# requests itself (demo.ctx's answer_demo_devices). This machine's menu is reached from kotor's
+# row (unfolded by its click, folded again by Left, Left again to its server), so the script
+# names no node by its words and runs in every language and palette; run it once each, renaming
+# the pictures after each run (-light, -en-XA):
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 3 --headless --app-data DIR --script zultree/desktop/devices.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-devices-*.png.
+
+frames 10
+
+# This machine's menu, by the keys from kotor's row; Devices….
+click kotor
+frames 2
+key left
+frames 2
+key left
+frames 2
+key menu
+frames 3
+shot ui/out/zultree-devices-menu.png
+click "devices item"
+frames 4
+expect "devices status"
+expect "pair device" enabled
+shot ui/out/zultree-devices-list.png
+
+# Revoke… on the phone: its row on the danger's surface, the question in the status line, Cancel
+# and Revoke.
+click "#2/revoke"
+frames 3
+expect "revoke go" enabled
+expect "pair device" disabled
+shot ui/out/zultree-devices-confirm.png
+
+# Revoked: Revoking… while the reply is out, then the phone gone and the line says so.
+click "revoke go"
+frames 3
+shot ui/out/zultree-devices-revoking.png
+frames 16
+shot ui/out/zultree-devices-revoked.png
+
+# Pair a device…: the code, its QR code and link, and the count down.
+click "pair device"
+frames 4
+expect "copy link" enabled
+shot ui/out/zultree-devices-code.png
+
+# A tablet pairs with it: the list again, the tablet at its top, marked.
+frames 44
+expect "#5/revoke"
+shot ui/out/zultree-devices-paired.png
+
+# The least window the app allows: the dialog still fits, the code too.
+resize 760 480
+frames 4
+shot ui/out/zultree-devices-small.png
+click "pair device"
+frames 4
+shot ui/out/zultree-devices-small-code.png
+click back
+frames 3
+key escape
+frames 2

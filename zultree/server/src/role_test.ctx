@@ -335,6 +335,8 @@ namespace role_tests {
         let first = try take_roles{ &value, &mem, conn }
         @expect(&t, contains{ text = first, part = "{\"type\":\"roles\",\"project\":1,\"roles\":[{\"id\":1,\"versions\":1,\"latest\":{\"n\":1,\"time\":1000,\"by\":{\"type\":\"you\"},\"name\":\"Reviewer\",\"model\":\"\",\"effort\":\"\",\"deleted\":false,\"restored\":0,\"size\":2}}]}" })
         @expect(&t, contains{ text = first, part = "{\"type\":\"roles\",\"project\":2,\"roles\":[]}" })
+        // What else a connection is sent first (the paired devices), taken.
+        try take_rest{ &value, &mem, conn }
         @expect(&t, not conn::has_work{ value, conn })
         _ = try role::delete{ &threads, &value, &fs, &mem, data, project = 1, role = 1, by = proto::By::you, time = TIME }
         @expect(&t, conn::has_work{ value, conn })
@@ -362,6 +364,14 @@ namespace role_tests {
     }
 
     error roles_gone
+
+    // Every message the connection has waiting, taken.
+    fn take_rest { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> ! {
+        while conn::has_work{ value, conn } {
+            let took = try conn::take_one{ &value, &mem, conn } ifnull { return }
+            if took.bytes.len == 0 { return }
+        }
+    }
 
     // ---- agents with roles
 

@@ -35,8 +35,11 @@ namespace proto {
     // project has one todo list (§4.4): no lists, an item at the top level or in a group, and a
     // group deleted with its items or without. 18: a role copied to another project may be
     // named there (copy_role's `name`), and a role's save names the version it was made from
-    // (save_role's `base`).
-    const VERSION: u32 = 18
+    // (save_role's `base`). 19: a code to pair with is made for the local token only, and its
+    // answer says where a device reaches the server (pair_code's `host` and `reach`); the paired
+    // devices are sent unasked once a connection is welcomed and when they change (`devices` of
+    // request 0), each list numbered by its `version`.
+    const VERSION: u32 = 19
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -86,7 +89,8 @@ namespace proto {
         // The first message of a device that pairs (PLAN.md §5.2): instead of a token, a code
         // from `zultree-server pair`, and the device's name. Answered `paired`, with its token.
         pair{ version: u32, code: []u8, name: []u8 },
-        // Asks for a code another device pairs with, valid for 10 minutes and once.
+        // Asks for a code another device pairs with, valid for 10 minutes and once. Only a client
+        // with the local token, the server's own machine, may: a paired device is refused.
         new_pair_code{ request: u32 },
         // Adds the git repo at `path`, a path on the server's machine, as a project.
         add_project{ request: u32, path: []u8 },
@@ -226,8 +230,12 @@ namespace proto {
         // now on, and the server's machine's name. The connection goes on as after a welcome.
         paired{ version: u32, device: u32, token: []u8, machine: ?[]u8 },
         // The answer to new_pair_code: the code, and when it stops working (milliseconds since
-        // 1970-01-01 UTC).
-        pair_code{ request: u32, code: []u8, expires: u64 },
+        // 1970-01-01 UTC); where another device reaches the server (`reach`): at `host`, the IP
+        // address a link names (the first the server listens on that is neither loopback nor
+        // every address); on loopback alone (`host` the loopback address: this machine, or a
+        // device through a tunnel to the port); or at an address it can't name, as it listens on
+        // every address, `host` null (protocol 19).
+        pair_code{ request: u32, code: []u8, expires: u64, host: ?[]u8, reach: PairReach },
         // The answer to a first message the server doesn't accept, with the server's version; or,
         // on a connection already welcomed, the reason it ends (`revoked`). The server then
         // closes the connection.
@@ -264,8 +272,12 @@ namespace proto {
         file_diff{ request: u32, thread: u64, path: []u8, text: []u8, size: u64, binary: bool, at: ?u64, next: ?u64 },
         // How a sure revert (or its undo) goes: step `step` of `steps` has begun, doing `doing`.
         progress{ request: u32, step: u32, steps: u32, doing: RevertStep },
-        // The answer to `devices`: the paired devices, in the order they paired.
-        devices{ request: u32, devices: []Device },
+        // The answer to `devices`: the paired devices, in the order they paired, as they were at
+        // `version` (it grows with each change, and starts again with the server: a client keeps
+        // a list of a connection only where it is no older than the one it has). Request 0: sent
+        // unasked to a connection once it is welcomed, and again whenever the devices change (one
+        // paired, revoked, or saying hello) (protocol 19).
+        devices{ request: u32, devices: []Device, version: u64 },
         // A project's todo list whole, as it is at `version`, in pieces of at most about 1 MiB:
         // the groups, then the items, each in its order, cut anywhere. `first`: the piece that
         // starts it (the client's list of the project is emptied); `last`: the piece that ends it.
@@ -552,6 +564,15 @@ namespace proto {
 
     #json_gen::codec
     enum Status: u8 { idle, running, unknown }
+
+    // Where another device reaches a server, as its answer to new_pair_code says (pair_code).
+    #json_gen::codec
+    enum PairReach: u8 {
+        host,                   // at the address the answer names
+        loopback,               // at the loopback address the answer names: it listens on nothing else
+        every,                  // at an address the server can't name: it listens on every address
+        unknown,
+    }
 
     #json_gen::codec
     enum Refusal: u8 {

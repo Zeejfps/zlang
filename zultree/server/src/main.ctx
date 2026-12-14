@@ -221,14 +221,6 @@ fn warn_binds { mut io: Io, options: Options } {
     }
 }
 
-// Whether pair's link `host` names an address a device's code and token would go to unencrypted
-// past this machine and Tailscale: an IP address that bind::is_allowed doesn't take. A name, as
-// a tunnel's end, isn't judged.
-fn is_exposed_host { host: []u8 } -> bool {
-    let ip = net::parse_ip{ text = host } iferr { return false }
-    return not bind::is_allowed{ ip }
-}
-
 fn add_arg { mut command: Command, arg: []u8, why: []u8 } -> ! {
     if command.len > ARGS_MOST { return bad_usage{ why } }
     command.argv[command.len] = arg
@@ -594,31 +586,12 @@ fn pair_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut thread
     let mut token: [64]u8
     if not read_local{ &io, &fs, dir, into = &token } { return 1 }
     let address = find_local_address{ options }
-    let mut hb: [64]u8
-    let host = options.host ifnull find_pair_host{ options, into = hb[..] }
-    if is_exposed_host{ host } { io::eprint_fmt{ &io, text = @fmt("zultree-server: warning: the link names {}, which is neither this machine (loopback) nor a Tailscale address: the code, and the token the device gets for it, go there unencrypted\n", host) } }
-    pair::run_command{ &io, &net, &threads, &random, &mem, token = token[..], address, host } iferr err{ error } {
+    // The link names --host, else where the server says a device reaches it (pair.ctx).
+    pair::run_command{ &io, &net, &threads, &random, &mem, token = token[..], address, host = options.host } iferr err{ error } {
         say_ask_failure{ &io, error, address }
         return 1
     }
     return 0
-}
-
-// Where a device reaches the server, for pair's link, where --host doesn't say: the first
-// address it listens on that is neither a loopback address nor every address (a Tailscale
-// one), else the one this machine reaches it through (bind::find_local). In `into`.
-fn find_pair_host { options: Options, into: []mut u8 } -> []u8 {
-    let ips = options.binds[..options.binds_len]
-    let mut host = bind::find_local{ ips }
-    for ip in ips {
-        if net::is_loopback{ ip } or bind::is_any{ ip } { continue }
-        host = ip
-        break
-    }
-    let mut f = fixed::new{ buf = into }
-    let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
-    utf8::push_fmt{ &b, text = @fmt("{}", net::push_ip{ ip = host, _ }) } iferr { return "127.0.0.1" }
-    return utf8::view{ b }.bytes
 }
 
 // The paired devices: from the server running on `dir` where one answers on the port, else from

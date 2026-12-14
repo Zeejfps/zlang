@@ -6,7 +6,9 @@
 // and its token then works, after the server starts again too. Devices are named as they pair,
 // listed, last seen at their hello, and revoked: a revoked device's open connection is told so
 // and closed at once, and its token works no more; a device revoking itself is asked first, and
-// only the local token stops the server. A wrong token is refused after the fixed delay.
+// only the local token stops the server and makes a code, whose answer names where a device
+// reaches the server; a connection open is sent the devices as they change. A wrong token is
+// refused after the fixed delay.
 
 use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, clock, fs, heap, http, json, list, mem, net, slice, sync, task, test, utf8, websocket}
 
@@ -347,9 +349,14 @@ namespace conn_tests {
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
         @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::devices{ request = 3 } }
-        let devices{ request, devices } = try next_of{ &net, &threads, &socket, &heap, into, kind = "devices" } else { return proto_closed }
-        @expect(&t, request == 3)
-        check{ devices }
+        // The devices sent unasked once welcomed come first; then the answer.
+        while true {
+            let devices{ request, devices } = try next_of{ &net, &threads, &socket, &heap, into, kind = "devices" } else { return proto_closed }
+            if request == 0 { continue }
+            @expect(&t, request == 3)
+            check{ devices }
+            return
+        }
     }
 
     fn check_both { mut t: Test, devices: []proto::Device } {
@@ -473,6 +480,111 @@ namespace conn_tests {
         try connect_and{ &net, &threads, &random, at, run = stop_with{ &t, &net, &threads, &mem, heap = &scratch, into, _ } }
         @expect(&t, sync::with{ guarded = &hub, run = sees_stop{ _ } })
     }
+
+    // With a paired device's `token`: a code asked for is refused, as only the local token
+    // makes one.
+    fn ask_code_as_device { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, token: []u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_pair_code{ request = 4 } }
+        let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, m is reply{ request == 4 } and not (m is reply{ error == null }))
+    }
+
+    // The next devices a connection is sent unasked: their names, one after another with a
+    // space between, into `names`, and the list's version.
+    fn next_devices { mut t: Test, mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8, mut names: [64]u8, mut count: usize, mut version: u64 } -> ! {
+        let devices{ request, devices, version = got } = try next_of{ &net, &threads, &socket, &heap, into, kind = "devices" } else { return proto_closed }
+        @expect(&t, request == 0)
+        version = got
+        count = 0
+        for d in devices {
+            for c in d.name {
+                if count < names.len {
+                    names[count] = c
+                    count = count + 1
+                }
+            }
+            if count < names.len {
+                names[count] = ' '
+                count = count + 1
+            }
+            @expect(&t, not d.you)
+        }
+    }
+
+    // A code for the local token alone, naming where a device reaches the server; the devices
+    // sent unasked to a connection once welcomed (as it is again after a drop), and as one pairs
+    // and says hello, each list's version newer than the last.
+    #test
+    fn only_this_machine_makes_codes_and_devices_come_unasked { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "codes_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try fs::make_dir{ &fs, path = data }
+
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        // It listens on loopback and a Tailscale address: the code's link names the second.
+        let listen: [2]net::Ip = [net::LOOPBACK_V4, net::Ip::v4{ octets = [100, 64, 0, 7] }]
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN, listen = listen[..], .. }, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        let mut hb = heap::new{ &mem }
+        let code = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 11 }
+        let tablet = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 64 }
+        let mut tablet_id: u32 = 0
+
+        // This machine's connection, open throughout.
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
+        @expect(&t, try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "" } is welcome)
+        // Welcomed, it is sent the devices as they are: none yet.
+        let mut names: [64]u8
+        let mut count: usize = 0
+        let mut version: u64 = 0
+        try next_devices{ &t, &net, &threads, &socket, heap = &scratch, into, &names, &count, &version }
+        @expect(&t, count == 0)
+        let first_version = version
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_pair_code{ request = 7 } }
+        let pair_code{ request, code = got, host, reach } = try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "pair_code" } else { return proto_closed }
+        @expect(&t, request == 7)
+        @expect(&t, host == "100.64.0.7" and reach == proto::PairReach::host)
+        @require(&t, got.len == code.len)
+        for c at i in got { code[i] = c }
+
+        // A device pairs: the open connection is sent the devices.
+        try connect_and{ &net, &threads, &random, at, run = pair_named{ &t, &net, &threads, &mem, heap = &scratch, into, code, name = "tablet", out = tablet, device = &tablet_id, _ } }
+        try next_devices{ &t, &net, &threads, &socket, heap = &scratch, into, &names, &count, &version }
+        let first: []u8 = names[..count]
+        @expect(&t, first == "tablet " and version > first_version)
+        let paired_version = version
+        // Its hello is its last seen: sent again. It makes no code.
+        try connect_and{ &net, &threads, &random, at, run = ask_code_as_device{ &t, &net, &threads, &mem, heap = &scratch, into, token = tablet, _ } }
+        try next_devices{ &t, &net, &threads, &socket, heap = &scratch, into, &names, &count, &version }
+        let second: []u8 = names[..count]
+        @expect(&t, second == "tablet " and version > paired_version)
+        // Asked, the list says its version: the newest, which a client keeps (core's client).
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::devices{ request = 8 } }
+        let devices{ request = asked, version = listed } = try next_of{ &net, &threads, &socket, heap = &scratch, into, kind = "devices" } else { return proto_closed }
+        @expect(&t, asked == 8 and listed == version)
+        @expect(&t, sync::with{ guarded = &hub, run = count_codes{ _ } } == 0)
+    }
+
+    fn count_codes { value: hub::Hub } -> usize { return value.codes.len }
 
     fn stop_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, mut socket: websocket::Socket } -> ! {
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }

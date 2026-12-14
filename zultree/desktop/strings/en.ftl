@@ -927,6 +927,9 @@ add-server-address-hint = 100.64.0.7:7421
 add-server-name = Name
 add-server-name-hint = The server's machine's name
 add-server-hint = On that machine run zultree-server pair and paste the link it shows. The code works once, for 10 minutes.
+# Pair again: the hint, $server the server paired again.
+# @arg server: []u8
+add-server-again-hint = On { $server }'s machine run zultree-server pair and paste the link it shows. The new token takes the old one's place; until then this app keeps the old one.
 add-server-bad-code = That isn't a pairing code: ten letters and digits, as ABCDE-FGHJK.
 add-server-bad-address = The address is an IP address and a port, as 100.64.0.7:7421.
 # @arg server: []u8
@@ -948,7 +951,9 @@ add-server-version = The server speaks protocol { $server }; this app speaks { $
 add-server-failed = Can't pair: { $why }
 rename-server-title = Rename server
 rename-server-empty = Empty: the server is named by its machine's name, else its address.
-remove-server-title = Remove from this app
+rename-server-hint = The name this app shows for it, kept in this app's settings; the server keeps its own.
+# @arg server: []u8
+remove-server-title-of = Remove { $server } from this app
 remove-server-text = Forget { $server } here? Its threads go on running on it; this app stops connecting to it and forgets its token. Pairing again brings it back.
 remove-server-go = Remove
 rename-agent-title = Rename agent
@@ -990,24 +995,80 @@ start-service = Start it when I log in
 # Where it listens ($address: HOST:PORT) and its data folder ($data).
 start-where = Listens on this machine only, { $address }. Its data goes in { $data }.
 start-waiting = Waiting for the server to answer…
+# Why a start failed ($why: the server stopped as it started, and the end of what it wrote).
+# @arg why: []u8
+start-failed = Can't start it: { $why }
 start-not-now = Not now
 start-start = Start server
 start-starting = Starting…
 start-retry = Retry
 
-## The paired devices (PLAN.md §5.2): File, Devices….
+## The paired devices (PLAN.md §5.2): File, Devices…, and a server's menu.
 devices-title = Devices
 devices-title-of = Devices of { $server }
-devices-text = The devices paired with this server. Revoking one closes its connections at once, and its token works no more; it can pair again with a code from zultree-server pair.
+# The table's heads: the device, when it last said hello.
+devices-device = Device
+devices-seen = Last seen
 devices-asking = Asking the server…
-devices-none = No devices are paired.
-# The device this app is.
-devices-name-you = { $name } (this device)
-# How long ago it paired, and last said hello ($paired, $seen: 5m, 2h, 3d, now, or never).
-devices-ages = Paired { $paired } · last seen { $seen }
+devices-none = No devices are paired yet.
+# The row of This machine's own app, which has the local token: no pairing, nothing to revoke.
+devices-local = This app
+devices-local-more = this machine's own token · needs no pairing
+devices-local-mark = this app
+# Under a device's name: when it paired ($time: 15:11, or Dec 3, 15:11).
+# @arg time: []u8
+devices-paired = paired { $time }
+# @arg time: []u8
+devices-paired-you = this device · paired { $time }
+devices-you-mark = this device
 devices-never = never
-devices-revoke = Revoke
+devices-revoke = Revoke…
     .tooltip = Its token stops working, and its connections close at once
+devices-revoking-mark = revoking
+devices-hint = A device's token is what lets it in. Revoking one closes its connections at once; it can come back only by pairing again.
+# @arg name: []u8
+devices-confirm = Revoke { $name }? Its token stops working and its connections close at once. What it did stays; it must pair again to come back.
+# @arg name: []u8
+# @arg server: []u8
+devices-confirm-you = Revoke { $name }, this device? This app loses { $server } at once, and reaches it again only by pairing anew.
+devices-revoke-go = Revoke
+# @arg name: []u8
+devices-revoking = Revoking { $name }…
+# @arg name: []u8
+devices-revoked = { $name } was revoked.
+# @arg name: []u8
+devices-paired-now = { $name } paired: it is at the top of the list.
+devices-pair = Pair a device…
+    .tooltip = A code another device pairs with, as zultree-server pair shows it
+# @arg server: []u8
+devices-pair-remote = Only { $server }'s own machine makes pairing codes: run zultree-server pair there, or open zultree there.
+# The pairing view: a code and its link, as zultree-server pair shows them.
+# @arg server: []u8
+devices-pair-title = Pair a device with { $server }
+devices-code = Code
+devices-link = Link
+devices-copy-link = Copy link
+devices-link-copied = Link copied
+devices-new-code = New code
+devices-back = Back
+devices-asking-code = Asking the server for a code…
+# How long the code still works ($left: 9:41).
+# @arg left: []u8
+devices-waiting = Waiting for a device to use it · works once · { $left } left
+devices-expired = The code ran out. New code makes another.
+# The server listens on this machine alone: no other device reaches it.
+devices-loopback = The server listens on this machine only: the link works here, or on a device through a tunnel to this port (ssh -L). For another device, start it with --bind and this machine's Tailscale address.
+# The server listens on every address: it can't name the one another device reaches.
+devices-every = No link: the server listens on every address and can't tell which one another device reaches. Add the server there with the code and this machine's address, or start it with --bind and that address.
+# Where the code shows without a link (the line says why).
+devices-no-link = No link or QR code for this server: see why below. The code works with this machine's address typed.
+# The count down, and a warning beside it.
+# @arg waiting: []u8
+# @arg warning: []u8
+devices-waiting-warned = { $waiting }. { $warning }
+# A link to an address neither loopback nor Tailscale's: the code and token go unencrypted.
+# @arg host: []u8
+devices-exposed = The link names { $host }, which is neither this machine nor a Tailscale address: the code, and the token the device gets for it, go there unencrypted.
 
 about-title = About zultree
 about-what = zultree runs Claude Code and Codex agents for you, on a server that starts them and keeps their history.

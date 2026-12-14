@@ -74,14 +74,15 @@ namespace tools_e2e_tests {
         try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
     }
 
-    // The next message of the server that isn't a list, read into `into`.
+    // The next message of the server that isn't a list (the devices sent unasked among them), read
+    // into `into`.
     fn hear { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8 } -> !proto::ToClient {
         while true {
             let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
             let text{ text } = message else { return closed_early }
             let mut reader = json::Reader{ input = text.bytes, .. }
             let m = try proto::read_to_client{ &reader, &heap, realloc = arena::alloc }
-            if m is projects or m is threads or m is models or m is todos or m is todo_changes or m is roles { continue }
+            if m is projects or m is threads or m is models or m is todos or m is todo_changes or m is roles or m is devices{ request == 0 } { continue }
             return m
         }
         return closed_early
@@ -229,7 +230,7 @@ namespace tools_e2e_tests {
         @expect(&t, th.parent == 0 and th.host == 0)
 
         // Revoked: its token works no more.
-        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 1 }
+        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 1, sure = false }
         @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = revoke_done })
         let after = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
         @expect(&t, after.status == 401)

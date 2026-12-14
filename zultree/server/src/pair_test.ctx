@@ -1,7 +1,7 @@
 // Pairing's codes (pair.ctx): one works until it expires, once; one is read as typed, with or
-// without its dash, in either case; the oldest is dropped past CODES_MOST.
+// without its dash, in either case; the oldest is dropped past CODES_MOST; pair's link.
 
-use std::{Mem, Test, heap}
+use std::{Mem, Test, heap, utf8}
 
 namespace pair_tests {
     const CODE: [10]u8 = "ABCDEFGH23"
@@ -45,5 +45,26 @@ namespace pair_tests {
         @expect(&t, value.codes.len == pair::CODES_MOST)
         @expect(&t, not pair::take_code{ &value, typed = "ABCDEFGH23", now = 0 })
         @expect(&t, pair::take_code{ &value, typed = "ZZZZZZZZZA", now = 0 })
+    }
+
+    // `zultree-server pair`'s link (M8 step 8's review): --host where given, else the address the
+    // server's answer names (not the binds the command was given); none where neither names
+    // one, and why.
+    #test
+    fn the_link_goes_where_the_server_says { mut t: Test, mut mem: Mem } -> ! {
+        let mut lb: [256]u8
+        let told = try pair::pick_link{ into = lb[..], given = null, answered = "100.64.0.7", port = 7421, code = "ABCDE-FGHJK" }
+        @expect(&t, told == "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK")
+        let given = try pair::pick_link{ into = lb[..], given = "relay.example", answered = "100.64.0.7", port = 7421, code = "ABCDE-FGHJK" }
+        @expect(&t, given == "zultree://relay.example:7421/pair?code=ABCDE-FGHJK")
+        let v6 = try pair::pick_link{ into = lb[..], given = null, answered = "fd7a:115c:a1e0::1", port = 7421, code = "ABCDE-FGHJK" }
+        @expect(&t, v6 == "zultree://[fd7a:115c:a1e0::1]:7421/pair?code=ABCDE-FGHJK")
+        let none = try pair::pick_link{ into = lb[..], given = null, answered = null, port = 7421, code = "ABCDE-FGHJK" }
+        @expect(&t, none.len == 0)
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}", pair::write_no_link{ reach = proto::PairReach::every, _ }) }
+        let why: []u8 = utf8::view{ b }.bytes
+        @expect(&t, why.len > 30 and why[..31] == "the server listens on every add")
     }
 }

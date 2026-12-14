@@ -894,7 +894,25 @@ Every agent has a mode, and the mode can change between turns:
   connections are told so (`refused`, the reason `revoked`) and closed; the client doesn't try
   again. A revoke takes effect only once `devices.json` is saved without the device. A device's
   number is never given again (the next one is saved too). Any client may list and revoke devices
-  (one owner, several devices); revoking its own device, the server asks first.
+  (one owner, several devices); revoking its own device, the server asks first (a revoke sent
+  `sure` is the yes given already: the desktop app asks in its Devices dialog).
+- A code is made only for the local token (`new_pair_code`, protocol 19): a paired device's ask is
+  refused, so no device but the server's own machine lets another in. The answer says where a
+  device reaches the server (`reach`, `host`): at the first address it listens on that is neither
+  loopback nor every address; on loopback alone, at its loopback address (this machine, or a
+  device through a tunnel to the port, ssh -L); or, listening on every address, at one it can't
+  name (std lists no machine's addresses), so no link is made and the answer says why.
+  `zultree-server pair`'s link names `--host` where given, else the address the server's answer
+  names (not the binds the command was given), and without one shows the code and why there is
+  no link. The desktop app on that machine shows the code, its link and its QR code (Devices…,
+  Pair a device…, §6.1). A code keeps its limits however it is asked for: 10 minutes, used once,
+  at most 16 live.
+- The server sends a connection the devices once it is welcomed, and again whenever they change
+  (one paired, revoked or saying hello): `devices` of request 0, unasked (protocol 19). Each list
+  carries the hub's `version` of the devices, a count that grows with each change: a client keeps
+  a connection's newest (an answer made before a change may come after the change's list) and
+  takes any list of a new connection (a server started again counts again), so a client that
+  connects again has the list as it is. Device names are cleaned as every name shown (§6.1).
 - The desktop app pairs with Add a server… (the Threads panel, the File menu; a server's Pair
   again…): the link or the code, the address (filled in from a link), and a name. Connect runs
   the pairing on a link of the app's (§6.6): connect, send the code, get this device's token, each
@@ -1330,11 +1348,76 @@ Every agent has a mode, and the mode can change between turns:
     answers their requests itself (`demo_manage.ctx`): roles with their versions and briefs,
     kotor's Reviewer of five versions, an archived thread's transcript, zlang's settings. The
     tour (`desktop/tour.txt`) ends on Roles (Compare, Copy) and zlang's settings.
+- **Servers and devices** (M8 step 8, after the wireframes' Servers and Devices boards;
+  `desktop/servers.ctx`, `add_server.ctx`, `start.ctx`, `devices.ctx`, `form.ctx`).
+  - **The servers' dialogs** are form.ctx's: each one size in every state, labels over fields, a
+    status line of fixed lines, Cancel and the main action (ui's primary button, Enter), each as
+    wide as its widest label in the language shown. **Add a server** and **Pair again**: the link
+    or code has the keys as it opens; the line is the hint (Pair again's names its server and
+    says the new token takes the old one's place, its address held), the steps with a bar under
+    them inside the line's lines (form.ctx's `add_form_progress`, so the dialog keeps its
+    height), a code turned down, no answer or another version in red, or what is wrong with what
+    was typed; Connect (Connecting…, Retry after no answer). **Rename…**: the name, with the keys,
+    under its label; the line says what an empty name does, else that the name is this app's
+    own; Save (Enter). **Remove from this app…**: its title names the server, the question in
+    the line (a warning), Cancel and Remove (the danger's, not Enter). **Start server** (§5.1):
+    the line says where it will listen and keep its data, the wait, or why the start failed
+    ("Can't start it: the server stopped as it started (exit code 1): …"); Not now (Close once
+    asked) and Start server (Enter; Starting…, Retry).
+  - **Devices…** (a server's menu, File): "Devices of build box", 560 units wide, a table of a
+    fixed height (a row list): its head (Device, Last seen) on the chrome, then each device newest
+    first (any number: the rows are keyed by device, and a row list records those in view), its
+    name (cleaned as every name shown: no control or invisible characters, 64 at most) over when
+    it paired ("this device · paired Dec 3, 15:11" for the app's own),
+    when it last said hello ("10m", "never"; the app's own "now"), and Revoke…. On This machine
+    the app itself is the first row, "This app", this machine's own token, nothing to revoke. The
+    list follows the devices the server sends as they change (§5.2), so a device that pairs or
+    says hello shows at once. Revoke… asks in the dialog: the row on the danger's surface marked
+    "revoking", the question in the status line (the app's own device: that the app loses the
+    server and must pair anew), Cancel and Revoke (the danger's); the app's own goes `sure`, its
+    yes given here. Revoking… waits for the reply on the connection it went out on; then "phone
+    was revoked." (the name kept as it was sent, the list without it may come first), or the
+    refusal in red. **Pair a device…** (This machine only, once the list has come; on another
+    server it is off, its tooltip saying to run `zultree-server pair` there) shows, in the same
+    place and size, the code's QR code (dark on white in both palettes, its quiet zone, each
+    module whole device pixels), the code in the monospace face, the link
+    (`zultree://HOST:PORT/pair?code=…`, HOST the server's `host`, else the address the app reaches
+    it at) and Copy link ("Link copied"); the status line, three lines in both views, counts down
+    ("Waiting for a device to use it · works once · 9:41 left", a tick a second, and one at its
+    end, so a code run out is shown so at once), and beside the count down says that a server on
+    loopback alone is reached here or through a tunnel, that one on every address can't name an
+    address (no link or QR code then: the code works with the address typed), or that a link to
+    an address neither loopback nor Tailscale's goes unencrypted; once the code ran out it says
+    so with New code. A device newer than every device of the list the dialog had when the code
+    was asked takes the dialog back to the list, the new device at its top on the success
+    surface ("tablet paired: it is at the top of the list."). Back returns to the list.
+  - Where they depart from the boards, for the better or by the owner's word: the native title
+    bar and no tinted frame round a focused group (the owner's); only This machine shows a code
+    (the server makes one for the local token alone, so a paired device can't let another in),
+    not every server as the board's "Pair a device with build box"; the board's "tools only"
+    devices aren't listed (the zultree tools' agents aren't devices: §4.5); the board's "paired 3
+    Dec" is the app's date and time, its "Copy link" a button with Lucide's copy icon; the code
+    view has New code and Back where the board has Cancel; a device isn't renamed from the app (a
+    device is named by what it sent as it paired, and the server has no request to rename one:
+    the name a device gives is its own machine's); the start dialog has no "Connect to it" (This
+    machine's link connects by itself, at its next try, to whatever server answers there) and no
+    seconds counted while it waits (the link says no step of a start, only its end); Add a server's field in
+    error isn't outlined in red (ui's text field has no such state: the line says which field is
+    wrong); Revoke in the confirm is as wide as its label (the danger button of a dialog's width
+    left no room beside Pair a device… in en-XA).
+  - `desktop/devices.txt` makes the Devices pictures (`ui/out/zultree-devices-*.png`, each in
+    dark, light and en-XA): This machine's menu, the list, Revoke… asked, Revoking…, revoked, the
+    code, a tablet paired, and the least window's list and code. `desktop/servers.txt` remakes
+    `ui/out/zultree-servers-*.png` and adds Pair again. The demo answers the dialog itself
+    (`demo.ctx`'s `answer_demo_devices`, each list with its version): This machine's laptop,
+    phone and build box, a revoke
+    after a few frames, a code for 100.64.0.7 with 9:41 left, and a tablet that pairs with it 40
+    frames later. The tour opens Devices… from the File menu, then its code.
 - M6 step 7 built this; M7 step 1 the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4
   the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 6 several servers, M7 step 7 the
   transcript's and the composer's look, M8 step 1 the main window's look, M8 step 2 docking, M8
   step 6 the New thread, Add project and Add agent dialogs, M8 step 7 Roles, archive and project
-  settings.
+  settings, M8 step 8 the servers' dialogs and Devices.
 - The Threads tree hangs a thread under the thread that started it (core's `Thread`'s `parent`,
   which the thread list carries since M5 step 3). `--demo N` shows made-up data on N servers (1
   to 5: This machine; a laptop that dropped, with a project 1 and a thread 1 of its own; a build
@@ -1343,8 +1426,8 @@ Every agent has a mode, and the mode can change between turns:
   the FNV hash of its address, a project by that and its id, at most 256.
 - The tour (`desktop/tour.txt`, `--demo 3`) ends on the servers; `desktop/servers.txt` makes M7
   step 6's pictures (`ui/out/zultree-servers-*.png`): the tree of five servers, a thread tab's bar,
-  a server's menu, Rename and Remove, and Add a server in each state (the demo answers its
-  pairings itself).
+  a server's menu, Rename and Remove, Pair again (M8 step 8), and Add a server in each state (the
+  demo answers its pairings itself); `desktop/devices.txt` the Devices dialog's (M8 step 8).
 - The Android app is a separate app with its own design, built in M10. Both share `proto/` and
   `core/`.
 
@@ -2150,7 +2233,7 @@ app, lists what differs, and changes the app (and `ui/` where it needs to).
 - [x] 5. Todo lists (Todos): one list a project, groups optional and foldable.
 - [x] 6. New thread, add project, add agent (NewThread, AddProject, AddAgent).
 - [x] 7. Archive, roles, project settings (Archive, Roles, ProjectSettings).
-- [ ] 8. Servers and devices (Servers, Devices).
+- [x] 8. Servers and devices (Servers, Devices).
 
 **Done when:** every frame and the app agree, in dark and light, and the owner is happy with how
 it looks.

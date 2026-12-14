@@ -991,4 +991,71 @@ namespace desk {
         \\-    }
         \\-}
         \\
+
+    // ---- the devices (devices.ctx, M8 step 8)
+
+    // This machine's paired devices: a laptop, a phone and a build box's app, paired over the last
+    // fortnight, and a tablet once it pairs with a code the dialog showed.
+    struct DemoDevice { id: u32, name: []u8, added_ago: u64, seen_ago: u64 }
+    const DEMO_DEVICES: [4]DemoDevice = [
+        DemoDevice{ id = 1, name = "laptop", added_ago = 12 * DAY_MS + 3 * HOUR_MS, seen_ago = 10 * MINUTE_MS },
+        DemoDevice{ id = 2, name = "phone", added_ago = 5 * DAY_MS + 7 * HOUR_MS, seen_ago = 2 * DAY_MS },
+        DemoDevice{ id = 4, name = "build box", added_ago = DAY_MS + 2 * HOUR_MS, seen_ago = 20000 },
+        DemoDevice{ id = 5, name = "tablet", added_ago = 0, seen_ago = 0 },
+    ]
+    // The frames a code shows before the tablet pairs with it, and a revoke waits for its reply.
+    const DEMO_PAIR_FRAMES: u32 = 40
+    const DEMO_REVOKE_FRAMES: u32 = 12
+
+    // Answers what the Devices dialog asks of This machine: the list at once; a revoke after
+    // DEMO_REVOKE_FRAMES frames, the list then sent as the server sends it unasked; a code at
+    // once (K7Q2M-ZP4XR, for 100.64.0.7, 9:41 left), the tablet pairing with it
+    // DEMO_PAIR_FRAMES frames later.
+    fn answer_demo_devices { mut app: App } -> ! {
+        let c = find_client{ &app, server = 0 }
+        let mut found: ?client::Pending = null
+        for p in list::items{ list = c.pending } {
+            if found != null { continue }
+            if p.asked == client::Asked::devices or p.asked == client::Asked::revoke or p.asked == client::Asked::pair_code { found = p }
+        }
+        if app.demo_code_frames > 0 and not app.demo_tablet {
+            app.demo_code_frames = app.demo_code_frames + 1
+            if app.demo_code_frames > DEMO_PAIR_FRAMES {
+                app.demo_tablet = true
+                try send_demo_devices{ &app, request = 0 }
+            }
+        }
+        let p = found ifnull { return }
+        match p.asked {
+            devices => { try send_demo_devices{ &app, request = p.request } }
+            pair_code => {
+                try client::apply{ client = c, message = proto::ToClient::pair_code{ request = p.request, code = "K7Q2M-ZP4XR", expires = app.now + 581000, host = "100.64.0.7", reach = proto::PairReach::host } }
+                app.demo_code_frames = 1
+            }
+            else => {
+                app.demo_revoke_waits = app.demo_revoke_waits + 1
+                if app.demo_revoke_waits < DEMO_REVOKE_FRAMES { return }
+                app.demo_revoke_waits = 0
+                for d at i in DEMO_DEVICES { if d.id == p.device { app.demo_revoked = app.demo_revoked | (@as(u32, 1) << @as(u32, i)) } }
+                try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = null, question = null, agent = null, made = null } }
+                try send_demo_devices{ &app, request = 0 }
+            }
+        }
+    }
+
+    // The demo's devices as This machine lists them (request 0: sent unasked).
+    fn send_demo_devices { mut app: App, request: u32 } -> ! {
+        let mut out: [4]proto::Device
+        let mut n: usize = 0
+        for d at i in DEMO_DEVICES {
+            if (app.demo_revoked & (@as(u32, 1) << @as(u32, i))) != 0 { continue }
+            if d.id == 5 and not app.demo_tablet { continue }
+            let added = if app.now > d.added_ago { app.now - d.added_ago } else { 0 }
+            let seen = if app.now > d.seen_ago { app.now - d.seen_ago } else { 0 }
+            out[n] = proto::Device{ id = d.id, name = d.name, added, seen, you = false }
+            n = n + 1
+        }
+        app.demo_devices_version = app.demo_devices_version + 1
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::devices{ request, devices = out[..n], version = app.demo_devices_version } }
+    }
 }

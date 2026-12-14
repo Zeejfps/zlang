@@ -544,34 +544,45 @@ namespace desk {
 
     // ---- rename and remove
 
-    // The Rename dialog for `server`, its field holding the name it has.
+    // The Rename dialog for `server`, its field holding the name it has, with the keys.
     fn open_rename_server { mut app: App, server: u32, lang: l10n::Lang } {
         let name = get_server_name{ app, server, lang }
         app.renaming = server
         app.rename_len = copy_into{ into = app.rename[..], text = name }
         app.renaming_open = true
+        app.renaming_focus = true
     }
 
-    // Rename…: a name for a server, kept in the settings; empty goes back to its machine's name
-    // (or its address). A fixed line says what an empty name does.
+    // Rename… (form.ctx's kind, M8 step 8): the name, its label above it, with the keys; the
+    // status line (what an empty name does, else where the name is kept); Cancel and Save
+    // (Enter). Kept in the settings; empty goes back to its machine's name (or its address).
     fn show_rename_server { mut ui: ui::Ui, mut app: App } {
         if not app.renaming_open { return }
-        let t = ui.theme
         let lang = ui.lang
         if not is_server_live{ app, server = app.renaming } {
             app.renaming_open = false
             return
         }
-        let d = ui::begin_dialog{ &ui, title = tr::rename_server_title{ lang }, open = &app.renaming_open, opts = ui::Opts{ id = "rename server", box = get_dialog_box{ width = 420.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title = tr::rename_server_title{ lang }, open = &app.renaming_open, opts = ui::Opts{ id = "rename server", box = get_dialog_box{ width = 440.0 }, .. } }
         if d.open {
+            let field = begin_field{ &ui, label = tr::add_server_name{ lang }, width = ui::GROW }
+            if app.renaming_focus {
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name = "server name" } }
+                app.renaming_focus = false
+            }
             let mut text = ui::TextBuf{ bytes = app.rename[..], len = app.rename_len }
             let entered = ui::add_text_field{ &ui, label = "server name", text = &text, rules = ui::TextRules{ hint = get_server_address{ app, server = app.renaming }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            ui::end{ &ui, scope = field }
             app.rename_len = text.len
             let name = trim{ text = app.rename[..app.rename_len] }
-            add_status_line{ &ui, text = if name.len == 0 { tr::rename_server_empty{ lang } } else { "" }, color = t.text_muted }
+            add_form_status{ &ui, id = "rename server status", text = if name.len == 0 { tr::rename_server_empty{ lang } } else { tr::rename_server_hint{ lang } }, tone = Tone::hint, lines = 2 }
+            let go_labels: [1][]u8 = [tr::button_save{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
             let buttons = begin_buttons{ &ui }
-            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.renaming_open = false }
-            let save = add_fixed_button{ &ui, label = tr::button_save{ lang }, id = "save", enabled = true }
+            if add_cancel_button{ &ui, width = cancel_width } { app.renaming_open = false }
+            let save = add_go_button{ &ui, label = go_labels[0], id = "save", width, enabled = true }
             ui::end{ &ui, scope = buttons }
             if save or entered {
                 let s = find_server{ &app, server = app.renaming }
@@ -584,24 +595,28 @@ namespace desk {
         ui::end{ &ui, scope = d }
     }
 
-    // Remove from this app…: asks first. Its link stops, its tabs close, it leaves the settings
-    // and its token is forgotten; the server and its threads go on as they were.
+    // Remove from this app… (form.ctx's kind, M8 step 8): the question in the status line,
+    // Cancel and Remove (the danger's, not Enter). Its link stops, its tabs close, it leaves the
+    // settings and its token is forgotten; the server and its threads go on as they were.
     fn show_remove_server { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
         if not app.removing_open { return }
-        let t = ui.theme
         let lang = ui.lang
         if not is_server_live{ app, server = app.removing } {
             app.removing_open = false
             return
         }
         let name = get_server_name{ app, server = app.removing, lang }
-        let d = ui::begin_dialog{ &ui, title = tr::remove_server_title{ lang }, open = &app.removing_open, opts = ui::Opts{ id = "remove server", box = get_dialog_box{ width = 440.0 }, .. } }
+        ui::write_fmt{ &ui, text = tr::remove_server_title_of{ lang, server = name, _ } }
+        let title = ui::take_text{ &ui }
+        let d = ui::begin_dialog{ &ui, title, open = &app.removing_open, opts = ui::Opts{ id = "remove server", box = get_dialog_box{ width = 460.0 }, .. } }
         if d.open {
             ui::write_fmt{ &ui, text = tr::remove_server_text{ lang, server = name, _ } }
             let said = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = said, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 5.5 }, .. } }
+            add_form_status{ &ui, id = "remove server status", text = said, tone = Tone::ask, lines = 4 }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
             let buttons = begin_buttons{ &ui }
-            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.removing_open = false }
+            if add_cancel_button{ &ui, width = cancel_width } { app.removing_open = false }
             let remove = add_danger_button{ &ui, label = tr::remove_server_go{ lang }, id = "remove", enabled = true, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::dialog }
             ui::end{ &ui, scope = buttons }
             if remove {

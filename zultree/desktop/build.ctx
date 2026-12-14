@@ -31,6 +31,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../../ui/desk" }
     build::add_sources{ &b, exe, dir = "../../ui/test" }
     build::add_sources{ &b, exe, dir = "../../png" }
+    build::add_sources{ &b, exe, dir = "../../qr" }
     match build::os{ &b } {
         macos => {
             build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }
