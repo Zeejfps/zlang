@@ -1,0 +1,307 @@
+// The New thread dialog (PLAN.md §6.1, §4.8, M8 step 6): from a project's new-thread button in
+// Threads, Ctrl+N (the project of the thread followed, find_new_thread_project), a strip's + and
+// an empty thread group's New thread (their thread's project, the thread opened in that group).
+//
+// Top to bottom: the server (while the app has several), the project (the server's) and the
+// branch the thread starts from (empty: the project's settings', else its current one); the first message, which takes the keys as it opens (Enter
+// starts, Shift+Enter breaks a line; its first line is the thread's title, so a thread is never
+// empty); the agent's fields (add_agent.ctx: a saved role, a new role or a plain agent, its
+// program, model, effort and mode); the status line (form.ctx); Cancel and Start.
+//
+// Start asks the server (new_thread, its agent's settings with it) and the dialog stays, its
+// fields held, saying it is starting the thread. Every slot busy and the pool at its most, the
+// server asks first: the question is the dialog's status line, and Start becomes Make a slot
+// (yes; Cancel or Escape is no). Refused, the line says why and Start tries again. Made, the
+// thread's tab opens (take_made_thread; in the group the dialog came from), the first message is
+// sent to its agent 1 as the composer sends one, and the dialog closes with its fields cleared.
+// Closed while the server works, its request goes on: the message is sent when the thread comes,
+// and a question it asks is the question dialog's (pool.ctx). One size in every state.
+
+use std::{Mem, heap, list, sync}
+
+namespace desk {
+    // The first message's lines, and the agent's box, in the New thread dialog (logical units).
+    const FIRST_LINES: u32 = 3
+    const NEW_THREAD_BOX: f32 = 3.0 * ROLE_ROW + 2.0
+
+    // The dialog: open; its project and the tag its request goes with (the dock group the thread
+    // opens in, by its serial; 0: the thread group focused last); the first message, the branch,
+    // the agent's fields; the request sent (0: none waits; its server the project's) and the last
+    // one refused; the thread the request made, whose first message is still to send (id 0:
+    // none); and whether the message takes the focus at its next frame.
+    struct NewThread {
+        open: bool = false, project: ProjectRef = ProjectRef{ .. }, tag: u64 = 0,
+        message: ui::TextEdit, branch: [256]u8 = [0; 256], branch_len: usize = 0,
+        fields: AgentFields,
+        request: u32 = 0, refused: u32 = 0, made: ThreadRef = ThreadRef{ .. }, focus: bool = false,
+    }
+
+    fn make_new_thread { heap: *mut heap::Heap } -> NewThread {
+        return NewThread{ message = ui::make_text_edit{ heap }, fields = make_agent_fields{ heap }, .. }
+    }
+
+    // The dialog opened on `project`, its thread to open in `group` (DOCK_NONE: the thread group
+    // focused last). While a request of its waits it opens as it is; else what was typed stays, and
+    // another project's agent fields start afresh.
+    fn open_new_thread { mut app: App, project: ProjectRef, group: u8 } {
+        let d = &app.new_thread
+        d.open = true
+        d.focus = true
+        if d.request != 0 { return }
+        d.tag = @as(u64, ui::get_dock_serial{ layout = app.layouts.layout, node = group })
+        if d.project != project {
+            set_thread_project{ d, app = app, project }
+            d.branch_len = 0
+        }
+    }
+
+    // The dialog's project (another server's or another project of the same): its agent fields
+    // afresh (a role, a sentence, a model or a mode is a project's own), a saved role first where
+    // it has one; the refusal of the last no longer said.
+    fn set_thread_project { mut d: NewThread, app: App, project: ProjectRef } {
+        d.project = project
+        clear_agent_fields{ f = &d.fields, kind = pick_first_kind{ app, server = project.server, project = project.id }, program = 0 }
+        d.refused = 0
+    }
+
+    // The projects a new thread on `server` may go to, in the server's order.
+    fn list_server_projects { app: App, server: u32, mut into: list::List(ProjectRef, heap::Heap) } {
+        if not is_server_live{ app, server } { return }
+        for p in list::items{ list = get_client{ app, server }.projects } { list::push{ list = &into, item = ProjectRef{ server, id = p.id } } iferr { return } }
+    }
+
+    // Whether the server's question is the dialog's: its request's pool_full.
+    fn is_new_thread_question { app: App, server: u32, q: client::Question } -> bool {
+        let d = app.new_thread
+        return d.request != 0 and server == d.project.server and q.ask == client::Ask::pool_full and q.pending.asked == client::Asked::new_thread and q.pending.request == d.request
+    }
+
+    // A question about the dialog's request answered (here or in the question dialog): a yes sent
+    // it again as a new request, which the dialog follows; a no ends it.
+    fn note_new_thread_answer { mut app: App, server: u32, q: client::Question, yes: bool } {
+        if not is_new_thread_question{ app, server, q } { return }
+        app.new_thread.request = if yes { client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }.request } else { 0 }
+    }
+
+    // The thread `made` on `server`, at the turn's start (take_made_thread): the dialog's when it
+    // is its request's, whose first message goes next frame.
+    fn note_made_thread { mut app: App, server: u32, made: u64 } {
+        let d = app.new_thread
+        if d.request == 0 or server != d.project.server { return }
+        let answer = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }
+        if answer.request != d.request or not answer.done or answer.error.len > 0 { return }
+        app.new_thread.made = ThreadRef{ server, id = made }
+        app.new_thread.request = 0
+    }
+
+    // What keeps the thread from being asked for, with `roles` roles to pick from.
+    fn find_new_thread_problem { app: App, lang: l10n::Lang, roles: usize } -> Problem {
+        let d = app.new_thread
+        if trim{ text = ui::get_edit_text{ edit = d.message } }.len == 0 { return Problem{ text = tr::new_thread_need_message{ lang }, .. } }
+        return find_agent_problem{ f = d.fields, lang, roles }
+    }
+
+    fn show_new_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let lang = ui.lang
+        follow_new_thread{ &ui, &app, &mailbox, &mem }
+        let was_open = app.new_thread.open
+        let d = ui::begin_dialog{ &ui, title = tr::new_thread_title{ lang }, open = &app.new_thread.open, opts = ui::Opts{ id = "new thread dialog", box = get_dialog_box{ width = 600.0 }, .. } }
+        let server = app.new_thread.project.server
+        let q = client::find_question{ client = get_client{ app, server }, request = app.new_thread.request }
+        let asking = is_new_thread_question{ app, server, q }
+        if d.open {
+            let n = &app.new_thread
+            let waiting = n.request != 0 and not asking
+            // The server (with several), the project and the branch.
+            let mut servers: [SERVERS_MOST]u32
+            let server_count = list_servers{ app = app, into = &servers }
+            let mut server_names: [SERVERS_MOST][]u8
+            let mut server_at: i32 = 0
+            for k in 0..server_count {
+                server_names[k] = get_server_name{ app = app, server = servers[k], lang }
+                if servers[k] == n.project.server { server_at = @as(i32, k) }
+            }
+            let mut projects = list::new(ProjectRef){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &projects }
+            list_server_projects{ app = app, server = n.project.server, into = &projects }
+            let places = list::items{ list = projects }
+            let mut names = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &names }
+            let mut at: i32 = 0
+            let mut exists = false
+            for p at i in places {
+                let path: []u8 = if let pr = find_project_of{ app = app, project = p } { list::items{ list = pr.path } } else { "" }
+                list::push{ list = &names, item = get_project_name{ path } } iferr {}
+                if p == n.project {
+                    at = @as(i32, i)
+                    exists = true
+                }
+            }
+            // A project that isn't the server's (none was, or it went): its first, once it has one.
+            // Start stays off while the dialog has none.
+            if not exists and places.len > 0 and not waiting and not asking {
+                set_thread_project{ d = n, app = app, project = places[0] }
+                exists = true
+            }
+            let mut entered = false
+            let fixed = not waiting and not asking
+            let third = ui::take{ part = 1.0 / 3.0 }
+            let half = ui::take{ part = 0.5 }
+            {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+                if server_count > 1 {
+                    let field = begin_field{ &ui, label = tr::add_project_server{ lang }, width = third }
+                    let before = server_at
+                    _ = ui::add_combo{ &ui, label = "thread server", value = &server_at, items = server_names[..server_count], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = fixed, .. } }
+                    if server_at != before and @as(usize, server_at) < server_count {
+                        // Another server: its first project (none: Start off until it has one).
+                        let to = servers[@as(usize, server_at)]
+                        let first = list::items{ list = get_client{ app = app, server = to }.projects }
+                        set_thread_project{ d = n, app = app, project = ProjectRef{ server = to, id = if first.len > 0 { first[0].id } else { 0 } } }
+                        exists = first.len > 0
+                    }
+                    ui::end{ &ui, scope = field }
+                }
+                let field = begin_field{ &ui, label = tr::new_thread_project{ lang }, width = if server_count > 1 { third } else { half } }
+                let before = at
+                _ = ui::add_combo{ &ui, label = "thread project", value = &at, items = list::items{ list = names }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = fixed and places.len > 0, .. } }
+                if at != before and @as(usize, at) < places.len { set_thread_project{ d = n, app = app, project = places[@as(usize, at)] } }
+                ui::end{ &ui, scope = field }
+                let branch_field = begin_field{ &ui, label = tr::new_thread_branch{ lang }, width = if server_count > 1 { third } else { half } }
+                let mut branch = ui::TextBuf{ bytes = n.branch[..], len = n.branch_len }
+                entered = ui::add_text_field{ &ui, label = "thread branch", text = &branch, rules = ui::TextRules{ hint = tr::new_thread_branch_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = fixed, tip = tr::new_thread_branch_tip{ lang }, .. } }
+                n.branch_len = branch.len
+                ui::end{ &ui, scope = branch_field }
+                ui::end{ &ui, scope = row }
+            }
+            // The first message, which has the keys as the dialog opens.
+            let message_id = ui::make_id{ ui, name = "first message" }
+            if n.focus {
+                ui::set_focus{ &ui, id = message_id }
+                n.focus = false
+            }
+            let e = ui::add_text_editor{ &ui, label = "first message", edit = &n.message, rules = ui::EditorRules{ hint = tr::new_thread_message_hint{ lang }, min_lines = FIRST_LINES, max_lines = FIRST_LINES, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, read_only = waiting or asking, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            // The agent.
+            let server_now = n.project.server
+            let mut roles = list::new(client::Role){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &roles }
+            list_live_roles{ app = app, server = server_now, project = n.project.id, into = &roles }
+            let live = list::items{ list = roles }
+            let keys = show_agent_fields{ &ui, app = app, f = &n.fields, roles = live, look = AgentLook{ server = server_now, box = NEW_THREAD_BOX, lines = 4, plain = tr::new_thread_plain_box{ lang }, named = false, enabled = not waiting and not asking } }
+            // The status line.
+            let project_name = if let pr = find_project_of{ app = app, project = n.project } { get_project_name{ path = list::items{ list = pr.path } } } else { "" }
+            let problem = find_new_thread_problem{ app = app, lang, roles = live.len }
+            let answer = client::get_answer{ client = get_client{ app, server = server_now }, asked = client::Asked::new_thread }
+            let refused: []u8 = if n.refused != 0 and answer.request == n.refused { list::items{ list = answer.error } } else { "" }
+            let linked = has_link{ app, server = server_now }
+            let typed = trim{ text = n.branch[..n.branch_len] }
+            let mut status: []u8 = ""
+            let mut tone = Tone::hint
+            if asking {
+                ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = project_name, most = @as(i64, q.most), _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::ask
+            } else if waiting {
+                ui::write_fmt{ &ui, text = tr::new_thread_starting{ lang, project = project_name, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::busy
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app = app, server = server_now, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if problem.text.len > 0 and (problem.bad or refused.len == 0) {
+                status = problem.text
+                tone = if problem.bad { Tone::bad } else { Tone::hint }
+            } else if refused.len > 0 {
+                status = refused
+                tone = Tone::bad
+            } else {
+                let from = if typed.len > 0 { typed } else { tr::new_thread_its_branch{ lang } }
+                ui::write_fmt{ &ui, text = tr::new_thread_hint{ lang, project = project_name, branch = from, _ } }
+                status = ui::take_text{ &ui }
+            }
+            add_form_status{ &ui, id = "new thread status", text = status, tone, lines = 2 }
+            // The buttons.
+            let go_labels: [3][]u8 = [tr::new_thread_start{ lang }, tr::new_thread_starting_button{ lang }, tr::question_make_slot{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let can = if asking { linked } else { not waiting and linked and exists and problem.text.len == 0 }
+            let buttons = begin_buttons{ &ui }
+            let cancel = add_cancel_button{ &ui, width = cancel_width }
+            let label = if asking { go_labels[2] } else if waiting { go_labels[1] } else { go_labels[0] }
+            let go = add_go_button{ &ui, label, id = "start thread", width, enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if cancel { n.open = false }
+            if (go or entered or e.submitted or keys.go) and can {
+                if asking {
+                    client::answer_request_question{ client = find_client{ &app, server = server_now }, &mailbox, &mem, request = q.pending.request, yes = true } iferr {}
+                    note_new_thread_answer{ &app, server = server_now, q, yes = true }
+                } else {
+                    send_new_thread{ &app, &mailbox, &mem, live }
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+        // Closed (Cancel, Escape, its cross) while its question was up: the answer is no, which
+        // sends nothing, so it is taken with the connection lost too.
+        if was_open and not app.new_thread.open and asking {
+            client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes = false } iferr {}
+            note_new_thread_answer{ &app, server, q, yes = false }
+        }
+    }
+
+    // The dialog's thread asked of the server.
+    fn send_new_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, live: []client::Role } {
+        let n = &app.new_thread
+        let f = n.fields
+        let server = n.project.server
+        let model = trim{ text = f.model[..f.model_len] }
+        let branch = trim{ text = n.branch[..n.branch_len] }
+        let effort = find_effort{ app = app, server, f }
+        let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
+        let sentence = trim{ text = ui::get_edit_text{ edit = f.sentence } }
+        let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
+        client::ask_new_thread_with{ client = find_client{ &app, server }, &mailbox, &mem, project = n.project.id, agent = get_program{ f }, base = if branch.len > 0 { branch } else { null }, role, new_role, tag = n.tag,
+            mode = get_picked_mode{ f }, model = if model.len > 0 { model } else { null }, effort, name = null } iferr { return }
+        n.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }.request
+        n.refused = 0
+    }
+
+    // The dialog's request followed, open or not: refused, the line says why; made, its first
+    // message goes to the thread's agent 1 as the composer sends one, and the dialog closes with
+    // its fields cleared.
+    fn follow_new_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let n = &app.new_thread
+        if n.request != 0 {
+            let server = n.project.server
+            let c = get_client{ app, server }
+            let answer = client::get_answer{ client = c, asked = client::Asked::new_thread }
+            let q = client::find_question{ client = c, request = n.request }
+            let mine = answer.request == n.request and answer.done
+            if mine and answer.error.len > 0 and not is_new_thread_question{ app, server, q } {
+                // The message takes the keys again (it was held while the server worked).
+                n.refused = n.request
+                n.request = 0
+                n.focus = true
+            }
+            // A server removed: nothing more comes of it.
+            if not is_server_live{ app, server } { n.request = 0 }
+        }
+        if n.made.id == 0 { return }
+        let thread = n.made
+        n.made = ThreadRef{ .. }
+        let text = ui::get_edit_text{ edit = n.message }
+        if let draft = find_draft{ &app, thread } {
+            ui::set_edit_text{ edit = &draft.edit, text } iferr {}
+            send_draft{ &ui, &app, &mailbox, &mem, draft, thread, agent = 1 }
+        }
+        let d = &app.new_thread
+        ui::set_edit_text{ edit = &d.message, text = "" } iferr {}
+        ui::clear_edit_history{ edit = &d.message }
+        clear_agent_fields{ f = &d.fields, kind = ROLE_PLAIN, program = 0 }
+        d.branch_len = 0
+        d.refused = 0
+        d.open = false
+    }
+}

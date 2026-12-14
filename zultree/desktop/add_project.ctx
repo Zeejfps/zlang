@@ -1,0 +1,211 @@
+// The Add project dialog (PLAN.md §6.1, M8 step 6): File's Add project…, Threads' foot, a server's
+// menu, and a new thread with no project to go to.
+//
+// A project is a git repo on a server's machine, added by its path there (typed or pasted: the app
+// has no file browser for another machine). With several servers, which server comes first (the
+// one it was opened on picked). Then the path, which takes the keys as the dialog opens; the status
+// line (form.ctx) says what a project is, then, as a path is typed, where its threads' slots go;
+// what is wrong (no server, no connection to the one picked, a project there already at that
+// path); Adding… while the server asks git; or why the server refused (not a git repo, no such
+// folder). Cancel and Add (Enter). The dialog stays while the server works and closes once the
+// project is added. One size in every state.
+
+use std::{Mem, list, sync}
+
+namespace desk {
+    // Add project's dialog, opened on `server` (when the app has it; else the first). A request
+    // still waiting stays the dialog's.
+    fn open_add_project { mut app: App, server: u32 } {
+        app.adding = true
+        app.add_focus = true
+        if app.add_request != 0 { return }
+        app.add_server = 0
+        let mut places: [SERVERS_MOST]u32
+        let n = list_servers{ app, into = &places }
+        for k in 0..n { if places[k] == server { app.add_server = @as(i32, k) } }
+    }
+
+    // `path` without the slashes at its end (but a root's).
+    fn trim_path_end { path: []u8 } -> []u8 from path {
+        let mut n = path.len
+        while n > 1 and (path[n - 1] == '/' or path[n - 1] == '\\') and not (n == 3 and path[1] == ':') { n = n - 1 }
+        return path[..n]
+    }
+
+    // Whether `path` is a Windows path: a drive's letter and colon first, or a backslash in it.
+    fn is_windows_path { path: []u8 } -> bool {
+        if path.len >= 2 and path[1] == ':' and ((path[0] >= 'a' and path[0] <= 'z') or (path[0] >= 'A' and path[0] <= 'Z')) { return true }
+        for c in path { if c == '\\' { return true } }
+        return false
+    }
+
+    // `path` as the server's git will resolve it, as far as words alone tell, into `into`: its
+    // separators `/`, its `.` folders gone and each `..` taking the folder before it, no slash
+    // at its end or two together (but a UNC path's two first), and on Windows its letters lower
+    // case (the case of a Windows path names the same folder). Empty when it doesn't fit.
+    fn resolve_path { path: []u8, windows: bool, into: []mut u8 } -> []u8 from into {
+        let mut n: usize = 0
+        let mut i: usize = 0
+        // A root kept as it is: a drive's "c:", a UNC path's "//", a "/".
+        if path.len >= 2 and path[1] == ':' {
+            if into.len < 2 { return into[..0] }
+            into[0] = if windows { std::ascii::to_lower{ c = path[0] } } else { path[0] }
+            into[1] = ':'
+            n = 2
+            i = 2
+        } else if path.len >= 2 and (path[0] == '/' or path[0] == '\\') and (path[1] == '/' or path[1] == '\\') {
+            if into.len < 1 { return into[..0] }
+            into[0] = '/'
+            n = 1
+            i = 1
+        }
+        let root = n
+        while i < path.len {
+            // One folder's name, from i to j.
+            while i < path.len and (path[i] == '/' or path[i] == '\\') { i = i + 1 }
+            let mut j = i
+            while j < path.len and path[j] != '/' and path[j] != '\\' { j = j + 1 }
+            let name = path[i..j]
+            i = j
+            if name.len == 0 or name == "." { continue }
+            if name == ".." {
+                // Back to the slash before the last folder, never past the root.
+                while n > root and into[n - 1] != '/' { n = n - 1 }
+                if n > root { n = n - 1 }
+                continue
+            }
+            if n + 1 + name.len > into.len { return into[..0] }
+            into[n] = '/'
+            n = n + 1
+            for c in name {
+                into[n] = if windows { std::ascii::to_lower{ c } } else { c }
+                n = n + 1
+            }
+        }
+        if n == root {
+            if n + 1 > into.len { return into[..0] }
+            into[n] = '/'
+            n = n + 1
+        }
+        return into[..n]
+    }
+
+    // Whether `server` has a project at `path` already, by resolve_path's way (a Windows path's
+    // case aside, as the server's own check, hub::find_repo): its name, else null. A path inside a
+    // project is the server's to tell (git finds the top folder); this is what the words show.
+    fn find_project_at { app: App, server: u32, path: []u8 } -> ?[]u8 from app {
+        let mut wb: [4096]u8
+        let mut hb: [4096]u8
+        for p in list::items{ list = get_client{ app, server }.projects } {
+            let have_path: []u8 = list::items{ list = p.path }
+            let windows = is_windows_path{ path } or is_windows_path{ path = have_path }
+            let want = resolve_path{ path, windows, into = wb[..] }
+            let have = resolve_path{ path = have_path, windows, into = hb[..] }
+            if want.len > 0 and have == want { return get_project_name{ path = have_path } }
+        }
+        return null
+    }
+
+    fn show_add_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let lang = ui.lang
+        // Its request answered: added, the dialog closes; refused, the line says why.
+        if app.add_request != 0 {
+            let answer = client::get_answer{ client = get_client{ app, server = app.add_to }, asked = client::Asked::add_project }
+            if not is_server_live{ app, server = app.add_to } {
+                app.add_request = 0
+            } else if answer.request == app.add_request and answer.done {
+                if answer.error.len == 0 {
+                    app.adding = false
+                    app.path_len = 0
+                    app.add_refused = 0
+                } else {
+                    // The path takes the keys again (it was held while the server worked).
+                    app.add_refused = app.add_request
+                    app.add_focus = true
+                }
+                app.add_request = 0
+            }
+        }
+        let d = ui::begin_dialog{ &ui, title = tr::add_project_title{ lang }, open = &app.adding, opts = ui::Opts{ box = get_dialog_box{ width = 520.0 }, .. } }
+        if d.open {
+            let waiting = app.add_request != 0
+            let mut places: [SERVERS_MOST]u32
+            let servers = list_servers{ app, into = &places }
+            if app.add_server < 0 or app.add_server >= @as(i32, servers) { app.add_server = 0 }
+            if servers > 1 {
+                let field = begin_field{ &ui, label = tr::add_project_server{ lang }, width = ui::GROW }
+                let mut names: [SERVERS_MOST][]u8
+                for k in 0..servers { names[k] = get_server_name{ app, server = places[k], lang } }
+                let before = app.add_server
+                _ = ui::add_combo{ &ui, label = "project server", value = &app.add_server, items = names[..servers], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = not waiting, .. } }
+                if app.add_server != before { app.add_refused = 0 }
+                ui::end{ &ui, scope = field }
+            }
+            let server = if waiting { app.add_to } else if servers > 0 { places[@as(usize, app.add_server)] } else { 0 }
+            let server_name = get_server_name{ app, server, lang }
+            let field = begin_field{ &ui, label = tr::add_project_path{ lang }, width = ui::GROW }
+            let path_id = ui::make_id{ ui, name = "project path" }
+            if app.add_focus {
+                ui::set_focus{ &ui, id = path_id }
+                app.add_focus = false
+            }
+            let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
+            let before = app.path_len
+            let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::add_project_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = not waiting, .. } }
+            app.path_len = path.len
+            if app.path_len != before { app.add_refused = 0 }
+            ui::end{ &ui, scope = field }
+            let typed = trim{ text = app.path[..app.path_len] }
+            let linked = servers > 0 and has_link{ app, server }
+            let there = if typed.len > 0 and linked { find_project_at{ app, server, path = typed } } else { null }
+            let answer = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_project }
+            let refused: []u8 = if app.add_refused != 0 and answer.request == app.add_refused { list::items{ list = answer.error } } else { "" }
+            // The status line.
+            let mut status: []u8 = tr::add_project_text{ lang }
+            let mut tone = Tone::hint
+            if waiting {
+                ui::write_fmt{ &ui, text = tr::add_project_adding{ lang, server = server_name, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::busy
+            } else if servers == 0 {
+                status = tr::add_project_no_server{ lang }
+                tone = Tone::bad
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = server_name, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if let name = there {
+                ui::write_fmt{ &ui, text = tr::add_project_there{ lang, project = name, server = server_name, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if refused.len > 0 {
+                status = refused
+                tone = Tone::bad
+            } else if typed.len > 0 {
+                ui::write_fmt{ &ui, text = tr::add_project_slots{ lang, pool = trim_path_end{ path = typed }, _ } }
+                status = ui::take_text{ &ui }
+            }
+            add_form_status{ &ui, id = "add project status", text = status, tone, lines = 3 }
+            let go_labels: [2][]u8 = [tr::button_add{ lang }, tr::add_project_adding_button{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let can = not waiting and typed.len > 0 and linked and there == null
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, width = cancel_width } { app.adding = false }
+            let add = add_go_button{ &ui, label = if waiting { go_labels[1] } else { go_labels[0] }, id = "add project go", width, enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if (add or entered) and can {
+                let last = answer.request
+                client::ask_add_project{ client = find_client{ &app, server }, &mailbox, &mem, path = typed } iferr {}
+                let request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_project }.request
+                if request != last {
+                    app.add_to = server
+                    app.add_request = request
+                    app.add_refused = 0
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+}

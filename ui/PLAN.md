@@ -2324,7 +2324,12 @@ ctxlang: the tests are found by the compiler. Measured on this machine: the whol
   logical position it had at the press, and the box rounds the result, so a dragged window follows the
   pointer to the pixel and never drifts. Popups, menus and tooltips are placed in pixels from the
   anchor's `get_rect` with `ui::place_pixels`, clamped to the surface's pixel size. The drag threshold
-  is `ui.config.drag_start` through `ui::to_pixels`.
+  is `ui.config.drag_start` through `ui::to_pixels`. A tooltip's card is no wider than `TIP_MOST`
+  (400 units; added with the dock's tab most, 12.4, whose tooltip is a whole title), nor than the
+  surface less a padding each side (`get_surface_room`, zultree M8 step 6's review: a 320-unit
+  floating window's tooltip was 400 wide, its right side off the window, since placing moves only
+  its origin): its text wraps inside it, so a long one stays on the surface; a short one is a
+  line, as before.
 - **Files.** `ui/widgets/window.ctx`, `ui/widgets/popup.ctx`, `ui/widgets/menu.ctx`,
   `ui/widgets/drag.ctx`, `ui/samples/gallery/page_windows.ctx`,
   `ui/tests/widgets/{windows.ctx, golden/windows-*.txt}`.
@@ -2916,6 +2921,21 @@ units rule of section 2.0 and the conventions of section 7.
   focus ring is its accent). Its pairs `on_accent on primary hovered` and `... pressed` are in
   `list_contrast_pairs`; `ui/tests/widgets` (`basic.ctx`, goldens `basic-primary-dark`,
   `basic-primary-light`; `theme.ctx`, `keeps_the_primary_buttons_contrast_hovered_and_pressed`).
+  Added for zultree's New thread and Add agent dialogs (its M8 step 6, 2026-12-14):
+  `ui::add_segments`, one choice of a few as a bar of joined buttons of one width each (the
+  wireframes' "Saved role · New role · Plain agent"): each segment `control_height` high and an
+  equal part of the bar (`take`), one line apart, the bar's ends rounded; the chosen one `info` on
+  `info_surface` framed in the accent (the line it shares with a neighbour the accent too), the
+  others the text on the control, `control_hovered` hovered and `control_pressed` held; not
+  enabled, every label `text_disabled`, the chosen one still on `info_surface`. It is one tab stop,
+  the chosen segment (radio semantics: each segment a radio node, checked while chosen); Left,
+  Right, Up, Down, Home and End move the choice and the focus with it, held at the ends; Space
+  chooses; Enter is left for the view's main action (a dialog's primary button with an Enter
+  shortcut). The pairs `text on control hovered` and `text on control pressed` (every button's
+  and segment's label) joined `list_contrast_pairs`, whose room (`CONTRAST_PAIRS`) went from 120 to
+  128; `ui/tests/widgets` (`basic.ctx`, goldens `basic-segments-dark`, `basic-segments-light`,
+  `takes_a_segments_choice_by_the_pointer_and_the_keys`; `theme.ctx`,
+  `keeps_a_controls_label_readable_hovered_and_pressed`).
 - **Unset is `?Color`, not alpha 0.** Every role that `derive_theme` may fill in is `?Color`, null
   when unset; a role set to transparent stays transparent. The widgets read the derived theme, so
   `ui.theme` after `derive_theme` has no nulls; `derive_theme` runs when a theme is assigned
@@ -3167,8 +3187,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
   shown tab (`panel`), or of a kept group with no tab (`empty`). Each panel's widgets are in an id
   scope of the tab's id made from the dock's id (`ui::push_key_at`, added to the core for this),
   so their ids, and their state, go with the tab when it moves, and a hidden tab's state is kept
-  (`keep_state`). `DockOpts` is the least group size (`least: DockLeast`, 200 by 120 units) and
-  the box.
+  (`keep_state`). `DockOpts` is the least group size (`least: DockLeast`, 200 by 120 units),
+  the widest a tab is (`tab_most`, 220 units: Strips, below) and the box.
 - **What the pointer does** (the Docking board):
   - A click on a tab shows it (a press would make every drag two changes). A tab drags once the
     pointer has moved `config.drag_start` (drag.ctx's `begin_drag`, its ghost and Escape);
@@ -3243,7 +3263,19 @@ A package of its own at the repository's root, `l10n/`, because programs without
   does (ZGF's `UiTabStrip`: horizontal scrolling with faded edges and a list of every tab):
   - **The row.** The tabs, in order, each at its own width, are a row that scrolls across: a
     scroll region (`.tabs`) between the strip's start and ▾ and ⋮, which stay at the strip's end
-    and do not scroll. Only a tab wider than the whole row is cut to it, its label ellipsized (never
+    and do not scroll. A tab is never wider than the dock's most (`DockOpts.tab_most`, logical
+    units, `DOCK_TAB_MOST` 220 unless the program says: the zultree wireframes' 220 px; the
+    owner's word, 2026-12-14, "some of these thread tabs are insanely long"): a longer label is
+    cut with dots inside it (the label is the core's `Overflow::ellipsis` text, GROW in the tab's
+    fixed width), the dot and the close button keep their room, and the tab's tooltip is the
+    whole label (only while it is cut, by the most or by the row). The width so held, in whole
+    device pixels (`to_pixels` of the most, the header's measure held to it, never below what its
+    controls need, its padding, dot, close button, gaps and the dots of a label cut to nothing,
+    however small the most, nor below a control's height: zultree M8 step 6's review), is what
+    everything measures by: the row's range and its fades, whether ▾
+    shows, bringing the tab shown into view, the room a drag keeps at a row's end, a drop's ghost
+    tab in a strip and the drag's card at the pointer (its label cut alike). Beyond that, only a
+    tab wider than the whole row is cut to it, its label ellipsized (never
     below a control's height). The wheel over the strip scrolls it, by core/scroll.ctx's routing
     and its notch (40 units): the horizontal wheel or a trackpad's sideways move, and the vertical
     wheel too (down is right): the row asks for it (`ScrollLook.sideways`), so it takes the
@@ -3272,7 +3304,10 @@ A package of its own at the repository's root, `l10n/`, because programs without
     solved frame it is drawn in, never on the last frame's.
   - **▾ and the tab shown.** While the tabs overflow the row, ▾ lists every tab, in order, the
     shown one checked; it navigates: picking a tab shows it, and picking the shown one brings it
-    into view. The tab shown is brought whole into view, clear of the fades (a fade's depth from
+    into view. Its labels are the tabs' whole labels, cut more generously than the tabs: the list
+    is at most `DOCK_LIST_MOST` (2) tabs' most wide (the menu's box, `Size.max`), and never wider
+    than the surface less a padding each side (`get_surface_room`), and a label past that is cut
+    with dots. The tab shown is brought whole into view, clear of the fades (a fade's depth from
     each end, but at the row's own ends), by the least scroll, whenever it changes: a click, the
     list, Ctrl+Tab, `focus_dock_tab`, a drop, a tab the program adds and shows; and when the strip
     takes the keyboard focus, so the focus ring on it is seen. A click on a tab partly hidden
@@ -3357,7 +3392,11 @@ A package of its own at the repository's root, `l10n/`, because programs without
   Escape; close a group's last tab, with and without `keep_when_empty`; the ▾ list; a strip that
   overflows (every tab in order, the wheel each way and smooth, held on resize and kept in units
   through a scale change, the fades only where tabs are hidden, the tab shown brought into view
-  by each way it is shown, autoscrolling during a drag and the preview in a scrolled row); both menus;
+  by each way it is shown, autoscrolling during a drag and the preview in a scrolled row); a tab
+  of a 300-character label (`ui/tests/dock/long.ctx`: the most wide, its drawn label cut with
+  dots, its dot and close button whole, its tooltip the whole label, the ghost tab and the drag's
+  card held alike, the row's range and the tab shown brought into view by the held widths, the ▾
+  list's most; goldens `dock-long-1x`, `-1.5x`); both menus;
   Ctrl+Tab and Ctrl+W; a splitter between groups; a panel's scroll offset kept through a move;
   all at scales 1 and 1.5; and in `en-XA`.
 

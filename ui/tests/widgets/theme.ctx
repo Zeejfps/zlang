@@ -148,6 +148,23 @@ fn keeps_the_primary_buttons_contrast_hovered_and_pressed { mut t: Test } {
     @expect(&t, listed == 2)
 }
 
+// A control's label reads hovered and pressed (a button's, a segment's): the text on
+// control_hovered and control_pressed keeps a text's contrast in both built-in palettes, and the
+// pairs are listed, so a program's palette test checks them; the list has room for every pair.
+#test
+fn keeps_a_controls_label_readable_hovered_and_pressed { mut t: Test } {
+    for k in 0..2 {
+        let theme = if k == 0 { ui::make_dark_theme{} } else { ui::make_light_theme{} }
+        @expect(&t, ui::get_contrast{ a = theme.text, b = ui::get_control_hovered{ theme } } >= 4.5)
+        @expect(&t, ui::get_contrast{ a = theme.text, b = ui::get_control_pressed{ theme } } >= 4.5)
+        let mut pairs: [ui::CONTRAST_PAIRS + 1]ui::ContrastPair
+        let n = ui::list_contrast_pairs{ theme, out = pairs[..] }
+        let mut listed: u32 = 0
+        for p in pairs[..n] { if p.what == "text on control hovered" or p.what == "text on control pressed" { listed = listed + 1 } }
+        @expect(&t, listed == 2 and n <= ui::CONTRAST_PAIRS)
+    }
+}
+
 // set_theme assigns the derived theme and keeps the font the program set.
 #test
 fn assigns_the_derived_theme_and_keeps_the_font { mut t: Test, mut mem: Mem } -> ! {

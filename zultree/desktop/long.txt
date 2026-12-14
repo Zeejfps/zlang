@@ -1,0 +1,43 @@
+# Pictures of thread tabs whose titles are very long (ui/PLAN.md §12.4: a tab no wider than the
+# dock's most, 220 units, its title cut with dots), on the demo's data with --demo-long's two
+# threads titled with a paragraph: their tabs beside three short ones, the strip overflowing into
+# ▾; the pointer resting on the long tab shown, its tooltip the whole title; the ▾ list, its titles
+# whole up to twice a tab's most and cut past it. The header, the Changes panel's follow line and
+# the Threads rows cut the title too.
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --demo-long --headless --thread 15 --app-data DIR --script zultree/desktop/long.txt
+#
+# The main window is 1440 by 900 units at scale 1. The pictures: ui/out/zultree-tabs-long.png,
+# -tip.png, -list.png.
+
+frames 10
+
+# Three more thread tabs, from Threads, then the other long one; then the first long one in front.
+click "std: json reader"
+frames 6
+click "review: conn.ctx"
+frames 6
+click "ui: multi-line editor"
+frames 6
+click "Look into why the review of the connection code keeps asking for the same approval after it was allowed for this agent, and whether the server forgets the allow when the agent's process restarts"
+frames 6
+click "Make the thread tabs in the dock strip stop growing without end when an agent names its thread with a whole paragraph of what it was asked, cut with dots at the dock's most and the whole title in the tab's tooltip, and check every other place the title shows on one line"
+frames 8
+shot ui/out/zultree-tabs-long.png
+
+# The pointer resting on the long tab shown: its tooltip, the whole title, wrapped.
+move 380 50
+frames 2
+wait 1
+shot ui/out/zultree-tabs-long-tip.png
+
+# ▾: every tab of the group, the long titles whole up to twice a tab's most, cut past it.
+move 957 50
+frames 1
+down
+frames 1
+up
+frames 4
+shot ui/out/zultree-tabs-long-list.png
+key escape
+frames 2

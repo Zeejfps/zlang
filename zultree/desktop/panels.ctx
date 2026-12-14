@@ -667,23 +667,12 @@ namespace desk {
         ui::write_fmt{ &ui, text = tr::threads_new_in{ lang, project = name, _ } }
         let tip = ui::take_text{ &ui }
         let asked = add_row_button{ &ui, name = "new thread", icon = ui::lucide::message_square_plus, tip, enabled = has_link{ app, server = r.server } }
-        let button = ui::make_id{ ui, name = "new thread" }
         if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
         ui::end{ &ui, scope = row }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         ui::add_tooltip{ &ui, anchor = id, text = path }
-        ui::write_fmt{ &ui, text = @fmt("new thread {} {}", r.server, r.project) }
-        let popup = ui::take_text{ &ui }
-        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = button, open = asked, opts = ui::Opts{ .. } }
-        if menu.open {
-            if ui::add_menu_item{ &ui, label = tr::threads_new_with_claude{ lang }, opts = ui::Opts{ icon = ui::lucide::message_square_plus, .. } } {
-                ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project }, agent = proto::Agent::claude, group = ui::DOCK_NONE }
-            }
-            if ui::add_menu_item{ &ui, label = tr::threads_new_with_codex{ lang }, opts = ui::Opts{ icon = ui::lucide::message_square_plus, .. } } {
-                ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project }, agent = proto::Agent::codex, group = ui::DOCK_NONE }
-            }
-        }
-        ui::end{ &ui, scope = menu }
+        // The New thread dialog on this project (its program, role and the rest are picked there).
+        if asked { ask_thread_in{ &app, project = ProjectRef{ server = r.server, id = r.project }, group = ui::DOCK_NONE } }
         if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
         if touch.menu { app.tree_menu = r }
         move_tree_focus{ &app, index, key = touch.key }
@@ -1830,7 +1819,7 @@ namespace desk {
         let keys = ui::take_text{ &ui }
         ui::write_fmt{ &ui, text = tr::group_new_thread{ lang, keys, _ } }
         let label = ui::take_text{ &ui }
-        if ui::add_button{ &ui, label, opts = ui::Opts{ id = "new thread here", icon = ui::lucide::message_square_plus, .. } } { ask_thread_here{ &app, &mailbox, &mem, group } }
+        if ui::add_button{ &ui, label, opts = ui::Opts{ id = "new thread here", icon = ui::lucide::message_square_plus, .. } } { ask_thread_here{ &app, group } }
         ui::end{ &ui, scope = col }
     }
 }

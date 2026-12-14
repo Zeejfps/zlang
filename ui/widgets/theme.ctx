@@ -485,7 +485,7 @@ namespace ui {
 
     const TEXT_CONTRAST: f32 = 4.5
     const MARK_CONTRAST: f32 = 3.0
-    const CONTRAST_PAIRS: usize = 120
+    const CONTRAST_PAIRS: usize = 128
 
     // The pairs of `theme`'s roles that are drawn one on the other, with their derived roles worked
     // out as `derive_theme` does, into `out` (CONTRAST_PAIRS is room for all): how a program that
@@ -503,6 +503,8 @@ namespace ui {
         let text_backs: [8]Color = [t.background, t.surface, t.control, t.field, t.selection, get_raised_color{ theme = t }, get_diff_added{ theme = t }, get_diff_removed{ theme = t }]
         let text_names: [8][]u8 = ["text on background", "text on surface", "text on control", "text on field", "text on selection", "text on raised", "text on diff_added", "text on diff_removed"]
         for i in 0..text_backs.len { n = put_pair{ out, n, pair = ContrastPair{ what = text_names[i], front = t.text, back = text_backs[i], least = TEXT_CONTRAST, .. } } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text on control hovered", front = t.text, back = get_control_hovered{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text on control pressed", front = t.text, back = get_control_pressed{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on background", front = t.text_muted, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on surface", front = t.text_muted, back = t.surface, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on field", front = t.text_muted, back = t.field, least = TEXT_CONTRAST, .. } }

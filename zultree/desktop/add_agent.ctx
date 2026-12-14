@@ -1,53 +1,85 @@
-// The Add agent dialog (PLAN.md §6.3, §4.3), from the composer's button and its agent menu: the
-// agent is one of a saved role (listed from the thread's project's roles not deleted), a new role
-// described in a sentence (the agent researches it and saves a brief first), or a plain agent;
-// then its program, model, effort and mode, which a saved role's suggestions fill in as it is
-// picked, and its name. Every row is there whatever is picked, those that don't apply disabled,
-// and a line of fixed height says what is missing or why the server refused, so the dialog keeps
-// its size and its buttons stay put. Add asks the server (add_agent); once it has added the agent,
-// the dialog closes and the composer's picker picks it.
+// The Add agent dialog (PLAN.md §6.3, §4.3, M8 step 6), from the thread header's "+ Add agent",
+// the composer's + Agent and its agent menu; and the agent's fields it shares with the New thread
+// dialog (new_thread.ctx).
+//
+// The agent's fields: what it is, by segments (a saved role, a new role described in a sentence,
+// a plain agent), then a box of one height that changes with it: the project's roles not deleted
+// as a list (each its name, version and what it suggests), the sentence's editor, or what a plain
+// agent starts with. Then (Add agent's) its name, and its program, model, effort and mode in a row,
+// which a saved role's suggestions fill in as it is picked. A saved role is the first pick while
+// the project has one, else a plain agent.
+//
+// The dialog: the fields, the status line (form.ctx) with a hint for what is picked, what is
+// missing or wrong, Adding the agent…, or why the server refused; Cancel and Add (Add and research
+// for a new role), which Enter works, also in the sentence's editor and on a role (a double click
+// too). Its size is one in every state. Add asks the server (add_agent); once it has added the
+// agent, the dialog closes and the composer's picker picks it. Its request lives on with the
+// thread's fields when the dialog is closed and opened again, so it is never asked twice.
 
 use std::{Mem, heap, list, sync}
 
 namespace desk {
-    // What the agent is: a saved role's, a new role's, or plain.
+    // What the agent is: a saved role's, a new role's, or plain (the segments' order).
     const ROLE_SAVED: i32 = 0
     const ROLE_NEW: i32 = 1
     const ROLE_PLAIN: i32 = 2
     // A new role's sentence, at most (the server's).
     const SENTENCE_MOST: usize = 1000
+    // A role's row in the list, and Add agent's box, in logical units.
+    const ROLE_ROW: f32 = 30.0
+    const ADD_AGENT_BOX: f32 = 4.0 * ROLE_ROW + 2.0
 
-    // The dialog's fields: its thread and project; what the agent is (`kind`), the role picked
-    // (its place among the project's roles not deleted) and the role the fields were last filled
-    // from (`filled`, its id); the sentence; the program (0 Claude, 1 Codex); the model; the
-    // effort (0: the program's own, else its place in the program's efforts after it); the mode
-    // (0: the role's or the project's, then Ask, Auto-edit, Full, Plan); the name; the request
-    // sent (0: none waits), and the last one refused, whose why the dialog says.
-    struct AddAgent {
-        open: bool = false, thread: ThreadRef = ThreadRef{ .. }, project: u32 = 0,
+    // An agent's fields: what it is (`kind`), the role picked (its place among the project's roles
+    // not deleted) and the role the fields were last filled from (`filled`, its id); the sentence;
+    // the program (0 Claude, 1 Codex); the model; the effort (0: the program's own, else its place
+    // in the program's efforts after it); the mode (0: the role's or the project's, then Ask,
+    // Auto-edit, Full, Plan); the name.
+    struct AgentFields {
         kind: i32 = ROLE_PLAIN, role: i32 = 0, filled: u64 = 0,
-        sentence: list::List(u8, heap::Heap),
+        sentence: ui::TextEdit,
         program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0, effort: i32 = 0, mode: i32 = 0,
         name: [200]u8 = [0; 200], name_len: usize = 0,
+    }
+
+    fn make_agent_fields { heap: *mut heap::Heap } -> AgentFields {
+        return AgentFields{ sentence = ui::make_text_edit{ heap }, .. }
+    }
+
+    // The fields afresh: of `kind`, the Claude program, nothing else set.
+    fn clear_agent_fields { mut f: AgentFields, kind: i32, program: i32 } {
+        f.kind = kind
+        f.role = 0
+        f.filled = 0
+        f.program = program
+        f.model_len = 0
+        f.effort = 0
+        f.mode = 0
+        f.name_len = 0
+        ui::set_edit_text{ edit = &f.sentence, text = "" } iferr {}
+        ui::clear_edit_history{ edit = &f.sentence }
+    }
+
+    // The Add agent dialog: its thread and its project; its fields; the request sent (0: none
+    // waits), and the last one refused, whose why the dialog says.
+    struct AddAgent {
+        open: bool = false, thread: ThreadRef = ThreadRef{ .. }, project: u32 = 0,
+        fields: AgentFields,
         request: u32 = 0, refused: u32 = 0,
     }
 
     fn make_add_agent { heap: *mut heap::Heap } -> AddAgent {
-        return AddAgent{ sentence = list::new(u8){ realloc = heap::alloc, heap }, .. }
+        return AddAgent{ fields = make_agent_fields{ heap }, .. }
     }
 
-    // The dialog opened for `thread`, its fields as they were for the same thread.
+    // The dialog opened for `thread`, its fields as they were for the same thread; another
+    // thread's afresh, a saved role first where its project has one.
     fn open_add_agent { mut app: App, thread: ThreadRef } {
         let th = find_thread{ app, thread } ifnull { return }
         let d = &app.adding_agent
-        // Another thread's: its fields afresh. The same thread's request still waiting stays,
-        // so its agent is picked when it comes and isn't asked for twice.
+        // The same thread's request still waiting stays, so its agent is picked when it comes and
+        // isn't asked for twice.
         if d.thread != thread {
-            d.kind = ROLE_PLAIN
-            d.role = 0
-            d.filled = 0
-            d.name_len = 0
-            list::clear{ list = &d.sentence }
+            clear_agent_fields{ f = &d.fields, kind = pick_first_kind{ app, server = thread.server, project = th.project }, program = 0 }
             d.request = 0
             d.refused = 0
         }
@@ -56,34 +88,42 @@ namespace desk {
         d.project = th.project
     }
 
-    // The project's roles not deleted, in their order.
-    fn list_live_roles { app: App, project: u32, mut into: list::List(client::Role, heap::Heap) } {
-        for r in list::items{ list = get_client{ app, server = app.adding_agent.thread.server }.roles } {
+    // What an agent of `server`'s project `project` is first: of a saved role where the project has
+    // one, else plain.
+    fn pick_first_kind { app: App, server: u32, project: u32 } -> i32 {
+        for r in list::items{ list = get_client{ app, server }.roles } { if r.project == project and not r.latest.deleted { return ROLE_SAVED } }
+        return ROLE_PLAIN
+    }
+
+    // The roles not deleted of `server`'s project `project`, in their order.
+    fn list_live_roles { app: App, server: u32, project: u32, mut into: list::List(client::Role, heap::Heap) } {
+        for r in list::items{ list = get_client{ app, server }.roles } {
             if r.project == project and not r.latest.deleted { list::push{ list = &into, item = r } iferr { return } }
         }
     }
 
-    // The fields filled from role `r`'s suggestions: its program, model, effort and mode.
-    fn fill_from_role { mut d: AddAgent, app: App, r: client::Role } {
-        d.filled = r.id
+    // The fields filled from role `r`'s suggestions (a role of `server`'s): its program, model,
+    // effort and mode.
+    fn fill_from_role { mut f: AgentFields, app: App, server: u32, r: client::Role } {
+        f.filled = r.id
         let v = r.latest
-        if let p = v.agent { d.program = if p == proto::Agent::codex { 1 } else { 0 } }
+        if let p = v.agent { f.program = if p == proto::Agent::codex { 1 } else { 0 } }
         let model: []u8 = list::items{ list = v.model }
-        let n = @min(model.len, d.model.len)
-        for c at i in model[..n] { d.model[i] = c }
-        d.model_len = n
-        d.effort = 0
+        let n = @min(model.len, f.model.len)
+        for c at i in model[..n] { f.model[i] = c }
+        f.model_len = n
+        f.effort = 0
         let effort: []u8 = list::items{ list = v.effort }
         if effort.len > 0 {
             let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
             defer list::free{ list = &efforts }
-            list_efforts{ app, server = d.thread.server, program = get_program{ d }, model = model, into = &efforts } iferr {}
-            for e at i in list::items{ list = efforts } { if e == effort { d.effort = @as(i32, i) + 1 } }
+            list_efforts{ app, server, program = get_program{ f }, model = model, into = &efforts } iferr {}
+            for e at i in list::items{ list = efforts } { if e == effort { f.effort = @as(i32, i) + 1 } }
         }
-        d.mode = if let m = v.mode { get_mode_place{ mode = m } } else { 0 }
+        f.mode = if let m = v.mode { get_mode_place{ mode = m } } else { 0 }
     }
 
-    fn get_program { d: AddAgent } -> proto::Agent { return if d.program == 1 { proto::Agent::codex } else { proto::Agent::claude } }
+    fn get_program { f: AgentFields } -> proto::Agent { return if f.program == 1 { proto::Agent::codex } else { proto::Agent::claude } }
 
     const MODES: [4]proto::Mode = [proto::Mode::ask, proto::Mode::auto_edit, proto::Mode::full, proto::Mode::plan]
 
@@ -93,165 +133,281 @@ namespace desk {
         return 0
     }
 
-    // What keeps Add from going (missing or bad), in words; empty for nothing.
-    fn find_add_problem { d: AddAgent, lang: l10n::Lang, roles: usize } -> []u8 {
-        if d.kind == ROLE_SAVED and roles == 0 { return tr::add_agent_no_roles{ lang } }
-        if d.kind == ROLE_NEW {
-            let s = trim{ text = list::items{ list = d.sentence } }
-            if s.len == 0 or s.len > SENTENCE_MOST { return tr::add_agent_need_sentence{ lang } }
+    // What keeps the agent from being asked for: `text` (empty: nothing); `bad` when it is
+    // something typed wrong, not something still to give.
+    struct Problem { text: []u8 = "", bad: bool = false }
+
+    // The fields' problem (above), with `roles` roles to pick from.
+    fn find_agent_problem { f: AgentFields, lang: l10n::Lang, roles: usize } -> Problem {
+        if f.kind == ROLE_SAVED and roles == 0 { return Problem{ text = tr::add_agent_no_roles{ lang }, .. } }
+        if f.kind == ROLE_NEW {
+            let s = trim{ text = ui::get_edit_text{ edit = f.sentence } }
+            if s.len == 0 { return Problem{ text = tr::add_agent_need_sentence{ lang }, .. } }
+            if s.len > SENTENCE_MOST { return Problem{ text = tr::add_agent_long_sentence{ lang }, bad = true } }
         }
-        if not is_setting_text{ text = trim{ text = d.model[..d.model_len] } } { return tr::model_bad{ lang } }
-        for c in d.name[..d.name_len] { if c < 32 or c == 127 { return tr::add_agent_bad_name{ lang } } }
-        return ""
+        if not is_setting_text{ text = trim{ text = f.model[..f.model_len] } } { return Problem{ text = tr::model_bad{ lang }, bad = true } }
+        for c in f.name[..f.name_len] { if c < 32 or c == 127 { return Problem{ text = tr::add_agent_bad_name{ lang }, bad = true } } }
+        return Problem{ .. }
     }
 
-    fn show_add_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    // How the agent's fields are drawn: `server`'s, of its project's roles `roles`; the box
+    // `box` units high, the sentence's editor `lines` lines in it; `plain`: what a plain agent's
+    // box says; `named`: with the name field; `enabled`: the fields take input (not while the
+    // request waits).
+    struct AgentLook { server: u32, box: f32, lines: u32, plain: []u8, named: bool, enabled: bool }
+
+    // What the keys did in the fields: Enter in the sentence's editor, or on a role (or a double
+    // click on one): the dialog's main action.
+    struct AgentKeys { go: bool = false }
+
+    // The agent's fields (the top of the file).
+    fn show_agent_fields { mut ui: ui::Ui, app: App, mut f: AgentFields, roles: []client::Role, look: AgentLook } -> AgentKeys {
         let t = ui.theme
         let lang = ui.lang
+        let mut keys = AgentKeys{ .. }
+        if f.role >= @as(i32, roles.len) { f.role = 0 }
+        let kinds: [3][]u8 = [tr::add_agent_kind_saved{ lang }, tr::add_agent_kind_new{ lang }, tr::add_agent_kind_plain{ lang }]
+        let names: [3][]u8 = ["saved role", "new role", "plain"]
+        let picked = ui::add_segments{ &ui, labels = kinds[..], names = names[..], value = &f.kind, opts = ui::Opts{ enabled = look.enabled, .. } }
+        // Away from a saved role, what it filled in goes back to the defaults (Claude's, the
+        // program's own model and effort, the default mode); a role picked again fills them anew.
+        if picked and f.kind != ROLE_SAVED and f.filled != 0 {
+            f.filled = 0
+            f.program = 0
+            f.model_len = 0
+            f.effort = 0
+            f.mode = 0
+        }
+        // A new role picked by the pointer: its sentence takes the keys (the arrows keep them on
+        // the segments).
+        let sentence_id = ui::make_id{ ui, name = "new role text" }
+        if picked and f.kind == ROLE_NEW and not ui::is_focus_visible{ ui } { ui::set_focus{ &ui, id = sentence_id } }
+        // The box: one height whatever is picked.
+        let area = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = look.box }, .. }, .. } }
+        if f.kind == ROLE_SAVED and roles.len > 0 {
+            let l = ui::begin_list{ &ui, id = "roles", count = @as(u32, roles.len), row_height = ROLE_ROW, opts = ui::Opts{ enabled = look.enabled, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = look.box }, .. }, .. } }
+            for i in l.first..l.last {
+                let r = roles[i]
+                let picked = @as(i32, i) == f.role
+                let row = ui::begin_list_row{ &ui, list = l, index = i, selected = picked }
+                if row.clicked { f.role = @as(i32, i) }
+                if row.activated { keys.go = true }
+                // The selection's fill takes the text colour for every word of the row.
+                let quiet = if picked { t.text } else { t.text_muted }
+                let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+                ui::add_text{ &ui, text = list::items{ list = r.latest.name }, style = ui::TextStyle{ font = bold, color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                ui::write_fmt{ &ui, text = tr::add_agent_role_version{ lang, version = @as(i64, r.latest.n), _ } }
+                let version = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = version, style = ui::TextStyle{ color = quiet, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+                ui::add_spacer{ &ui }
+                let says = write_role_suggestion{ &ui, r }
+                ui::add_text{ &ui, text = says, style = ui::TextStyle{ color = quiet, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = row.scope }
+            }
+            ui::end{ &ui, scope = l.scope }
+        } else if f.kind == ROLE_NEW {
+            let e = ui::add_text_editor{ &ui, label = "new role text", edit = &f.sentence, rules = ui::EditorRules{ hint = tr::add_agent_sentence_hint{ lang }, min_lines = look.lines, max_lines = look.lines, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } }
+            if e.submitted { keys.go = true }
+        } else {
+            let said = if f.kind == ROLE_SAVED { tr::add_agent_no_roles_box{ lang } } else { look.plain }
+            let note = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding * 2.0 }, align_x = ui::Align::center, align_y = ui::Align::center,
+                fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. }, .. } }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = note }
+        }
+        ui::end{ &ui, scope = area }
+        // A saved role picked: its suggestions fill the fields once, after the list has settled
+        // the frame's pick (a key may move it and Enter take it in one frame), before the fields
+        // are drawn and the dialog sends them.
+        if f.kind == ROLE_SAVED and roles.len > 0 {
+            let r = roles[@as(usize, f.role)]
+            if r.id != f.filled { fill_from_role{ &f, app, server = look.server, r } }
+        }
+        if look.named {
+            let field = begin_field{ &ui, label = tr::add_agent_name{ lang }, width = ui::GROW }
+            let mut name = ui::TextBuf{ bytes = f.name[..], len = f.name_len }
+            if ui::add_text_field{ &ui, label = "agent name", text = &name, rules = ui::TextRules{ hint = tr::add_agent_name_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } } { keys.go = true }
+            f.name_len = name.len
+            ui::end{ &ui, scope = field }
+        }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+        let quarter = ui::take{ part = 0.25 }
+        {
+            let field = begin_field{ &ui, label = tr::add_agent_program{ lang }, width = quarter }
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "claude", _ } }
+            let claude = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "codex", _ } }
+            let codex = ui::take_text{ &ui }
+            let programs: [2][]u8 = [claude, codex]
+            let before = f.program
+            _ = ui::add_combo{ &ui, label = "program", value = &f.program, items = programs[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } }
+            if f.program != before { f.effort = 0 }
+            ui::end{ &ui, scope = field }
+        }
+        {
+            let field = begin_field{ &ui, label = tr::add_agent_model{ lang }, width = quarter }
+            let mut model = ui::TextBuf{ bytes = f.model[..], len = f.model_len }
+            if ui::add_text_field{ &ui, label = "agent model", text = &model, rules = ui::TextRules{ hint = tr::add_agent_default{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, tip = tr::add_agent_model_tip{ lang }, .. } } { keys.go = true }
+            f.model_len = model.len
+            ui::end{ &ui, scope = field }
+        }
+        {
+            let field = begin_field{ &ui, label = tr::add_agent_effort{ lang }, width = quarter }
+            let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &efforts }
+            list::push{ list = &efforts, item = tr::add_agent_default{ lang } } iferr {}
+            list_efforts{ app, server = look.server, program = get_program{ f }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
+            if f.effort >= @as(i32, efforts.len) { f.effort = 0 }
+            _ = ui::add_combo{ &ui, label = "agent effort", value = &f.effort, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } }
+            ui::end{ &ui, scope = field }
+        }
+        {
+            let field = begin_field{ &ui, label = tr::add_agent_mode{ lang }, width = quarter }
+            let mut modes: [5][]u8
+            modes[0] = tr::add_agent_default{ lang }
+            for m at i in MODES { modes[i + 1] = get_mode_name{ &ui, mode = m } }
+            _ = ui::add_combo{ &ui, label = "agent mode", value = &f.mode, items = modes[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, tip = tr::add_agent_mode_tip{ lang }, .. } }
+            ui::end{ &ui, scope = field }
+        }
+        ui::end{ &ui, scope = row }
+        return keys
+    }
+
+    // What role `r` suggests, its words joined by " · " (its program, model, effort and mode;
+    // "no suggestion" for none), in the frame's text.
+    fn write_role_suggestion { mut ui: ui::Ui, r: client::Role } -> []u8 {
+        let lang = ui.lang
+        let v = r.latest
+        let mut parts: [4][]u8 = [""; 4]
+        let mut n: usize = 0
+        if let p = v.agent {
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = if p == proto::Agent::codex { "codex" } else { "claude" }, _ } }
+            parts[n] = ui::take_text{ &ui }
+            n = n + 1
+        }
+        let model: []u8 = list::items{ list = v.model }
+        if model.len > 0 {
+            parts[n] = model
+            n = n + 1
+        }
+        let effort: []u8 = list::items{ list = v.effort }
+        if effort.len > 0 {
+            parts[n] = effort
+            n = n + 1
+        }
+        if let m = v.mode {
+            parts[n] = get_mode_name{ &ui, mode = m }
+            n = n + 1
+        }
+        if n == 0 { return tr::add_agent_role_no_suggestion{ lang } }
+        ui::write_fmt{ &ui, text = @fmt("{}", parts[0]) }
+        for k in 1..n { ui::write_fmt{ &ui, text = @fmt(" · {}", parts[k]) } }
+        return ui::take_text{ &ui }
+    }
+
+    // The effort picked, as the program names it: null for its own.
+    fn find_effort { app: App, server: u32, f: AgentFields } -> ?[]u8 {
+        let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &efforts }
+        list_efforts{ app, server, program = get_program{ f }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
+        if f.effort > 0 and @as(usize, f.effort) <= efforts.len { return list::items{ list = efforts }[@as(usize, f.effort - 1)] }
+        return null
+    }
+
+    // The mode picked: null for the role's or the project's.
+    fn get_picked_mode { f: AgentFields } -> ?proto::Mode {
+        return if f.mode > 0 { MODES[@as(usize, f.mode - 1)] } else { null }
+    }
+
+    // The hint the status line gives for what is picked.
+    fn get_agent_hint { f: AgentFields, lang: l10n::Lang } -> []u8 {
+        return match f.kind { 0 => tr::add_agent_hint_saved{ lang }, 1 => tr::add_agent_hint_new{ lang }, else => tr::add_agent_hint_plain{ lang } }
+    }
+
+    // ---- the dialog
+
+    fn show_add_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let lang = ui.lang
+        let server = app.adding_agent.thread.server
         // Its request answered: added, the composer picks it; refused, the line says why.
         if app.adding_agent.request != 0 {
-            let answer = client::get_answer{ client = get_client{ app, server = app.adding_agent.thread.server }, asked = client::Asked::add_agent }
+            let answer = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_agent }
             if answer.request == app.adding_agent.request and answer.done {
                 if answer.error.len == 0 {
-                    if let made = client::take_made_agent{ client = find_client{ &app, server = app.adding_agent.thread.server } } {
+                    if let made = client::take_made_agent{ client = find_client{ &app, server } } {
                         if let draft = find_draft{ &app, thread = app.adding_agent.thread } { draft.agent = made }
                         app.drafts_dirty = true
                     }
                     app.adding_agent.open = false
-                    app.adding_agent.name_len = 0
-                    list::clear{ list = &app.adding_agent.sentence }
+                    clear_agent_fields{ f = &app.adding_agent.fields, kind = ROLE_PLAIN, program = 0 }
+                    app.adding_agent.thread = ThreadRef{ .. }
                 } else {
                     app.adding_agent.refused = app.adding_agent.request
                 }
                 app.adding_agent.request = 0
             }
         }
-        let d = ui::begin_dialog{ &ui, title = tr::add_agent_title{ lang }, open = &app.adding_agent.open, opts = ui::Opts{ box = get_dialog_box{ width = 580.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title = tr::add_agent_title{ lang }, open = &app.adding_agent.open, opts = ui::Opts{ box = get_dialog_box{ width = 560.0 }, .. } }
         if d.open {
-            let f = &app.adding_agent
-            let label_box = ui::Box{ width = ui::fix{ size = t.font_size * 9.0 }, .. }
+            let a = &app.adding_agent
+            let f = &a.fields
             let mut roles = list::new(client::Role){ realloc = heap::alloc, heap = app.heap }
             defer list::free{ list = &roles }
-            list_live_roles{ app = app, project = f.project, into = &roles }
+            list_live_roles{ app = app, server, project = a.project, into = &roles }
             let live = list::items{ list = roles }
-            if f.role >= @as(i32, live.len) { f.role = 0 }
-            {
-                let row = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 0.5, .. }, .. } }
-                _ = ui::add_radio{ &ui, label = tr::add_agent_kind_saved{ lang }, value = &f.kind, choice = ROLE_SAVED, opts = ui::Opts{ id = "saved role", .. } }
-                _ = ui::add_radio{ &ui, label = tr::add_agent_kind_new{ lang }, value = &f.kind, choice = ROLE_NEW, opts = ui::Opts{ id = "new role", .. } }
-                _ = ui::add_radio{ &ui, label = tr::add_agent_kind_plain{ lang }, value = &f.kind, choice = ROLE_PLAIN, opts = ui::Opts{ id = "plain", .. } }
-                ui::end{ &ui, scope = row }
+            let waiting = a.request != 0
+            let keys = show_agent_fields{ &ui, app = app, f, roles = live, look = AgentLook{ server, box = ADD_AGENT_BOX, lines = 5, plain = tr::add_agent_plain_box{ lang }, named = true, enabled = not waiting } }
+            // The status line: what is missing or wrong, that it is being added, why it was
+            // refused, else the hint for what is picked.
+            let problem = find_agent_problem{ f = f.*, lang, roles = live.len }
+            let answer = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_agent }
+            let refused: []u8 = if a.refused != 0 and answer.request == a.refused { list::items{ list = answer.error } } else { "" }
+            let linked = has_link{ app, server }
+            let mut status = get_agent_hint{ f = f.*, lang }
+            let mut tone = Tone::hint
+            if waiting {
+                status = tr::add_agent_adding{ lang }
+                tone = Tone::busy
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if problem.text.len > 0 {
+                status = problem.text
+                tone = if problem.bad { Tone::bad } else { Tone::hint }
+            } else if refused.len > 0 {
+                status = refused
+                tone = Tone::bad
             }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_role{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                let mut names = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-                defer list::free{ list = &names }
-                for r in live { list::push{ list = &names, item = list::items{ list = r.latest.name } } iferr {} }
-                if live.len == 0 { list::push{ list = &names, item = tr::add_agent_no_roles{ lang } } iferr {} }
-                _ = ui::add_combo{ &ui, label = "role", value = &f.role, items = list::items{ list = names }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = f.kind == ROLE_SAVED and live.len > 0, .. } }
-                ui::end{ &ui, scope = row }
-            }
-            // A saved role picked: its suggestions fill the fields once.
-            if f.kind == ROLE_SAVED and live.len > 0 {
-                let r = live[@as(usize, f.role)]
-                if r.id != f.filled { fill_from_role{ d = f, app, r } }
-            }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_sentence{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                let mut sb: [1000]u8
-                let held: []u8 = list::items{ list = f.sentence }
-                let n = @min(held.len, sb.len)
-                for c at i in held[..n] { sb[i] = c }
-                let mut field = ui::TextBuf{ bytes = sb[..], len = n }
-                _ = ui::add_text_field{ &ui, label = "new role text", text = &field, rules = ui::TextRules{ hint = tr::add_agent_sentence_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = f.kind == ROLE_NEW, .. } }
-                list::clear{ list = &f.sentence }
-                for c in sb[..field.len] { list::push{ list = &f.sentence, item = c } iferr {} }
-                ui::end{ &ui, scope = row }
-            }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_program{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "claude", _ } }
-                let claude = ui::take_text{ &ui }
-                ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "codex", _ } }
-                let codex = ui::take_text{ &ui }
-                let programs: [2][]u8 = [claude, codex]
-                let before = f.program
-                _ = ui::add_combo{ &ui, label = "program", value = &f.program, items = programs[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                if f.program != before { f.effort = 0 }
-                ui::end{ &ui, scope = row }
-            }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_model{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                let mut field = ui::TextBuf{ bytes = f.model[..], len = f.model_len }
-                _ = ui::add_text_field{ &ui, label = "agent model", text = &field, rules = ui::TextRules{ hint = tr::composer_model_own{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                f.model_len = field.len
-                ui::end{ &ui, scope = row }
-            }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_effort{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-                defer list::free{ list = &efforts }
-                list::push{ list = &efforts, item = tr::composer_effort_own{ lang } } iferr {}
-                list_efforts{ app, server = f.thread.server, program = get_program{ d = f.* }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
-                if f.effort >= @as(i32, efforts.len) { f.effort = 0 }
-                _ = ui::add_combo{ &ui, label = "agent effort", value = &f.effort, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                ui::end{ &ui, scope = row }
-            }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_mode{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                let mut modes: [5][]u8
-                modes[0] = tr::add_agent_mode_default{ lang }
-                for m at i in MODES { modes[i + 1] = get_mode_name{ &ui, mode = m } }
-                _ = ui::add_combo{ &ui, label = "agent mode", value = &f.mode, items = modes[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                ui::end{ &ui, scope = row }
-            }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_agent_name{ lang }, opts = ui::Opts{ box = label_box, .. } }
-                let mut field = ui::TextBuf{ bytes = f.name[..], len = f.name_len }
-                _ = ui::add_text_field{ &ui, label = "agent name", text = &field, rules = ui::TextRules{ hint = tr::add_agent_name_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                f.name_len = field.len
-                ui::end{ &ui, scope = row }
-            }
-            // The status line: what is missing, that it is being added, or why it was refused;
-            // there, empty or not, so the dialog keeps its size.
-            let problem = find_add_problem{ d = f.*, lang, roles = live.len }
-            let waiting = f.request != 0
-            let answer = client::get_answer{ client = get_client{ app, server = app.adding_agent.thread.server }, asked = client::Asked::add_agent }
-            let refused: []u8 = if f.refused != 0 and answer.request == f.refused { list::items{ list = answer.error } } else { "" }
-            let status = if waiting { tr::add_agent_adding{ lang } } else if problem.len > 0 { problem } else { refused }
-            let bad = not waiting and (problem.len > 0 or refused.len > 0)
-            ui::add_text{ &ui, text = status, style = ui::TextStyle{ color = if bad { t.danger } else { t.text_muted }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
+            add_form_status{ &ui, id = "add agent status", text = status, tone, lines = 3 }
+            let go_labels: [3][]u8 = [tr::button_add{ lang }, tr::add_agent_research{ lang }, tr::add_agent_adding_button{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let can = problem.text.len == 0 and not waiting and linked
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
             let buttons = begin_buttons{ &ui }
-            if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { f.open = false }
-            let add = ui::add_button{ &ui, label = tr::button_add{ lang }, opts = ui::Opts{ id = "add agent go", enabled = problem.len == 0 and not waiting, .. } }
+            if add_cancel_button{ &ui, width = cancel_width } { a.open = false }
+            let label = if waiting { go_labels[2] } else if f.kind == ROLE_NEW { go_labels[1] } else { go_labels[0] }
+            let go = add_go_button{ &ui, label, id = "add agent go", width, enabled = can }
             ui::end{ &ui, scope = buttons }
-            if add and problem.len == 0 and not waiting { send_add_agent{ &app, &mailbox, &mem, live } }
+            if (go or keys.go) and can { send_add_agent{ &app, &mailbox, &mem, live } }
         }
         ui::end{ &ui, scope = d }
     }
 
     // The dialog's agent asked of the server.
     fn send_add_agent { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, live: []client::Role } {
-        let f = &app.adding_agent
+        let a = &app.adding_agent
+        let f = a.fields
+        let server = a.thread.server
         let model = trim{ text = f.model[..f.model_len] }
         let name = trim{ text = f.name[..f.name_len] }
-        let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-        defer list::free{ list = &efforts }
-        list_efforts{ app = app, server = f.thread.server, program = get_program{ d = f.* }, model, into = &efforts } iferr {}
-        let effort: ?[]u8 = if f.effort > 0 and @as(usize, f.effort) <= efforts.len { list::items{ list = efforts }[@as(usize, f.effort - 1)] } else { null }
-        let mode: ?proto::Mode = if f.mode > 0 { MODES[@as(usize, f.mode - 1)] } else { null }
+        let effort = find_effort{ app = app, server, f }
         let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
-        let sentence = trim{ text = list::items{ list = f.sentence } }
+        let sentence = trim{ text = ui::get_edit_text{ edit = f.sentence } }
         let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
-        client::ask_add_agent{ client = find_client{ &app, server = f.thread.server }, &mailbox, &mem, thread = f.thread.id, agent = get_program{ d = f.* }, mode, model = if model.len > 0 { model } else { null }, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
-        f.request = client::get_answer{ client = get_client{ app, server = app.adding_agent.thread.server }, asked = client::Asked::add_agent }.request
-        f.refused = 0
+        client::ask_add_agent{ client = find_client{ &app, server }, &mailbox, &mem, thread = a.thread.id, agent = get_program{ f }, mode = get_picked_mode{ f }, model = if model.len > 0 { model } else { null }, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
+        a.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_agent }.request
+        a.refused = 0
     }
 }

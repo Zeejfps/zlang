@@ -405,6 +405,16 @@ namespace desk {
         try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
+    // --demo-long: threads 15 (running) and 16 in zlang, each titled with a paragraph, as an agent
+    // that named its thread with its whole first message would: what the chrome cuts rather than
+    // grows (a tab at the dock's most, its label cut with dots, ui/PLAN.md §12.4; the header,
+    // the follow lines, the windows' titles). long.txt photographs them.
+    fn add_demo_long { mut app: App } -> ! {
+        let c = find_client{ &app, server = 0 }
+        try add_demo_thread{ c, d = DemoThread{ id = 15, project = 1, title = "Make the thread tabs in the dock strip stop growing without end when an agent names its thread with a whole paragraph of what it was asked, cut with dots at the dock's most and the whole title in the tab's tooltip, and check every other place the title shows on one line", running = true, .. }, now = app.now }
+        try add_demo_thread{ c, d = DemoThread{ id = 16, project = 1, title = "Look into why the review of the connection code keeps asking for the same approval after it was allowed for this agent, and whether the server forgets the allow when the agent's process restarts", ago = 2 * HOUR_MS, .. }, now = app.now }
+    }
+
     // --demo-approvals: thread 14, "approvals: every kind" (PLAN.md §6.2, M8 step 4), in Ask mode,
     // listed in zlang with its two agents, Claude 1 and Codex 2, both working, and its transcript
     // over the last half hour, as the client makes it of the events. Answered: Claude 1's command
@@ -715,6 +725,49 @@ namespace desk {
                     try client::ask_diff_pages{ client = find_client{ &app, server = 0 }, &mailbox, &mem }
                 }
                 else => { try answer_demo_stop{ &app, p } }
+            }
+        }
+    }
+
+    // How many frames a demo's dialog request waits for its answer, so its busy state shows.
+    const DIALOG_DEMO_FRAMES: u32 = 12
+
+    // Answers the dialogs' requests a demo gets (M8 step 6), each after DIALOG_DEMO_FRAMES frames:
+    // a new thread's first try asks whether to make a slot past the pool's most (all 4 of
+    // zlang's in use), and the yes is refused as git would refuse it; a project is refused as
+    // no git repo; a Codex agent is refused (no codex on the server), a Claude one added.
+    fn answer_demo_dialogs { mut app: App } -> ! {
+        let mut found: ?client::Pending = null
+        for p in list::items{ list = get_client{ app, server = 0 }.pending } {
+            if found != null { continue }
+            if p.asked == client::Asked::new_thread or p.asked == client::Asked::add_project or p.asked == client::Asked::add_agent { found = p }
+        }
+        let p = found ifnull {
+            app.demo_waits = 0
+            return
+        }
+        app.demo_waits = app.demo_waits + 1
+        if app.demo_waits < DIALOG_DEMO_FRAMES { return }
+        app.demo_waits = 0
+        let c = find_client{ &app, server = 0 }
+        match p.asked {
+            new_thread => {
+                app.demo_threads = app.demo_threads + 1
+                if app.demo_threads % 2 == 1 {
+                    try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "all 4 of the project's slots are in use", project = null, thread = null, question = proto::Question::pool_full{ slots = 4, most = 4 }, agent = null, made = null } }
+                } else {
+                    try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "can't make the thread's branch: fatal: a branch named 'agent/15' already exists (the slot is free again)", project = null, thread = null, question = null, agent = null, made = null } }
+                }
+            }
+            add_project => {
+                try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "not a git repository: fatal: not a git repository (or any of the parent directories): .git", project = null, thread = null, question = null, agent = null, made = null } }
+            }
+            else => {
+                if p.agent == proto::Agent::codex {
+                    try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "this server has no codex program: install Codex, or name one in the project's settings", project = null, thread = null, question = null, agent = null, made = null } }
+                } else {
+                    try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = p.thread, question = null, agent = 3, made = null } }
+                }
             }
         }
     }

@@ -246,7 +246,12 @@ namespace client {
     // device to revoke.
     enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files }
     const ASKED_COUNT: usize = 28
-    struct Pending { request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0, tag: u64 = 0 }
+    struct Pending {
+        request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0, tag: u64 = 0,
+        // A new thread's agent's mode, model, effort and name (null and empty: the request leaves
+        // them out), kept through a question as the rest is.
+        mode: ?proto::Mode = null, model: [100]u8 = [0; 100], model_len: usize = 0, effort: [100]u8 = [0; 100], effort_len: usize = 0, name: [200]u8 = [0; 200], name_len: usize = 0,
+    }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
     // (empty: it worked). A dialog follows its request so.
@@ -1139,6 +1144,21 @@ namespace client {
     fn get_question { client: Client } -> Question {
         if client.questions.len == 0 { return Question{ .. } }
         return list::items{ list = client.questions }[0]
+    }
+
+    // The question request `request`'s reply asked, wherever it waits among the others (Ask::none
+    // when none of them is its).
+    fn find_question { client: Client, request: u32 } -> Question {
+        if request == 0 { return Question{ .. } }
+        for q in list::items{ list = client.questions } { if q.pending.request == request { return q } }
+        return Question{ .. }
+    }
+
+    // The first question that isn't request `skip`'s (Ask::none when there is none): the one to ask
+    // next while that request's own is asked elsewhere.
+    fn get_question_but { client: Client, skip: u32 } -> Question {
+        for q in list::items{ list = client.questions } { if skip == 0 or q.pending.request != skip { return q } }
+        return Question{ .. }
     }
 
     // The devices the server listed, in place of those the client had.
@@ -2370,7 +2390,32 @@ namespace client {
     // `tag` is the caller's, kept with the request (through a question too) and given back with
     // the thread it made (`made_tag`): where the caller wants it shown, say.
     fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: ?proto::Agent, base: ?[]u8, role: ?u64, new_role: ?[]u8, tag: u64 } -> ! {
-        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, role = role ifnull 0, tag, .. }
+        try ask_new_thread_with{ &client, &mailbox, &mem, project, agent, base, role, new_role, tag, mode = null, model = null, effort = null, name = null }
+    }
+
+    // A model, an effort or a name longer than the request takes (its field in Pending, as long
+    // as the server's most).
+    error too_long_setting
+
+    // ask_new_thread, with its agent's mode, model, effort and name (each null or empty: left out,
+    // so the role's suggestion, the project's mode or the program's own goes).
+    fn ask_new_thread_with { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: ?proto::Agent, base: ?[]u8, role: ?u64, new_role: ?[]u8, tag: u64, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
+        let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, role = role ifnull 0, tag, mode, .. }
+        if let m = model {
+            if m.len > pending.model.len { return too_long_setting }
+            for c at i in m { pending.model[i] = c }
+            pending.model_len = m.len
+        }
+        if let e = effort {
+            if e.len > pending.effort.len { return too_long_setting }
+            for c at i in e { pending.effort[i] = c }
+            pending.effort_len = e.len
+        }
+        if let n = name {
+            if n.len > pending.name.len { return too_long_setting }
+            for c at i in n { pending.name[i] = c }
+            pending.name_len = n.len
+        }
         if let b = base {
             if b.len > pending.base.len { return alloc::out_of_memory }
             for c at i in b { pending.base[i] = c }
@@ -2418,10 +2463,18 @@ namespace client {
     // The answer to the first question (get_question): its request sent again with `yes` (more,
     // or discard of the changes it named) if yes; the question gone either way.
     fn answer_question { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, yes: bool } -> ! {
-        let q = get_question{ client }
-        if q.ask == Ask::none { return }
+        try answer_request_question{ &client, &mailbox, &mem, request = get_question{ client }.pending.request, yes }
+    }
+
+    // The answer to request `request`'s question, wherever it waits (find_question), as
+    // answer_question's. A no sends nothing, so it is taken without a connection too.
+    fn answer_request_question { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, request: u32, yes: bool } -> ! {
         let items = list::items{ list = client.questions }
-        for k in 1..items.len { items[k - 1] = items[k] }
+        let mut at: ?usize = null
+        for q at i in items { if at == null and q.pending.request == request and q.ask != Ask::none { at = i } }
+        let k = at ifnull { return }
+        let q = items[k]
+        for j in k + 1..items.len { items[j - 1] = items[j] }
         _ = list::pop{ list = &client.questions }
         if not yes { return }
         try send_pending{ &client, &mailbox, &mem, pending = q.pending, yes = true, changes = q.changes }
@@ -2433,7 +2486,9 @@ namespace client {
         let request = try take_pending_request{ &client, pending }
         let base: ?[]u8 = if pending.has_base { pending.base[..pending.base_len] } else { null }
         let message = match pending.asked {
-            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = null, model = null, effort = null, name = null, role = if pending.role != 0 { pending.role } else { null }, new_role = if pending.new_role_len > 0 { pending.new_role[..pending.new_role_len] } else { null } },
+            new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = pending.mode,
+                model = if pending.model_len > 0 { pending.model[..pending.model_len] } else { null }, effort = if pending.effort_len > 0 { pending.effort[..pending.effort_len] } else { null },
+                name = if pending.name_len > 0 { pending.name[..pending.name_len] } else { null }, role = if pending.role != 0 { pending.role } else { null }, new_role = if pending.new_role_len > 0 { pending.new_role[..pending.new_role_len] } else { null } },
             archive => proto::ToServer::archive{ request, thread = pending.thread },
             unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },
             get_settings => proto::ToServer::get_settings{ request, project = pending.project },
@@ -2776,7 +2831,7 @@ namespace client {
     // or a new role to research (`new_role`), or neither; its number comes back in `made_agent`.
     // `mode`: its mode (null: its role's, else the project's).
     fn ask_add_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: ?proto::Agent, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 } -> ! {
-        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::add_agent, thread, .. } }
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::add_agent, thread, agent, .. } }
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::add_agent{ request, thread, agent, mode, model, effort, name, role, new_role } }
     }
 

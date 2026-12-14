@@ -22,7 +22,7 @@
 // closed, Search, Output: too many for its strip, whose row scrolls, Output cut at its end), on
 // the right one that shares the rest (main.ctx with a dot, notes.txt, whose panel scrolls,
 // todo.txt; with `adds`, a strip button, New file, keyed by the tab shown; `adds_left` gives the
-// left group one too). Each tab's menu has the program's item Reveal. Node 0 is the left group (`g0`), node 1 the right (`g1`), node 2 the split (`s2`).
+// left group one too). With `long`, that tab's label is LONG_TITLE. Each tab's menu has the program's item Reveal. Node 0 is the left group (`g0`), node 1 the right (`g1`), node 2 the split (`s2`).
 
 struct DockScene {
     layout: ui::DockLayout,
@@ -40,10 +40,21 @@ struct DockScene {
     added: u32,                     // frames whose dock said a strip button was clicked
     added_group: u8,                // the group it said, the last time
     added_key: u64,                 // and the key
+    long: u64,                      // a tab whose label is LONG_TITLE (0: none)
+    tab_most: f32,                  // the dock's DockOpts.tab_most
 }
 
+// A label of 300 characters, far wider than a tab may be (ui::DOCK_TAB_MOST).
+const LONG_TITLE: []u8 = "Make the thread tabs in the dock strip stop growing without end when an agent names its thread with a whole paragraph Make the thread tabs in the dock strip stop growing without end when an agent names its thread with a whole paragraph Make the thread tabs in the dock strip stop growing without end."
+
+
 fn make_dock_scene {} -> DockScene {
-    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0, adds = false, adds_left = false, added = 0, added_group = ui::DOCK_NONE, added_key = 0 }
+    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0, adds = false, adds_left = false, added = 0, added_group = ui::DOCK_NONE, added_key = 0, long = 0, tab_most = ui::DOCK_TAB_MOST }
+}
+
+// Tab `id`'s label in a scene whose `long` tab is `long`: LONG_TITLE for that one.
+fn get_scene_label { long: u64, id: u64 } -> []u8 {
+    return if id == long { LONG_TITLE } else { get_tab_label{ id } }
 }
 
 fn get_tab_label { id: u64 } -> []u8 {
@@ -52,7 +63,7 @@ fn get_tab_label { id: u64 } -> []u8 {
 
 fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
     let t = ui.theme
-    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, .. } }
+    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, tab_most = s.tab_most, .. } }
     if s.focus != 0 {
         _ = ui::focus_dock_tab{ &ui, &dock, tab = s.focus }
         s.focus = 0
@@ -61,7 +72,7 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
         match dock.step {
             tab{ id } => {
                 let dot: ?ui::Color = if id == 3 { t.success } else { null }
-                ui::set_dock_tab{ &ui, &dock, label = get_tab_label{ id }, dot, closable = id != 1 }
+                ui::set_dock_tab{ &ui, &dock, label = get_scene_label{ long = s.long, id }, dot, closable = id != 1 }
                 if id == s.hides { ui::keep_dock_tab_hidden{ &dock } }
                 let g = dock.group
                 if dock.layout.nodes[g].shown == id and ((s.adds and g == 1) or (s.adds_left and g == 0)) {

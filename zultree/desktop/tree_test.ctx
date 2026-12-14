@@ -317,8 +317,8 @@ fn shows_a_thread_unfolded_and_in_view { mut t: Test, mut mem: Mem, mut threads:
 
 // ---- new threads
 
-// Ctrl+N: in the project of the thread focused last, else the first project; a project's button:
-// in that project.
+// Ctrl+N: the New thread dialog on the project of the thread focused last, else the first
+// project; a project's button: on that project, at once (no menu).
 #test
 fn starts_a_thread_in_the_project_of_the_thread_focused_last { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
@@ -333,15 +333,14 @@ fn starts_a_thread_in_the_project_of_the_thread_focused_last { mut t: Test, mut 
     _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     desk::do_command{ &app, &mailbox, &mem, command = desk::Command::new_thread }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":2,\"agent\":\"claude\",\"more\":false}")
-    // zlang's button: its menu, then the agent
+    // Ctrl+N: the dialog on kotor, nothing asked yet
+    @expect(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ id = 2, .. } and sent.len == 0)
+    app.new_thread.open = false
+    // zlang's button: the dialog on zlang
     let mut p = try make_tree_ui{ heap = &h, width = 300, height = 400, scale = 1.0 }
     step_panel{ &p, &app, &mailbox, &mem, count = 3 }
     @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "New thread in zlang", button = 0 })
-    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
-    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "New thread with Codex", button = 0 })
-    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @expect(&t, asked == "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":false}")
+    @expect(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ id = 1, .. })
     // the button is not the row: zlang stays open
     @expect(&t, not desk::is_folded{ settings = app.settings, server = get_local_hash{}, project = 1 })
 }

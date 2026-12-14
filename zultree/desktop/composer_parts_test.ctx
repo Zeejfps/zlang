@@ -571,12 +571,13 @@ fn keeps_an_agent_asked_for_through_a_reopen { mut t: Test, mut mem: Mem, mut th
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     try make_two{ &app, running = false, events = [], agents = [] }
+    desk::find_client{ app = &app, server = 0 }.state = client::State::connected
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut r = try make_rig{ heap = &h }
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent go" })
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Cancel" })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "cancel" })
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @expect(&t, app.adding_agent.request == 1 and has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
@@ -590,8 +591,9 @@ fn keeps_an_agent_asked_for_through_a_reopen { mut t: Test, mut mem: Mem, mut th
     @expect(&t, is_clean{ r })
 }
 
-// The Add agent dialog keeps its size whatever is picked; a saved role (not a deleted one) fills
-// in its program, model and mode; Add asks for the agent, and once it is added the dialog closes
+// The Add agent dialog keeps its size whatever is picked, a saved role first where the project
+// has one; a saved role (not a deleted one) fills in its program, model and mode, which go back
+// to the defaults when another kind is picked; Add asks for the agent, and once it is added the dialog closes
 // and the composer picks it.
 #test
 fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
@@ -601,26 +603,34 @@ fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threa
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"roles\",\"project\":1,\"roles\":[{\"id\":4,\"versions\":2,\"latest\":{\"n\":2,\"time\":1,\"by\":{\"type\":\"you\"},\"name\":\"Gone\",\"model\":\"\",\"effort\":\"\",\"deleted\":true,\"restored\":0,\"size\":0}},{\"id\":3,\"versions\":1,\"latest\":{\"n\":1,\"time\":1,\"by\":{\"type\":\"you\"},\"name\":\"Reviewer\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"\",\"mode\":\"plan\",\"deleted\":false,\"restored\":0,\"size\":9}}]}" }
     _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
+    desk::find_client{ app = &app, server = 0 }.state = client::State::connected
     let mut r = try make_rig{ heap = &h }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    @require(&t, app.adding_agent.open)
-    let plain = find_rect{ ui = r.ui, path = "Add an agent" }
+    // The project has a saved role: it is picked first.
+    @require(&t, app.adding_agent.open and app.adding_agent.fields.kind == desk::ROLE_SAVED)
+    let first = find_rect{ ui = r.ui, path = "Add an agent" }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "new role" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     let new_role = find_rect{ ui = r.ui, path = "Add an agent" }
     // No sentence yet: Add can't go.
     @expect(&t, has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
+    // Away from the role, what it filled in is the defaults again.
+    @expect(&t, app.adding_agent.fields.program == 0 and app.adding_agent.fields.model_len == 0 and app.adding_agent.fields.mode == 0)
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "plain" })
+    step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+    let plain = find_rect{ ui = r.ui, path = "Add an agent" }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "saved role" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     let saved = find_rect{ ui = r.ui, path = "Add an agent" }
     // The same size whatever is picked.
-    @expect(&t, plain.w > 0 and plain == new_role and new_role == saved)
+    @expect(&t, first.w > 0 and first == new_role and new_role == plain and plain == saved)
     // The saved role filled in Codex, its model and Plan.
-    let f = app.adding_agent
+    let f = app.adding_agent.fields
     let model: []u8 = f.model[..f.model_len]
     @expect(&t, f.program == 1 and model == "gpt-6.2-sol" and f.mode == 4)
+    @expect(&t, not has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent go" })
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"codex\",\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"role\":3}\n")

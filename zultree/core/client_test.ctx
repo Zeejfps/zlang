@@ -202,6 +202,52 @@ namespace client_tests {
         @expect(&t, client::take_made_thread{ client = &c } == 9)
     }
 
+    // A new thread's agent's mode, model, effort and name go with its request, and again with the
+    // yes to a question; one longer than the server takes is refused here and nothing is sent.
+    #test
+    fn a_new_threads_agent_settings_go_with_it_through_a_question { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_new_thread_with{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = "dev", role = null, new_role = null, tag = 0, mode = proto::Mode::plan, model = "gpt-6.2-sol", effort = "high", name = "Reviewer" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 2 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":1,\"agent\":\"codex\",\"base\":\"dev\",\"more\":false,\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\",\"name\":\"Reviewer\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"base\":\"dev\",\"more\":true,\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\",\"name\":\"Reviewer\"}\n")
+        let long: [201]u8 = [97; 201]
+        let refused = client::ask_new_thread_with{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0, mode = null, model = null, effort = null, name = long[..] } is err
+        let after: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, refused and after.len == 0)
+    }
+
+    // Questions wait in the order they came, and each is found and answered by its request,
+    // wherever it waits: a yes sends that request again, the others wait on; a no sends nothing.
+    #test
+    fn answers_a_question_by_its_request { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_unarchive{ client = &c, &mailbox, &mem, thread = 4 }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        // the first is the unarchive's; the new thread's found behind it
+        @expect(&t, client::get_question{ client = c }.pending.request == 1)
+        @expect(&t, client::find_question{ client = c, request = 2 }.ask == client::Ask::pool_full)
+        @expect(&t, client::get_question_but{ client = c, skip = 1 }.pending.request == 2)
+        try client::answer_request_question{ client = &c, &mailbox, &mem, request = 2, yes = true }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        // the new thread's asked again; the unarchive's waits on
+        @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":3,\"project\":1,\"agent\":\"claude\",\"more\":true}\n")
+        @expect(&t, c.questions.len == 1 and client::get_question{ client = c }.pending.request == 1)
+        try client::answer_request_question{ client = &c, &mailbox, &mem, request = 1, yes = false }
+        let none: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, none.len == 0 and c.questions.len == 0)
+    }
+
     // A reply's question keeps its request, which a yes sends again with `more` (or `discard`)
     // and a no drops; each kind of request's last reply is kept for the dialog that asked; a
     // project's slots, its settings, an archived thread and its transcript's lines come as sent.

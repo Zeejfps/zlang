@@ -391,7 +391,24 @@ namespace hub {
         }
     }
 
-    // Adds the project of the git repo at `repo`, with the default settings and no slots: its id.
+    // The repo at `repo` is a project already (by its top folder, slot::is_same_path's way: one
+    // folder whatever its separators, and on Windows whatever the case of its letters).
+    error already_a_project{ id: u32 }
+
+    // The project whose repo is `repo`, by is_same_path: its id; null for none.
+    fn find_repo { value: Hub, repo: []u8, windows: bool } -> ?u32 {
+        for p in list::items{ list = value.projects } { if slot::is_same_path{ a = p.repo, b = repo, windows } { return p.id } }
+        return null
+    }
+
+    // add_project, but a repo that is a project already (find_repo) is refused: already_a_project.
+    // What a client's add_project asks (conn.ctx), with `repo` git's top folder.
+    fn add_new_project { mut value: Hub, repo: []u8, windows: bool } -> !u32 {
+        if let id = find_repo{ value, repo, windows } { return already_a_project{ id } }
+        return try add_project{ &value, repo }
+    }
+
+        // Adds the project of the git repo at `repo`, with the default settings and no slots: its id.
     fn add_project { mut value: Hub, repo: []u8 } -> !u32 {
         let id = value.next_project
         let r = try copy{ value, bytes = repo }

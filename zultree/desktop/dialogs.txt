@@ -1,0 +1,146 @@
+# The New thread, Add project and Add agent dialogs of M8 step 6 (PLAN.md §6.1, §6.3), each in its
+# states, on the demo's three servers with thread 9 ("std: json reader", in zlang on This machine)
+# open: the main window at its default size (1440 by 900 units), then at the least the app allows
+# (760 by 480), where every dialog still fits. The demo answers the dialogs' requests itself after
+# a few frames (demo.ctx's answer_demo_dialogs): a new thread asks whether to make a slot past the
+# pool's most, then is refused by git; a project is refused as no git repo; a Codex agent is
+# refused. It names no node by its words, so it runs in every language and palette; run it once
+# each, renaming the pictures after each run (-light, -en-XA):
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 3 --headless --thread 9 --app-data DIR --script zultree/desktop/dialogs.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-dialogs-*.png.
+
+frames 10
+
+# ---- New thread
+
+# Ctrl+N: thread 9's project, zlang, on This machine; its first saved role picked (zlang has
+# some), its suggestions filled in; the first message has the keys, and the line says it is still
+# to write.
+key n ctrl
+frames 4
+expect "first message" focused
+shot ui/out/zultree-dialogs-new-empty.png
+
+# The message typed: the line says what Start does.
+type "Pairing and device tokens for zultree-server (PLAN §5.2)"
+frames 2
+shot ui/out/zultree-dialogs-new-compose.png
+
+# A saved role: the project's roles, the first picked, its suggestions in the row below.
+click "saved role"
+frames 3
+shot ui/out/zultree-dialogs-new-role.png
+
+# A new role: the job's sentence, not written yet.
+click "new role"
+frames 3
+shot ui/out/zultree-dialogs-new-new-role.png
+
+# A plain agent, and a model typed wrong: the line says so in red, and Start is off.
+click "plain"
+frames 2
+click "agent model"
+frames 1
+type "gpt 6!"
+frames 2
+shot ui/out/zultree-dialogs-new-bad-model.png
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+frames 2
+
+# Start (Enter, from the model's field): starting, the fields held.
+key enter
+frames 3
+shot ui/out/zultree-dialogs-new-starting.png
+
+# Every slot busy and the pool at its most: the question is the status line, Start is Make a slot.
+frames 14
+shot ui/out/zultree-dialogs-new-pool-full.png
+
+# Make a slot: refused by git; the line says why, Start tries again.
+click "start thread"
+frames 16
+shot ui/out/zultree-dialogs-new-refused.png
+key escape
+frames 2
+
+# ---- Add project
+
+# Threads' Add project…: with several servers, which one first; the path has the keys.
+click "add project"
+frames 4
+expect "project path" focused
+shot ui/out/zultree-dialogs-project-empty.png
+
+# A path: the line says where its threads' slots go.
+type "C:/dev/notes"
+frames 2
+shot ui/out/zultree-dialogs-project-typed.png
+
+# Add (Enter): asking git there, then refused.
+key enter
+frames 3
+shot ui/out/zultree-dialogs-project-adding.png
+frames 14
+shot ui/out/zultree-dialogs-project-refused.png
+
+# A path that is a project there already.
+key a ctrl
+type "C:/dev/zlang/"
+frames 2
+shot ui/out/zultree-dialogs-project-there.png
+key escape
+frames 2
+
+# ---- Add agent
+
+# The composer's + Agent: zlang has saved roles, so a saved role is picked first, its suggestions
+# filled in.
+click "add agent"
+frames 4
+shot ui/out/zultree-dialogs-agent-saved.png
+
+# A new role: its sentence takes the keys; Add and research.
+click "new role"
+frames 3
+type "Review networking code for leaked pages and error paths that skip a release."
+frames 2
+shot ui/out/zultree-dialogs-agent-new.png
+
+# A plain agent.
+click "plain"
+frames 2
+shot ui/out/zultree-dialogs-agent-plain.png
+
+# The saved role (Reviewer suggests Codex): Add, adding, then refused (the demo has no Codex).
+click "saved role"
+frames 2
+click "add agent go"
+frames 3
+shot ui/out/zultree-dialogs-agent-adding.png
+frames 14
+shot ui/out/zultree-dialogs-agent-refused.png
+key escape
+frames 2
+
+# ---- the least window the app allows: every dialog still fits.
+
+resize 760 480
+frames 6
+key n ctrl
+frames 4
+shot ui/out/zultree-dialogs-narrow-new.png
+key escape
+frames 2
+click "add agent"
+frames 4
+shot ui/out/zultree-dialogs-narrow-agent.png
+key escape
+frames 2

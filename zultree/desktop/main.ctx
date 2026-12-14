@@ -39,6 +39,9 @@
 //   --demo-approvals     with --demo: thread 14 too, "approvals: every kind", whose two agents
 //                        (Claude 1, Codex 2) have asked every kind of approval, answered every way
 //                        and waiting (demo.ctx's add_demo_cards; PLAN.md §6.2; approvals.txt)
+//   --demo-long          with --demo: threads 15 and 16 too, each titled with a paragraph: the
+//                        tabs held to the dock's most, their titles cut with dots (demo.ctx's
+//                        add_demo_long; ui/PLAN.md §12.4; long.txt)
 //   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
 //                        layouts, and drafts.json and drafts/ the threads' unsent drafts (drafts.ctx)
 //                        (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
@@ -99,6 +102,7 @@ struct Options {
     demo_notice: f32,               // --demo-notice's seconds; 0: none
     demo_down: bool,                // --demo-link down: the demo's connection lost
     demo_approvals: bool,           // --demo-approvals: the demo's thread of every kind of approval
+    demo_long: bool,                // --demo-long: the demo's threads with very long titles
     app_data: ?[]u8, shots: ?[]u8,
     theme_given: bool,              // --theme was given: it is used over the settings'
     wait: f32,                      // headless: seconds to draw for; 0: two frames
@@ -109,7 +113,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--demo-approvals] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--demo-approvals] [--demo-long] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     // --server: This machine at a loopback address without --token; else a server of the run's.
@@ -220,6 +224,12 @@ fn main {
                 return 1
             }
         }
+        if opts.demo_long {
+            desk::add_demo_long{ &app } iferr {
+                io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+                return 1
+            }
+        }
         // A demo has no connection: its links say what its servers' clients do, and nothing
         // comes into them.
         desk::put_demo_links{ app, &mailbox }
@@ -297,7 +307,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = null, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, demo_approvals = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = null, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, demo_approvals = false, demo_long = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -310,9 +320,14 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             bad => { return null }
             other => {}
         }
-        // The one option of ours that takes no value.
+        // The options of ours that take no value.
         if slice::eq_bytes{ a = args[i], b = "--demo-approvals" } {
             o.demo_approvals = true
+            i = i + 1
+            continue
+        }
+        if slice::eq_bytes{ a = args[i], b = "--demo-long" } {
+            o.demo_long = true
             i = i + 1
             continue
         }
@@ -358,7 +373,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     // Headless, a frame every tenth of a second for --wait seconds, as the server's messages come;
     // else two frames.
     if o.host.headless and o.host.frames < 0 and o.host.script == null and o.wait > 0.0 { o.host.frames = ui::ceil_pixels{ v = o.wait * 10.0 } }
-    if (o.demo_notice > 0.0 or o.demo_down or o.demo_approvals) and o.demo == 0 { return null }
+    if (o.demo_notice > 0.0 or o.demo_down or o.demo_approvals or o.demo_long) and o.demo == 0 { return null }
     ui_desk::finish_options{ opts = &o.host }
     return o
 }
@@ -715,32 +730,9 @@ fn hash_settings { app: desk::App, mut mem: Mem } -> u64 {
     return @hash(json::view{ writer })
 }
 
-// A window's title, set when it changed: the main window's the thread followed and its project
-// (else the program's name); a floating window's the tab its first group shows.
+// A window's title (`desk::write_window_title`), set when it changed.
 fn set_title { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, root: u8 } {
-    let lang = ui.lang
-    let app = shell.app
-    let mut title: []u8 = tr::window_title{ lang }
-    if root == 0 {
-        let followed = desk::find_followed_thread{ app }
-        if let th = desk::find_thread{ app, thread = followed } {
-            let project = if let p = desk::find_project{ client = desk::get_client{ app, server = followed.server }, id = th.project } { desk::get_project_name{ path = std::list::items{ list = p.path } } } else { "" }
-            ui::write_fmt{ &ui, text = tr::window_title_thread{ lang, thread = desk::get_thread_title{ th, lang }, project, _ } }
-            title = ui::take_text{ &ui }
-        }
-    } else {
-        let g = ui::find_first_dock_group{ layout = app.layouts.layout, root }
-        if g != ui::DOCK_NONE {
-            let shown = app.layouts.layout.nodes[g].shown
-            let name = if let thread = desk::get_tab_thread{ tabs = app.tabs, tab = shown } {
-                if let th = desk::find_thread{ app, thread } { desk::get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
-            } else {
-                match shown { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
-            }
-            ui::write_fmt{ &ui, text = tr::window_title_float{ lang, tab = name, _ } }
-            title = ui::take_text{ &ui }
-        }
-    }
+    let title = desk::write_window_title{ &ui, app = shell.app, root }
     let r = @as(usize, root) % ui::DOCK_ROOTS
     let hash = @hash(title) | 1
     if shell.titles[r] == hash and shell.titled[r] == window { return }

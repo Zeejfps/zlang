@@ -234,6 +234,102 @@ namespace ui {
         return changed
     }
 
+    // ---- segments
+
+    // One choice of a few, as a bar of joined buttons of one width each (a segmented control): a
+    // click on a segment, or Space while it has the focus, sets `value` to its index, and the call
+    // is true on the frame that changes it. The bar is one tab stop, the chosen segment (the first
+    // while none is): Left and Right, Up and Down, Home and End move the choice and the focus with
+    // it, held at the ends; a choice the keys make shows the focus (`is_focus_visible`), though a
+    // click put it there. Enter is left alone, for the view's main action (a dialog's OK).
+    //
+    // Each segment is `control_height` high and an equal part of the bar's width (`opts.box`; GROW
+    // when it sets none), its label centred and cut with dots when short of room. The chosen one
+    // is `info` on `info_surface`, framed in the accent; the others the text on the control,
+    // `control_hovered` hovered and `control_pressed` held; one line apart, the bar's ends rounded
+    // by the theme's radius. Each is an element and a radio node of its own, named by `names[i]`
+    // (its label where `names` has none), in the scope open now, checked while chosen; not
+    // enabled, none takes input, every label is `text_disabled` and every frame the border, the
+    // chosen one still on `info_surface`.
+    fn add_segments { mut ui: Ui, labels: [][]u8, names: [][]u8, mut value: i32, opts: Opts } -> bool {
+        let t = ui.theme
+        let n = labels.len
+        if n == 0 { return false }
+        let bar = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = merge_box{ box = opts.box, base = Box{ width = GROW, height = fix{ size = t.control_height }, .. } } }
+        let chosen = if value >= 0 and @as(usize, value) < n { @as(usize, value) } else { 0 }
+        let part = 1.0 / @as(f32, n)
+        let bw = t.border_width
+        let side = t.padding
+        let mut changed = false
+        let mut moved: ?usize = null
+        let mut keyed = false
+        let mut spaced = false
+        for label at i in labels {
+            let name = if i < names.len and names[i].len > 0 { names[i] } else { label }
+            let id = make_id{ ui, name }
+            let mut po = make_press_opts{ ui, opts }
+            po.tab_stop = opts.tab_stop and i == chosen
+            let it = press{ &ui, id, opts = po }
+            let on = value >= 0 and @as(usize, value) == i
+            // Space chooses; the arrows move the choice from the segment that has the focus.
+            if opts.enabled and it.focused {
+                spaced = take_key{ &ui, key = Key::space, mods = 0 }
+                if spaced and not on { moved = i }
+                let back = take_key{ &ui, key = Key::left, mods = 0 } or take_key{ &ui, key = Key::up, mods = 0 }
+                let ahead = take_key{ &ui, key = Key::right, mods = 0 } or take_key{ &ui, key = Key::down, mods = 0 }
+                let first = take_key{ &ui, key = Key::home, mods = 0 }
+                let last = take_key{ &ui, key = Key::end, mods = 0 }
+                if first { moved = 0 }
+                if last { moved = n - 1 }
+                if back and i > 0 { moved = i - 1 }
+                if ahead and i + 1 < n { moved = i + 1 }
+                keyed = back or ahead or first or last
+            }
+            if opts.enabled and it.clicked and not on { moved = i }
+            // Its frame: the bar's border, the accent round the chosen one; the line between two
+            // segments is the right side of the first, the accent when either is chosen.
+            let accent_here = opts.enabled and on
+            let accent_next = opts.enabled and value >= 0 and @as(usize, value) == i + 1
+            let line = if accent_here { t.accent } else { t.border }
+            let right = if accent_here or accent_next { t.accent } else { t.border }
+            let r = t.radius
+            let fill = if on { get_info_surface{ theme = t } } else if not opts.enabled { t.control } else if it.held and it.hovered { get_control_pressed{ theme = t } } else if it.hovered { get_control_hovered{ theme = t } } else { t.control }
+            let el = begin_element{ &ui, id, axis = Axis::row, box = Box{
+                width = Size{ kind = SizeKind::part, value = part, .. }, height = GROW,
+                padding = Insets{ left = side, right = side, .. },
+                align_x = Align::center, align_y = Align::center, fill,
+                border = SideColors{ top = line, bottom = line, left = line, right },
+                border_width = Insets{ top = bw, bottom = bw, right = bw, left = if i == 0 { bw } else { 0.0 } },
+                radius = Corners{ top_left = if i == 0 { r } else { 0.0 }, bottom_left = if i == 0 { r } else { 0.0 }, top_right = if i + 1 == n { r } else { 0.0 }, bottom_right = if i + 1 == n { r } else { 0.0 } }, ..
+            } }
+            let color = if not opts.enabled { t.text_disabled } else if on { t.info } else { t.text }
+            add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ .. } }
+            if it.focused { add_focus_ring{ &ui, radius = r } }
+            end{ &ui, scope = el }
+            let mut flags = get_widget_flags{ opts, it }
+            if on { flags = flags | NODE_CHECKED }
+            describe{ &ui, id, role = Role::radio, label = name, value = @as(f32, i), flags }
+            finish_widget{ &ui, id, it, opts }
+        }
+        end{ &ui, scope = bar }
+        if let m = moved {
+            if value < 0 or @as(usize, value) != m {
+                value = @as(i32, m)
+                changed = true
+            }
+            // The focus goes with a choice the arrows made (a click or Space gave it already).
+            if keyed {
+                let to_name = if m < names.len and names[m].len > 0 { names[m] } else { labels[m] }
+                let to = make_id{ ui, name = to_name }
+                set_focus{ &ui, id = to }
+            }
+        }
+        // A choice the keys made shows the focus (it came by keys, though a click put it there),
+        // so the caller tells it from a click's by is_focus_visible.
+        if keyed or spaced { set_focus_visible{ &ui, visible = true } }
+        return changed
+    }
+
     // ---- progress
 
     // How thick a progress bar is, in logical units.
@@ -356,24 +452,42 @@ namespace ui {
 
     // ---- tooltips
 
+    // The surface's width less `margin` each side, logical units, at least 0: what a popup or a
+    // tooltip may take across, so its right side is never past the window's. The surface is the
+    // host's pixels: here they are taken back to units, a pixel short so the conversion at record
+    // never rounds past them.
+    fn get_surface_room { ui: Ui, margin: f32 } -> f32 {
+        let scale = get_scale{ ui }
+        if not (scale > 0.0) { return 0.0 }
+        let px = sub_pixels{ a = sub_pixels{ a = ui.info.width, b = 1 }, b = add_pixels{ a = to_pixels{ ui, length = margin }, b = to_pixels{ ui, length = margin } } }
+        return pick_max_f32{ a = 0.0, b = @as(f32, px) / scale }
+    }
+
+    // The widest a tooltip's card is, in logical units.
+    const TIP_MOST: f32 = 400.0
+
     // `text` in a card below the widget with id `anchor`, once the pointer has rested on it for the
     // theme's `tip_delay` with nothing held (`ui::is_tip_due`). Until then it asks for frames, so an
     // event-driven host draws the one it appears in. The tooltip's layer (`ui::begin_tooltip`) is
     // left bare and holds the card half a padding below the widget, so the two do not touch; the
     // card is a raised surface (`get_raised_color`) with the theme's border and radius, padded by a
-    // padding across and half one down. It takes no pointer.
+    // padding across and half one down, and no wider than TIP_MOST: a longer text (a whole title
+    // its tab cut) wraps inside it. It takes no pointer.
     fn add_tooltip { mut ui: Ui, anchor: Id, text: []u8 } {
         if not is_tip_due{ &ui, id = anchor } { return }
         let t = ui.theme
         let half = t.padding * 0.5
         let layer = Box{ fill = Color{ a = 0, .. }, border_width = inset{ by = 0.0 }, padding = Insets{ top = half, .. }, .. }
         let tip = begin_tooltip{ &ui, anchor, box = layer }
+        // No wider than TIP_MOST, nor than the window less a padding each side: a narrow window's
+        // tooltip wraps inside it (its place is moved onto the surface, its width never cut).
+        let most = pick_min_f32{ a = TIP_MOST, b = get_surface_room{ ui, margin = t.padding } }
         let card = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
-            padding = Insets{ left = t.padding, right = t.padding, top = half, bottom = half },
+            width = Size{ kind = SizeKind::fit, max = most, .. }, padding = Insets{ left = t.padding, right = t.padding, top = half, bottom = half },
             fill = get_raised_color{ theme = t }, border = color_sides{ color = t.border }, border_width = inset{ by = t.border_width },
             radius = round{ radius = t.radius }, ..
         } }
-        add_text{ &ui, text, style = TextStyle{ color = t.text, .. }, box = Box{ .. } }
+        add_text{ &ui, text, style = TextStyle{ color = t.text, wrap = true, .. }, box = Box{ .. } }
         end{ &ui, scope = card }
         end{ &ui, scope = tip }
         describe{ &ui, id = NO_ID, role = Role::tooltip, label = text, value = 0.0, flags = 0 }

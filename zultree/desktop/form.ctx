@@ -1,0 +1,72 @@
+// What the New thread, Add project and Add agent dialogs share (PLAN.md §6.1, M8 step 6): a
+// field's label above it, the status line, and the buttons.
+//
+//  - A field is a column: its label small and muted above it, the field the column's width.
+//  - The status line is a box of a fixed height under the fields, whatever it says: a hint (muted
+//    on the field's colour), progress (info), a question (warning) or what is wrong (danger), each
+//    on its tinted surface, with its icon; its lines whole, what is past them hidden and its whole
+//    text in its tooltip. So the dialog keeps its size in every state.
+//  - The buttons: Cancel, then the dialog's main action (ui's primary button), each one width in
+//    every state, the widest its labels can be in the language shown, so nothing moves when a
+//    label changes. Enter works the main action from anywhere in the dialog but a field that takes
+//    Enter itself; Escape is Cancel (ui's dialog).
+
+namespace desk {
+    // What the status line says: a hint, work going on, a question, or what is wrong.
+    enum Tone: u8 { hint, busy, ask, bad }
+
+    // A field's column, `width` wide (GROW in a column; a part of a row, `ui::take`, so the fields
+    // of a row share it alike whatever is in them), its label above it (`label`, small and muted);
+    // the caller adds the field, as wide as the column, and ends the scope.
+    fn begin_field { mut ui: ui::Ui, label: []u8, width: ui::Size } -> ui::Scope {
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width, gap = 4.0, .. }, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        return col
+    }
+
+    // The status line (above): `text` in `tone`, `lines` lines high (what is past them hidden, the
+    // whole in its tooltip), named `id` (its node a label, its value the tone).
+    fn add_form_status { mut ui: ui::Ui, id: []u8, text: []u8, tone: Tone, lines: u32 } {
+        let t = ui.theme
+        let fill = match tone { hint => t.field, busy => ui::get_info_surface{ theme = t }, ask => ui::get_warning_surface{ theme = t }, bad => ui::get_danger_surface{ theme = t } }
+        let color = match tone { hint => t.text_muted, busy => t.info, ask => t.warning, bad => t.danger }
+        let icon: ?ui::Icon = match tone { hint => null, busy => ui::lucide::loader_circle, ask => ui::lucide::circle_help, bad => ui::lucide::circle_alert }
+        // The lines in pixels, so the box holds whole lines and no part of the next.
+        let line = ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }
+        // In i64 and held to ui's most, so a huge line (a font's or a scale's) never overflows.
+        let high = ui::hold_pixels{ v = @as(i64, line.height) * @as(i64, lines) }
+        let el_id = ui::make_id{ ui, name = id }
+        let el = ui::begin_element{ &ui, id = el_id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 6.0 }, gap = 8.0, align_y = ui::Align::start,
+            fill, radius = ui::round{ radius = t.radius * 1.5 }, ..
+        } }
+        if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size, color } }
+        let words = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = high }, clip = true, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = words }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id = el_id, role = ui::Role::label, label = id, value = @as(f32, @as(u8, tone)), flags = 0 }
+        if text.len > 0 { ui::add_tooltip{ &ui, anchor = el_id, text } }
+    }
+
+    // The width a dialog's button takes in every state: its widest label (`labels`) in the
+    // language shown, padded as a button is, and never under 88 units.
+    fn measure_form_button { mut ui: ui::Ui, labels: [][]u8 } -> f32 {
+        let t = ui.theme
+        let mut most: f32 = 0.0
+        for l in labels { most = @max(most, measure_words{ &ui, text = l, size = t.font_size }) }
+        return @max(88.0, most + t.padding * 3.0 + 2.0 * t.border_width + 2.0)
+    }
+
+    // The dialog's Cancel, `width` wide.
+    fn add_cancel_button { mut ui: ui::Ui, width: f32 } -> bool {
+        return ui::add_button{ &ui, label = tr::button_cancel{ lang = ui.lang }, opts = ui::Opts{ id = "cancel", box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
+    }
+
+    // The dialog's main action, `label`, `width` wide, named `id`; Enter works it while it is
+    // enabled and nothing else took the key.
+    fn add_go_button { mut ui: ui::Ui, label: []u8, id: []u8, width: f32, enabled: bool } -> bool {
+        return ui::add_primary_button{ &ui, label, opts = ui::Opts{ id, enabled, shortcut = ui::Shortcut{ key = ui::Key::enter, mods = 0 }, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
+    }
+}

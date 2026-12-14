@@ -1,7 +1,7 @@
 // Stage 9's tests: the stock widgets of basic.ctx and slider.ctx, the two themes and the marks.
 //
 //  - Goldens (golden/basic-*.txt) of each widget at rest, hovered, pressed, focused and disabled,
-//    in both themes (a plain and a primary button among them); of the widgets that take no input at rest and disabled; of a tooltip; of every
+//    in both themes (a plain and a primary button and the segments among them); of the widgets that take no input at rest and disabled; of a tooltip; of every
 //    widget at scale 1.5; and a node snapshot.
 //  - Properties: no mark is text; at scale 1.5 every border is the same number of pixels on all
 //    four sides and the boxes are the sizes the conversion rules give their lengths; a scene of
@@ -9,7 +9,8 @@
 //    the offset.
 //  - Scripted: a click flips a checkbox and Space does too; a drag moves a slider by its share of
 //    the track and onto its step, the keys step it; Enter and Space work a focused button, which
-//    Tab gives focus to; a radio button takes its choice; the hand cursor over what can be used.
+//    Tab gives focus to; a radio button takes its choice; the segments take theirs by a click, the
+//    arrows, Home and End, one tab stop, Enter left alone; the hand cursor over what can be used.
 //
 // How the goldens' numbers come about, at scale 1 in the tests' font at the themes' 14 units (a
 // character 7 pixels wide, a line 14 high): a button is 28 high, padded 12 across, its label
@@ -33,6 +34,15 @@ fn draws_a_primary_button_in_its_six_looks_in_the_dark_theme { mut t: Test, mut 
     let mut heap = ui_check::make_heap{ &mem }
     let dump = try make_dump{ &heap }
     try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::primary, dark = true, name = "primary", theme = "dark" }
+}
+
+// The segments (one choice of a few, a dialog's kind of agent): the chosen one info on
+// info_surface framed in the accent, the others the control, hovered and pressed.
+#test
+fn draws_segments_in_their_six_looks_in_the_dark_theme { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::segments, dark = true, name = "segments", theme = "dark" }
 }
 
 #test
@@ -75,6 +85,13 @@ fn draws_a_primary_button_in_its_six_looks_in_the_light_theme { mut t: Test, mut
     let mut heap = ui_check::make_heap{ &mem }
     let dump = try make_dump{ &heap }
     try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::primary, dark = false, name = "primary", theme = "light" }
+}
+
+#test
+fn draws_segments_in_their_six_looks_in_the_light_theme { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::segments, dark = false, name = "segments", theme = "light" }
 }
 
 #test
@@ -140,7 +157,7 @@ fn moves_every_widget_by_whole_pixels_at_scale_1_5 { mut t: Test, mut io: Io, mu
 
 // ---- the scenes
 
-enum Widget: u8 { button, primary, checkbox, radio, slider, statics, all }
+enum Widget: u8 { button, primary, segments, checkbox, radio, slider, statics, all }
 
 // What a scene shows and the application state its widgets change.
 struct Scene {
@@ -175,6 +192,7 @@ fn show_scene { mut ui: ui::Ui, mut s: Scene } {
     match s.widget {
         button => show_button{ &ui, &s, opts }
         primary => show_primary{ &ui, &s, opts }
+        segments => show_segments{ &ui, &s, opts }
         checkbox => show_checkbox{ &ui, &s, opts }
         radio => show_radio{ &ui, &s, opts }
         slider => show_slider{ &ui, &s, opts }
@@ -196,6 +214,11 @@ fn show_button { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
 
 fn show_primary { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
     if ui::add_primary_button{ &ui, label = "Save", opts } { s.clicks = s.clicks + 1 }
+}
+
+fn show_segments { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
+    let labels: [3][]u8 = ["Small", "Large", "Huge"]
+    if ui::add_segments{ &ui, labels = labels[..], names = [], value = &s.choice, opts } { s.changes = s.changes + 1 }
 }
 
 fn show_checkbox { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
@@ -248,7 +271,7 @@ fn add_mark { mut ui: ui::Ui, icon: ui::Icon } {
 // The path a scene's widget is found by.
 fn get_path { widget: Widget } -> []u8 {
     return match widget {
-        button => "Save", primary => "Save", checkbox => "Remember me", radio => "Large", slider => "volume", statics => "named", all => "Save",
+        button => "Save", primary => "Save", segments => "Large", checkbox => "Remember me", radio => "Large", slider => "volume", statics => "named", all => "Save",
     }
 }
 
@@ -727,6 +750,68 @@ fn takes_a_radio_buttons_choice { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     // radio: another click moves the choice, and the nodes say which
     @expect(&t, s.choice == 0 and (small.flags & ui::NODE_CHECKED) != 0)
     // radio: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+// Segments: a click takes a segment's choice once; the bar is one tab stop, the chosen segment;
+// the arrows, Home and End move the choice and the focus, held at the ends; Space chooses; Enter
+// is left for the view's main action; not enabled, nothing changes.
+#test
+fn takes_a_segments_choice_by_the_pointer_and_the_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 240, height = 80, scale = 1.0 }
+    let mut s = make_scene{ widget = Widget::segments }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "Large", show = show_scene{ &s, _ } }
+    let took = s.choice == 1 and s.changes == 1
+    _ = ui_test::click{ &d, &ui, path = "Large", show = show_scene{ &s, _ } }
+    // segments: a click takes its choice once
+    @expect(&t, took and s.choice == 1 and s.changes == 1)
+    let large = ui::find_node{ ui, path = "Large" } ifnull ui::Node{ .. }
+    let small = ui::find_node{ ui, path = "Small" } ifnull ui::Node{ .. }
+    // segments: the nodes say which is chosen
+    @expect(&t, (large.flags & ui::NODE_CHECKED) != 0 and (small.flags & ui::NODE_CHECKED) == 0)
+    // The focus away and back by the keys: Tab stops at the chosen one only.
+    _ = ui_test::move_pointer{ &ui, x = 1, y = 1 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    // segments: one tab stop, the chosen segment
+    @expect(&t, ui::is_focused{ ui, id = ui::make_id{ ui, name = "Large" } })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::right, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    let right = s.choice == 2 and ui::is_focused{ ui, id = ui::make_id{ ui, name = "Huge" } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::right, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    // segments: Right moves the choice and the focus, and stops at the end
+    @expect(&t, right and s.choice == 2 and s.changes == 2)
+    _ = ui_test::tap_key{ &ui, key = ui::Key::home, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    let home = s.choice == 0 and ui::is_focused{ ui, id = ui::make_id{ ui, name = "Small" } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::left, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    // segments: Home goes to the first, and Left stops there
+    @expect(&t, home and s.choice == 0)
+    _ = ui_test::tap_key{ &ui, key = ui::Key::end, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    // segments: End goes to the last
+    @expect(&t, s.choice == 2 and ui::is_focused{ ui, id = ui::make_id{ ui, name = "Huge" } })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    // segments: Enter is left alone, for the shortcut of a view's main action
+    @expect(&t, ui::has_shortcuts{ ui })
+    s.enabled = false
+    _ = ui_test::click{ &d, &ui, path = "Small", show = show_scene{ &s, _ } }
+    // segments: not enabled, a click changes nothing
+    @expect(&t, s.choice == 2)
+    // segments: every frame is clean
     @expect(&t, d.unclean == 0)
 }
 

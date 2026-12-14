@@ -96,10 +96,8 @@ threads-add-server = Add a server…
 threads-no-projects = No projects yet. Add a git repo with Add project… below.
 threads-no-threads = No threads.
 threads-no-match = No thread matches.
-# A project's button that starts a thread in it, and its menu's items: which agent.
+# A project's button that opens the New thread dialog on it.
 threads-new-in = New thread in { $project }
-threads-new-with-claude = New thread with Claude
-threads-new-with-codex = New thread with Codex
 threads-add-project = Add project…
     .tooltip = Add a git repo on a server's machine
 # What a folded project's threads are doing.
@@ -249,25 +247,59 @@ model-hint = opus, gpt-6.2-sol…
 model-bad = A model is at most 100 letters, digits and . _ : / [ ] -
 button-set = Set
 
-## The Add agent dialog (PLAN.md §4.3).
+## The Add agent dialog (PLAN.md §4.3, M8 step 6), and the agent's fields the New thread dialog
+## shares: what the agent is (segments), the box under them, the name, program, model, effort
+## and mode, the status line's words, and the buttons.
 add-agent-title = Add an agent
-add-agent-kind-saved = A saved role
-add-agent-kind-new = A new role
-add-agent-kind-plain = A plain agent
-add-agent-role = Role
-add-agent-no-roles = The project has no saved roles.
-add-agent-sentence = New role
-add-agent-sentence-hint = The job, in a sentence: a reviewer of the docs…
-add-agent-need-sentence = Describe the new role in a sentence of at most 1,000 bytes.
+add-agent-kind-saved = Saved role
+add-agent-kind-new = New role
+add-agent-kind-plain = Plain agent
+# The status line, while Saved role is picked and the project has none.
+add-agent-no-roles = No saved roles in this project yet: describe a new role, or add a plain agent.
+# The box, while Saved role is picked and the project has none.
+add-agent-no-roles-box = This project has no saved roles yet. An agent of a new role saves one as it starts, and it is listed here from then on.
+# A role's version in the list of roles.
+# @arg version: i64
+add-agent-role-version = v{ $version }
+# A role in the list that suggests no program, model, effort or mode.
+add-agent-role-no-suggestion = no suggestion
+add-agent-sentence-hint = The job, in a sentence: review the parser's changes for error paths that leak…
+add-agent-need-sentence = Describe the job in a sentence: the agent researches it and saves a brief first.
+add-agent-long-sentence = The job's sentence is longer than 1,000 bytes: say it shorter.
+add-agent-plain-box = A plain agent has no brief: it starts with the thread so far, up to the project's catch-up size, and your next message.
 add-agent-program = Program
 add-agent-model = Model
 add-agent-effort = Effort
 add-agent-mode = Mode
-add-agent-mode-default = The role's, else the project's
-add-agent-name = Name
+# A model, an effort or a mode left to the role's suggestion, the project or the program.
+add-agent-default = Default
+add-agent-model-tip = The model by its name, as its program takes it. Empty: the role's suggestion, else the program's own.
+add-agent-mode-tip = Default: the role's suggestion, else the mode the project's settings give new agents.
+add-agent-name = Name in this thread
 add-agent-name-hint = None: shown by its program and number
 add-agent-bad-name = A name has no control characters.
+add-agent-hint-saved = Its program, model, effort and mode come from the role; change any. It works from the role's brief.
+add-agent-hint-new = It first researches the job and saves a brief for the role, then does what you ask.
+add-agent-hint-plain = It joins with the thread so far; change its model, effort and mode later in the composer.
 add-agent-adding = Adding the agent…
+add-agent-research = Add and research
+add-agent-adding-button = Adding…
+
+## The New thread dialog (PLAN.md §6.1, M8 step 6).
+new-thread-title = New thread
+new-thread-project = Project
+new-thread-branch = Branch from
+new-thread-branch-hint = The project's branch
+new-thread-branch-tip = The branch the thread's own branch starts from. Empty: the project settings' branch, else the one its folder has checked out.
+new-thread-message-hint = The first message: its first line is the thread's title
+new-thread-need-message = Write the first message: the agent gets it as the thread starts, and its first line is the title.
+# $branch is the branch typed, or new-thread-its-branch.
+new-thread-hint = Takes a free slot of { $project }'s and branches from { $branch }. Enter starts; Shift+Enter breaks a line.
+new-thread-its-branch = its branch
+new-thread-starting = Starting the thread in { $project }: taking a slot and making its branch…
+new-thread-plain-box = A plain agent has no brief: it works from your first message.
+new-thread-start = Start
+new-thread-starting-button = Starting…
 ## The composer's pictures (attach.ctx): a picture's tooltip (what is sent: its name, its kind,
 ## its size in pixels, its bytes), its remove button, and why one was not added.
 # @arg name: []u8
@@ -871,8 +903,15 @@ button-close = Close
 button-ok = OK
 add-project-title = Add a project
 add-project-text = A project is a git repo on the server's machine, added by its path there.
-add-project-hint = Path to a git repo
+add-project-path = Path to a git repo on that machine
+add-project-hint = C:/src/my-repo, /home/me/my-repo…
 add-project-server = Server
+add-project-adding = Asking git on { $server }…
+add-project-adding-button = Adding…
+# A path that is a project of that server's already.
+add-project-there = { $project } is a project on { $server } already.
+# Where a project's slots go by default: beside its folder ($pool is its path).
+add-project-slots = Its threads will work in slots beside it: { $pool }-pool/1, /2…
 # The server picked is one this app has no connection to, so the project can't be added there.
 add-project-no-link = This app has no connection to { $server }.
 add-project-no-server = This app has no server yet: add one first.

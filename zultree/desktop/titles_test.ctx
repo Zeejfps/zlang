@@ -1,0 +1,190 @@
+// A thread whose title is very long (an agent named its thread with a paragraph): wherever the
+// chrome shows it on one line, it is cut rather than grown. Its tab is no wider than the dock's
+// most (ui::DOCK_TAB_MOST), its label cut with dots, its tooltip the whole title; the thread's
+// header, the Threads row and the Changes and Todos "Follows the focused thread tab" lines cut it
+// with dots; a strip of such tabs overflows into ▾, whose list is no wider than
+// ui::DOCK_LIST_MOST tabs; the main window's and a floating window's titles, and the Window
+// menu's items, take its first characters and "…" (desk::cut_title).
+
+use std::{Mem, Test, Threads, heap, list, sync, utf8}
+
+namespace long_title_tests {
+    // 300 characters, ten times what a tab shows at the tests' 7 pixels a character.
+    const LONG: []u8 = "Make the thread tabs in the dock strip stop growing without end when an agent names its thread with a whole paragraph Make the thread tabs in the dock strip stop growing without end when an agent names its thread with a whole paragraph Make the thread tabs in the dock strip stop growing without end."
+
+    // The app of the notification tests (threads 8 and 9 of project 1), each of threads 1 to 4
+    // more, and every title LONG; thread `shown`'s tab opened.
+    fn make_long_app { heap: *mut heap::Heap, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tabs: u64 } -> !desk::App {
+        let mut app = try make_notice_app{ heap }
+        for id in 1..5 { try add_thread{ c = desk::find_client{ app = &app, server = 0 }, id = @as(u64, id), project = 1 } }
+        desk::find_client{ app = &app, server = 0 }.listings = 1
+        for &th in list::items{ list = desk::get_client{ app = app, server = 0 }.threads } {
+            list::clear{ list = &th.title }
+            try client::add_text{ text = &th.title, bytes = LONG }
+        }
+        for id in 0..tabs { desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9 - id, .. } } }
+        return app
+    }
+
+    // Whether `text` is LONG cut: a start of it, shorter, and `end` after.
+    fn is_cut { text: []u8, end: []u8 } -> bool {
+        if text.len <= end.len or text.len >= LONG.len + end.len { return false }
+        let kept = text.len - end.len
+        return text[kept..] == end and text[..kept] == LONG[..kept]
+    }
+
+    // How the last frame drew LONG: `whole` texts of all of it, `cut` texts of a start of it
+    // with dots, `other` texts that begin as it does but are neither (0 in a passing run).
+    struct Drawn { whole: u32 = 0, cut: u32 = 0, other: u32 = 0 }
+
+    fn count_drawn { ui: ui::Ui } -> Drawn {
+        let mut d = Drawn{ .. }
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span } {
+                let shown = ui::get_text{ ui, span }
+                if shown.len < 12 or shown[..12] != LONG[..12] { continue }
+                if shown == LONG { d.whole = d.whole + 1 } else if is_cut{ text = shown, end = ui::text::DOTS } { d.cut = d.cut + 1 } else { d.other = d.other + 1 }
+            }
+        }
+        return d
+    }
+
+    // The widest tab of the last frame, pixels; how many there are.
+    struct Tabs { widest: i32 = 0, count: u32 = 0 }
+
+    fn measure_tabs { ui: ui::Ui } -> Tabs {
+        let mut tabs = Tabs{ .. }
+        for i in 0..ui::get_node_count{ ui } {
+            let n = ui::get_node{ ui, index = i } ifnull { continue }
+            if n.role != ui::Role::tab { continue }
+            tabs.count = tabs.count + 1
+            if n.rect.w > tabs.widest { tabs.widest = n.rect.w }
+        }
+        return tabs
+    }
+
+    // The node the last frame described with role `role` and label LONG.
+    fn find_long_node { ui: ui::Ui, role: ui::Role } -> ?ui::Node {
+        for i in 0..ui::get_node_count{ ui } {
+            let n = ui::get_node{ ui, index = i } ifnull { continue }
+            if n.role == role and n.label == LONG { return n }
+        }
+        return null
+    }
+
+    // One thread tab, LONG: every tab at most the dock's most, its own exactly that; every one-line
+    // place that draws the title (the tab, the header, the Threads row) cuts it with dots, none
+    // draws it whole; the pointer resting on the tab, its tooltip is the whole title.
+    #test
+    fn cuts_a_long_title_in_its_tab_and_the_header { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 1 }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        let mut windows = ui::DockWindows{ .. }
+        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        let most = ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST }
+        let tabs = measure_tabs{ ui }
+        let drawn = count_drawn{ ui }
+        // the tab: no wider than the most, and the long one that wide
+        @expect(&t, tabs.count >= 2 and tabs.widest == most)
+        // the title: cut in the tab, the header and the Threads row; never whole, never otherwise
+        @expect(&t, drawn.cut >= 3 and drawn.whole == 0 and drawn.other == 0)
+        let tab = desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
+        let mut path: [24]u8
+        path[0] = '#'
+        let digits = utf8::fmt_u64{ n = tab, into = path[1..] }.bytes
+        let at = ui_test::find_center{ ui, path = path[..1 + digits.len] } ifnull ui::Point{ x = -1, .. }
+        @require(&t, at.x >= 0)
+        _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 8 }
+        // its tooltip: the whole title
+        @expect(&t, find_long_node{ ui, role = ui::Role::tooltip } != null)
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    }
+
+    // The Changes and the Todos panels shown: their "Follows the focused thread tab:" line cuts
+    // the title with dots, as every other place does.
+    #test
+    fn cuts_a_long_title_in_the_follow_lines { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 1 }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        let mut windows = ui::DockWindows{ .. }
+        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        desk::focus_panel{ &app, tab = desk::TAB_CHANGES }
+        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        let changes = count_drawn{ ui }
+        let changes_said = has_shape{ ui, text = "Follows the focused thread tab:" }
+        desk::focus_panel{ &app, tab = desk::TAB_TODOS }
+        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        let todos = count_drawn{ ui }
+        let todos_said = has_shape{ ui, text = "Follows the focused thread tab:" }
+        // Changes: its line there, the title cut in it as in the tab, the header and the row
+        @expect(&t, changes_said and changes.cut >= 4 and changes.whole == 0 and changes.other == 0)
+        // Todos: alike
+        @expect(&t, todos_said and todos.cut >= 4 and todos.whole == 0 and todos.other == 0)
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    }
+
+    // Four thread tabs, LONG each, overflow their strip: each the most wide; ▾ lists them, its
+    // items no wider than the list's most, each title cut with dots there.
+    #test
+    fn lists_long_titles_no_wider_than_the_lists_most { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 4 }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        let mut windows = ui::DockWindows{ .. }
+        let show = desk::show_window{ &app, &mailbox, &mem, root = 0, windows = &windows, active = true, _ }
+        ui_test::step_frames{ &d, &ui, show, count = 4 }
+        let most = ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST }
+        let list = find_labeled{ ui, label = ".list" } ifnull ui::Node{ .. }
+        @require(&t, list.rect.w > 0)
+        _ = ui_test::move_pointer{ &ui, x = list.rect.x + list.rect.w / 2, y = list.rect.y + list.rect.h / 2 }
+        ui_test::step_frame{ &d, &ui, show }
+        _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ &d, &ui, show }
+        _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+        ui_test::step_frames{ &d, &ui, show, count = 2 }
+        let tabs = measure_tabs{ ui }
+        let item = find_long_node{ ui, role = ui::Role::menu_item } ifnull ui::Node{ .. }
+        let drawn = count_drawn{ ui }
+        // the tabs: each the most wide
+        @expect(&t, tabs.widest == most)
+        // the list: an item no wider than its most, wider than a tab
+        @expect(&t, item.rect.w > most and item.rect.w <= ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST * ui::DOCK_LIST_MOST })
+        // every title drawn cut, none whole
+        @expect(&t, drawn.whole == 0 and drawn.other == 0 and drawn.cut >= 4)
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    }
+
+    // The windows' titles: the main window's the followed thread's title cut to 80 characters
+    // and "…", then its project; a floating window's "zultree · " and the title cut alike.
+    #test
+    fn cuts_a_long_title_in_the_windows_titles { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut app = try make_long_app{ heap = &h, &mailbox, &mem, tabs = 2 }
+        let mut ui = try make_transcript_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1200, height = 700, scale = 1.0, dt = 0.125, clipboard = 4096 }
+        let mut windows = ui::DockWindows{ .. }
+        step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
+        let main = desk::write_window_title{ &ui, app, root = 0 }
+        let tab = desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 8, .. } } ifnull { return }
+        let root = ui::float_dock_tab{ layout = &app.layouts.layout, tab, place = ui::Placement{ width = 300.0, height = 200.0, .. } } ifnull { return }
+        let floating = desk::write_window_title{ &ui, app, root }
+        let cut: []u8 = "Make the thread tabs in the dock strip stop growing without end when an agent na…"
+        // the main window's: the title's first 80 characters and "…", then the project
+        @expect(&t, main.len > cut.len and main[..cut.len] == cut and main[cut.len..] == " · ")
+        // a floating window's: the program's name, then the title cut alike
+        @expect(&t, floating.len > cut.len and floating[floating.len - cut.len..] == cut and floating[..floating.len - cut.len] == "zultree · ")
+        // a short title is whole
+        @expect(&t, desk::cut_title{ &ui, title = "std: json reader", most = 80 } == "std: json reader")
+        @expect(&t, desk::cut_title{ &ui, title = "ab€cd", most = 3 } == "ab€…")
+    }
+}

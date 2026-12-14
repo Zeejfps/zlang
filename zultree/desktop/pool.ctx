@@ -7,7 +7,8 @@
 //    closes; a failure is shown in its status line. Unarchive asks at once.
 //  - An archived thread's tab has a box where the composer was: archived, its branch and where its
 //    work is kept, and Unarchive; Unarchiving… while the server works, and a failure, in the box.
-//  - A reply's question (client::get_question, the first of those waiting) is a dialog: make a slot past the project's most,
+//  - A reply's question (the first of those waiting but the New thread dialog's own while it is
+//    open, get_shown_question) is a dialog: make a slot past the project's most,
 //    throw away a slot's changes git won't remove it with, revert a thread's files to a turn, or revoke the device the app
 //    is (devices.ctx). Its answer sends the request again.
 //  - Project settings… (a project's menu) reads the project's settings from the server, shows them
@@ -183,9 +184,9 @@ namespace desk {
 
     // ---- questions
 
-    // The project a question is about: its request's, or its thread's.
-    fn find_question_project { c: client::Client } -> []u8 from c {
-        let pending = client::get_question{ client = c }.pending
+    // The project question `q` is about: its request's, or its thread's.
+    fn find_question_project { c: client::Client, q: client::Question } -> []u8 from c {
+        let pending = q.pending
         let mut id = pending.project
         for th in list::items{ list = c.threads } { if id == 0 and th.id == pending.thread { id = th.project } }
         for p in list::items{ list = c.projects } { if p.id == id { return get_project_name{ path = list::items{ list = p.path } } } }
@@ -195,11 +196,20 @@ namespace desk {
     // The question the dialog shows: its server and its request.
     struct QuestionShown { server: u32 = 0, request: u32 = 0 }
 
-    // The server whose reply asked a question, the first that has one.
+    // The question of `server` the question dialog asks next: its first, but the New thread
+    // dialog's own while that dialog is open (its status line asks it, new_thread.ctx), whatever
+    // waits before or after it.
+    fn get_shown_question { app: App, server: u32 } -> client::Question {
+        let d = app.new_thread
+        let skip = if d.open and d.request != 0 and d.project.server == server { d.request } else { 0 }
+        return client::get_question_but{ client = get_client{ app, server }, skip }
+    }
+
+    // The server whose reply asked a question the dialog shows, the first that has one.
     fn find_question_server { app: App } -> ?u32 {
         for s at k in list::items{ list = app.servers } {
             if s.gone { continue }
-            if client::get_question{ client = s.client }.ask != client::Ask::none { return @as(u32, k) }
+            if get_shown_question{ app, server = @as(u32, k) }.ask != client::Ask::none { return @as(u32, k) }
         }
         return null
     }
@@ -210,10 +220,10 @@ namespace desk {
         // The question shown stays the one it was, of its server, until it is answered: another
         // server's (or another of its own) waits its turn, in a dialog of its own.
         let mut server = app.question.server
-        let mut q = client::get_question{ client = get_client{ app, server } }
-        if not is_server_live{ app, server } or q.ask == client::Ask::none or q.pending.request != app.question.request {
+        let mut q = client::find_question{ client = get_client{ app, server }, request = app.question.request }
+        if not is_server_live{ app, server } or q.ask == client::Ask::none or (app.new_thread.open and is_new_thread_question{ app, server, q }) {
             server = find_question_server{ app } ifnull { return }
-            q = client::get_question{ client = get_client{ app, server } }
+            q = get_shown_question{ app, server }
             app.question = QuestionShown{ server, request = q.pending.request }
         }
         if q.ask == client::Ask::none { return }
@@ -227,7 +237,7 @@ namespace desk {
         let mut answered: ?bool = null
         if d.open {
             match q.ask {
-                pool_full => { ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = find_question_project{ c = get_client{ app, server } }, most = @as(i64, q.most), _ } } }
+                pool_full => { ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = find_question_project{ c = get_client{ app, server }, q }, most = @as(i64, q.most), _ } } }
                 revert => { ui::write_fmt{ &ui, text = tr::question_revert{ lang, turn = @as(i64, q.turn), _ } } }
                 revoke_self => { ui::write_fmt{ &ui, text = @fmt("{}", tr::question_revoke{ lang }) } }
                 else => { ui::write_fmt{ &ui, text = tr::question_discard{ lang, why = q.why[..q.why_len], _ } } }
@@ -246,7 +256,8 @@ namespace desk {
         if not open and answered == null { answered = false }
         if let yes = answered {
             if yes and is_cut_off{ app, server } { return }
-            client::answer_question{ client = find_client{ &app, server }, &mailbox, &mem, yes } iferr {}
+            client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes } iferr {}
+            note_new_thread_answer{ &app, server, q, yes }
         }
     }
 

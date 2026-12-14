@@ -1,0 +1,49 @@
+== at rest
+frame 240x80
+rect 10,10 72x28 fill=28303EFF radius=4,0,0,4 border=1,1,1,1 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+text 28,17 font=0 size=14 84B0FFFF clip=0 "Small"
+rect 82,10 72x28 fill=303641FF radius=0,0,0,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 100,17 font=0 size=14 E4E7EDFF clip=0 "Large"
+rect 154,10 72x28 fill=303641FF radius=0,4,4,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 176,17 font=0 size=14 E4E7EDFF clip=0 "Huge"
+== hovered
+frame 240x80
+rect 10,10 72x28 fill=28303EFF radius=4,0,0,4 border=1,1,1,1 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+text 28,17 font=0 size=14 84B0FFFF clip=0 "Small"
+rect 82,10 72x28 fill=3A414DFF radius=0,0,0,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 100,17 font=0 size=14 E4E7EDFF clip=0 "Large"
+rect 154,10 72x28 fill=303641FF radius=0,4,4,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 176,17 font=0 size=14 E4E7EDFF clip=0 "Huge"
+== pressed
+frame 240x80
+rect 10,10 72x28 fill=28303EFF radius=4,0,0,4 border=1,1,1,1 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+text 28,17 font=0 size=14 84B0FFFF clip=0 "Small"
+rect 82,10 72x28 fill=424B59FF radius=0,0,0,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 100,17 font=0 size=14 E4E7EDFF clip=0 "Large"
+rect 154,10 72x28 fill=303641FF radius=0,4,4,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 176,17 font=0 size=14 E4E7EDFF clip=0 "Huge"
+== focused by a click
+frame 240x80
+rect 10,10 72x28 fill=303641FF radius=4,0,0,4 border=1,1,1,1 4B5362FF,356FE0FF,4B5362FF,4B5362FF clip=0
+text 28,17 font=0 size=14 E4E7EDFF clip=0 "Small"
+rect 82,10 72x28 fill=28303EFF radius=0,0,0,0 border=1,1,1,0 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+text 100,17 font=0 size=14 84B0FFFF clip=0 "Large"
+rect 154,10 72x28 fill=303641FF radius=0,4,4,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 176,17 font=0 size=14 E4E7EDFF clip=0 "Huge"
+== focused by keys
+frame 240x80
+rect 10,10 72x28 fill=303641FF radius=4,0,0,4 border=1,1,1,1 4B5362FF,356FE0FF,4B5362FF,4B5362FF clip=0
+text 28,17 font=0 size=14 E4E7EDFF clip=0 "Small"
+rect 82,10 72x28 fill=28303EFF radius=0,0,0,0 border=1,1,1,0 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+text 100,17 font=0 size=14 84B0FFFF clip=0 "Large"
+rect 82,10 72x28 fill=00000000 radius=4,4,4,4 border=2,2,2,2 7AA7FFFF,7AA7FFFF,7AA7FFFF,7AA7FFFF clip=0
+rect 154,10 72x28 fill=303641FF radius=0,4,4,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 176,17 font=0 size=14 E4E7EDFF clip=0 "Huge"
+== not enabled
+frame 240x80
+rect 10,10 72x28 fill=303641FF radius=4,0,0,4 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 28,17 font=0 size=14 747D8CFF clip=0 "Small"
+rect 82,10 72x28 fill=28303EFF radius=0,0,0,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 100,17 font=0 size=14 747D8CFF clip=0 "Large"
+rect 154,10 72x28 fill=303641FF radius=0,4,4,0 border=1,1,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 176,17 font=0 size=14 747D8CFF clip=0 "Huge"

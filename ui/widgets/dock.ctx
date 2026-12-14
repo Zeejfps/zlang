@@ -59,15 +59,18 @@
 // get_dock_strip_height high, filled with the theme's chrome and ruled along its foot.
 // A strip: each tab its label, a dot when the program gives a colour, and a close button (when the
 // tab is closable) drawn while the pointer is over the tab and on the tab shown. Every tab is in
-// the strip, in order, at its own width (one wider than the strip is cut to it, its label
-// ellipsized), in a row (`.tabs`, a scroll region with no bar, core/scroll.ctx's `ScrollLook`)
+// the strip, in order, at its own width, never wider than `DockOpts.tab_most` (220 units unless
+// the program says: a longer label is cut with dots, and the tab's tooltip is the whole label; the
+// strip's measures, the drag's ghost and a drop's preview take the width so held), nor than the
+// row (cut to it, its label likewise), in a row (`.tabs`, a scroll region with no bar, core/scroll.ctx's `ScrollLook`)
 // that scrolls across: the wheel over it, either way (the vertical wheel down is right, Shift
 // with it alike, taken before a page around the dock that scrolls down, until the row is at its
 // end: `ScrollLook.sideways`), a smooth wheel's fractions adding up. At an end its tabs run past, they fade
 // into the dock's colour over DOCK_FADE units (a rectangle a pixel wide for each pixel, alpha
 // stepping by the pixel; none at an end nothing is past). While the tabs overflow the row, ▾
 // after it lists every tab, the shown one checked, to show one (the shown one is brought into
-// view); at the strip's end ⋮ opens the group's menu; neither scrolls. The tab shown is brought
+// view), each label whole up to DOCK_LIST_MOST tabs' most and cut with dots past it; at the
+// strip's end ⋮ opens the group's menu; neither scrolls. The tab shown is brought
 // whole into view, clear of the fades, whenever it changes (a click, the list, a key, a drop, a
 // new tab, focus_dock_tab) and when the strip takes the focus; a click on a tab partly hidden
 // does the same. While a tab is dragged over the window, each row keeps room at its end for what
@@ -162,10 +165,18 @@ namespace ui {
     // How deep a strip's fades are (where its tabs run past an end of its row), and how near an
     // end of the row a drag's pointer scrolls it, in logical units.
     const DOCK_FADE: f32 = 24.0
+    // The widest a tab is unless the program says (`DockOpts.tab_most`), in logical units: the
+    // zultree wireframes' 220. A wider label is cut with dots, its tooltip the whole of it.
+    const DOCK_TAB_MOST: f32 = 220.0
+    // The ▾ list of a group's tabs is at most this many times a tab's most wide: its labels are
+    // whole up to there, and cut with dots past it.
+    const DOCK_LIST_MOST: f32 = 2.0
 
+    // `least`: the least size of a group. `tab_most`: the widest a tab is, in logical units (its
+    // label cut with dots inside it; the drag's ghost and the ▾ list follow it).
     // `windows`: what the docks of the program's windows share, for floating windows; null for a
     // dock in one window (no drag leaves it, and the menu has no window items).
-    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0, .. }, box: Box = Box{ .. }, windows: ?*mut DockWindows = null }
+    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0, .. }, tab_most: f32 = DOCK_TAB_MOST, box: Box = Box{ .. }, windows: ?*mut DockWindows = null }
 
     // A drag between windows (above): a tab (`tab`) from the dock of root `root`, or every tab of a
     // floating root (`whole`: its window dragged by its title bar); and the size of what is dragged,
@@ -716,9 +727,11 @@ namespace ui {
             }
         }
 
-        // The headers' widths, and the row's: the strip less ⋮ and the padding, and less ▾ and the
-        // program's strip button when the tabs overflow that. A header wider than the row is cut
-        // to it (its label ellipsized), never below a control's height.
+        // The headers' widths, each held to the tabs' most, and the row's: the strip less ⋮ and
+        // the padding, and less ▾ and the program's strip button when the tabs overflow that. A
+        // header wider than the row is cut to it (its label ellipsized), never below a control's
+        // height.
+        let most = get_dock_tab_most{ ui, dock }
         let side = get_title_button_side{ theme = t }
         let button = to_pixels{ ui, length = side }
         let added = dock.strip_button
@@ -728,7 +741,7 @@ namespace ui {
         let mut widths: [256]i32
         let mut at: usize = count
         for k in 0..count {
-            widths[k] = measure_dock_header{ &ui, info = dock.labels[k] }
+            widths[k] = measure_dock_header{ &ui, info = dock.labels[k], most }
             if dock.tabs[k] == shown { at = k }
         }
         let mut listed = false
@@ -779,7 +792,12 @@ namespace ui {
             let list = press{ &ui, id = list_id, opts = PressOpts{ focusable = false, .. } }
             add_title_button{ &ui, it = list, icon = lucide::chevron_down, size = get_mark_size{ theme = t }, side, label = ".list", enabled = true, flags = 0 }
             add_tooltip{ &ui, anchor = list_id, text = tr::dock_all_tabs{ lang } }
-            let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-list-", id = gid, into = buffer[..] }, anchor = list_id, open = list.clicked, opts = Opts{ .. } }
+            // Its labels whole up to DOCK_LIST_MOST tabs' most, cut with dots past it (a menu's
+            // least width, the stock one, kept), and never wider than the window (a narrow
+            // floating one): its labels cut there instead.
+            let room = get_surface_room{ ui, margin = t.padding }
+            let wide = Size{ kind = SizeKind::fit, min = pick_min_f32{ a = t.control_height * 5.0, b = room }, max = pick_min_f32{ a = dock.opts.tab_most * DOCK_LIST_MOST, b = room }, .. }
+            let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-list-", id = gid, into = buffer[..] }, anchor = list_id, open = list.clicked, opts = Opts{ box = Box{ width = wide, .. }, .. } }
             if menu.open {
                 for k in 0..count {
                     let scope = push_key{ &ui, key = dock.tabs[k] }
@@ -971,18 +989,29 @@ namespace ui {
         }
     }
 
+    // The widest a tab of `dock` is, pixels (`DockOpts.tab_most`).
+    fn get_dock_tab_most { ui: Ui, dock: Dock } -> i32 {
+        return to_pixels{ ui, length = dock.opts.tab_most }
+    }
+
     // The width of a tab's header, pixels: its label and padding, its dot, the room of its close
-    // button; at least a control's height.
-    fn measure_dock_header { mut ui: Ui, info: DockLabel } -> i32 {
+    // button; at most `most` (its label then cut with dots), but never less than its controls
+    // need (its padding, its dot, its close button and the gaps, and the dots of a label cut to
+    // nothing) however small `most` is, nor less than a control's height.
+    fn measure_dock_header { mut ui: Ui, info: DockLabel, most: i32 } -> i32 {
         let t = ui.theme
         let gap = to_pixels{ ui, length = t.gap * DOCK_TAB_GAP }
         let size = to_font_size{ ui, size = t.font_size }
         let label = get_text{ ui, span = info.text }
-        let pads = to_pixels{ ui, length = t.padding * DOCK_TAB_LEFT } + to_pixels{ ui, length = t.padding * DOCK_TAB_RIGHT }
-        let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = pads }
-        if info.dot != null { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_DOT } + gap } }
-        if info.closable { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_CLOSE_SIDE } + gap } }
-        return pick_max_i32{ a = w, b = to_pixels{ ui, length = t.control_height } }
+        let pads = add_pixels{ a = to_pixels{ ui, length = t.padding * DOCK_TAB_LEFT }, b = to_pixels{ ui, length = t.padding * DOCK_TAB_RIGHT } }
+        let mut controls = add_pixels{ a = pads, b = measure_text{ &ui, font = t.font, size, text = text::DOTS } }
+        if info.dot != null { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = DOCK_DOT }, b = gap } } }
+        if info.closable { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = DOCK_CLOSE_SIDE }, b = gap } } }
+        let dots = measure_text{ &ui, font = t.font, size, text = text::DOTS }
+        let words = measure_text{ &ui, font = t.font, size, text = label }
+        let w = add_pixels{ a = sub_pixels{ a = controls, b = dots }, b = words }
+        let held = pick_min_i32{ a = w, b = pick_max_i32{ a = most, b = controls } }
+        return pick_max_i32{ a = held, b = to_pixels{ ui, length = t.control_height } }
     }
 
     // The header of tab `k` of the group: its dot, its label cut to `width` (pixels), its close
@@ -1004,6 +1033,9 @@ namespace ui {
         let over = is_pointer_over{ ui, id }
         let button: ?Interaction = if on or over { close } else { null }
         add_dock_tab_look{ &ui, id, info, width, on, accent = focused, over, close = button, ring = on and strip_focused, ghost = null }
+        // A label cut with dots (by the tabs' most or by the row) has the whole of it as the
+        // tab's tooltip.
+        if measure_dock_header{ &ui, info, most = MAX_PIXELS } > width { add_tooltip{ &ui, anchor = id, text = get_text{ ui, span = info.text } } }
         let mut flags: u8 = 0
         if on { flags = flags | NODE_SELECTED }
         if it.held { flags = flags | NODE_PRESSED }
@@ -1101,7 +1133,7 @@ namespace ui {
         let mut carried: i32 = 0
         if let d = find_drag{ &ui, kind } {
             if not d.dropped {
-                add_dock_card{ &ui, info = find_dock_name{ dock, tab = @trunc(u64, d.value) }, at = get_pointer{ ui } }
+                add_dock_card{ &ui, dock, info = find_dock_name{ dock, tab = @trunc(u64, d.value) }, at = get_pointer{ ui } }
                 hold_cursor{ &ui, cursor = if taken { Cursor::grabbing } else { Cursor::not_allowed } }
                 carried = measure_dock_load{ &ui, dock, load = DockCarry{ tab = @trunc(u64, d.value), root = dock.root, .. } }
             }
@@ -1181,7 +1213,7 @@ namespace ui {
             note_dock_ending{ &dock, target }
         }
         // The drag's ghost, at the pointer: the source's is in its own window, out of sight.
-        add_dock_card{ &ui, info = find_dock_front{ dock, load = c }, at = p }
+        add_dock_card{ &ui, dock, info = find_dock_front{ dock, load = c }, at = p }
         set_animating{ &ui }
         return away
     }
@@ -1519,7 +1551,8 @@ namespace ui {
         let mut tabs: [256]u64 = [0; 256]
         let count = @min(list_dock_load{ layout = dock.layout.*, load, into = tabs[..] }, tabs.len)
         let mut total: i32 = 0
-        for k in 0..count { total = add_pixels{ a = total, b = measure_dock_header{ &ui, info = find_dock_name{ dock, tab = tabs[k] } } } }
+        let most = get_dock_tab_most{ ui, dock }
+        for k in 0..count { total = add_pixels{ a = total, b = measure_dock_header{ &ui, info = find_dock_name{ dock, tab = tabs[k] }, most } } }
         return total
     }
 
@@ -1530,24 +1563,32 @@ namespace ui {
         let mut tabs: [256]u64 = [0; 256]
         let count = @min(list_dock_load{ layout = dock.layout.*, load, into = tabs[..] }, tabs.len)
         let front = find_dock_front_tab{ layout = dock.layout.*, load }
+        let most = get_dock_tab_most{ ui, dock }
         for k in 0..count {
             let info = find_dock_name{ dock, tab = tabs[k] }
-            let width = measure_dock_header{ &ui, info }
+            let width = measure_dock_header{ &ui, info, most }
             add_dock_tab_look{ &ui, id = NO_ID, info, width, on = tabs[k] == front, accent = true, over = false, close = null, ring = false, ghost = fill }
         }
     }
 
     // A drag's ghost with the pointer at `at` (pixels), in front of everything: the label of the
-    // tab dragged, on the surface (across the pointer by the surface's right or bottom edge).
-    fn add_dock_card { mut ui: Ui, info: DockLabel, at: Point } {
+    // tab dragged, on the surface (across the pointer by the surface's right or bottom edge), no
+    // wider than a tab of `dock` (its label cut with dots inside that).
+    fn add_dock_card { mut ui: Ui, dock: Dock, info: DockLabel, at: Point } {
         let t = ui.theme
         let label = get_text{ ui, span = info.text }
         let size = to_font_size{ ui, size = t.font_size }
-        // The card's size: its label and its padding (its border is inside the padding).
-        let width = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * to_pixels{ ui, length = t.padding } }
+        // The card's size: its label, held to a tab's most less the padding, and its padding (its
+        // border is inside the padding).
+        let pads = 2 * to_pixels{ ui, length = t.padding }
+        let room = pick_max_i32{ a = 0, b = sub_pixels{ a = get_dock_tab_most{ ui, dock }, b = pads } }
+        let text = pick_min_i32{ a = measure_text{ &ui, font = t.font, size, text = label }, b = room }
+        let width = add_pixels{ a = text, b = pads }
         let height = add_pixels{ a = measure_line{ &ui, font = t.font, size }.height, b = 2 * to_pixels{ ui, length = t.padding * 0.5 } }
         let card = begin_drag_card{ &ui, at = place_drag_card{ ui, at, width, height } }
-        add_text{ &ui, text = label, style = TextStyle{ .. }, box = Box{ .. } }
+        let line = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix_pixels{ size = text }, .. } }
+        add_text{ &ui, text = label, style = TextStyle{ overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
+        end{ &ui, scope = line }
         end{ &ui, scope = card }
     }
 

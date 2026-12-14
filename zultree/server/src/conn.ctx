@@ -293,7 +293,7 @@ namespace conn {
                 let made = add_project{ &threads, &proc, &fs, &mem, &hub, server, path, why = why[..] }
                 match made {
                     ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = value, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..] } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = cut_at_zero{ text = why[..] } } }
                 }
             }
             new_thread{ request, project, agent, base, more, mode, model, effort, name, role, new_role } => {
@@ -851,9 +851,18 @@ namespace conn {
 
     error not_a_repo
 
+    // `text` up to its first zero byte: what a reason written into a buffer says.
+    fn cut_at_zero { text: []u8 } -> []u8 from text {
+        for c at i in text { if c == 0 { return text[..i] } }
+        return text
+    }
+
     // Adds the project of the git repo `path` is in, at the repo's top folder, and saves the
-    // projects: its id. On not_a_repo, `why` says what git said.
+    // projects: its id. On not_a_repo, `why` says what git said (up to a zero byte); a repo that is
+    // a project already is refused (hub::already_a_project), `why` saying so.
     fn add_project { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
+        // `why` says nothing (cut_at_zero) unless a reason is written into it.
+        if why.len > 0 { why[0] = 0 }
         let mut said: slot::Said
         try slot::git{ &proc, &fs, dir = path, args = ["rev-parse", "--show-toplevel"], &said }
         let top = said.out[..slot::output_len{ said }]
@@ -861,12 +870,22 @@ namespace conn {
             let n = slot::text_len{ said }
             let k = @min(n, why.len)
             slice::copy(u8){ dst = why[..k], src = said.out[..k] }
+            if k < why.len { why[k] = 0 }
             return not_a_repo
         }
         let mut rb: [4096]u8
         let repo = rb[..top.len]
         slice::copy(u8){ dst = repo, src = top }
-        let id = try sync::with{ guarded = &hub, run = hub::add_project{ repo, _ } }
+        // A repo that is a project already is refused (by its top folder, its case aside on
+        // Windows), its path and project said.
+        let windows = std::proc::os{ &proc } == std::Os::windows
+        let id = sync::with{ guarded = &hub, run = hub::add_new_project{ repo, windows, _ } } iferr err{ error } {
+            if error is hub::already_a_project{ id = had } {
+                let text = slot::write_fmt{ into = why, text = @fmt("{} is project {} already", repo, had) } iferr { "" }
+                if text.len < why.len { why[text.len] = 0 }
+            }
+            return error
+        }
         try sync::with{ guarded = &hub, run = store::save_projects{ &threads, &fs, &mem, data = server.data, _ } }
         return id
     }

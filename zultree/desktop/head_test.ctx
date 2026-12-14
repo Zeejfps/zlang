@@ -124,7 +124,10 @@ namespace head_review_tests {
         let b = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 1 } } ifnull { return alloc::out_of_memory }
         // the "+" drawn for the build box's thread, whatever the group shows when it is handled
         _ = ui::show_dock_tab{ layout = &app.layouts.layout, tab = a }
-        desk::ask_strip_thread{ &app, &mailbox, &mem, group = g, tab = b }
+        desk::ask_strip_thread{ &app, group = g, tab = b }
+        // the New thread dialog on the build box's project, its message written and started
+        @expect(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ server = 1, id = 1 })
+        try start_dialog_thread{ &app, &mailbox, &mem }
         let on_here: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
         let on_there: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
         let want: []u8 = "{\"type\":\"new_thread\""
@@ -361,7 +364,8 @@ namespace dock_review_tests {
         // the build box's thread in a window of its own, and a new thread asked from its group
         @require(&t, ui::float_dock_tab{ layout = &app.layouts.layout, tab = b, place = ui::Placement{ width = 400.0, height = 300.0, .. } } == 1)
         let floating = ui::find_dock_group{ layout = app.layouts.layout, tab = b } ifnull ui::DOCK_NONE
-        desk::ask_strip_thread{ &app, &mailbox, &mem, group = floating, tab = b }
+        desk::ask_strip_thread{ &app, group = floating, tab = b }
+        try start_dialog_thread{ &app, &mailbox, &mem }
         let c = desk::find_client{ &app, server = 1 }
         @require(&t, c.pending.len > 0)
         let tag = list::items{ list = c.pending }[c.pending.len - 1].tag

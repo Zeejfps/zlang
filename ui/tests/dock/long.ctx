@@ -1,0 +1,347 @@
+// A tab whose label is far wider than a tab may be (ui/widgets/dock.ctx, `DockOpts.tab_most`,
+// ui::DOCK_TAB_MOST: 220 units), on main.ctx's scene with LONG_TITLE (300 characters) as one tab's
+// label: the tab is the most wide and its label cut with dots inside it, its dot and its close
+// button whole; its tooltip is the whole label, wrapped in a card no wider than ui::TIP_MOST; the
+// drag's ghost, at the pointer and in a strip, is held alike; the strip's scrolling and bringing
+// the tab shown into view go by the widths so held; the ▾ list shows the label whole up to
+// ui::DOCK_LIST_MOST tabs' most, cut with dots past it. Each at scales 1 and 1.5; goldens
+// golden/dock-long-1x, dock-long-1.5x (the strip at rest, the tooltip, the list).
+//
+// At scale 1 the tests' font is 7 pixels a character, so LONG_TITLE alone is 2100 pixels: a tab
+// at its own width would be ten times the most.
+
+use std::{Fs, Io, Mem, Test, arena}
+
+// A Ui, a driver and the scene with tab `long`'s label LONG_TITLE, three frames in.
+fn make_long_rig { mut heap: arena::Arena, scale: f32, long: u64 } -> !Rig {
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 640.0, scale }, height = ui::scale_length{ length = 400.0, scale }, scale }
+    let mut s = make_dock_scene{}
+    s.long = long
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    return Rig{ ui, d, s }
+}
+
+// The widest a tab is, pixels.
+fn get_most { ui: ui::Ui } -> i32 {
+    return ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST }
+}
+
+// The text the last frame drew starting inside `r` that begins with LONG_TITLE's first word
+// ("" when none).
+fn find_long_text { ui: ui::Ui, r: ui::Rect } -> []u8 {
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is text{ x, y, text = span } and ui::has_dock_point{ r, x, y } {
+            let text = ui::draw::get_text{ list = ui.draw, span }
+            if text.len >= 4 and text[..4] == "Make" { return text }
+        }
+    }
+    return ""
+}
+
+// Whether `text` is cut with dots: a start of LONG_TITLE, shorter than it, and the dots.
+fn is_cut { text: []u8 } -> bool {
+    let dots = ui::text::DOTS
+    if text.len <= dots.len or text.len >= LONG_TITLE.len { return false }
+    let kept = text.len - dots.len
+    return text[kept..] == dots and text[..kept] == LONG_TITLE[..kept]
+}
+
+// The row of tabs at `path` (`g1/.tabs`) as the last frame left it: its offset across and the
+// largest.
+fn get_row_at { ui: ui::Ui, path: []u8 } -> ui::ScrollView {
+    let n = ui::find_node{ ui, path } ifnull { return ui::ScrollView{ .. } }
+    return ui::get_scroll{ ui, id = n.id } ifnull ui::ScrollView{ .. }
+}
+
+// The node the last frame described with role `role` and label LONG_TITLE, if any.
+fn find_long_node { ui: ui::Ui, role: ui::Role } -> ?ui::Node {
+    for i in 0..ui::get_node_count{ ui } {
+        let n = ui::get_node{ ui, index = i } ifnull { continue }
+        if n.role == role and n.label == LONG_TITLE { return n }
+    }
+    return null
+}
+
+// The tooltip's card the last frame drew: the raised colour's rectangle.
+fn find_tip_card { ui: ui::Ui } -> ?ui::Rect {
+    let raised = ui::get_raised_color{ theme = ui.theme }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == raised { return rect }
+    }
+    return null
+}
+
+// ---- the tab
+
+#test
+fn caps_a_long_tab_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_cap{ &t, &mem, scale = 1.0 } }
+#test
+fn caps_a_long_tab_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_cap{ &t, &mem, scale = 1.5 } }
+
+// main.ctx's label LONG_TITLE: the tab exactly the most wide; its label drawn cut with dots; its
+// dot, its label and its close button in order inside it, the close button whole at its end.
+fn check_cap { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let r = try make_long_rig{ &heap, scale, long = 3 }
+    let head = find_rect{ ui = r.ui, path = "#3" }
+    let close = find_rect{ ui = r.ui, path = "#3/.close" }
+    let drawn = find_long_text{ ui = r.ui, r = head }
+    let mut dot = ui::Rect{ x = -1, .. }
+    for i in 0..@as(usize, r.ui.draw.count) {
+        if r.ui.draw.cmds[i] is rect{ rect, style } and style.fill == r.ui.theme.success { dot = rect }
+    }
+    let mut at: i32 = -1
+    for i in 0..@as(usize, r.ui.draw.count) {
+        if r.ui.draw.cmds[i] is text{ x, text = span } and ui::draw::get_text{ list = r.ui.draw, span } == drawn { at = x }
+    }
+    // the most wide, no wider
+    @expect(&t, head.w == get_most{ ui = r.ui })
+    // its label cut with dots
+    @expect(&t, is_cut{ text = drawn })
+    // its dot, its label, its close button whole at its end, inside it
+    @expect(&t, dot.w == ui::to_pixels{ ui = r.ui, length = ui::DOCK_DOT } and dot.x > head.x and at > dot.x + dot.w)
+    @expect(&t, close.w == ui::to_pixels{ ui = r.ui, length = ui::DOCK_CLOSE_SIDE } and close.x > at and close.x + close.w < head.x + head.w)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- its tooltip
+
+#test
+fn shows_a_long_tabs_whole_label_as_its_tooltip_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_tip{ &t, &mem, scale = 1.0 } }
+#test
+fn shows_a_long_tabs_whole_label_as_its_tooltip_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_tip{ &t, &mem, scale = 1.5 } }
+
+// The pointer resting on notes.txt (whole): no tooltip. On main.ctx (cut): after tip_delay its
+// tooltip, whose label is the whole of LONG_TITLE, in a card no wider than TIP_MOST on the
+// surface, its text wrapped (more than one line, none of them cut).
+fn check_tip { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_long_rig{ &heap, scale, long = 3 }
+    let show = show_dock_scene{ &r.s, _ }
+    @require(&t, hover_node{ &r.d, &r.ui, path = "#4", show })
+    let mut short_tip = false
+    for _ in 0..8 {
+        ui_test::step_frame{ &r.d, &r.ui, show }
+        if find_tip_card{ ui = r.ui } != null { short_tip = true }
+    }
+    @require(&t, hover_node{ &r.d, &r.ui, path = "#3", show })
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 8 }
+    let tip = find_long_node{ ui = r.ui, role = ui::Role::tooltip }
+    let card = find_tip_card{ ui = r.ui } ifnull ui::Rect{ .. }
+    let mut lines: u32 = 0
+    let mut cut = false
+    for i in 0..@as(usize, r.ui.draw.count) {
+        if r.ui.draw.cmds[i] is text{ x, y, text = span } and ui::has_dock_point{ r = card, x, y } {
+            lines = lines + 1
+            let line = ui::draw::get_text{ list = r.ui.draw, span }
+            if line.len >= 3 and line[line.len - 3..] == ui::text::DOTS { cut = true }
+        }
+    }
+    // a whole label has none
+    @expect(&t, not short_tip)
+    // a cut one has its whole label
+    @expect(&t, tip != null)
+    // in a card no wider than TIP_MOST, on the surface, wrapped and not cut
+    @expect(&t, card.w > 0 and card.w <= ui::to_pixels{ ui = r.ui, length = ui::TIP_MOST })
+    @expect(&t, card.x >= 0 and card.x + card.w <= r.d.info.width)
+    @expect(&t, lines > 1 and not cut)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- the drag's ghost
+
+#test
+fn holds_a_long_tabs_ghost_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_ghost{ &t, &mem, scale = 1.0 } }
+#test
+fn holds_a_long_tabs_ghost_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_ghost{ &t, &mem, scale = 1.5 } }
+
+// main.ctx dragged to the middle of the left group: the ghost tab its join draws at the end of
+// the left strip (scrolled there) is the most wide, as the tab is; the card at the pointer is no wider, its label cut with
+// dots. Escape.
+fn check_ghost { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_long_rig{ &heap, scale, long = 3 }
+    let show = show_dock_scene{ &r.s, _ }
+    let at = find_point{ r = find_group_rect{ ui = r.ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &r.d, &r.ui, &r.s, path = "#3", x = at.x, y = at.y })
+    // the left row scrolled to its end, where the join draws the tab
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let ghost = find_ghost_tab{ ui = r.ui } ifnull ui::Rect{ .. }
+    let off = ui::to_pixels{ ui = r.ui, length = ui::get_drag_card_offset{ theme = r.ui.theme } }
+    let mut card = ui::Rect{ .. }
+    for i in 0..@as(usize, r.ui.draw.count) {
+        if r.ui.draw.cmds[i] is rect{ rect } and rect.x == at.x + off and rect.y == at.y + off { card = rect }
+    }
+    let label = find_long_text{ ui = r.ui, r = card }
+    // the ghost tab in the strip as wide as the tab
+    @expect(&t, ghost.w == get_most{ ui = r.ui })
+    // the card at the pointer no wider, its label cut with dots
+    @expect(&t, card.w == get_most{ ui = r.ui } and is_cut{ text = label })
+    _ = ui_test::tap_key{ &r.ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &r.d, &r.ui, show }
+    drop_tab{ &r.d, &r.ui, &r.s }
+    @expect(&t, r.s.changes == 0 and r.d.unclean == 0)
+}
+
+// ---- the strip's measures
+
+#test
+fn scrolls_by_the_held_widths_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_scroll{ &t, &mem, scale = 1.0 } }
+#test
+fn scrolls_by_the_held_widths_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_scroll{ &t, &mem, scale = 1.5 } }
+
+// The right group's row with main.ctx the most wide: its tabs touching in order, its range what
+// they take past it (their held widths, not LONG_TITLE's), ▾ shown as they overflow; todo.txt
+// focused: the row at its end, todo.txt ending where the row does; main.ctx focused: the row at
+// its start, main.ctx whole at it.
+fn check_scroll { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_long_rig{ &heap, scale, long = 3 }
+    let show = show_dock_scene{ &r.s, _ }
+    let view = find_rect{ ui = r.ui, path = "g1/.tabs" }
+    let a = find_rect{ ui = r.ui, path = "#3" }
+    let b = find_rect{ ui = r.ui, path = "#4" }
+    let c = find_rect{ ui = r.ui, path = "#5" }
+    let total = a.w + b.w + c.w
+    let row = get_row_at{ ui = r.ui, path = "g1/.tabs" }
+    // held widths, touching, in order
+    @expect(&t, a.w == get_most{ ui = r.ui } and a.x == view.x and b.x == a.x + a.w and c.x == b.x + b.w)
+    // the range is what they run past the row by, and they do: ▾ is there
+    @expect(&t, total > view.w and row.max_x == total - view.w and has_node{ ui = r.ui, path = "g1/.list" })
+    r.s.focus = 5
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let end = get_row_at{ ui = r.ui, path = "g1/.tabs" }
+    let todo = find_rect{ ui = r.ui, path = "#5" }
+    @expect(&t, r.s.layout.nodes[1].shown == 5 and end.x == end.max_x and todo.x + todo.w == view.x + view.w)
+    r.s.focus = 3
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let start = get_row_at{ ui = r.ui, path = "g1/.tabs" }
+    let main = find_rect{ ui = r.ui, path = "#3" }
+    @expect(&t, r.s.layout.nodes[1].shown == 3 and start.x == 0 and main.x == view.x)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- the ▾ list
+
+#test
+fn lists_a_long_tab_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_long_list{ &t, &mem, scale = 1.0 } }
+#test
+fn lists_a_long_tab_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_long_list{ &t, &mem, scale = 1.5 } }
+
+// Output's label LONG_TITLE, in the left group (whose tabs overflow): its item in the ▾ list no
+// wider than DOCK_LIST_MOST tabs' most, its label cut with dots there but longer than the tab's.
+fn check_long_list { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_long_rig{ &heap, scale, long = 6 }
+    let show = show_dock_scene{ &r.s, _ }
+    // what the tab draws, read before the frames after overwrite it
+    let in_tab = find_long_text{ ui = r.ui, r = find_rect{ ui = r.ui, path = "#6" } }
+    let tab_cut = is_cut{ text = in_tab }
+    let tab_kept = in_tab.len
+    let opened = ui_test::click{ &r.d, &r.ui, path = "g0/.list", show }
+    let item = find_long_node{ ui = r.ui, role = ui::Role::menu_item }
+    let row = if let n = item { n.rect } else { ui::Rect{ .. } }
+    let in_list = find_long_text{ ui = r.ui, r = row }
+    let wide = ui::to_pixels{ ui = r.ui, length = ui::DOCK_TAB_MOST * ui::DOCK_LIST_MOST }
+    @expect(&t, opened and item != null)
+    // no wider than the list's most, wider than a tab
+    @expect(&t, row.w <= wide and row.w > get_most{ ui = r.ui })
+    // cut with dots, but less than the tab cuts it
+    @expect(&t, is_cut{ text = in_list } and tab_cut and in_list.len > tab_kept)
+    @expect(&t, r.d.unclean == 0)
+}
+
+// ---- goldens
+
+#test
+fn draws_a_long_tab_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! { try record_long{ &io, &fs, &t, &mem, scale = 1.0, name = "dock-long-1x" } }
+#test
+fn draws_a_long_tab_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! { try record_long{ &io, &fs, &t, &mem, scale = 1.5, name = "dock-long-1.5x" } }
+
+// main.ctx's label LONG_TITLE: the dock at rest, its tooltip, and the right group's ▾ list.
+fn record_long { mut io: Io, mut fs: Fs, mut t: Test, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    let mut r = try make_long_rig{ &heap, scale, long = 3 }
+    let show = show_dock_scene{ &r.s, _ }
+    try write_frame{ &sink, ui = r.ui, name = "at rest" }
+    let hovered = hover_node{ &r.d, &r.ui, path = "#3", show }
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 8 }
+    try write_frame{ &sink, ui = r.ui, name = "main.ctx's tooltip" }
+    let listed = ui_test::click{ &r.d, &r.ui, path = "g1/.list", show }
+    try write_frame{ &sink, ui = r.ui, name = "the right group's list" }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, hovered and listed)
+    @expect(&t, r.d.unclean == 0 and sink.lost == 0)
+}
+
+// ---- the review's findings (zultree's M8 step 6): each a test that failed before its fix
+
+#test
+fn keeps_a_tabs_controls_under_a_small_most_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_small_most{ &t, &mem, scale = 1.0 } }
+#test
+fn keeps_a_tabs_controls_under_a_small_most_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_small_most{ &t, &mem, scale = 1.5 } }
+
+// A most (30 units) under what main.ctx's tab needs for its padding, its dot and its close
+// button: the tab is as wide as they need, its dot and its close button whole inside it.
+fn check_small_most { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 640.0, scale }, height = ui::scale_length{ length = 400.0, scale }, scale }
+    let mut s = make_dock_scene{}
+    s.long = 3
+    s.tab_most = 30.0
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    let head = find_rect{ ui, path = "#3" }
+    let close = find_rect{ ui, path = "#3/.close" }
+    let mut dot = ui::Rect{ x = -1, .. }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == ui.theme.success { dot = rect }
+    }
+    // wider than the most, as its controls need
+    @expect(&t, head.w > ui::to_pixels{ ui, length = 30.0 })
+    // its dot and its close button whole inside it
+    @expect(&t, dot.w > 0 and dot.x > head.x and dot.x + dot.w < close.x)
+    @expect(&t, close.w == ui::to_pixels{ ui, length = ui::DOCK_CLOSE_SIDE } and close.x + close.w <= head.x + head.w)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn keeps_a_long_tooltip_and_list_in_a_narrow_window_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_narrow{ &t, &mem, scale = 1.0 } }
+#test
+fn keeps_a_long_tooltip_and_list_in_a_narrow_window_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_narrow{ &t, &mem, scale = 1.5 } }
+
+// A window 320 units wide (a narrow floating one): a long tab's tooltip card and the ▾ list's
+// long item whole inside it, the tooltip wrapped there, the list's label cut there.
+fn check_narrow { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let width = ui::scale_length{ length = 320.0, scale }
+    let mut d = try make_driver{ &heap, width, height = ui::scale_length{ length = 400.0, scale }, scale }
+    // main.ctx's label long: its tooltip
+    let mut s = make_dock_scene{}
+    s.long = 3
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    @require(&t, hover_node{ &d, &ui, path = "#3", show })
+    ui_test::step_frames{ &d, &ui, show, count = 8 }
+    let card = find_tip_card{ ui } ifnull ui::Rect{ .. }
+    // the tooltip: shown, inside the window
+    @expect(&t, card.w > 0 and card.x >= 0 and card.x + card.w <= width)
+    // Output's label long: its item in the left group's list
+    let mut ui2 = try make_ui{ &heap, dark = true }
+    let mut d2 = try make_driver{ &heap, width, height = ui::scale_length{ length = 400.0, scale }, scale }
+    let mut s2 = make_dock_scene{}
+    s2.long = 6
+    let show2 = show_dock_scene{ s = &s2, _ }
+    ui_test::step_frames{ d = &d2, ui = &ui2, show = show2, count = 3 }
+    let opened = ui_test::click{ d = &d2, ui = &ui2, path = "g0/.list", show = show2 }
+    let item = find_long_node{ ui = ui2, role = ui::Role::menu_item }
+    let row = if let n = item { n.rect } else { ui::Rect{ .. } }
+    // the list: its long item inside the window, cut with dots
+    @expect(&t, opened and row.w > 0 and row.x >= 0 and row.x + row.w <= width)
+    @expect(&t, is_cut{ text = find_long_text{ ui = ui2, r = row } })
+    @expect(&t, d.unclean == 0 and d2.unclean == 0)
+}

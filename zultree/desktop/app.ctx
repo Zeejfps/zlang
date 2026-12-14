@@ -117,6 +117,10 @@ namespace desk {
         filter: [256]u8, filter_len: usize, // Threads' filter
         path: [1024]u8, path_len: usize,    // Add project's field
         add_server: i32,                    // Add project's server, among the servers not removed
+        // Add project's request (add_project.ctx): its server, the request sent (0: none waits)
+        // and the last one refused, whose why the dialog says.
+        add_to: u32 = 0, add_request: u32 = 0, add_refused: u32 = 0, add_focus: bool = false,
+        new_thread: NewThread,              // the New thread dialog (new_thread.ctx)
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
         views: list::List(TranscriptView, heap::Heap),
@@ -153,6 +157,7 @@ namespace desk {
         // A demo (main.ctx's --demo): what the client asks of a server the demo answers itself
         // (demo.ctx's answer_demo_asks).
         demo: bool = false, demo_frames: u32 = 0,
+        demo_waits: u32 = 0, demo_threads: u32 = 0,     // a dialog's request waiting, and the new threads asked (answer_demo_dialogs)
         entry_act: ?EntryAct,               // what an entry of a transcript was asked to do this frame (panels.ctx)
         deny: DenyDraft,                    // the message of the approval being denied (panels.ctx)
         // A server on this machine (start.ctx): whether the app may start one (it connects to this
@@ -225,7 +230,7 @@ namespace desk {
             configuring_project = false, setting = ProjectRef{ .. }, fields = make_project_fields{ heap },
             changes = make_changes_panel{ heap }, entry_act = null, deny = DenyDraft{ .. },
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
-            adding_agent = make_add_agent{ heap }, naming_model = ModelDialog{ .. },
+            adding_agent = make_add_agent{ heap }, new_thread = make_new_thread{ heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
             draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
             todos = make_todo_panel{ heap },
@@ -255,7 +260,7 @@ namespace desk {
             +% @as(u64, app.archiving) +% @hash(app.archive_thread) +% @as(u64, app.configuring_project)
             +% @as(u64, app.pair.open) +% @as(u64, app.pair.job) +% @as(u64, app.renaming_open) +% @as(u64, app.removing_open) +% @as(u64, app.servers.len)
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
-            +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open)
+            +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open) +% @as(u64, app.new_thread.open)
             +% @as(u64, app.agent_edit.renaming) +% @as(u64, app.agent_edit.removing)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
             +% @as(u64, app.revert.open) +% @as(u64, app.revert.request) +% @as(u64, app.changes.picked)
@@ -401,38 +406,28 @@ namespace desk {
         return null
     }
 
-    // A new thread in the project of find_new_thread_project; with no project, Add project's dialog.
-    fn ask_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        ask_thread_here{ &app, &mailbox, &mem, group = ui::DOCK_NONE }
+    // The New thread dialog (new_thread.ctx) on the project of find_new_thread_project; with no
+    // project, Add project's dialog.
+    fn ask_thread { mut app: App } {
+        ask_thread_here{ &app, group = ui::DOCK_NONE }
     }
 
     // As ask_thread, its tab opened in `group` (an empty thread group's New thread button), or with
     // DOCK_NONE in the thread group focused last.
-    fn ask_thread_here { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, group: u8 } {
+    fn ask_thread_here { mut app: App, group: u8 } {
         let project = find_new_thread_project{ app } ifnull {
             open_add_project{ &app, server = find_followed_thread{ app }.server }
             return
         }
-        ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude, group }
+        ask_thread_in{ &app, project, group }
     }
 
-    // A new thread in `project`, with an agent of `agent`, its tab opened and its row shown in
-    // Threads when it comes (take_made_thread): in `group` (kept with the request as its tag, the
-    // group's serial, ui's DockNode.serial, so a reply finds the group only while it lives and
-    // never a group made since at its index), or with DOCK_NONE in the thread group focused last.
-    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, agent: proto::Agent, group: u8 } {
-        if not has_link{ app, server = project.server } { return }
-        let tag = @as(u64, ui::get_dock_serial{ layout = app.layouts.layout, node = group })
-        client::ask_new_thread{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent, base = null, role = null, new_role = null, tag } iferr {}
-    }
-
-    // Add project's dialog, opened on `server` (when the app has it; else the first).
-    fn open_add_project { mut app: App, server: u32 } {
-        app.adding = true
-        app.add_server = 0
-        let mut places: [SERVERS_MOST]u32
-        let n = list_servers{ app, into = &places }
-        for k in 0..n { if places[k] == server { app.add_server = @as(i32, k) } }
+    // The New thread dialog on `project`, its thread's tab opened and its row shown in Threads
+    // when it comes (take_made_thread): in `group` (kept with the request as its tag, the group's
+    // serial, ui's DockNode.serial, so a reply finds the group only while it lives and never a
+    // group made since at its index), or with DOCK_NONE in the thread group focused last.
+    fn ask_thread_in { mut app: App, project: ProjectRef, group: u8 } {
+        open_new_thread{ &app, project, group }
     }
 
     // ---- commands
@@ -461,7 +456,7 @@ namespace desk {
 
     fn do_command { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, command: Command } {
         match command {
-            new_thread => { ask_thread{ &app, &mailbox, &mem } }
+            new_thread => { ask_thread{ &app } }
             add_project => { open_add_project{ &app, server = find_followed_thread{ app }.server } }
             add_server => { open_add_server{ &app } }
             devices => { open_devices{ &app, &mailbox, &mem, server = find_devices_server{ app } } }
@@ -487,6 +482,8 @@ namespace desk {
             let group = if tag == 0 or tag > 4294967295 { ui::DOCK_NONE } else { ui::find_dock_serial{ layout = app.layouts.layout, serial = @as(u32, tag) } }
             show_thread_in{ &app, &mailbox, &mem, thread, group }
             app.tree_reveal = thread
+            // The New thread dialog's: its first message goes next.
+            note_made_thread{ &app, server, made }
             taken = true
         }
         return taken
@@ -518,6 +515,46 @@ namespace desk {
     fn get_thread_title { th: client::Thread, lang: l10n::Lang } -> []u8 from th {
         let title: []u8 = list::items{ list = th.title }
         return if title.len > 0 { title } else { tr::thread_untitled{ lang } }
+    }
+
+    // The most characters of a thread's title in a window's title (the OS's title bar is one
+    // line): past it the title is cut with "…".
+    const WINDOW_TITLE_MOST: usize = 80
+
+    // A window's title: the main window's (root 0) the thread followed and its project (else the
+    // program's name); a floating window's the tab its first group shows. A thread's title in it
+    // is cut to WINDOW_TITLE_MOST characters.
+    fn write_window_title { mut ui: ui::Ui, app: App, root: u8 } -> []u8 {
+        let lang = ui.lang
+        if root == 0 {
+            let followed = find_followed_thread{ app }
+            let th = find_thread{ app, thread = followed } ifnull { return tr::window_title{ lang } }
+            let project = if let p = find_project{ client = get_client{ app, server = followed.server }, id = th.project } { get_project_name{ path = list::items{ list = p.path } } } else { "" }
+            let thread = cut_title{ &ui, title = get_thread_title{ th, lang }, most = WINDOW_TITLE_MOST }
+            ui::write_fmt{ &ui, text = tr::window_title_thread{ lang, thread, project, _ } }
+            return ui::take_text{ &ui }
+        }
+        let g = ui::find_first_dock_group{ layout = app.layouts.layout, root }
+        if g == ui::DOCK_NONE { return tr::window_title{ lang } }
+        let shown = app.layouts.layout.nodes[g].shown
+        let name = if let thread = get_tab_thread{ tabs = app.tabs, tab = shown } {
+            if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+        } else {
+            match shown { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+        }
+        let tab = cut_title{ &ui, title = name, most = WINDOW_TITLE_MOST }
+        ui::write_fmt{ &ui, text = tr::window_title_float{ lang, tab, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // `title` whole when it is `most` characters or fewer, else its first `most` and "…" (in the
+    // frame's arena).
+    fn cut_title { mut ui: ui::Ui, title: []u8, most: usize } -> []u8 {
+        if ui::text::count_chars{ text = title, encoding = ui::Encoding::utf8 } <= most { return title }
+        let mut at: usize = 0
+        for _ in 0..most { at = ui::text::step_char{ text = title, at, encoding = ui::Encoding::utf8 } }
+        ui::write_fmt{ &ui, text = @fmt("{}…", title[..at]) }
+        return ui::take_text{ &ui }
     }
 
     // The draft of `thread`'s composer, made empty the first time.
@@ -553,7 +590,9 @@ namespace desk {
         }
         ui::end{ &ui, scope = screen }
         if root == 0 {
+            if app.demo { answer_demo_dialogs{ &app } iferr {} }
             show_add_project{ &ui, &app, &mailbox, &mem }
+            show_new_thread{ &ui, &app, &mailbox, &mem }
             show_add_server{ &ui, &app, &mailbox }
             show_rename_server{ &ui, &app }
             show_remove_server{ &ui, &app, &mailbox }
@@ -645,7 +684,7 @@ namespace desk {
         // A strip's "+": a new thread in the project of the thread it was drawn for (its key, as
         // the press found it, whatever the keys showed in the group since), on that thread's
         // server, its tab opened in that group when the server makes it.
-        if dock.strip_clicked != ui::DOCK_NONE { ask_strip_thread{ &app, &mailbox, &mem, group = dock.strip_clicked, tab = dock.strip_key } }
+        if dock.strip_clicked != ui::DOCK_NONE { ask_strip_thread{ &app, group = dock.strip_clicked, tab = dock.strip_key } }
         _ = note_focus{ focus = &app.focus, layout = app.layouts.layout, root, focused = pick_focused_group{ pressed = dock.pressed, keyed = dock.keyed, active } }
         if let thread = show_in_threads {
             app.tree_reveal = thread
@@ -663,11 +702,11 @@ namespace desk {
     }
 
     // A strip's "+" pressed in `group`, drawn for thread tab `tab`: a new thread in that thread's
-    // project, on its server, to open in `group`.
-    fn ask_strip_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, group: u8, tab: u64 } {
+    // project, on its server, to open in `group` (the New thread dialog).
+    fn ask_strip_thread { mut app: App, group: u8, tab: u64 } {
         let thread = get_tab_thread{ tabs = app.tabs, tab } ifnull { return }
         let th = find_thread{ app, thread } ifnull { return }
-        ask_thread_in{ &app, &mailbox, &mem, project = ProjectRef{ server = thread.server, id = th.project }, agent = proto::Agent::claude, group }
+        ask_thread_in{ &app, project = ProjectRef{ server = thread.server, id = th.project }, group }
     }
 
     // The thread tab of `group` its strip's "+" is drawn for: the tab shown when it is a thread's,
@@ -797,7 +836,12 @@ namespace desk {
         }
     }
 
-    // The Window menu: every floating window docked back, and the open thread tabs.
+    // The most characters of a thread's title in the Window menu: past it the title is cut with
+    // "…", so a long one does not make the menu wider than the window.
+    const MENU_TITLE_MOST: usize = 60
+
+    // The Window menu: every floating window docked back, and the open thread tabs (their titles
+    // cut to MENU_TITLE_MOST characters).
     fn show_window_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         let mut floating = false
@@ -813,7 +857,8 @@ namespace desk {
             let thread = get_tab_thread{ tabs = app.tabs, tab = layout.tabs[i] } ifnull { continue }
             if layout.tab_groups[i] == ui::DOCK_NONE { continue }
             any = true
-            let label = if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+            let title = if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+            let label = cut_title{ &ui, title, most = MENU_TITLE_MOST }
             let key_scope = ui::push_key{ &ui, key = layout.tabs[i] }
             if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", icon = ui::lucide::message_square, .. } } { show_thread{ &app, &mailbox, &mem, thread } }
             ui::end{ &ui, scope = key_scope }
@@ -967,55 +1012,6 @@ namespace desk {
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = ui.theme.gap, .. }, .. }, .. } }
         ui::add_spacer{ &ui }
         return row
-    }
-
-    // Add a project: the path of a git repo on a server's machine; with several servers, which
-    // server (a fixed line below says when the app has no link to the one picked).
-    fn show_add_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let t = ui.theme
-        let lang = ui.lang
-        let d = ui::begin_dialog{ &ui, title = tr::add_project_title{ lang }, open = &app.adding, opts = ui::Opts{ box = get_dialog_box{ width = 460.0 }, .. } }
-        if d.open {
-            ui::add_text{ &ui, text = tr::add_project_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            let mut places: [SERVERS_MOST]u32
-            let servers = list_servers{ app, into = &places }
-            if app.add_server < 0 or app.add_server >= @as(i32, servers) { app.add_server = 0 }
-            if servers > 1 {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-                ui::add_label{ &ui, text = tr::add_project_server{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 5.0 }, .. }, .. } }
-                let mut names: [SERVERS_MOST][]u8
-                for k in 0..servers { names[k] = get_server_name{ app, server = places[k], lang } }
-                _ = ui::add_combo{ &ui, label = "project server", value = &app.add_server, items = names[..servers], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-                ui::end{ &ui, scope = row }
-            }
-            let server = if servers > 0 { places[@as(usize, app.add_server)] } else { 0 }
-            let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
-            let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::add_project_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            app.path_len = path.len
-            let linked = servers > 0 and has_link{ app, server }
-            // The line is there, empty or not, so the dialog keeps its size.
-            let mut note: []u8 = ""
-            if not linked {
-                if servers == 0 {
-                    note = tr::add_project_no_server{ lang }
-                } else {
-                    ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server, lang }, _ } }
-                    note = ui::take_text{ &ui }
-                }
-            }
-            ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
-            let empty = trim{ text = app.path[..app.path_len] }.len == 0
-            let buttons = begin_buttons{ &ui }
-            if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { app.adding = false }
-            let add = ui::add_button{ &ui, label = tr::button_add{ lang }, opts = ui::Opts{ enabled = not empty and linked, .. } }
-            ui::end{ &ui, scope = buttons }
-            if (add or entered) and not empty and linked {
-                client::ask_add_project{ client = find_client{ &app, server }, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } } iferr {}
-                app.path_len = 0
-                app.adding = false
-            }
-        }
-        ui::end{ &ui, scope = d }
     }
 
     // Save layout as: a name; a fixed line below it says what saving does to it.

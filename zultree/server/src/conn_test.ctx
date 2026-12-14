@@ -8,7 +8,7 @@
 // and closed at once, and its token works no more; a device revoking itself is asked first, and
 // only the local token stops the server. A wrong token is refused after the fixed delay.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, clock, fs, heap, http, json, list, mem, net, sync, task, test, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, clock, fs, heap, http, json, list, mem, net, slice, sync, task, test, utf8, websocket}
 
 namespace conn_tests {
     const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -92,6 +92,14 @@ namespace conn_tests {
         let refused = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
         @expect(&t, refused is reply{ request == 2 })
         @expect(&t, not (refused is reply{ error == null }))
+        // The same repo again, a slash at its end: refused, no second project (M8 step 6's review).
+        let mut again: [4096]u8
+        slice::copy(u8){ dst = again[..repo.len], src = repo }
+        again[repo.len] = '/'
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::add_project{ request = 4, path = again[..repo.len + 1] } }
+        let twice = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, twice is reply{ request == 4 })
+        @expect(&t, twice is reply{ project == null } and not (twice is reply{ error == null }))
 
         // An agent the server doesn't run: refused, and no thread is made.
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 9, project = 1, agent = proto::Agent::unknown, base = null, more = false, mode = null, model = null, effort = null, name = null, role = null, new_role = null } }

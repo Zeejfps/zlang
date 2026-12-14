@@ -1097,3 +1097,21 @@ namespace agents_tests {
         @expect(&t, p.catch_up == pool::CATCH_UP_MOST)
     }
 }
+
+// A client's Add project of a repo that is a project already (M8 step 6's review): refused by its
+// top folder, its separators and a slash at its end aside, and on Windows the case of its letters.
+namespace project_repo_tests {
+    #test
+    fn refuses_a_repo_that_is_a_project_already { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut value = hub::new{ heap = &h }
+        let first = try hub::add_new_project{ &value, repo = "C:/Dev/Repo", windows = true }
+        // on Windows: another case, backslashes, a slash at its end
+        @expect(&t, hub::add_new_project{ &value, repo = "c:\\dev\\repo\\", windows = true } is hub::already_a_project{ id == first })
+        // elsewhere the case counts: another folder
+        let other = try hub::add_new_project{ &value, repo = "/srv/repo", windows = false }
+        @expect(&t, hub::add_new_project{ &value, repo = "/srv/repo/", windows = false } is hub::already_a_project{ id == other })
+        @expect(&t, hub::add_new_project{ &value, repo = "/srv/Repo", windows = false } is ok)
+        @expect(&t, value.projects.len == 3)
+    }
+}
