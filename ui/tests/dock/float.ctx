@@ -232,3 +232,103 @@ fn join { a: []u8, b: []u8, into: []mut u8 } -> []u8 {
     for c at i in b { into[a.len + i] = c }
     return into[..a.len + b.len]
 }
+
+// A group's every tab floated together (its menu's Open in a new window): one group in a new
+// root, the tabs in order, the same one shown; the group it left closed; each tab's last place
+// kept. Docked back together: one group of root 0 where the group was, in order, the same one
+// shown. The refusals: a floating root's only group floats no further, and a group of root 0 has
+// no Dock back.
+#test
+fn floats_a_group_and_docks_it_back { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @require(&t, ui::show_dock_tab{ &layout, tab = 4 })
+    @expect(&t, not ui::return_dock_group{ &layout, group = right })
+    let root = ui::float_dock_group{ &layout, group = right, place = make_place{ x = 10.0, y = 20.0 } } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let g = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    let mut tabs: [8]u64 = [0; 8]
+    let n = ui::list_dock_tabs{ layout, group = g, into = tabs[..] }
+    @expect(&t, root == 1 and ui::find_dock_root{ layout, node = g } == 1 and layout.roots[1] == g)
+    @expect(&t, n == 3 and tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5 and layout.nodes[g].shown == 4)
+    // the group it left closed: the left group is root 0's whole content
+    @expect(&t, layout.roots[0] == (ui::find_dock_group{ layout, tab = 1 } ifnull 99))
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // the window's only group: no further window
+    let mut copy = layout
+    @expect(&t, ui::float_dock_group{ layout = &copy, group = g, place = make_place{ x = 0.0, y = 0.0 } } == null)
+    @expect(&t, ui::return_dock_group{ &layout, group = g })
+    let back = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    let m = ui::list_dock_tabs{ layout, group = back, into = tabs[..] }
+    @expect(&t, ui::find_dock_root{ layout, node = back } == 0 and m == 3)
+    @expect(&t, tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5 and layout.nodes[back].shown == 4)
+    // beside the left group, on its right, as the group was
+    let left = ui::find_dock_group{ layout, tab = 1 } ifnull 0
+    let split = layout.roots[0]
+    @expect(&t, layout.nodes[split].kind == ui::DockKind::split and layout.nodes[split].children[0] == left and layout.nodes[split].children[1] == back)
+    @expect(&t, layout.roots[1] == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+// A kept group floated whole and docked back keeps its order: its tabs' last places are all its
+// front (each counted without those that left before it), and the group stayed (kept), so each
+// returning one goes after those already back, not before them. The same when the window closes.
+#test
+fn docks_a_kept_groups_tabs_back_in_their_order { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @require(&t, ui::set_keep_when_empty{ &layout, group = right, keep = true })
+    let mut tabs: [8]u64 = [0; 8]
+    let root = ui::float_dock_group{ &layout, group = right, place = make_place{ x = 10.0, y = 20.0 } } ifnull 9
+    @require(&t, root == 1 and ui::count_dock_tabs{ layout, group = right } == 0)
+    let g = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @expect(&t, ui::return_dock_group{ &layout, group = g })
+    let n = ui::list_dock_tabs{ layout, group = right, into = tabs[..] }
+    // Dock back: main.ctx, notes.txt, todo.txt, in the group they left, as they were
+    @expect(&t, n == 3 and tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // the window closed instead: the same order
+    @require(&t, ui::float_dock_group{ &layout, group = right, place = make_place{ x = 10.0, y = 20.0 } } == 1)
+    @expect(&t, ui::close_dock_root{ &layout, root = 1 })
+    let m = ui::list_dock_tabs{ layout, group = right, into = tabs[..] }
+    @expect(&t, m == 3 and tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+// A node's serial is its own: given when it is made, never again in the layout, so a group made
+// later at a freed node's index is not found by the old one's serial.
+#test
+fn names_each_node_by_a_serial_never_reused { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    let old = ui::get_dock_serial{ layout, node = right }
+    @require(&t, old != 0 and ui::find_dock_serial{ layout, serial = old } == right)
+    // the right group closed (its tabs to a window), and a group made again at its index
+    let root = ui::float_dock_group{ &layout, group = right, place = make_place{ x = 0.0, y = 0.0 } } ifnull 9
+    @require(&t, root == 1)
+    @expect(&t, ui::find_dock_serial{ layout, serial = old } == ui::DOCK_NONE)
+    @require(&t, ui::move_dock_tab{ &layout, tab = 3, to = ui::DockPlace::beside{ group = ui::find_dock_group{ layout, tab = 1 } ifnull 0, side = ui::DockSide::right } })
+    let again = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @expect(&t, ui::get_dock_serial{ layout, node = again } != old)
+    @expect(&t, ui::find_dock_serial{ layout, serial = old } == ui::DOCK_NONE)
+}
+
+// A program's mark on a group: found by its root, kept as the group's tabs move and by copies of the
+// layout, gone with the group; none on a node that is no group.
+#test
+fn keeps_a_programs_mark_on_a_group_while_it_lives { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @expect(&t, ui::set_dock_mark{ &layout, group = right, mark = 1 })
+    @expect(&t, not ui::set_dock_mark{ &layout, group = layout.roots[0], mark = 1 })
+    @expect(&t, ui::find_dock_mark{ layout, root = 0, mark = 1 } == right and ui::find_dock_mark{ layout, root = 1, mark = 1 } == ui::DOCK_NONE)
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::beside{ group = right, side = ui::DockSide::bottom } })
+    let copy = layout
+    @expect(&t, ui::find_dock_mark{ layout = copy, root = 0, mark = 1 } == right)
+    // the group closed: the mark with it
+    @require(&t, ui::close_dock_tab{ &layout, tab = 3 } and ui::close_dock_tab{ &layout, tab = 4 })
+    @expect(&t, ui::find_dock_mark{ layout, root = 0, mark = 1 } == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}

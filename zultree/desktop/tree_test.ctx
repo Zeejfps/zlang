@@ -507,3 +507,53 @@ fn lists_archived_threads_under_their_row { mut t: Test, mut mem: Mem, mut threa
     @expect(&t, app.archiving and app.archive_thread == desk::ThreadRef{ id = 9, .. })
     @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
 }
+
+// The Threads panel's foot: Add project… and the add-server button share a row inside its padding
+// (8 units each side), the same height, top and bottom, 6 units apart; the server button is square
+// with its icon in its middle, not cut by the panel's edge. At scales 1 and 1.5.
+fn check_foot { mut t: Test, mut mem: Mem, mut threads: Threads, scale: f32 } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let width = ui::scale_length{ length = 280.0, scale }
+    let height = ui::scale_length{ length = 600.0, scale }
+    let mut p = try make_tree_ui{ heap = &h, width, height, scale }
+    let icons = try ui_test::make_test_icon_font{ realloc = heap::alloc, heap = &h }
+    p.ui.theme.icons = ui::add_font{ ui = &p.ui, font = icons }
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    let project = find_labeled{ ui = p.ui, label = "add project" } ifnull { return missing_node }
+    let server = find_labeled{ ui = p.ui, label = "add server" } ifnull { return missing_node }
+    let pad = ui::to_pixels{ ui = p.ui, length = 8.0 }
+    let gap = ui::to_pixels{ ui = p.ui, length = 6.0 }
+    let a = project.rect
+    let b = server.rect
+    // inside the foot's padding, left and right, and at the panel's bottom less the padding
+    @expect(&t, a.x == pad and b.x + b.w == width - pad)
+    @expect(&t, b.y + b.h == height - pad)
+    // one row: the same top and bottom, the gap between them
+    @expect(&t, a.y == b.y and a.h == b.h)
+    @expect(&t, b.x - (a.x + a.w) == gap)
+    // the server button square, a control high, its icon whole in its middle
+    @expect(&t, b.w == b.h and b.h == ui::to_pixels{ ui = p.ui, length = p.ui.theme.control_height })
+    let mut found = false
+    for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
+        let text{ x, y, size, text = span } = c else { continue }
+        if ui::draw::get_text{ list = p.ui.draw, span } != "\xEE\x9C\xA1" { continue }
+        found = true
+        // as far from the left edge as from the right, to the pixel
+        let left = x - b.x
+        let right = b.x + b.w - (x + size)
+        @expect(&t, left >= 0 and right >= 0 and (left - right <= 1 and right - left <= 1))
+    }
+    @expect(&t, found)
+}
+
+#test
+fn lines_up_the_foots_buttons_at_scale_1 { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    try check_foot{ &t, &mem, &threads, scale = 1.0 }
+}
+
+#test
+fn lines_up_the_foots_buttons_at_scale_1_5 { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    try check_foot{ &t, &mem, &threads, scale = 1.5 }
+}

@@ -119,6 +119,17 @@ fn find_ghost_tab { ui: ui::Ui } -> ?ui::Rect {
     return null
 }
 
+// Whether the tab a join draws in a strip has a line along its foot, as the tab shown has: it has
+// none (the owner's: the dragged tab is what will land, not the tab shown).
+fn has_ghost_line { ui: ui::Ui } -> bool {
+    let t = ui.theme
+    let fill = ui::mix_color{ a = ui::get_chrome{ theme = t }, b = t.accent, amount = @as(f32, ui::DOCK_TINT) / 255.0 }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ style } and style.fill == fill and (style.border.bottom > 0 or style.border.top > 0) { return true }
+    }
+    return false
+}
+
 // An insert line in a strip, which the dock no longer draws: the ghost tab shows where a tab goes.
 fn find_line { ui: ui::Ui } -> ?ui::Rect {
     let w = ui::to_pixels{ ui, length = 2.0 }
@@ -303,6 +314,7 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
     let line = find_line{ ui }
     let ghost = find_ghost_tab{ ui } ifnull ui::Rect{ .. }
+    let footed = has_ghost_line{ ui }
     let strip = get_strip_pixels{ ui }
     let after = output.x + output.w
     let slot = ui::Rect{ x = after, y = view.y, w = view.x + view.w - after, h = strip }
@@ -316,6 +328,8 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     // join: the ghost tab after Output, the strip's last tab, whole in the row scrolled to its end
     // (the room kept for it), with notes.txt in it; no line; what letting go does, in the veil
     @expect(&t, ghost.x == after and line == null)
+    // join: the ghost tab, though it will be shown, has no line along its foot, and no frame
+    @expect(&t, not footed)
     @expect(&t, slot.w >= ghost.w and output.x + output.w < view.x + view.w)
     @expect(&t, ghosts == 1 and hinted)
     // join: Files, Search, Output, notes.txt, which is shown; one change
@@ -1174,4 +1188,26 @@ fn keeps_header_ids_apart_from_panel_ids { mut t: Test, mut mem: Mem } -> ! {
     ui_test::step_frames{ &d, &ui, show, count = 2 }
     // the panel's button was clicked; the tab's close button was not
     @expect(&t, s.pushed == 1 and get_group{ s, tab = 3 } == 1 and s.closed_count == 0)
+}
+
+// The focused group is kept by its serial, not its index: the right group focused, then closed (its
+// tabs to a window) and a new group made at its index (Search beside the left group), the dock
+// focuses its first group, not the new one that took the old one's index.
+#test
+fn forgets_a_focused_group_whose_index_is_taken_again { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.focus = 4
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    @require(&t, has_node_flag{ ui, path = "g1", flag = ui::NODE_FOCUSED })
+    let old = ui::get_dock_serial{ layout = s.layout, node = 1 }
+    @require(&t, ui::float_dock_group{ layout = &s.layout, group = 1, place = ui::Placement{ width = 300.0, height = 200.0, .. } } != null)
+    @require(&t, ui::move_dock_tab{ layout = &s.layout, tab = 2, to = ui::DockPlace::beside{ group = 0, side = ui::DockSide::right } })
+    // a new group at the old one's index, a serial of its own
+    @require(&t, ui::find_dock_group{ layout = s.layout, tab = 2 } == 1 and ui::get_dock_serial{ layout = s.layout, node = 1 } != old)
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    @expect(&t, has_node_flag{ ui, path = "g0", flag = ui::NODE_FOCUSED } and not has_node_flag{ ui, path = "g1", flag = ui::NODE_FOCUSED })
+    @expect(&t, d.unclean == 0)
 }

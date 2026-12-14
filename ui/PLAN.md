@@ -2887,10 +2887,11 @@ units rule of section 2.0 and the conventions of section 7.
   step 1, 2026-12-14): `chrome`, the fill of a strip or a bar around content (a dock's tab strips,
   a status bar), derived as the surface 62% of the way to the background (with zultree's dark
   palette exactly the wireframes' `#17191e`), its pairs `text on chrome`, `text_muted on chrome`
-  and `focus_ring on chrome` (the shown tab's line) in `list_contrast_pairs`; and
-  `border_focused`, the border of the one of several peers that has the focus (the focused dock
-  group), the border 40% of the way to the focus ring, not listed (as the resting border: the
-  focused group's tab has its accent line too).
+  and `focus_ring on chrome` (the shown tab's line) in `list_contrast_pairs`. Its
+  `border_focused` (the focused dock group's frame, the border 40% of the way to the focus ring)
+  was taken out again in its M8 step 2 (2026-12-14), at the owner's word: a tinted frame round the
+  main areas looked odd, and the focused group's tab shown has its accent line, which tells it
+  apart already; nothing else used the role.
 - **Unset is `?Color`, not alpha 0.** Every role that `derive_theme` may fill in is `?Color`, null
   when unset; a role set to transparent stays transparent. The widgets read the derived theme, so
   `ui.theme` after `derive_theme` has no nulls; `derive_theme` runs when a theme is assigned
@@ -3148,8 +3149,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
   - A click on a tab shows it (a press would make every drag two changes). A tab drags once the
     pointer has moved `config.drag_start` (drag.ctx's `begin_drag`, its ghost and Escape);
     Escape puts it back.
-  - Over a tab in a strip: a line shows where it goes in that strip, before or after the tab by
-    the pointer's half of it. The places are tried in this order: a tab, the dock's edge, the
+  - Over a tab in a strip: the tab goes in that strip, before or after the tab by the pointer's
+    half of it, its ghost drawn there (below). The places are tried in this order: a tab, the dock's edge, the
     rest of a strip (the strip's end), a group; so a top group's strip, which lies in the top
     edge zone, still takes tabs, and the top edge is reached beside the strip's tabs.
   - Over a group: in its middle the tab joins it at its strip's end; in its outer quarter on a
@@ -3159,11 +3160,17 @@ A package of its own at the repository's root, `l10n/`, because programs without
   - **The preview** (StickMotion's, ZGF's `PaintDockDrop`) is drawn over the dock as it is
     drawn now, from the last frame's rectangles: nothing moves or closes before the release, not
     even the group a lone tab leaves. A join draws the tab in the target group's strip where it
-    will land, with the shown tab's look and the accent line (the strip's own header drawing,
-    `add_dock_tab_look`), over the tabs after it, with the insert caret before it; and veils the
+    will land (the strip's own header drawing, `add_dock_tab_look`, as a ghost: the strip's colour
+    under the accent's tint, frameless, its label in the text colour), over the tabs after it,
+    cut to the row; and veils the
     group's content: the surface faded (`DOCK_VEIL`) under the accent's tint (`DOCK_TINT`) and an
-    accent border, saying "Release to add as tab". A reorder in the tab's own strip draws the tab
-    and the caret only. A split veils the side's half of the group (the left or top half takes the
+    accent border, saying "Release to add as tab". The owner's word on the preview (2026-12-12,
+    kept through zultree's M8): StickMotion's, a ghost tab where the tab lands or the area it
+    takes, shown before anything collapses; no insert line between tabs; a ghost tab is tinted,
+    frameless, and has no line along its foot, though it will be the tab shown (`add_dock_tab_look`
+    draws the line for a header, never for a ghost: M8 step 1's flat tabs had brought it back on
+    the front ghost, and step 2 took it off again, `joins_a_group_at_scale_*` checking it). A reorder in the tab's own strip draws the ghost
+    tab only. A split veils the side's half of the group (the left or top half takes the
     odd pixel), an edge the band along the dock's side a third deep; that veil has a strip of its
     own along its top with the tab in it (when it is three strips high or more) and says what
     letting go does, wrapped to its width ("Release to split right", "Release to dock at the
@@ -3172,8 +3179,7 @@ A package of its own at the repository's root, `l10n/`, because programs without
     the dock draws after its preview, `follow_drag` being the drag without its card), across the
     pointer where it would run past the surface's right or bottom edge (`place_drag_card`). A
     floating window's title bar dragged over a window (12.6) draws every one of its tabs in the
-    strip and in the veil's strip, its front tab shown. Ours over StickMotion's: the caret is drawn
-    with the tab, the reorder is not veiled, the hint wraps instead of running out of the veil, and
+    strip and in the veil's strip, its front tab shown. Ours over StickMotion's: the reorder is not veiled, the hint wraps instead of running out of the veil, and
     the chip stays on the surface at its bottom edge too.
   - A drop that would make any group smaller than its least size (200 by 120 units, the
     program's) is refused and shows nothing, and the pointer is `not_allowed`. The refusal is
@@ -3189,8 +3195,9 @@ A package of its own at the repository's root, `l10n/`, because programs without
     `keep_when_empty`, which shows the program's empty content instead.
 - **Groups are cards** (zultree's M8 step 1, 2026-12-14, after its wireframes' Main board): each
   group is the surface framed by a border all round, its corners rounded (`DOCK_RADIUS`, 6 units),
-  its strip and content inside the frame; the focused group's frame is `border_focused`, tinted
-  towards the focus ring. The splits' bars draw no rule (`SplitOpts.rule`): the groups stand apart
+  its strip and content inside the frame, every group's frame the theme's border (zultree's M8 step
+  2 dropped the focused group's tinted frame, `border_focused`: its tab shown's accent line, grey in
+  the other groups, tells it apart). The splits' bars draw no rule (`SplitOpts.rule`): the groups stand apart
   by the bars' 4 units of the dock's colour, and the program's padding round the dock (zultree's
   4) gives the same gap at the window's edge.
 - **Strips.** A strip is `get_dock_strip_height` high (a control and `DOCK_STRIP_MORE`, 6 units:
@@ -3263,7 +3270,9 @@ A package of its own at the repository's root, `l10n/`, because programs without
   windows does not show items that do nothing. Close shows no `Ctrl+W` in its shortcut column:
   an item's shortcut works from its menu while closed, so it would close the tab whose menu took
   the key first, not the focused group's. The group's menu (⋮, `menu.ctx`'s `begin_button_menu`):
-  Close every tab in this group, Split right and Split down (of the tab shown).
+  Close every tab in this group, Split right and Split down (of the tab shown), and, with
+  windows (12.6), Open in a new window and Dock back for the group as a whole (zultree's M8 step
+  2: `float_dock_group`, `return_dock_group`).
 - **Keys.** Ctrl+Tab and Ctrl+Shift+Tab: the next and previous tab of the focused group. Ctrl+W:
   close the shown tab of the focused group. All three are shortcuts (`take_shortcut`), so a
   widget that takes the key keeps it. The focused group is the one last pressed anywhere (the
@@ -3465,8 +3474,26 @@ A package of its own at the repository's root, `l10n/`, because programs without
   layout read back opens its floating windows by 12.5's placement rule: a window whose monitor is
   gone opens on the main one.
 - **Calls.** `float_dock_tab{ &layout, tab, place } -> ?u8` (the new root), `return_dock_tab`,
-  `close_dock_root`, `move_dock_root{ &layout, root, to }`, each keeping the layout well formed or
-  refusing and leaving it as it was; `find_dock_return`, `find_dock_stand_in`,
+  `close_dock_root`, `move_dock_root{ &layout, root, to }`, and for a group's menu (zultree's M8
+  step 2) `float_dock_group{ &layout, group, place } -> ?u8` (every tab of the group into one
+  group of a new root, in order, the same one shown; refused for a floating root's only group)
+  and `return_dock_group{ &layout, group }` (each tab Dock back, in order, those whose one last
+  place is for a new group into the group the first made, as `close_dock_root` does), each keeping
+  the layout well formed or refusing and leaving it as it was (the random walk takes both).
+  Tabs docked back together (`return_dock_group`, `close_dock_root`: `return_dock_tabs`) come
+  back in their order: each one's last place was counted without those that left before it, so
+  one that lands in a group puts each later one whose last place is in that group, at its index
+  or after, one further along (a kept group that stayed, every last place its front, gets its tabs
+  back as they were, not reversed: `docks_a_kept_groups_tabs_back_in_their_order`, the review of
+  zultree's M8 step 2). A node's `serial` is its name across time, given when it is made and never
+  again in the layout (`find_dock_serial`, `get_dock_serial`; not saved: a layout read gives its
+  own; `is_same_dock_shape` compares two layouts but for them): what keeps a group across frames
+  or requests keeps its serial, never its index, which a group made later may take. The dock
+  keeps its focused group and the group a join previewed at its strip's end by serial, and a
+  strip whose node's serial changed starts afresh (its offset 0, its keyboard focus let go):
+  `forgets_a_focused_group_whose_index_is_taken_again`. A node's `mark` is the program's
+  (`set_dock_mark`, `find_dock_mark`; zultree's thread group), kept while the group lives and by
+  copies of the layout, not saved; `find_dock_return`, `find_dock_stand_in`,
   `find_first_dock_group`, `list_dock_root_tabs`, `get_dock_place_root`. The widget: `DockWindows`,
   `DockCarry`, `DockOpts.windows`, the tab menu's Open in a new window (with windows: over its
   group, `DOCK_EDGE` units down and right, as large) and Dock back (in a floating window),
@@ -5131,6 +5158,12 @@ by their colours. What ui gains is neutral, in `ui/widgets/complete.ctx`, `menu.
 - **A menu item's dot.** `add_menu_dot_item{ label, dot, check, opts }`: an item whose mark column
   holds a dot of `dot`'s colour (what it stands for told apart by colour), with a check mark in the
   arrow's column where `check`. Its row is the other items' (`add_menu_row`'s `dot`).
+- **A radio item** (zultree's M8 step 2: the View menu's layouts). `add_menu_radio{ label,
+  &value, choice, opts }`: one of a set of which one is chosen (`value == choice`), the chosen one
+  marked by a round mark in the mark column (`MENU_RADIO`, 0.4 of the column, in the text colour),
+  its node checked; picking it sets `value` to `choice` and is true once, also when it was chosen.
+  Its row is the others' (`add_menu_row`'s `radio`). `ui/tests/widgets/windows.ctx`:
+  `chooses_one_radio_item_at_scale_1`, `_1_5`.
 - **Excluded, with the reason.** Matching and ranking what is offered: the program's (zultree ranks
   a path whose file name starts with what was typed first), as what is offered is. A list that
   follows the caret's x: a popup goes by an element's rectangle, and the composer's list is as wide

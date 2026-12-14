@@ -555,7 +555,7 @@ ui/
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
     theme.ctx   make_dark_theme, make_light_theme, set_theme (the one place derive_theme runs), derive_theme,
                 the derived roles' get_* (get_control_hovered, get_success_surface, get_diff_added, get_mark_fill,
-                get_chrome: a strip's or a bar's fill, get_border_focused: the focused peer's frame, ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
+                get_chrome: a strip's or a bar's fill, ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
                 find_low_contrast (PLAN.md section 12.1); code's colours (12.15): DARK_CODE, LIGHT_CODE, CODE_ROLES,
                 get_code_color (a role's colour, worked out, opaque, and held to 4.5 on the field and the
@@ -581,7 +581,7 @@ ui/
                 EditorRules.images: Ctrl+V takes the clipboard's picture, Editing.image says one came, 12.16)
     complete.ctx the completion list (12.18): take_completion_keys (CompletionKey), add_completion_list
                 (Completion: the row picked, closed), COMPLETION_ROWS
-    menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
+    menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check, add_menu_radio (one chosen of a set: a round mark),
                 add_menu_dot_item (an item marked by a dot of a colour, 12.18), add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
     drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), follow_drag (a drag without its ghost),
@@ -603,7 +603,9 @@ ui/
                 root 0, kept naming a live group; `places`, the floating roots' windows), DockNode, DockPlace
                 (in_group, beside, at_edge), DockFault; add_dock_tab, move_dock_tab, close_dock_tab, show_dock_tab,
                 set_dock_size, set_keep_when_empty, keep_dock_tabs, and for floating windows (12.6) float_dock_tab,
-                return_dock_tab, close_dock_root, move_dock_root, hidden tabs (hide_dock_tab, reveal_dock_tab,
+                return_dock_tab, float_dock_group and return_dock_group (a group's every tab, back in their order), close_dock_root,
+                a node's serial (never reused: find_dock_serial, get_dock_serial, is_same_dock_shape) and the program's
+                mark (set_dock_mark, find_dock_mark), move_dock_root, hidden tabs (hide_dock_tab, reveal_dock_tab,
                 is_dock_tab_hidden: a panel closed, kept with its place) (each keeps the layout well formed or refuses),
                 find_dock_group, list_dock_tabs, find_dock_fault, find_dock_stand_in, get_dock_least, place_dock_nodes
                 (a root in pixels, as the splitters lay it out: a drop's preview and its least-size check)
@@ -611,10 +613,10 @@ ui/
                 next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
                 begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden, set_dock_strip_button (a program's button after
                 a group's tabs, a tab stop: `strip_clicked` and `strip_key` after the loop), get_dock_strip_height; groups as framed cards (the focused
-                one's frame border_focused), strips in the chrome (a row of every tab that scrolls, faded where tabs are
+                one told by its tab's accent line, every frame the border), strips in the chrome (a row of every tab that scrolls, faded where tabs are
                 past its ends; the shown tab's line along its foot; ▾ list of every tab, ⋮ menu), drags (drag.ctx), drops, keys; across
                 windows (12.6): DockCarry (what is dragged), the drag published, another window's previewed, the tab
-                menu's Open in a new window and Dock back, add_dock_outline (the preview window's picture);
+                menu's Open in a new window and Dock back (the group's menu's too, for the group as a whole), add_dock_outline (the preview window's picture);
                 `changed` and `closed` after the loop
     dock_save.ctx write_dock, read_dock (JSON, version 3 with the floating roots' places, the last places and the hidden tabs;
                 versions 1 and 2 read; every fault refuses: bad_dock{ fault })

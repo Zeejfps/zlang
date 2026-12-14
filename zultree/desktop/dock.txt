@@ -1,0 +1,115 @@
+# M8 step 2's pictures of docking (PLAN.md §6.1, ui/PLAN.md §12.4, §12.6), on the demo's default
+# layout with three thread tabs: a drag's split preview (Todos over the thread group's right
+# quarter), an edge preview (Todos along the window's bottom edge), a thread tab's menu, the View
+# menu (the panels' checks, the layouts Default and Review as radio items), the thread group
+# emptied ("No thread open", New thread · Ctrl+N), then Changes torn off right of the main window
+# and Todos dropped into it: a floating window with two tabs. It names no node by a message's
+# words, so it runs in every language and palette; run it once each, renaming the pictures after
+# each run (zultree-dock-NAME.png to zultree-dock-NAME-dark.png, -light.png, -en-XA.png):
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --app-data DIR --shots ui/out --script zultree/desktop/dock.txt
+#   (then with --theme light, and with --lang en-XA)
+#
+# The main window is 1440 by 900 units at scale 1; headless, its hidden windows lie where they
+# would be shown, so the floating window needs room right of the main window on the main monitor.
+# The pictures: ui/out/zultree-dock-split.png, -edge.png, -tab-menu.png, -view-menu.png,
+# -empty.png, and with --shots, -main.png and -float1.png (the floating window).
+
+frames 10
+
+# Two more thread tabs, from Threads; then thread 9's in front again.
+click "review: conn.ctx"
+frames 6
+click "ui: multi-line editor"
+frames 6
+click "std: json reader"
+frames 12
+
+# Todos (the first tab of the right column's lower group) dragged over the thread group's right
+# quarter: the half it would take, veiled, titled by its tab.
+move 1027 560
+frames 1
+down
+frames 1
+move 1040 570
+frames 2
+move 900 420
+frames 4
+shot ui/out/zultree-dock-split.png
+
+# On along the window's bottom edge: the band a third of the window deep.
+move 640 864
+frames 4
+shot ui/out/zultree-dock-edge.png
+key escape
+frames 2
+up
+frames 3
+
+# The thread tab's menu: Close, Close others, Close tabs to the right, Split right and down, Open
+# in a new window, then the app's Show in Threads and Archive.
+move 330 50
+frames 1
+down 1
+frames 1
+up 1
+frames 4
+shot ui/out/zultree-dock-tab-menu.png
+key escape
+frames 3
+
+# The View menu, by the keys: Alt to the bar, Right twice to View, Down opens it.
+key alt
+frames 2
+key right
+frames 1
+key right
+frames 1
+key down
+frames 4
+shot ui/out/zultree-dock-view-menu.png
+key escape
+frames 2
+key escape
+frames 3
+
+# The thread group's menu (its ⋮ at the strip's end), its first item: Close every tab in this
+# group. The group stays: "No thread open" and New thread · Ctrl+N.
+move 977 50
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 6
+move 700 600
+frames 3
+shot ui/out/zultree-dock-empty.png
+
+# Changes torn off: pressed on its tab, dragged right of the main window, let go there. Then Todos
+# (where Changes was) dragged over the floating window's middle: it joins Changes.
+move 1028 50
+frames 1
+down
+frames 1
+move 1040 60
+frames 2
+move 1700 300
+frames 4
+up
+frames 6
+move 1028 50
+frames 1
+down
+frames 1
+move 1040 60
+frames 2
+move 1880 560
+frames 4
+up
+frames 8
+move 700 600
+frames 4

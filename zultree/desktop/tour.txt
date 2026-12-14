@@ -1,5 +1,5 @@
 # A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script, on the demo's
-# data: the View menu, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
+# data: the View menu, the layouts Review and Default, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
 # each turn a group under its agent's heading, their tool blocks opened, a catch-up, the turns'
 # dividers, the Latest button, an interrupted turn, a failed one and its Reuse the message and Pick
 # a model, a running one), Changes (PLAN.md §6.5: a turn's changes from its divider, the revert
@@ -24,6 +24,18 @@ frames 3
 shot ui/out/zultree-view-menu.png
 key escape
 frames 2
+
+# The layouts are radio items: the demo's Review (Threads and Todos hidden, Changes wide), then
+# Default again, the open thread tab carried each way.
+click View
+frames 3
+click "Layout: Review"
+frames 6
+shot ui/out/zultree-layout-review.png
+click View
+frames 3
+click "Layout: Default"
+frames 6
 
 # The paired devices, from the File menu (a demo has no server to list them: it asks).
 click File

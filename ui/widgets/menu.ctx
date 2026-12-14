@@ -1,5 +1,5 @@
 // ui: menus (plan section 5, stage 11): a menu bar and its menus, submenus, items with a check
-// mark, separators, and context menus. Every menu is a popup (ui/core/layers.ctx), so it is a layer
+// mark or the round mark of one chosen of a set (`add_menu_radio`), separators, and context menus. Every menu is a popup (ui/core/layers.ctx), so it is a layer
 // of the one surface, closes on a press outside it or on Escape, and is placed below its title or
 // beside its submenu's item, flipped and held on the surface.
 //
@@ -266,7 +266,7 @@ namespace ui {
         if show and not open { open_popup_on{ &ui, id = pname, anchor = id, side = PopupSide::beside } }
         if show { parent.f[2] = 2.0 }
         store_state{ &ui, id = slot.menu, values = parent }
-        add_menu_row{ &ui, id, label, check = false, icon = opts.icon, arrow = true, lit = opts.enabled and (mine or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = Shortcut{ .. }, dot = null }
+        add_menu_row{ &ui, id, label, check = false, icon = opts.icon, arrow = true, lit = opts.enabled and (mine or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = Shortcut{ .. }, dot = null, radio = false }
         let mut flags = get_widget_flags{ opts, it }
         if show { flags = flags | NODE_OPEN }
         if mine { flags = flags | NODE_SELECTED }
@@ -324,18 +324,31 @@ namespace ui {
 
     // ---- items
 
+    // A radio item's round mark: its side as a part of the mark column's.
+    const MENU_RADIO: f32 = 0.4
+
     // An item of the menu being recorded: `label`, in the disabled colour when `opts.enabled` is
     // false. True on the frame it is picked (a click, or Enter or Space while it is lit), when
     // every menu closes.
     fn add_menu_item { mut ui: Ui, label: []u8, opts: Opts } -> bool {
-        return add_menu_entry{ &ui, label, check = false, checkable = false, dot = null, opts }
+        return add_menu_entry{ &ui, label, check = false, checkable = false, dot = null, radio = false, opts }
     }
 
     // An item with a check mark that shows `value`; picking it flips `value`, closes the menus and
     // is true once.
     fn add_menu_check { mut ui: Ui, label: []u8, mut value: bool, opts: Opts } -> bool {
-        let picked = add_menu_entry{ &ui, label, check = value, checkable = true, dot = null, opts }
+        let picked = add_menu_entry{ &ui, label, check = value, checkable = true, dot = null, radio = false, opts }
         if picked { value = not value }
+        return picked
+    }
+
+    // An item of a set of which one is chosen (a layout among layouts): `value` is the set's,
+    // `choice` this item's; the chosen one has a round mark in its mark column (else the item's
+    // icon, if any). Picking it sets `value` to `choice`, closes the menus and is true once, also
+    // when it was chosen already.
+    fn add_menu_radio { mut ui: Ui, label: []u8, mut value: i32, choice: i32, opts: Opts } -> bool {
+        let picked = add_menu_entry{ &ui, label, check = value == choice, checkable = true, dot = null, radio = true, opts }
+        if picked { value = choice }
         return picked
     }
 
@@ -343,7 +356,7 @@ namespace ui {
     // colour: zultree's agents), with a check mark at its end where `check` (the one chosen). True
     // once, on the frame it is picked.
     fn add_menu_dot_item { mut ui: Ui, label: []u8, dot: Color, check: bool, opts: Opts } -> bool {
-        return add_menu_entry{ &ui, label, check, checkable = true, dot, opts }
+        return add_menu_entry{ &ui, label, check, checkable = true, dot, radio = false, opts }
     }
 
     // A rule between groups of items, half a padding above and below.
@@ -357,7 +370,7 @@ namespace ui {
         end{ &ui, scope = el }
     }
 
-    fn add_menu_entry { mut ui: Ui, label: []u8, check: bool, checkable: bool, dot: ?Color, opts: Opts } -> bool {
+    fn add_menu_entry { mut ui: Ui, label: []u8, check: bool, checkable: bool, dot: ?Color, radio: bool, opts: Opts } -> bool {
         // In a menu that is not shown only the shortcut is matched, and nothing is recorded.
         if is_menu_silent{ &ui } {
             let fired = opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut }
@@ -379,7 +392,7 @@ namespace ui {
         if slot.menu == NO_ID { lit = it.hovered }
         let keyed = opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut }
         let picked = opts.enabled and (it.clicked or slot.picked or keyed)
-        add_menu_row{ &ui, id, label, check, icon = opts.icon, arrow = false, lit = opts.enabled and (lit or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = opts.shortcut, dot }
+        add_menu_row{ &ui, id, label, check, icon = opts.icon, arrow = false, lit = opts.enabled and (lit or it.held), enabled = opts.enabled, menu = slot.menu, shortcut = opts.shortcut, dot, radio }
         let mut flags = get_widget_flags{ opts, it }
         if checkable and check { flags = flags | NODE_CHECKED }
         if lit and opts.enabled { flags = flags | NODE_SELECTED }
@@ -389,7 +402,8 @@ namespace ui {
         return picked
     }
 
-    // An item's row: a column for a check mark or the item's icon (`opts.icon`), the label, the
+    // An item's row: a column for a check mark (a round mark for a `radio` item) or the item's icon
+    // (`opts.icon`), the label, the
     // shortcut column, and an arrow for a submenu; the selection colour while it is lit. With a
     // `dot`, the mark column holds a dot of that colour, and the check mark goes in the arrow's.
     //
@@ -398,7 +412,7 @@ namespace ui {
     // so a row takes last frame's widest of its menu (`menu`'s count state: f[5]) or its own,
     // whichever is wider, and adds its own to this frame's (f[4]); a menu with no shortcut has no
     // column.
-    fn add_menu_row { mut ui: Ui, id: Id, label: []u8, check: bool, icon: ?Icon, arrow: bool, lit: bool, enabled: bool, menu: Id, shortcut: Shortcut, dot: ?Color } {
+    fn add_menu_row { mut ui: Ui, id: Id, label: []u8, check: bool, icon: ?Icon, arrow: bool, lit: bool, enabled: bool, menu: Id, shortcut: Shortcut, dot: ?Color, radio: bool } {
         let t = ui.theme
         let color = if enabled { t.text } else { t.text_disabled }
         let mut keys: []u8 = ""
@@ -434,8 +448,15 @@ namespace ui {
             let d = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = side }, height = fix{ size = side }, fill = c, radius = round{ radius = side * 0.5 }, .. } }
             end{ &ui, scope = d }
             end{ &ui, scope = column }
+        } else if radio and check {
+            // The chosen one of a set: a round mark, MENU_RADIO of the column, in the text colour.
+            let column = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = mark }, height = fix{ size = mark }, align_x = Align::center, align_y = Align::center, .. } }
+            let side = mark * MENU_RADIO
+            let d = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = side }, height = fix{ size = side }, fill = color, radius = round{ radius = side * 0.5 }, .. } }
+            end{ &ui, scope = d }
+            end{ &ui, scope = column }
         } else {
-            add_icon{ &ui, icon = if check { lucide::check } else { icon }, size = mark, color = if check or not enabled { color } else { t.text_muted } }
+            add_icon{ &ui, icon = if check and not radio { lucide::check } else { icon }, size = mark, color = if check or not enabled { color } else { t.text_muted } }
         }
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if widest > 0 {

@@ -222,3 +222,51 @@ fn leaves_a_drag_over_its_own_window_to_the_window { mut t: Test, mut mem: Mem }
     @expect(&t, is_clean{ ui })
 }
 
+
+// The group's menu (⋮) has the window items for the group as a whole: Open in a new window moves
+// the right group's every tab, in order and with the tab it shows, to a floating root over it;
+// there, Open in a new window is off (the group is the window's whole content) and Dock back puts
+// every tab back where it was, in one group of the main window.
+#test
+fn opens_a_group_in_a_new_window_and_docks_it_back { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut a = try make_ui{ &heap, dark = true }
+    let mut b = try make_ui{ &heap, dark = true }
+    let mut da = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut db = try make_driver{ &heap, width = 436, height = 400, scale = 1.0 }
+    let mut f = make_floating{}
+    @require(&t, ui::show_dock_tab{ layout = &f.layout, tab = 4 })
+    settle_root{ d = &da, ui = &a, &f, root = 0 }
+    @require(&t, ui_test::click{ d = &da, ui = &a, path = "g1/.more", show = show_root{ &f, root = 0, _ } })
+    // the main window's group menu: Open in a new window, and no Dock back
+    @expect(&t, has_node{ ui = a, path = "group window" } and not has_node{ ui = a, path = "group back" })
+    @require(&t, ui_test::click{ d = &da, ui = &a, path = "group window", show = show_root{ &f, root = 0, _ } })
+    let g = ui::find_dock_group{ layout = f.layout, tab = 3 } ifnull 0
+    let mut tabs: [8]u64 = [0; 8]
+    let n = ui::list_dock_tabs{ layout = f.layout, group = g, into = tabs[..] }
+    // a floating root of one group: main.ctx, notes.txt, todo.txt in order, notes.txt shown, over
+    // where the group was, as large
+    @expect(&t, ui::find_dock_root{ layout = f.layout, node = g } == 1 and n == 3)
+    @expect(&t, tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5 and f.layout.nodes[g].shown == 4)
+    let p = f.layout.places[1]
+    @expect(&t, p.x == 100.0 + 204.0 + 24.0 and p.width == 436.0 and p.height == 400.0)
+    @expect(&t, ui::find_dock_fault{ layout = f.layout } == ui::DockFault::none)
+    // in the floating window: Open in a new window off, Dock back puts them back
+    settle_root{ d = &db, ui = &b, &f, root = 1 }
+    let mut buffer: [8]u8
+    let more = ui::write_dock_name{ letter = 'g', node = g, into = buffer[..] }
+    let mut path_buffer: [16]u8
+    for c at i in more { path_buffer[i] = c }
+    let suffix: []u8 = "/.more"
+    for c at i in suffix { path_buffer[more.len + i] = c }
+    @require(&t, ui_test::click{ d = &db, ui = &b, path = path_buffer[..more.len + suffix.len], show = show_root{ &f, root = 1, _ } })
+    @expect(&t, has_node_flag{ ui = b, path = "group window", flag = ui::NODE_DISABLED })
+    @require(&t, ui_test::click{ d = &db, ui = &b, path = "group back", show = show_root{ &f, root = 1, _ } })
+    let back = ui::find_dock_group{ layout = f.layout, tab = 3 } ifnull 0
+    let m = ui::list_dock_tabs{ layout = f.layout, group = back, into = tabs[..] }
+    @expect(&t, ui::find_dock_root{ layout = f.layout, node = back } == 0 and m == 3)
+    @expect(&t, tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5 and f.layout.nodes[back].shown == 4)
+    @expect(&t, f.layout.roots[1] == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout = f.layout } == ui::DockFault::none)
+    @expect(&t, is_clean{ ui = a } and is_clean{ ui = b })
+}

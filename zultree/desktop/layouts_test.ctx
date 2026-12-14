@@ -200,6 +200,40 @@ fn never_closes_the_thread_group { mut t: Test } {
     @expect(&t, desk::open_tab{ &layout, focus, tab = C } == middle)
 }
 
+// The thread group is kept only while it is the main window's last group that can hold threads:
+// emptied while another group there holds one (A dragged beside it), it closes and the other is
+// the thread group; that one, emptied in turn, stays ("No thread open"). A thread group in a
+// floating window takes nothing from the main window's.
+#test
+fn keeps_only_the_last_group_that_holds_threads { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let focus = desk::Focus{ .. }
+    let middle = desk::find_thread_group{ layout }
+    _ = desk::open_tab{ &layout, focus, tab = A }
+    _ = desk::open_tab{ &layout, focus, tab = B }
+    @require(&t, ui::move_dock_tab{ &layout, tab = B, to = ui::DockPlace::beside{ group = middle, side = ui::DockSide::right } })
+    let right = get_group_of{ layout, tab = B }
+    // A's group still has A: both stay, the first the thread group
+    desk::settle_thread_groups{ &layout }
+    @expect(&t, desk::find_thread_group{ layout } == middle and ui::is_dock_group{ layout, node = right })
+    // A closed: its group would show "No thread open" beside B's, so it closes and B's is kept
+    @require(&t, ui::close_dock_tab{ &layout, tab = A })
+    desk::settle_thread_groups{ &layout }
+    @expect(&t, not ui::is_dock_group{ layout, node = middle })
+    @expect(&t, desk::find_thread_group{ layout } == right and layout.nodes[right].keep_when_empty)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // B, the last thread, closed: its group stays, empty, and the next thread opens there
+    @require(&t, ui::close_dock_tab{ &layout, tab = B })
+    desk::settle_thread_groups{ &layout }
+    @expect(&t, desk::find_thread_group{ layout } == right and ui::is_dock_group{ layout, node = right })
+    @expect(&t, desk::open_tab{ &layout, focus, tab = C } == right)
+    // C torn into a window of its own: the main window's group stays, empty
+    @require(&t, ui::float_dock_tab{ &layout, tab = C, place = ui::Placement{ width = 400.0, height = 300.0, .. } } == 1)
+    desk::settle_thread_groups{ &layout }
+    @expect(&t, desk::find_thread_group{ layout } == right and ui::count_dock_tabs{ layout, group = right } == 0)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
 #test
 fn carries_the_open_threads_between_layouts { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
@@ -345,7 +379,6 @@ fn shows_and_focuses_a_panel_by_its_key_every_time { mut t: Test, mut mem: Mem }
     let mut app = try make_test_app{ heap = &h }
     let threads = get_group_of{ layout = app.layouts.layout, tab = desk::TAB_THREADS }
     desk::focus_panel{ &app, tab = desk::TAB_THREADS }
-    app.focus.any = threads                         // the frame that focused it
     desk::focus_panel{ &app, tab = desk::TAB_THREADS }
     @expect(&t, desk::has_panel{ layout = app.layouts.layout, tab = desk::TAB_THREADS } and app.want == desk::TAB_THREADS)
     // with a thread in front of Threads in its group: Threads to the front
@@ -412,4 +445,80 @@ fn writes_a_turns_end_in_the_apps_words { mut t: Test } -> ! {
     let pseudo = utf8::view{ b = c }.bytes
     // in en-XA it is the test language's (bracketed), not English
     @expect(&t, pseudo.len > 3 and pseudo[..3] == "⟦")
+}
+
+// The demo's saved layout, Review: well formed, Threads and Todos hidden, Changes 640 units wide
+// beside the thread group; Default stays the current one.
+#test
+fn makes_the_demos_review_layout { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try desk::add_demo_data{ &app, servers = 1, down = false }
+    @require(&t, app.layouts.named.len == 2)
+    let review = list::items{ list = app.layouts.named }[1]
+    @expect(&t, review.name[..review.name_len] == "Review" and app.layouts.current == 0)
+    let layout = review.saved
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    @expect(&t, ui::is_dock_tab_hidden{ layout, tab = desk::TAB_THREADS } and ui::is_dock_tab_hidden{ layout, tab = desk::TAB_TODOS })
+    let changes = get_group_of{ layout, tab = desk::TAB_CHANGES }
+    let r = place_default{ layout }
+    @expect(&t, r[changes].w == 640 and r[changes].x + 640 == 1432)
+    @expect(&t, desk::find_thread_group{ layout } != ui::DOCK_NONE)
+}
+
+// The review's findings on M8 step 2: each a test that failed before its fix.
+
+// The thread group is the marked one, not the first kept: a layout with three groups of threads
+// saved and switched back to has its threads in the thread group and two placeholders kept empty;
+// the thread group's last thread moved into the last placeholder makes that one the thread group
+// (the first closes), and a thread opened with no group focused goes there, not into the other
+// placeholder before it.
+#test
+fn takes_the_marked_group_for_the_thread_group_not_a_placeholder { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    let focus = desk::Focus{ .. }
+    let middle = desk::find_thread_group{ layout = layouts.layout }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = A }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = B }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = C }
+    @require(&t, ui::move_dock_tab{ layout = &layouts.layout, tab = B, to = ui::DockPlace::beside{ group = middle, side = ui::DockSide::bottom } })
+    let below = get_group_of{ layout = layouts.layout, tab = B }
+    @require(&t, ui::move_dock_tab{ layout = &layouts.layout, tab = C, to = ui::DockPlace::beside{ group = below, side = ui::DockSide::bottom } })
+    let last = get_group_of{ layout = layouts.layout, tab = C }
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Three" })
+    @require(&t, desk::switch_layout{ &layouts, at = 0 } and desk::switch_layout{ &layouts, at = 1 })
+    // the threads in the thread group; the other two kept empty
+    let main = desk::find_thread_group{ layout = layouts.layout }
+    @require(&t, main == middle and ui::count_dock_tabs{ layout = layouts.layout, group = main } == 3)
+    @require(&t, ui::count_dock_tabs{ layout = layouts.layout, group = below } == 0 and ui::count_dock_tabs{ layout = layouts.layout, group = last } == 0)
+    // every thread moved into the last placeholder
+    for tab in [A, B, C] {
+        @require(&t, ui::move_dock_tab{ layout = &layouts.layout, tab, to = ui::DockPlace::in_group{ group = last, index = 9 } })
+    }
+    desk::settle_thread_groups{ layout = &layouts.layout }
+    @expect(&t, desk::find_thread_group{ layout = layouts.layout } == last)
+    @expect(&t, not ui::is_dock_group{ layout = layouts.layout, node = middle })
+    @expect(&t, ui::is_dock_group{ layout = layouts.layout, node = below } and layouts.layout.nodes[below].keep_when_empty)
+    // a thread opened with no group focused: into the thread group, not the placeholder before it
+    @expect(&t, desk::open_tab{ layout = &layouts.layout, focus, tab = 259 } == last)
+    @expect(&t, ui::find_dock_fault{ layout = layouts.layout } == ui::DockFault::none)
+}
+
+// A floating window docked back by the host (its title bar's drag, `move_dock_root`) settles the
+// thread groups as a dock's own drop does: the only thread, torn off and brought back to the main
+// window's edge, makes its group the thread group, and the empty one closes.
+#test
+fn settles_the_thread_groups_after_a_windows_dock { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let middle = desk::find_thread_group{ layout = app.layouts.layout }
+    _ = desk::open_tab{ layout = &app.layouts.layout, focus = app.focus, tab = A }
+    @require(&t, ui::float_dock_tab{ layout = &app.layouts.layout, tab = A, place = ui::Placement{ width = 400.0, height = 300.0, .. } } == 1)
+    @require(&t, ui::move_dock_root{ layout = &app.layouts.layout, root = 1, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::bottom, size = 200.0 } })
+    desk::note_layout_moved{ &app }
+    let back = get_group_of{ layout = app.layouts.layout, tab = A }
+    @expect(&t, desk::find_thread_group{ layout = app.layouts.layout } == back and app.dirty)
+    @expect(&t, not ui::is_dock_group{ layout = app.layouts.layout, node = middle } or middle == back)
+    @expect(&t, ui::find_dock_fault{ layout = app.layouts.layout } == ui::DockFault::none)
 }

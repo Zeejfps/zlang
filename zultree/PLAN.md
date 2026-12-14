@@ -1043,7 +1043,8 @@ Every agent has a mode, and the mode can change between turns:
 - Threads, Changes and Todos exist once each. Closing one hides it (it stays in the layout with its
   place: ui's hidden dock tabs); Ctrl+1 to 3, or its check in the View menu, show it and focus it,
   wherever it is, or where it was when hidden. The thread group is kept when its
-  last tab goes ("No thread open", "New thread · Ctrl+N"), so it never closes.
+  last tab goes ("No thread open", "New thread · Ctrl+N"), unless another group of the main window
+  holds a thread tab, which is the thread group then: the last one never closes.
 - Ctrl+N starts a thread in the project of the thread followed, else the one picked in Threads,
   else the first.
 - A status bar, 24 units high, of the chrome (the tab strips' colour), ruled along its top, its
@@ -1052,7 +1053,7 @@ Every agent has a mode, and the mode can change between turns:
   are connected, each one's state in its tooltip), agents running and approvals waiting over every
   server (in amber, a flat button to the next thread with one waiting, §6.2), and at the end the
   layout's name with a chevron (a flat button with the layouts' menu).
-- View menu: the three panels, named layouts, "Save layout as…", "Reset this layout". A layout
+- View menu: the three panels, named layouts (radio items), "Save layout as…", "Reset this layout". A layout
   holds where the groups and windows are and which panels are hidden, not which threads are open:
   switching layouts carries the open thread tabs into the new one's thread group, and a group or
   floating window that held only thread tabs is kept for them, empty. Each layout
@@ -1071,8 +1072,10 @@ Every agent has a mode, and the mode can change between turns:
   proportion to their widths (272 and 440 at 1440 wide; about 207 and 334 at 1000), their sizes
   in the layout kept as they were set and given back as the window grows, a user's dragged sizes
   too; each group a card (the surface,
-  framed, corners of 6), 4 units apart, no rule in the gaps; the focused group's frame tinted
-  towards the focus ring. A strip is 34 units high in the chrome (`#17191e` in dark), ruled along
+  framed, corners of 6), 4 units apart, no rule in the gaps, every group framed alike (M8 step 2
+  took out step 1's focused frame, tinted towards the focus ring, at the owner's word: it looked
+  odd round the main areas; the tab shown's line, the accent in the focused group and grey in the
+  others, tells the focused group apart). A strip is 34 units high in the chrome (`#17191e` in dark), ruled along
   its foot; tabs are flat, the shown one's label bright with a 2-unit line along its foot (the
   accent in the focused group, grey in the others), the others muted; a thread tab has its dot
   before its title; × (12 in a 20-unit square) on the shown tab and under the pointer. The thread
@@ -1089,14 +1092,58 @@ Every agent has a mode, and the mode can change between turns:
   the composer's (a click picks the agent there, and the composer shows its own); the composer
   is held to the transcript's reading column too, under it; the status bar's connection says
   "connected" only by its dot; Changes has no heading of its own (its tab names it); the branch
-  and slot give way to the title in a narrow tab, and the chips share their row. The focused
-  frame is derived (the border 40% towards the focus ring, `#3f5b88`), near the board's
-  `#3d5a8f`. `desktop/main.txt` makes the pictures (`ui/out/zultree-main-*.png`): the default
+  and slot give way to the title in a narrow tab, and the chips share their row. Threads' foot:
+  Add project… and the add-server button share one row inside its padding, the same height, top
+  and bottom, the button square with its icon in its middle (M8 step 2: a button's padding had
+  pushed the icon past the square, cut by the panel's edge; `tree_test.ctx`'s
+  `lines_up_the_foots_buttons_at_scale_*`). `desktop/main.txt` makes the pictures (`ui/out/zultree-main-*.png`): the default
   layout with thread 9 in front (two agents, Claude 1 working), an approval waiting in another
   tab, Changes and Todos; then the side panels closed, the column in the middle.
+- **Docking** (M8 step 2, after the wireframes' Docking board; ui/PLAN.md §12.4, §12.6): what
+  the board asks and the app does. A tab drags after 6 units (`config.drag_start`) and Escape puts
+  it back; over a group's middle it joins, in its outer quarter the group splits in half, within 24
+  units of the window's edge it docks along the whole side a third deep; a drop that would make a
+  group smaller than 200 by 120 is refused, with no preview and the not-allowed pointer. The
+  preview is StickMotion's, the owner's word over the board's: a ghost tab in the strip where the
+  tab lands (tinted, frameless, no line along its foot, no insert line between tabs), or the area
+  the new group takes veiled in the accent and titled by the tab, with what letting go does, all
+  drawn before anything moves or closes. Let go outside every window, a tab opens in a window of
+  its own there, the size of the group it left (the group closes if empty); a floating window has
+  the native title bar and the same strips, stays above the main window, and closing it sends each
+  tab back to where it was last docked; dragged by its title bar over a window it docks as a tab
+  does, all its tabs together. The tab menu: Close, Close others in this group, Close tabs to the
+  right, Split right, Split down, Open in a new window, Dock back (in a floating window), then the
+  app's Show in Threads and Archive… (thread tabs only). The group's ⋮: Close every tab in this
+  group, Split right and Split down (of the tab shown), and Open in a new window and Dock back for
+  the group as a whole (ui's `float_dock_group`, `return_dock_group`). The View menu: Threads,
+  Changes and Todos as checks with Ctrl+1 to 3, then the layouts as radio items ("Layout:
+  Default", "Layout: Review", ui's `add_menu_radio`), Save layout as… and Reset this layout; the
+  demo has a saved Review (Threads and Todos hidden, Changes 640 wide). The thread group closes
+  only while another group of the main window holds a thread tab, which is the thread group from
+  then on (`settle_thread_groups`, after a dock's change and after the host's: a window docked by
+  its title bar, closed or moved): the last group there that can hold threads never closes, and
+  shows "No thread open" and "New thread · Ctrl+N", whose thread opens in that group. The thread
+  group is the main window's group with ui's mark `THREAD_MARK` (a layout read from a file has
+  none, and its first kept group is marked), never the first kept group by its index, so a
+  placeholder kept for threads before it is not taken for it. What keeps a group across frames or
+  requests keeps its serial (ui's `DockNode.serial`), never its index, which a group made later
+  may take: the focused thread group (`Focus.serial`), a new thread's request (its tag), and in ui
+  the dock's focused group and its strips' state. Dock back for a group's or a closed window's
+  tabs keeps their order (the review of this step). Where it
+  departs from the board, for the better: no insert line, and the ghost tab where the tab lands
+  (the owner's); a strip too narrow scrolls its tabs with faded ends, the tab shown always whole
+  in view, and ▾ lists every tab only while they overflow (M8 step 1); Close shows no Ctrl+W in
+  the tab menu, since a menu item's shortcut works with its menu closed and would close the tab
+  whose menu took it, not the focused group's (Ctrl+W still closes the focused group's tab); the
+  group menu has no Close others or Close to the right (a group as a whole has no others to its
+  right) and no Show in Threads (a tab's); the focused group is told by its tab's line, not its
+  frame (above). `desktop/dock.txt` makes the pictures (`ui/out/zultree-dock-*.png`, each in
+  dark, light and en-XA): a split's preview, an edge's, a thread tab's menu, the View menu, the
+  empty thread group, and a floating window with two tabs; the tour (`desktop/tour.txt`) switches
+  to Review and back by the View menu.
 - M6 step 7 built this; M7 step 1 the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4
   the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 6 several servers, M7 step 7 the
-  transcript's and the composer's look, M8 step 1 the main window's look.
+  transcript's and the composer's look, M8 step 1 the main window's look, M8 step 2 docking.
 - The Threads tree hangs a thread under the thread that started it (core's `Thread`'s `parent`,
   which the thread list carries since M5 step 3). `--demo N` shows made-up data on N servers (1
   to 5: This machine; a laptop that dropped, with a project 1 and a thread 1 of its own; a build
@@ -1786,7 +1833,7 @@ match. The transcript and composer had their pass during M7. Each step compares 
 app, lists what differs, and changes the app (and `ui/` where it needs to).
 
 - [x] 1. The main window: title area, Threads panel, tabs, status bar (Main).
-- [ ] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
+- [x] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
 - [ ] 3. The diff view and its states (MainDiff, DiffStates).
 - [ ] 4. Approvals (Approvals).
 - [ ] 5. Todo lists (Todos).

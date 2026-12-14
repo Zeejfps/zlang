@@ -279,7 +279,7 @@ namespace desk {
         if not is_server_live{ app, server = thread.server } { return }
         let tab = take_thread_tab{ tabs = &app.tabs, thread } iferr { return }
         let mut focus = app.focus
-        if is_thread_group{ layout = app.layouts.layout, group } { focus.group = group }
+        if is_thread_group{ layout = app.layouts.layout, group } { set_focus_group{ &focus, layout = app.layouts.layout, group } }
         let group = open_tab{ layout = &app.layouts.layout, focus, tab } ifnull { return }
         app.want = tab
         app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = group }
@@ -319,7 +319,10 @@ namespace desk {
                 i = i - 1
             }
         }
-        if closed { app.dirty = true }
+        if closed {
+            settle_thread_groups{ layout = &app.layouts.layout }
+            app.dirty = true
+        }
         drop_unlisted_views{ &app }
         return closed
     }
@@ -398,19 +401,26 @@ namespace desk {
 
     // A new thread in the project of find_new_thread_project; with no project, Add project's dialog.
     fn ask_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        ask_thread_here{ &app, &mailbox, &mem, group = ui::DOCK_NONE }
+    }
+
+    // As ask_thread, its tab opened in `group` (an empty thread group's New thread button), or with
+    // DOCK_NONE in the thread group focused last.
+    fn ask_thread_here { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, group: u8 } {
         let project = find_new_thread_project{ app } ifnull {
             open_add_project{ &app, server = find_followed_thread{ app }.server }
             return
         }
-        ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude, group = ui::DOCK_NONE }
+        ask_thread_in{ &app, &mailbox, &mem, project, agent = proto::Agent::claude, group }
     }
 
     // A new thread in `project`, with an agent of `agent`, its tab opened and its row shown in
-    // Threads when it comes (take_made_thread): in `group` (kept with the request as its tag,
-    // the group + 1), or with DOCK_NONE in the thread group focused last.
+    // Threads when it comes (take_made_thread): in `group` (kept with the request as its tag, the
+    // group's serial, ui's DockNode.serial, so a reply finds the group only while it lives and
+    // never a group made since at its index), or with DOCK_NONE in the thread group focused last.
     fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, agent: proto::Agent, group: u8 } {
         if not has_link{ app, server = project.server } { return }
-        let tag: u64 = if group == ui::DOCK_NONE { 0 } else { @as(u64, group) + 1 }
+        let tag = @as(u64, ui::get_dock_serial{ layout = app.layouts.layout, node = group })
         client::ask_new_thread{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent, base = null, role = null, new_role = null, tag } iferr {}
     }
 
@@ -470,8 +480,9 @@ namespace desk {
             let tag = get_client{ app, server }.made_tag
             let made = client::take_made_thread{ client = find_client{ &app, server } } ifnull { continue }
             let thread = ThreadRef{ server, id = made }
-            // The group its request was asked from (ask_thread_in's tag), if any.
-            let group = if tag == 0 or tag > @as(u64, ui::DOCK_NODES) { ui::DOCK_NONE } else { @as(u8, tag - 1) }
+            // The group its request was asked from (ask_thread_in's tag, its serial), while it
+            // lives; else the thread group focused last.
+            let group = if tag == 0 or tag > 4294967295 { ui::DOCK_NONE } else { ui::find_dock_serial{ layout = app.layouts.layout, serial = @as(u32, tag) } }
             show_thread_in{ &app, &mailbox, &mem, thread, group }
             app.tree_reveal = thread
             taken = true
@@ -623,15 +634,12 @@ namespace desk {
                         if id == TAB_CHANGES { show_changes_panel{ &ui, &app, &mailbox, &mem, followed } } else { show_todos_panel{ &ui, &app, &mailbox, &mem, followed } }
                     }
                 }
-                empty => { show_empty_group{ &ui, &app, &mailbox, &mem } }
+                empty{ group } => { show_empty_group{ &ui, &app, &mailbox, &mem, group } }
                 none => {}
             }
         }
         ui::end{ &ui, scope = dock.scope }
-        if dock.changed {
-            settle_thread_groups{ layout = &app.layouts.layout }
-            app.dirty = true
-        }
+        if dock.changed { note_layout_moved{ &app } }
         // A strip's "+": a new thread in the project of the thread it was drawn for (its key, as
         // the press found it, whatever the keys showed in the group since), on that thread's
         // server, its tab opened in that group when the server makes it.
@@ -641,6 +649,15 @@ namespace desk {
             app.tree_reveal = thread
             focus_panel{ &app, tab = TAB_THREADS }
         }
+    }
+
+    // The layout changed by a dock (a drop, a menu item, a key) or by the host (a floating window
+    // docked by its title bar, closed, moved): the thread groups settled (layouts.ctx), so a thread
+    // group emptied beside another group of threads closes however the change came; the settings
+    // to be written.
+    fn note_layout_moved { mut app: App } {
+        settle_thread_groups{ layout = &app.layouts.layout }
+        app.dirty = true
     }
 
     // A strip's "+" pressed in `group`, drawn for thread tab `tab`: a new thread in that thread's
@@ -745,8 +762,8 @@ namespace desk {
         show_layout_items{ &ui, &app }
     }
 
-    // The named layouts (the current one checked), Save layout as… and Reset this layout: in the
-    // View menu and the status bar's layout menu.
+    // The named layouts (radio items, the current one chosen), Save layout as… and Reset this
+    // layout: in the View menu and the status bar's layout menu.
     fn show_layout_items { mut ui: ui::Ui, mut app: App } {
         let lang = ui.lang
         let count = app.layouts.named.len
@@ -754,9 +771,9 @@ namespace desk {
             let name = get_layout_name{ layouts = app.layouts, at, lang }
             ui::write_fmt{ &ui, text = tr::menu_layout{ lang, name, _ } }
             let label = ui::take_text{ &ui }
-            let mut on = at == app.layouts.current
+            let mut chosen = @as(i32, app.layouts.current)
             let key_scope = ui::push_key{ &ui, key = @as(u64, at) }
-            if ui::add_menu_check{ &ui, label, value = &on, opts = ui::Opts{ .. } } {
+            if ui::add_menu_radio{ &ui, label, value = &chosen, choice = @as(i32, at), opts = ui::Opts{ .. } } {
                 if switch_layout{ layouts = &app.layouts, at } {
                     app.focus = move_focus{ focus = app.focus }
                     app.dirty = true

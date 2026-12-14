@@ -204,13 +204,15 @@ fn stays_well_formed_through_random_moves { mut t: Test } {
     let mut roots_moved: u32 = 0
     let mut hidden: u32 = 0
     let mut revealed: u32 = 0
+    let mut groups_floated: u32 = 0
+    let mut groups_back: u32 = 0
     for seed in 1..9 {
         let mut state: u64 = 0x9E3779B97F4A7C15 *% @as(u64, seed)
         let mut layout = ui::make_dock_layout{}
         for _ in 0..4000 {
             let before = layout
             let tab = take_random{ &state, below = 300 } + 1
-            let op = take_random{ &state, below = 28 }
+            let op = take_random{ &state, below = 30 }
             let place = pick_place{ &state, layout }
             let ok = if op < 6 {
                 ui::add_dock_tab{ &layout, tab, to = place }
@@ -248,6 +250,17 @@ fn stays_well_formed_through_random_moves { mut t: Test } {
                 let shown = ui::reveal_dock_tab{ &layout, tab }
                 if shown { revealed = revealed + 1 }
                 shown
+            } else if op == 28 {
+                // a group's every tab floated together, and docked back together
+                let group = @as(u8, take_random{ &state, below = 66 })
+                let place = ui::Placement{ x = @as(f32, take_random{ &state, below = 900 }), y = 30.0, width = 300.0, height = 200.0, .. }
+                let floated = ui::float_dock_group{ &layout, group, place } != null
+                if floated { groups_floated = groups_floated + 1 }
+                floated
+            } else if op == 29 {
+                let back = ui::return_dock_group{ &layout, group = @as(u8, take_random{ &state, below = 66 }) }
+                if back { groups_back = groups_back + 1 }
+                back
             } else {
                 let moved = ui::move_dock_root{ &layout, root = @as(u8, take_random{ &state, below = 9 }), to = place }
                 if moved { roots_moved = roots_moved + 1 }
@@ -277,6 +290,8 @@ fn stays_well_formed_through_random_moves { mut t: Test } {
     // tabs were hidden and shown again many times (hidden tabs among every other call)
     @expect(&t, hidden > 50)
     @expect(&t, revealed > 30)
+    // groups floated whole and docked back whole many times
+    @expect(&t, groups_floated > 30 and groups_back > 30)
 }
 
 // Whether every floating root is empty of tabs or holds tabs only of groups it reaches: after a

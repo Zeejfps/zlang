@@ -501,11 +501,12 @@ namespace desk {
         ui::add_menu_separator{ &ui }
     }
 
-    // A square button of an icon alone, a control's height, `tip` its tooltip and its name to the
+    // A square button of an icon alone, a control's height, the icon in its middle (no padding: a
+    // button's would push it past the square's edge), `tip` its tooltip and its name to the
     // accessibility tree; whether it was clicked (or Enter and Space).
     fn add_icon_button { mut ui: ui::Ui, id: []u8, icon: ui::Icon, tip: []u8 } -> bool {
         let t = ui.theme
-        return ui::add_button{ &ui, label = "", opts = ui::Opts{ id, icon, tip, box = ui::Box{ width = ui::fix{ size = t.control_height }, .. }, .. } }
+        return ui::add_button{ &ui, label = "", opts = ui::Opts{ id, icon, tip, box = ui::Box{ width = ui::fix{ size = t.control_height }, padding = ui::Insets{ .. }, .. }, .. } }
     }
 
     // ---- a thread tab of a server that can't be reached

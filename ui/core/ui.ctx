@@ -115,7 +115,6 @@ namespace ui {
         diff_added_text: ?Color = null,
         diff_removed_text: ?Color = null,
         chrome: ?Color = null,          // a strip or a bar around content (a dock's tab strips, a status bar): the surface a step towards the background
-        border_focused: ?Color = null,  // the border of the one of several peers that has the focus (the focused dock group)
         marks: [MARK_COUNT]Mark = [Mark{ .. }; MARK_COUNT],
         code: CodeColors = CodeColors{ .. },
         gap: f32 = 8.0, padding: f32 = 8.0, control_height: f32 = 28.0, row_height: f32 = 24.0,

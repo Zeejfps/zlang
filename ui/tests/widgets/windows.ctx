@@ -119,7 +119,7 @@ fn resizes_a_window_down_to_its_least_at_scale_1_5 { mut t: Test, mut io: Io, mu
 
 // ---- the scenes
 
-enum Part: u8 { windows, menus, combo, dialog, drag, context, tip }
+enum Part: u8 { windows, menus, combo, dialog, drag, context, tip, radio }
 
 // What a scene shows and what its widgets changed.
 struct Desk {
@@ -133,6 +133,7 @@ struct Desk {
     bar_left: f32,                      // where the menu bar starts across, in units
     fruit: i32,
     copied: u32,
+    layout: i32,                        // the radio scene's choice
     tip_clicks: u32,
     drops_a: u32, drops_b: u32, dropped: i64, over_a: bool, over_b: bool, ghost: bool,
 }
@@ -144,7 +145,7 @@ fn make_desk { part: Part } -> Desk {
         b = ui::WindowOpts{ x = 140.0, y = 90.0, width = 200.0, height = 150.0, .. },
         rows = 2, behind = 0, a_clicks = 0, b_clicks = 0, ok_clicks = 0,
         opened = 0, saved = 0, cut = 0, pasted = 0, recent = -1, undone = 0, autosave = false, bar_left = 0.0,
-        fruit = 15, copied = 0, tip_clicks = 0,
+        fruit = 15, copied = 0, layout = 0, tip_clicks = 0,
         drops_a = 0, drops_b = 0, dropped = 0, over_a = false, over_b = false, ghost = false,
     }
 }
@@ -166,6 +167,7 @@ fn show_desk { mut ui: ui::Ui, mut s: Desk } {
         drag => show_drag{ &ui, &s }
         context => show_context{ &ui, &s }
         tip => show_tip{ &ui, &s }
+        radio => show_layouts_menu{ &ui, &s }
     }
 }
 
@@ -266,6 +268,33 @@ fn show_context { mut ui: ui::Ui, mut s: Desk } {
         _ = ui::add_menu_item{ &ui, label = "Paste", opts = ui::Opts{ enabled = false, .. } }
     }
     ui::end{ &ui, scope = menu }
+}
+
+// A target box with a context menu of two radio items, Default and Review (the layouts).
+fn show_layouts_menu { mut ui: ui::Ui, mut s: Desk } {
+    let target = ui::make_id{ ui, name = "target" }
+    _ = ui::press{ &ui, id = target, opts = ui::PressOpts{ .. } }
+    let el = ui::begin_element{ &ui, id = target, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = 20.0, y = 20.0, .. }, width = ui::fix{ size = 120.0 }, height = ui::fix{ size = 60.0 }, fill = ui.theme.control, .. } }
+    ui::end{ &ui, scope = el }
+    ui::describe{ &ui, id = target, role = ui::Role::panel, label = "target", value = 0.0, flags = 0 }
+    let menu = ui::begin_context_menu{ &ui, id = "layouts", target, opts = ui::Opts{ .. } }
+    if menu.open {
+        _ = ui::add_menu_radio{ &ui, label = "Default", value = &s.layout, choice = 0, opts = ui::Opts{ .. } }
+        _ = ui::add_menu_radio{ &ui, label = "Review", value = &s.layout, choice = 1, opts = ui::Opts{ .. } }
+    }
+    ui::end{ &ui, scope = menu }
+}
+
+// How many round marks (rects filled with `color`, `side` pixels square, half as round) the last
+// frame drew inside `r`.
+fn count_round_marks { ui: ui::Ui, r: ui::Rect, color: ui::Color, side: i32 } -> u32 {
+    let mut n: u32 = 0
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        let rect{ rect, style } = c else { continue }
+        if style.fill != color or rect.w != side or rect.h != side { continue }
+        if rect.x >= r.x and rect.x + rect.w <= r.x + r.w and rect.y >= r.y and rect.y + rect.h <= r.y + r.h { n = n + 1 }
+    }
+    return n
 }
 
 // A button with a tooltip, and another button to hold.
@@ -1086,6 +1115,45 @@ fn opens_a_context_menu_at_the_pointer { mut t: Test, mut io: Io, mut mem: Mem }
     @expect(&t, below.x == target.x and below.y == target.y + target.h and lit and s.copied == 2)
     // context menu: every frame is clean
     @expect(&t, d.unclean == 0)
+}
+
+// The chosen radio item is checked and has its round mark, the other neither; picking the other
+// chooses it and closes the menu, and the menu opened again shows it chosen.
+fn check_radio_items { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 480, height = 360, scale }
+    let mut s = make_desk{ part = Part::radio }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let target = find_rect{ ui, path = "target" }
+    click_right{ &d, &ui, x = target.x + 10, y = target.y + 10, show = show_desk{ &s, _ } }
+    let side = ui::to_pixels{ ui, length = ui::get_mark_size{ theme = ui.theme } * 0.4 }
+    let text = ui.theme.text
+    let first = find_rect{ ui, path = "layouts/Default" }
+    let second = find_rect{ ui, path = "layouts/Review" }
+    // radio: Default chosen, checked and marked; Review neither
+    @expect(&t, has_node_flag{ ui, path = "layouts/Default", flag = ui::NODE_CHECKED } and not has_node_flag{ ui, path = "layouts/Review", flag = ui::NODE_CHECKED })
+    @expect(&t, count_round_marks{ ui, r = first, color = text, side } == 1 and count_round_marks{ ui, r = second, color = text, side } == 0)
+    _ = ui_test::click{ &d, &ui, path = "layouts/Review", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    // radio: picking Review chooses it and closes the menu
+    @expect(&t, s.layout == 1 and not has_node{ ui, path = "layouts/Review" })
+    click_right{ &d, &ui, x = target.x + 10, y = target.y + 10, show = show_desk{ &s, _ } }
+    let again = find_rect{ ui, path = "layouts/Review" }
+    // radio: opened again, Review is the chosen one
+    @expect(&t, has_node_flag{ ui, path = "layouts/Review", flag = ui::NODE_CHECKED } and count_round_marks{ ui, r = again, color = text, side } == 1)
+    // radio: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn chooses_one_radio_item_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_radio_items{ &t, &mem, scale = 1.0 }
+}
+
+#test
+fn chooses_one_radio_item_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_radio_items{ &t, &mem, scale = 1.5 }
 }
 
 // ---- tooltips

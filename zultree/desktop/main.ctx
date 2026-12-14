@@ -460,7 +460,7 @@ fn take_turn {
             if desk::match_thread_tabs{ app = &shell.app } { changed = true }
             if desk::follow_start{ app = &shell.app } { changed = true }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, main = ui } {
-                shell.app.dirty = true
+                desk::note_layout_moved{ app = &shell.app }
                 changed = true
             }
             if follow_ages{ &shell, &desk, &sdl } { changed = true }
@@ -510,7 +510,7 @@ fn take_turn {
                 if desk::take_notice_click{ app = &shell.app, &mailbox, &mem, tag } { return ui_desk::Reply{ changed = true, .. } }
             }
             if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, window, event } {
-                shell.app.dirty = true
+                desk::note_layout_moved{ app = &shell.app }
                 save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
                 return ui_desk::Reply{ changed = true, .. }
             }

@@ -105,6 +105,14 @@ namespace ui {
         // a group's
         shown: u64 = 0,                             // the tab shown, when the group has tabs
         keep_when_empty: bool = false,
+        // its name across time: given when the node is made, never given again in this layout (0: a
+        // free node), so what keeps a node across frames or requests (a focus, a reply's group)
+        // finds it again only while it lives, never a node made later at the same index
+        serial: u32 = 0,
+        // the program's mark on a group (`set_dock_mark`; 0: none), what it means the program's
+        // (zultree's thread group): kept while the node lives and by copies of the layout, and
+        // not saved (a program marks a layout it reads again)
+        mark: u8 = 0,
     }
 
     struct DockLayout {
@@ -116,6 +124,7 @@ namespace ui {
         tab_last: [256]?DockPlace = [null; 256],    // each tab's last place in root 0, when it left it
         tab_hidden: [256]DockHidden = [DockHidden{ .. }; 256],   // a hidden tab's home and sizes (below)
         places: [8]Placement = [Placement{ .. }; 8],   // each floating root's window (root 0's is unused)
+        serial: u32 = 0,                            // the last serial a node was given (not saved: a layout read gives its own)
     }
 
     // What a hidden tab keeps besides its last place: the group it was in (`home`, while that group
@@ -163,6 +172,44 @@ namespace ui {
     }
 
     // ---- reading a layout
+
+    // The node whose serial is `serial` (DockNode.serial), or DOCK_NONE when none lives: a group a
+    // program kept across frames or requests, found again only while it lives.
+    fn find_dock_serial { layout: DockLayout, serial: u32 } -> u8 {
+        if serial == 0 { return DOCK_NONE }
+        for n at i in layout.nodes {
+            if n.kind != DockKind::free and n.serial == serial { return @as(u8, i) }
+        }
+        return DOCK_NONE
+    }
+
+    // The first group of root `root` marked `mark` (DockNode.mark), or DOCK_NONE.
+    fn find_dock_mark { layout: DockLayout, root: u8, mark: u8 } -> u8 {
+        if mark == 0 { return DOCK_NONE }
+        for n at i in layout.nodes {
+            let g = @as(u8, i)
+            if n.kind == DockKind::group and n.mark == mark and find_dock_root{ layout, node = g } == root { return g }
+        }
+        return DOCK_NONE
+    }
+
+    // Node `node`'s serial; 0 for a free node or one past the room.
+    fn get_dock_serial { layout: DockLayout, node: u8 } -> u32 {
+        if @as(usize, node) >= DOCK_NODES or layout.nodes[node].kind == DockKind::free { return 0 }
+        return layout.nodes[node].serial
+    }
+
+    // Whether `a` and `b` are the same layout but for their nodes' serials: the same nodes, tabs,
+    // places and sizes (a layout read back from what was written, a move that changed nothing).
+    fn is_same_dock_shape { a: DockLayout, b: DockLayout } -> bool {
+        let mut x = a
+        let mut y = b
+        for &n in x.nodes { n.serial = 0 }
+        for &n in y.nodes { n.serial = 0 }
+        x.serial = 0
+        y.serial = 0
+        return x == y
+    }
 
     fn is_dock_group { layout: DockLayout, node: u8 } -> bool {
         return node < DOCK_NODES and layout.nodes[node].kind == DockKind::group
@@ -391,8 +438,9 @@ namespace ui {
         take_dock_tab{ layout = &out, at }
         if not put_dock_tab{ layout = &out, tab, to } { return false }
         set_dock_last{ layout = &out, tab, last }
-        // A move that leaves the layout as it was (a lone tab to its own root's edge) is none.
-        if out == layout { return false }
+        // A move that leaves the layout as it was (a lone tab to its own root's edge) is none, though
+        // its group was made again (a serial of its own).
+        if is_same_dock_shape{ a = out, b = layout } { return false }
         layout = out
         return true
     }
@@ -444,6 +492,13 @@ namespace ui {
         if not is_dock_group{ layout, node = group } { return false }
         layout.nodes[group].keep_when_empty = keep
         if not keep and count_dock_tabs{ layout, group } == 0 { close_dock_group{ &layout, group } }
+        return true
+    }
+
+    // Marks group `group` with the program's `mark` (0 takes it off). False when it is no group.
+    fn set_dock_mark { mut layout: DockLayout, group: u8, mark: u8 } -> bool {
+        if not is_dock_group{ layout, node = group } { return false }
+        layout.nodes[group].mark = mark
         return true
     }
 
@@ -544,11 +599,14 @@ namespace ui {
         layout.tab_count = layout.tab_count + 1
     }
 
-    // A free node made `kind`, with nothing in it; null when every node is used.
+    // A free node made `kind`, with nothing in it and a serial of its own; null when every node is
+    // used.
     fn make_dock_node { mut layout: DockLayout, kind: DockKind } -> ?u8 {
         for n in 0..DOCK_NODES {
             if layout.nodes[n].kind != DockKind::free { continue }
-            layout.nodes[n] = DockNode{ kind, .. }
+            layout.serial = layout.serial +% 1
+            if layout.serial == 0 { layout.serial = 1 }
+            layout.nodes[n] = DockNode{ kind, serial = layout.serial, .. }
             return @as(u8, n)
         }
         return null
@@ -798,6 +856,82 @@ namespace ui {
         return true
     }
 
+    // Dock back for each of `tabs`, in their order (a floating root's or group's, which is the order
+    // they left root 0 in when they left together: `float_dock_group`). Each one's last place is
+    // where it stood when it left, counted without those that had left before it, so one that lands
+    // in a group puts each later tab whose last place is in that group, at its index or after, one
+    // further along: tabs that left a group together, each from its front, come back in their order
+    // (a kept group that stayed, its last places all index 0, gets them back as they were, not
+    // reversed). Those whose one last place is for a new group (beside a group, at the edge) go into
+    // the group the first of them made, at its end, as every last place naming it does from then
+    // on. False when one can go nowhere (the layout is then partly changed: callers work on a copy).
+    fn return_dock_tabs { mut layout: DockLayout, tabs: []u64 } -> bool {
+        for tab at k in tabs {
+            let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+            let last = layout.tab_last[at]
+            if not return_dock_tab{ &layout, tab } { return false }
+            let p = last ifnull { continue }
+            let landed = find_dock_group{ layout, tab } ifnull { continue }
+            if p is in_group{ group } {
+                if group != landed { continue }
+                let index = find_dock_index{ layout, tab } ifnull { continue }
+                for later in tabs[k + 1..] {
+                    let i = find_dock_tab_at{ layout, tab = later } ifnull { continue }
+                    if layout.tab_last[i] is in_group{ group == landed, index = j } {
+                        if j >= index { layout.tab_last[i] = DockPlace::in_group{ group = landed, index = j + 1 } }
+                    }
+                }
+                continue
+            }
+            for i in 0..@as(usize, layout.tab_count) {
+                if layout.tab_last[i] == p { layout.tab_last[i] = DockPlace::in_group{ group = landed, index = @as(u32, DOCK_TABS) } }
+            }
+        }
+        return true
+    }
+
+    // Moves every tab of `group` into a new floating root, one group there with the tabs in their
+    // order and the same tab shown, whose window opens at `place` (a group's menu's Open in a new
+    // window): the root, or null, and the layout as it was, when the group has no tab, no root or
+    // node is free, or the group is a floating root's whole content already. Each tab that leaves
+    // root 0 keeps where it was, as `float_dock_tab` and `move_dock_tab` keep it.
+    fn float_dock_group { mut layout: DockLayout, group: u8, place: Placement } -> ?u8 {
+        if not is_dock_group{ layout, node = group } { return null }
+        let mut tabs: [256]u64 = [0; 256]
+        let n = list_dock_tabs{ layout, group, into = tabs[..] }
+        if n == 0 { return null }
+        let from_root = find_dock_root{ layout, node = group }
+        if from_root != 0 and layout.roots[from_root] == group { return null }
+        let shown = layout.nodes[group].shown
+        let mut out = layout
+        let root = float_dock_tab{ layout = &out, tab = tabs[0], place } ifnull { return null }
+        let made = find_dock_group{ layout = out, tab = tabs[0] } ifnull { return null }
+        for k in 1..n {
+            if not move_dock_tab{ layout = &out, tab = tabs[k], to = DockPlace::in_group{ group = made, index = @as(u32, DOCK_TABS) } } { return null }
+        }
+        _ = show_dock_tab{ layout = &out, tab = shown }
+        layout = out
+        return root
+    }
+
+    // "Dock back" for every tab of `group`, in a floating root, in their order, as
+    // `return_dock_tab` sends each (a group's menu's Dock back): tabs whose one last place is for
+    // a new group (beside a group, at the edge) go into the group the first of them made, as
+    // `close_dock_root` sends them; the tab the group showed is shown where it lands. False, and
+    // the layout as it was, when the group is in root 0 or has no tab, or a tab can go nowhere.
+    fn return_dock_group { mut layout: DockLayout, group: u8 } -> bool {
+        if not is_dock_group{ layout, node = group } or find_dock_root{ layout, node = group } == 0 { return false }
+        let mut tabs: [256]u64 = [0; 256]
+        let n = list_dock_tabs{ layout, group, into = tabs[..] }
+        if n == 0 { return false }
+        let shown = layout.nodes[group].shown
+        let mut out = layout
+        if not return_dock_tabs{ layout = &out, tabs = tabs[..n] } { return false }
+        _ = show_dock_tab{ layout = &out, tab = shown }
+        layout = out
+        return true
+    }
+
     // Closes floating root `root`: each of its tabs goes back as `return_dock_tab` sends it, in the
     // table's order, those with one last place for a new group (beside a group, at the edge) into
     // the group the first of them made; then the root is emptied (a kept group with no tab left
@@ -808,18 +942,7 @@ namespace ui {
         let mut out = layout
         let mut tabs: [256]u64 = [0; 256]
         let n = list_dock_root_tabs{ layout, root, into = tabs[..] }
-        for k in 0..n {
-            let tab = tabs[k]
-            let at = find_dock_tab_at{ layout = out, tab } ifnull { return false }
-            let last = out.tab_last[at]
-            if not return_dock_tab{ layout = &out, tab } { return false }
-            let p = last ifnull { continue }
-            if p is in_group { continue }
-            let made = find_dock_group{ layout = out, tab } ifnull { continue }
-            for i in 0..@as(usize, out.tab_count) {
-                if out.tab_last[i] == p { out.tab_last[i] = DockPlace::in_group{ group = made, index = @as(u32, DOCK_TABS) } }
-            }
-        }
+        if not return_dock_tabs{ layout = &out, tabs = tabs[..n] } { return false }
         clear_dock_root{ layout = &out, root }
         layout = out
         return true

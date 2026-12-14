@@ -9,6 +9,10 @@
 // thread group is the group in the main window kept when its last tab goes (`keep_when_empty`), so
 // a thread always has a place to open, and it shows "No thread open" then.
 //
+// The thread group closes only when another group of the main window holds a thread tab: that one
+// is the thread group then (`settle_thread_groups`), so the last group there that can hold thread
+// tabs never closes and every other group closes with its last tab.
+//
 // A layout holds where the groups and windows are and which panels are hidden, not which threads
 // are open: a named layout is kept without its thread tabs (`strip_threads`), and switching
 // layouts carries the open ones over (`carry_threads`). A group or a floating window that held
@@ -38,9 +42,27 @@ namespace desk {
     const TODOS_HEIGHT: f32 = 330.0
 
     // What was focused last: the thread tab (0: none), the group holding thread tabs (DOCK_NONE:
-    // none) and the root that group is in; and the group of any kind a press or the keys landed in
-    // last (`any`), whose tab shown is the one focused.
-    struct Focus { tab: u64 = 0, group: u8 = ui::DOCK_NONE, root: u8 = 0, any: u8 = ui::DOCK_NONE }
+    // none) with its serial (ui's DockNode.serial: the group is that node only while the serial
+    // is its, never a group made later at its index; `get_focus_group`) and the root that group is
+    // in.
+    struct Focus { tab: u64 = 0, group: u8 = ui::DOCK_NONE, serial: u32 = 0, root: u8 = 0 }
+
+    // The group `focus` names, while it lives: DOCK_NONE once it closed, though another group
+    // took its index since.
+    fn get_focus_group { layout: ui::DockLayout, focus: Focus } -> u8 {
+        if focus.serial == 0 or ui::get_dock_serial{ layout, node = focus.group } != focus.serial { return ui::DOCK_NONE }
+        return focus.group
+    }
+
+    // `group` as the thread group focused last, with its serial.
+    fn set_focus_group { mut focus: Focus, layout: ui::DockLayout, group: u8 } {
+        focus.group = group
+        focus.serial = ui::get_dock_serial{ layout, node = group }
+    }
+
+    // The thread group's mark (ui's DockNode.mark): the one group of the main window a thread
+    // opens in when no thread group is focused, kept when it has no tab.
+    const THREAD_MARK: u8 = 1
 
     // ---- thread tabs
 
@@ -87,6 +109,7 @@ namespace desk {
         _ = ui::add_dock_tab{ &layout, tab = SEED_TAB, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
         let middle = ui::find_dock_group{ layout, tab = SEED_TAB } ifnull 0
         _ = ui::set_keep_when_empty{ &layout, group = middle, keep = true }
+        _ = ui::set_dock_mark{ &layout, group = middle, mark = THREAD_MARK }
         _ = ui::add_dock_tab{ &layout, tab = TAB_CHANGES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
         let changes = ui::find_dock_group{ layout, tab = TAB_CHANGES } ifnull 0
         _ = ui::add_dock_tab{ &layout, tab = TAB_TODOS, to = ui::DockPlace::beside{ group = changes, side = ui::DockSide::bottom } }
@@ -98,8 +121,18 @@ namespace desk {
         return layout
     }
 
-    // The thread group: the first group of the main window (root 0) kept when empty, or DOCK_NONE.
+    // The thread group: the group of the main window (root 0) marked THREAD_MARK, else (a layout
+    // read from a file, which keeps no mark, until settle_thread_groups marks one) the first group
+    // there kept when empty; DOCK_NONE with neither. The mark, not the order, says which: a
+    // placeholder kept for threads (strip_threads) at a lower index is never taken for it.
     fn find_thread_group { layout: ui::DockLayout } -> u8 {
+        let marked = ui::find_dock_mark{ layout, root = 0, mark = THREAD_MARK }
+        if marked != ui::DOCK_NONE { return marked }
+        return find_first_kept_group{ layout }
+    }
+
+    // The first group of the main window kept when empty, or DOCK_NONE.
+    fn find_first_kept_group { layout: ui::DockLayout } -> u8 {
         for n at i in layout.nodes {
             let g = @as(u8, i)
             if n.kind == ui::DockKind::group and n.keep_when_empty and ui::find_dock_root{ layout, node = g } == 0 { return g }
@@ -145,7 +178,7 @@ namespace desk {
             _ = ui::show_dock_tab{ &layout, tab }
             return g
         }
-        let mut group = focus.group
+        let mut group = get_focus_group{ layout, focus }
         if not is_thread_group{ layout, group } { group = find_thread_group{ layout } }
         if group == ui::DOCK_NONE { group = ui::find_first_dock_group{ layout, root = 0 } }
         let placed = if group == ui::DOCK_NONE {
@@ -159,14 +192,38 @@ namespace desk {
     }
 
     // A placeholder that holds a tab again is a group as any other: kept no longer. The thread
-    // group stays kept.
+    // group stays kept, but only while it is the last group of the main window that can hold
+    // thread tabs: empty while another group there holds one, it closes, and that group (the
+    // first) is the thread group from then on, so the main window never shows "No thread open"
+    // beside a group of threads.
     fn settle_thread_groups { mut layout: ui::DockLayout } {
         let main = find_thread_group{ layout }
+        // A layout with no mark (one read from a file): the group taken for the thread group
+        // is marked so.
+        if main != ui::DOCK_NONE { _ = ui::set_dock_mark{ &layout, group = main, mark = THREAD_MARK } }
         for n at i in layout.nodes {
             let g = @as(u8, i)
             if g == main or n.kind != ui::DockKind::group or not n.keep_when_empty { continue }
             if ui::count_dock_tabs{ layout, group = g } > 0 { _ = ui::set_keep_when_empty{ &layout, group = g, keep = false } }
         }
+        if main == ui::DOCK_NONE or ui::count_dock_tabs{ layout, group = main } > 0 { return }
+        let heir = find_thread_heir{ layout, main }
+        if heir == ui::DOCK_NONE { return }
+        _ = ui::set_keep_when_empty{ &layout, group = heir, keep = true }
+        _ = ui::set_dock_mark{ &layout, group = heir, mark = THREAD_MARK }
+        _ = ui::set_keep_when_empty{ &layout, group = main, keep = false }
+    }
+
+    // The first group of the main window but `main` that holds a thread tab, or DOCK_NONE.
+    fn find_thread_heir { layout: ui::DockLayout, main: u8 } -> u8 {
+        for n at i in layout.nodes {
+            let g = @as(u8, i)
+            if g == main or n.kind != ui::DockKind::group or ui::find_dock_root{ layout, node = g } != 0 { continue }
+            for k in 0..@as(usize, layout.tab_count) {
+                if layout.tab_groups[k] == g and is_thread_tab{ tab = layout.tabs[k] } { return g }
+            }
+        }
+        return ui::DOCK_NONE
     }
 
     // Shows a panel wherever it is, or where it was when it is hidden. Its group, or null.
@@ -191,13 +248,13 @@ namespace desk {
     // group's tab shown is followed too (a tab picked by Ctrl+Tab). Whether the followed tab changed.
     fn note_focus { mut focus: Focus, layout: ui::DockLayout, root: u8, focused: u8 } -> bool {
         let before = focus.tab
-        if focused != ui::DOCK_NONE { focus.any = focused }
         if focused != ui::DOCK_NONE and is_thread_group{ layout, group = focused } {
-            focus.group = focused
+            set_focus_group{ &focus, layout, group = focused }
             focus.root = root
         }
-        if focus.root == root and ui::is_dock_group_in{ layout, node = focus.group, root } {
-            let shown = layout.nodes[focus.group].shown
+        let group = get_focus_group{ layout, focus }
+        if focus.root == root and ui::is_dock_group_in{ layout, node = group, root } {
+            let shown = layout.nodes[group].shown
             if is_thread_tab{ tab = shown } { focus.tab = shown }
         }
         return focus.tab != before
@@ -207,8 +264,9 @@ namespace desk {
     // shown in the thread group focused last when it is a thread's, else none (0).
     fn find_followed_tab { layout: ui::DockLayout, focus: Focus } -> u64 {
         if focus.tab != 0 and ui::find_dock_group{ layout, tab = focus.tab } != null { return focus.tab }
-        if ui::is_dock_group{ layout, node = focus.group } {
-            let shown = layout.nodes[focus.group].shown
+        let group = get_focus_group{ layout, focus }
+        if ui::is_dock_group{ layout, node = group } {
+            let shown = layout.nodes[group].shown
             if is_thread_tab{ tab = shown } { return shown }
         }
         return 0

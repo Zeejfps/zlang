@@ -106,7 +106,7 @@ namespace desk {
         }
         show_thread_tree{ &ui, &app, &mailbox, &mem, followed }
         {
-            let bottom = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0,
+            let bottom = ui::begin_row{ &ui, opts = ui::Opts{ id = "threads foot", box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0, align_y = ui::Align::center,
                 border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
             if ui::add_button{ &ui, label = tr::threads_add_project{ lang }, opts = ui::Opts{ id = "add project", icon = ui::lucide::folder_plus, tip = tr::threads_add_project_tooltip{ lang }, box = ui::Box{ width = ui::GROW, .. }, .. } } { open_add_project{ &app, server = followed.server } }
             if add_icon_button{ &ui, id = "add server", icon = ui::lucide::server_plus, tip = tr::threads_add_server_tooltip{ lang } } { open_add_server{ &app } }
@@ -1796,7 +1796,8 @@ namespace desk {
 
     // ---- the thread group with no tab
 
-    fn show_empty_group { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    // "No thread open", and New thread · Ctrl+N, whose thread opens in this group (`group`).
+    fn show_empty_group { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, group: u8 } {
         let t = ui.theme
         let lang = ui.lang
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 10.0, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
@@ -1805,7 +1806,7 @@ namespace desk {
         let keys = ui::take_text{ &ui }
         ui::write_fmt{ &ui, text = tr::group_new_thread{ lang, keys, _ } }
         let label = ui::take_text{ &ui }
-        if ui::add_button{ &ui, label, opts = ui::Opts{ id = "new thread here", icon = ui::lucide::message_square_plus, .. } } { ask_thread{ &app, &mailbox, &mem } }
+        if ui::add_button{ &ui, label, opts = ui::Opts{ id = "new thread here", icon = ui::lucide::message_square_plus, .. } } { ask_thread_here{ &app, &mailbox, &mem, group } }
         ui::end{ &ui, scope = col }
     }
 }

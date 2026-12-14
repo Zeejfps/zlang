@@ -27,6 +27,22 @@
 use std::{Mem, alloc, heap, json, list, sync}
 
 namespace desk {
+    // A layout saved besides Default (the View menu's layouts, PLAN.md §6.1): Review, Threads and
+    // Todos hidden, Changes 640 units wide beside the thread group, for reading a thread's changes.
+    // Default stays the current one.
+    fn add_demo_layouts { mut app: App } -> ! {
+        if app.layouts.named.len > 1 { return }
+        let mut review = make_default_layout{}
+        _ = ui::hide_dock_tab{ layout = &review, tab = TAB_THREADS }
+        _ = ui::hide_dock_tab{ layout = &review, tab = TAB_TODOS }
+        if let g = ui::find_dock_group{ layout = review, tab = TAB_CHANGES } { _ = ui::set_dock_size{ layout = &review, node = g, size = ui::SplitSize::keep{ size = 640.0 } } }
+        let mut item = NamedLayout{ saved = review, live = review, .. }
+        let name: []u8 = "Review"
+        for c at i in name { item.name[i] = c }
+        item.name_len = name.len
+        try list::push{ list = &app.layouts.named, item }
+    }
+
     // Thread 9's slot's files, as the server would list them.
     const DEMO_FILES: [12][]u8 = [
         ".gitignore", "README.md", "ctxlang/docs/quickref.md", "ctxlang/std/json.ctx", "ctxlang/std/tests/json_test.ctx",
@@ -116,6 +132,7 @@ namespace desk {
         try add_demo_roles{ &app }
         try add_demo_composer{ &app }
         try add_demo_todos{ &app }
+        try add_demo_layouts{ &app }
         c.listings = 1
         let s = find_server{ &app, server = local }
         s.was = client::State::connected
