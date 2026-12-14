@@ -858,7 +858,7 @@ namespace client_tests {
     }
 
     #test
-    fn a_projects_todo_lists_are_kept_live { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    fn a_projects_todo_list_is_kept_live { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
@@ -872,8 +872,8 @@ namespace client_tests {
         @expect(&t, not p.ready)
 
         // Whole, in two pieces.
-        try post{ &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":4,\"lists\":[{\"id\":1,\"name\":\"L\"}],\"groups\":[{\"id\":1,\"list\":1,\"name\":\"G\"}],\"items\":[{\"id\":1,\"group\":1,\"text\":\"a\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":5}],\"first\":true,\"last\":false}" }
-        try post{ &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":4,\"lists\":[],\"groups\":[],\"items\":[{\"id\":2,\"group\":1,\"text\":\"b\",\"state\":\"done\",\"threads\":[7],\"by\":{\"type\":\"device\",\"device\":2},\"time\":6}],\"first\":false,\"last\":true}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":4,\"groups\":[{\"id\":1,\"name\":\"G\"}],\"items\":[{\"id\":1,\"group\":1,\"text\":\"a\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":5}],\"first\":true,\"last\":false}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":4,\"groups\":[],\"items\":[{\"id\":2,\"group\":1,\"text\":\"b\",\"state\":\"done\",\"threads\":[7],\"by\":{\"type\":\"device\",\"device\":2},\"time\":6}],\"first\":false,\"last\":true}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, p.ready and p.model.version == 4)
         @expect(&t, items_of{ &mem, p = p.* } == "a,b,")
@@ -895,7 +895,7 @@ namespace client_tests {
         let again = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         let whole: []u8 = again
         @expect(&t, whole == "{\"type\":\"subscribe_todos\",\"project\":1,\"after\":0}\n")
-        try post{ &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":8,\"lists\":[{\"id\":1,\"name\":\"L\"}],\"groups\":[],\"items\":[],\"first\":true,\"last\":true}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":8,\"groups\":[],\"items\":[],\"first\":true,\"last\":true}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, p.ready and p.model.version == 8 and p.model.items.len == 0 and p.model.groups.len == 0)
 
@@ -907,21 +907,21 @@ namespace client_tests {
         @expect(&t, from == "{\"type\":\"subscribe_todos\",\"project\":1,\"after\":8}\n")
 
         // A change asked for, and what it added.
-        let first = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ list = 1, name = "H", at = null, id = null } }
+        let first = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ name = "H", at = null, id = null } }
         let change = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         let text: []u8 = change
-        @expect(&t, text == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"add_group\",\"list\":1,\"name\":\"H\"}}\n")
+        @expect(&t, text == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"add_group\",\"name\":\"H\"}}\n")
         // Each add's id goes with its own request: two queued, the first made 4 and the second
         // failed; then two that worked, their replies taken in one go.
-        let second = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ list = 9, name = "I", at = null, id = null } }
+        let second = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_item{ group = 9, text = "I", notes = null, at = null, id = null } }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"project\":1,\"made\":4}" }
-        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"todo list 9 was deleted\"}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"group 9 was deleted\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, client::take_made_todo{ client = &c, request = second } == null)
         @expect(&t, client::take_made_todo{ client = &c, request = first } == 4)
         @expect(&t, client::take_made_todo{ client = &c, request = first } == null)
-        let third = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_list{ name = "M", id = null } }
-        let fourth = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_list{ name = "N", id = null } }
+        let third = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ name = "M", at = null, id = null } }
+        let fourth = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_item{ group = 0, text = "N", notes = null, at = null, id = null } }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"project\":1,\"made\":2}" }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"project\":1,\"made\":3}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
@@ -969,7 +969,7 @@ namespace client_tests {
         @expect(&t, not dropped.ok and dropped.why[..dropped.why_len] == client::DROPPED)
         // Its reply came on the old connection, which dropped before the window took it: the
         // reply wins, with what it made.
-        let made_late = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_list{ name = "late", id = null } }
+        let made_late = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_item{ group = 0, text = "late", notes = null, at = null, id = null } }
         _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"project\":1,\"made\":9}" }
         try sync::with{ guarded = &mailbox, run = reconnect{ _ } }

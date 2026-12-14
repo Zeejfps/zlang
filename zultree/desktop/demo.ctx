@@ -17,10 +17,10 @@
 // notifications to try (ui/PLAN.md §12.17). The composer's (PLAN.md §6.3): thread 9's first message
 // has a picture (made here, as fetched), its slot's files are listed for `@`, and zlang has two
 // saved roles for Add agent; thread 13's last message waits for its agent's next turn. The todo
-// lists (PLAN.md §6.4, add_demo_todos): zlang has two, the first of three groups whose items are
-// open, done and dropped, with notes and linked threads, changed by you, by Device 2, on the
-// server's computer and by Claude 1 and Codex 2 of thread 9; kotor has one. With --demo-notice an
-// agent of thread 12 ticks one too. Changes (PLAN.md §6.5, answer_demo_asks): what the client asks
+// lists (PLAN.md §6.4, add_demo_todos): zlang's has two tasks at its top level and three groups,
+// the first folded, whose tasks are open, done and dropped, with notes and linked threads, changed
+// by you, by Device 2, on the server's computer and by Claude 1 and Codex 2 of thread 9; kotor's
+// has a group. With --demo-notice an agent of thread 12 ticks one too. Changes (PLAN.md §6.5, answer_demo_asks): what the client asks
 // of thread 9's changes, a stop and a revert, answered here. No message goes anywhere: the data is
 // the client's alone.
 
@@ -158,6 +158,8 @@ namespace desk {
         }
         let sh = hash_server{ address = get_server_address{ app, server = local } }
         _ = set_folded{ settings = &app.settings, server = sh, project = 2, folded = true }
+        // Todos: zlang's Transcript group, its tasks nearly all done, folded.
+        _ = set_group_folded{ settings = &app.settings, server = sh, project = 1, group = 1, folded = true }
         // A laptop that dropped: what arrived stays, greyed; its project and thread 1 have the
         // same ids as This machine's.
         if servers < 2 { return }
@@ -619,11 +621,12 @@ namespace desk {
 }
 
 namespace desk {
-    // A made-up todo item: its id, group, text, state, notes, linked threads (0: none), who
-    // changed it last and how long ago (milliseconds).
+    // A made-up todo task: its id, group (todos::TOP: the top level), text, state, notes, linked
+    // threads (0: none), who changed it last and how long ago (milliseconds).
     struct DemoItem { id: u64, group: u64, text: []u8, state: proto::TodoState = proto::TodoState::open, notes: []u8 = "", links: [3]u64 = [0; 3], by: proto::By = proto::By::you, ago: u64 = 0 }
 
-    const DEMO_ITEMS: [11]DemoItem = [
+    const DEMO_ITEMS: [12]DemoItem = [
+        DemoItem{ id = 12, group = todos::TOP, text = "Decide what M9 starts with", by = proto::By::agent{ thread = 9, agent = 1 }, ago = 2 * HOUR_MS, .. },
         DemoItem{ id = 1, group = 1, text = "Agents told apart, by name and colour", state = proto::TodoState::done, ago = 2 * DAY_MS, .. },
         DemoItem{ id = 2, group = 1, text = "Tool calls as blocks that open", state = proto::TodoState::done, by = proto::By::agent{ thread = 9, agent = 1 }, ago = DAY_MS, .. },
         DemoItem{ id = 3, group = 1, text = "Approval cards: every kind, why, who answered", notes = DEMO_NOTES, links = [13, 0, 0], by = proto::By::agent{ thread = 9, agent = 2 }, ago = 3 * HOUR_MS, .. },
@@ -633,7 +636,7 @@ namespace desk {
         DemoItem{ id = 7, group = 2, text = "Changes by agents marked with the agent's colour", state = proto::TodoState::done, links = [9, 0, 0], by = proto::By::agent{ thread = 9, agent = 1 }, ago = 10 * SECOND_MS, .. },
         DemoItem{ id = 8, group = 3, text = "Long diffs without slowing down", ago = 6 * HOUR_MS, .. },
         DemoItem{ id = 9, group = 3, text = "Revert to this turn from the diff", by = proto::By::you, ago = 7 * HOUR_MS, .. },
-        DemoItem{ id = 10, group = 4, text = "std can't flush a file to the disk (no fsync)", notes = "PLAN.md §4.7: a power cut can lose what the system hadn't written out yet.", ago = 3 * DAY_MS, .. },
+        DemoItem{ id = 10, group = todos::TOP, text = "std can't flush a file to the disk (no fsync)", notes = "PLAN.md §4.7: a power cut can lose what the system hadn't written out yet.", ago = 3 * DAY_MS, .. },
         DemoItem{ id = 11, group = 5, text = "Saving throws round down", ago = 4 * DAY_MS, .. },
     ]
 
@@ -643,18 +646,16 @@ namespace desk {
         \\- an edit's files and what it would write
         \\- a plan, as markdown
 
-    // zlang's todo lists, M7 (Transcript, Todos, Diff view) and Friction (std), and kotor's,
-    // Parity (Combat), as the server would send them whole.
+    // zlang's todo list (two tasks at the top level; Transcript, Todos and Diff view) and kotor's
+    // (Combat), as the server would send them whole.
     fn add_demo_todos { mut app: App } -> ! {
-        let lists: [3]proto::TodoList = [proto::TodoList{ id = 1, name = "M7: the desktop app" }, proto::TodoList{ id = 2, name = "Friction" }, proto::TodoList{ id = 3, name = "Parity" }]
-        let groups: [5]proto::TodoGroup = [
-            proto::TodoGroup{ id = 1, list = 1, name = "Transcript" }, proto::TodoGroup{ id = 2, list = 1, name = "Todos" }, proto::TodoGroup{ id = 3, list = 1, name = "Diff view" },
-            proto::TodoGroup{ id = 4, list = 2, name = "std" }, proto::TodoGroup{ id = 5, list = 3, name = "Combat" },
+        let groups: [4]proto::TodoGroup = [
+            proto::TodoGroup{ id = 1, name = "Transcript" }, proto::TodoGroup{ id = 2, name = "Todos" }, proto::TodoGroup{ id = 3, name = "Diff view" },
+            proto::TodoGroup{ id = 5, name = "Combat" },
         ]
         for project in [@as(u32, 1), @as(u32, 2)] {
             let mut p = client::ProjectTodos{ project, model = todos::new_model{ heap = app.heap }, ready = true, .. }
-            for l in lists { if (l.id == 3) == (project == 2) { try todos::push_list{ model = &p.model, from = l } } }
-            for g in groups { if (g.list == 3) == (project == 2) { try todos::push_group{ model = &p.model, from = g } } }
+            for g in groups { if (g.id == 5) == (project == 2) { try todos::push_group{ model = &p.model, from = g } } }
             for d in DEMO_ITEMS {
                 if (d.group == 5) != (project == 2) { continue }
                 let time = if app.now > d.ago { app.now - d.ago } else { 0 }

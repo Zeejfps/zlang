@@ -6,16 +6,19 @@
 // the folder `--app-data` names. It is written whole to `settings.json.new`, then renamed over the
 // old, whenever a setting or the layout changes.
 //
-//   {"version":3,"theme":"system","language":"","notifications":true,"current":1,
+//   {"version":4,"theme":"system","language":"","notifications":true,"current":1,
 //    "layouts":[{"name":"","saved":DOCK,"live":DOCK},{"name":"Review","saved":DOCK,"live":DOCK}],
 //    "folds":[{"server":HASH},{"server":HASH,"project":3}],
+//    "todo_folds":[{"server":HASH,"project":3,"group":7}],
 //    "servers":[{"address":"100.64.0.7:7421","name":"build box","named":true}]}
 //
 // `language` is a BCP 47 tag, empty for the system's. `notifications`: whether a turn's end and an
 // agent's approval are notified of (ui/PLAN.md §12.17); a file without it (version 2's first
 // files) has them on. `folds` are the servers and projects folded
 // in Threads: a server by the hash of its address (hash_server), a project by its server's and its
-// id; version 1's files have none. `servers` are the servers paired with (servers.ctx), in their
+// id; version 1's files have none. `todo_folds` are the groups folded in Todos (PLAN.md §6.4), each
+// by its server's hash, its project and its id: this app's alone, never the server's; versions 1
+// to 3's files have none. `servers` are the servers paired with (servers.ctx), in their
 // order, This machine not among them: each one's address, name, and whether the name was typed
 // (else it is the machine's the server said, or its address); their tokens are in tokens.json
 // (tokens.ctx), not here; versions 1 and 2's files have none. The first layout is Default, whose name is
@@ -28,14 +31,18 @@
 use std::{Fs, Mem, Proc, alloc, fs, heap, json, list, proc, slice}
 
 namespace desk {
-    const SETTINGS_VERSION: i64 = 3
+    const SETTINGS_VERSION: i64 = 4
     const SETTINGS_FILE: []u8 = "settings.json"
-    // The most folds kept; one more drops the oldest.
+    // The most folds kept, in Threads and in Todos; one more drops the oldest.
     const FOLDS_MOST: usize = 256
+    const TODO_FOLDS_MOST: usize = 1024
 
     // A server or a project folded in Threads: the hash of the server's address (hash_server), and
     // the project's id (0: the server itself; a project's id is never 0).
     struct Fold { server: u64 = 0, project: u32 = 0 }
+
+    // A group folded in Todos: the hash of its server's address, its project, its id.
+    struct TodoFold { server: u64 = 0, project: u32 = 0, group: u64 = 0 }
 
     // The most servers remembered: room for them, This machine and a --server's in a run.
     const REMEMBERED_MOST: usize = SERVERS_MOST - 2
@@ -44,11 +51,13 @@ namespace desk {
     struct Remembered { address: [80]u8 = [0; 80], address_len: usize = 0, name: [128]u8 = [0; 128], name_len: usize = 0, named: bool = false }
 
     // The settings: the theme, the language's tag (empty: the system's), whether desktop
-    // notifications are shown (notices.ctx), and what is folded in Threads, the oldest first.
+    // notifications are shown (notices.ctx), and what is folded in Threads and in Todos, the
+    // oldest first.
     struct Settings {
         theme: ui::ThemeChoice = ui::ThemeChoice::system, lang: [16]u8 = [0; 16], lang_len: usize = 0,
         notify: bool = true,
         folds: [FOLDS_MOST]Fold = [Fold{ .. }; FOLDS_MOST], fold_count: usize = 0,
+        todo_folds: [TODO_FOLDS_MOST]TodoFold = [TodoFold{ .. }; TODO_FOLDS_MOST], todo_fold_count: usize = 0,
         remembered: [SERVERS_MOST]Remembered = [Remembered{ .. }; SERVERS_MOST], remembered_count: usize = 0,
     }
 
@@ -85,6 +94,33 @@ namespace desk {
         }
         settings.folds[settings.fold_count] = Fold{ server, project }
         settings.fold_count = settings.fold_count + 1
+        return true
+    }
+
+    fn is_group_folded { settings: Settings, server: u64, project: u32, group: u64 } -> bool {
+        for f in settings.todo_folds[..settings.todo_fold_count] { if f.server == server and f.project == project and f.group == group { return true } }
+        return false
+    }
+
+    // Folds or unfolds a group of Todos; whether that changed anything. A fold past
+    // TODO_FOLDS_MOST drops the oldest.
+    fn set_group_folded { mut settings: Settings, server: u64, project: u32, group: u64, folded: bool } -> bool {
+        let n = settings.todo_fold_count
+        for i in 0..n {
+            let f = settings.todo_folds[i]
+            if f.server != server or f.project != project or f.group != group { continue }
+            if folded { return false }
+            for k in i..n - 1 { settings.todo_folds[k] = settings.todo_folds[k + 1] }
+            settings.todo_fold_count = n - 1
+            return true
+        }
+        if not folded { return false }
+        if n == TODO_FOLDS_MOST {
+            for k in 0..n - 1 { settings.todo_folds[k] = settings.todo_folds[k + 1] }
+            settings.todo_fold_count = n - 1
+        }
+        settings.todo_folds[settings.todo_fold_count] = TodoFold{ server, project, group }
+        settings.todo_fold_count = settings.todo_fold_count + 1
         return true
     }
 
@@ -205,6 +241,19 @@ namespace desk {
                 try json::write_key{ &writer, key = "project" }
                 try json::write_u64{ &writer, n = @as(u64, f.project) }
             }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        try json::write_key{ &writer, key = "todo_folds" }
+        try json::begin_array{ &writer }
+        for f in settings.todo_folds[..settings.todo_fold_count] {
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "server" }
+            try json::write_u64{ &writer, n = f.server }
+            try json::write_key{ &writer, key = "project" }
+            try json::write_u64{ &writer, n = @as(u64, f.project) }
+            try json::write_key{ &writer, key = "group" }
+            try json::write_u64{ &writer, n = f.group }
             try json::end_object{ &writer }
         }
         try json::end_array{ &writer }
@@ -341,6 +390,16 @@ namespace desk {
                     let got = try read_fold{ &reader }
                     if let f = got { _ = set_folded{ &settings, server = f.server, project = f.project, folded = true } }
                 }
+            } else if json::match_string{ text = name, s = "todo_folds" } {
+                if not (try json::read_token{ &reader } is begin_array) { return bad_settings }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if not (item is begin_object) { return bad_settings }
+                    // One without all three numbers, or with one that does not fit, is left out.
+                    let got = try read_todo_fold{ &reader }
+                    if let f = got { _ = set_group_folded{ &settings, server = f.server, project = f.project, group = f.group, folded = true } }
+                }
             } else if json::match_string{ text = name, s = "servers" } {
                 if not (try json::read_token{ &reader } is begin_array) { return bad_settings }
                 while true {
@@ -427,6 +486,41 @@ namespace desk {
         let s = server ifnull { return null }
         if not whole or project > 4294967295 { return null }
         return Fold{ server = s, project = @as(u32, project) }
+    }
+
+    // A group's fold as read, its object's opening read; null for one without its server, project
+    // or group, or with a number that is not one or does not fit.
+    fn read_todo_fold { mut reader: json::Reader } -> !?TodoFold {
+        let mut server: ?u64 = null
+        let mut project: ?u64 = null
+        let mut group: ?u64 = null
+        let mut whole = true
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_settings }
+            let which: u8 = if json::match_string{ text = name, s = "server" } { 1 } else if json::match_string{ text = name, s = "project" } { 2 } else if json::match_string{ text = name, s = "group" } { 3 } else { 0 }
+            if which == 0 {
+                try json::skip_value{ &reader }
+                continue
+            }
+            let value = try json::read_token{ &reader }
+            let number{ text = digits } = value else {
+                if value is begin_object or value is begin_array { return bad_settings }
+                whole = false
+                continue
+            }
+            let n = json::decode_u64{ text = digits } iferr {
+                whole = false
+                continue
+            }
+            if which == 1 { server = n } else if which == 2 { project = n } else { group = n }
+        }
+        let s = server ifnull { return null }
+        let p = project ifnull { return null }
+        let g = group ifnull { return null }
+        if not whole or p > 4294967295 { return null }
+        return TodoFold{ server = s, project = @as(u32, p), group = g }
     }
 
     // A remembered server as read, its object's opening read.

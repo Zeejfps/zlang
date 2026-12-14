@@ -1,44 +1,53 @@
-// The Todos panel (PLAN.md §6.4): a project's todo lists (zultree/core's todos.ctx, kept live by
-// the client), the project of the thread tab focused last unless another is picked.
+// The Todos panel (PLAN.md §6.4): a project's one todo list (zultree/core's todos.ctx, kept live
+// by the client), the project of the thread tab focused last unless another is picked.
 //
-//  - Its bar: the project (a combo, with several), the list (a combo), New list, and the list's
-//    menu (Rename list…, Add group, Delete list…). Under it, each change the server refused, with
-//    its words and what you wrote, to copy (TodoRefusal).
-//  - The list's groups and their items, as a row list (ui/PLAN.md §12.11: only the rows in view
-//    are recorded, so a list of any length shows): a group's heading (its name, how many of its
-//    items are done, Add item, its menu), its items, then a row that adds an item to it; after
-//    the last group a row that adds a group. While the lists are not whole (a snapshot coming in
-//    pieces) it says they are being read.
-//  - An item: a tick box (a click: done or open; Shift+click: dropped or open), its text (dropped:
+//  - Its top: the project (a combo, where there are several), then "Add a task…", a field always
+//    there: Enter adds what it holds at the end of the top level, and it stays for the next; New
+//    group beside it. Under them, each change the server refused, with its words and what you
+//    wrote, to copy (TodoRefusal).
+//  - The list as a row list (ui/PLAN.md §12.11: only the rows in view are recorded, so a list of
+//    any length shows): the top level's tasks first, then each group: its heading (a chevron, its
+//    name, how many of its tasks are done of those not dropped, Add task, its menu) and, unless it
+//    is folded, its tasks. A group is folded for this app alone: the fold is kept in the settings
+//    (settings.ctx, by server, project and group), not on the server. An empty list says how to
+//    begin. While the list is not whole (a snapshot coming in pieces) it says it is being read.
+//  - A task: a tick box (a click: done or open; Shift+click: dropped or open), its text (dropped:
 //    in the disabled colour), the threads linked to it (a click opens one), its notes' button, a
 //    dot of who changed it last (an agent's colour, as the transcript's; another device's or the
-//    server's computer's muted; yours a ring) with who and when in its tooltip, and its menu.
-//    Its notes fold out under it: a multi-line editor, Save (Ctrl+Enter) and Revert.
-//  - Editing in place: an item's text and a group's name (double click, Enter or F2; Enter saves,
-//    Escape leaves it, leaving the field saves it), a new item and a new group (Enter adds; a new
-//    item's field stays for the next, a new group's opens its first item's once it is made).
-//  - Moving: an item dragged (its ghost the dock's card, the place it lands a line in the accent
-//    colour) to a place in any group of the list; Alt+Up and Alt+Down, past a group's end into the
-//    next group; the menu's Move to group, any list's. A group moves by Alt+Up and Alt+Down and
-//    its menu.
+//    server's computer's muted; yours a ring) with who and when in its tooltip, and its menu. A
+//    group's tasks are set in under its heading. Its notes fold out under it: a multi-line editor,
+//    Save (Ctrl+Enter) and Revert.
+//  - Editing in place: a task's text and a group's name (Enter or F2, a double click; Enter saves,
+//    Escape leaves it, leaving the field saves it), a new task of a group (its Add task, or Insert:
+//    a field at the group's end that stays for the next), a new group (New group: a field at the
+//    end; once the server made it, its first task's field opens).
+//  - Moving: a task dragged (its ghost the dock's card, the place it lands a line in the accent
+//    colour) to a place at the top level or in any group: on a task, before or after it; on a
+//    group's heading, its upper half the end of what is above it, its lower half the group's first
+//    place. Alt+Up and Alt+Down, past the top level's or a group's end into the next; the menu's
+//    Move to, the top level or any group; a folded group a task moves into, any way, unfolds to
+//    show it. A group moves by
+//    Alt+Up and Alt+Down and its menu.
 //  - The keys: Up and Down from row to row (the list is one tab stop, the row focused last, else
-//    the first in view), Space ticks, Shift+Space drops, Enter and F2 edit, Right and Left show and
-//    hide the notes, Insert adds an item to the row's group, Delete deletes an item (a group asks
-//    first), the Menu key opens the row's menu. A focused row that goes gives the focus to the row
-//    now in its place.
-//  - Races: everything kept across frames names its project, list, group, item and thread by id,
-//    never by a row's place; a place a change sends (a move, a drop) is found in the rows made
-//    from the model as it is that frame, its item and target checked to be there, and a drop in a
-//    frame whose rows changed sends nothing. A field opened and left untouched sends nothing. A
-//    change the server refuses (an item deleted meanwhile) shows its words and keeps what you
-//    wrote; a field or notes whose project, list, group or item goes while you write in them keep
-//    it the same way, judged only once the project's lists are whole.
-//  - Dialogs of a fixed size (show_todo_dialog, in the main window): New list, Rename list, and
-//    Delete list or group, each with a line for the server's answer.
+//    the first in view), Space ticks (on a heading: folds or unfolds), Shift+Space drops, Enter
+//    and F2 edit, Right and Left show and hide a task's notes and unfold and fold a group, Insert
+//    adds a task to the row's group (at the top level: to "Add a task…"), Delete deletes a task
+//    (a group asks first), the Menu key opens the row's menu. A focused row that goes gives the
+//    focus to the row now in its place.
+//  - Races: everything kept across frames names its project, group, task and thread by id, never
+//    by a row's place; a place a change sends (a move, a drop) is found in the rows made from the
+//    model as it is that frame, its task and target checked to be there, and a drop in a frame
+//    whose rows changed sends nothing. A field opened and left untouched sends nothing. A change
+//    the server refuses (a task deleted meanwhile) shows its words and keeps what you wrote; a
+//    field or notes whose project, group or task goes while you write in them keep it the same
+//    way, judged only once the project's list is whole.
+//  - A dialog of a fixed size (show_todo_dialog, in the main window): Delete group, which asks
+//    whether its tasks move to the top level (the default: nothing is lost) or go with it, with a
+//    line for the server's answer.
 //
 // What a frame does is in proportion to the rows in view: the rows, their places by key and the
-// groups' counts are made once a change of the model, the list or the panel's looks; a delete's
-// counts once a version of the model.
+// sections' counts are made once a change of the model, the project, a fold or the panel's looks;
+// a delete's count once a version of the model.
 
 use std::{Mem, heap, list, map, sync}
 
@@ -46,101 +55,105 @@ namespace desk {
     const TODO_DRAG: []u8 = "todo item"
     const TODO_MENU: []u8 = "todo menu"
     const TODO_NAME_MOST: usize = 1000
-    // The rows' keys' kinds (make_tree_key).
+    // The rows' keys' kinds (make_todo_key).
     const TODO_GROUP: u64 = 21
     const TODO_ITEM: u64 = 22
     const TODO_ADD_ITEM: u64 = 23
     const TODO_ADD_GROUP: u64 = 24
-    const TODO_NO_GROUPS: u64 = 25
     // How near the list's top or bottom edge a drag scrolls it, and how far a frame (units).
     const TODO_EDGE: f32 = 32.0
     const TODO_STEP: f32 = 12.0
+    // How far a group's tasks are set in under its heading (units).
+    const TODO_INDENT: f32 = 18.0
 
-    // A row of the list: a group's heading, an item, the row that adds an item to a group, the
-    // row that adds a group, or the note that the list has no groups. `index`: the group's or the
-    // item's place in the model's list, valid only in the frame the rows were made or checked in
-    // (they are made again whenever the model changes); `group` and `item` their ids; `at` an
-    // item's place in its group, a group's in the list (`place`); `count` its group's items,
-    // `done` and `live` those done and those not dropped; `version` what the row's height depends
-    // on.
-    enum TodoRowKind: u8 { group, item, add_item, add_group, no_groups }
+    // A row of the list: a group's heading, a task, the field that adds a task to a group, or the
+    // field that adds a group. `index`: the group's or the task's place in the model's list,
+    // valid only in the frame the rows were made or checked in (they are made again whenever the
+    // model changes); `group` and `item` their ids (a task's group todos::TOP at the top level);
+    // `section` the row's part of the list (0 the top level, k + 1 the group k); `at` a task's
+    // place in its section; `count` its section's tasks, `done` and `live` those done and those
+    // not dropped; `folded` a heading's group folded; `version` what the row's height depends on.
+    enum TodoRowKind: u8 { group, item, add_item, add_group }
     struct TodoRow {
-        kind: TodoRowKind = TodoRowKind::group, index: usize = 0, group: u64 = 0, item: u64 = 0, at: u32 = 0, place: u32 = 0,
-        count: u32 = 0, done: u32 = 0, live: u32 = 0, version: u32 = 0,
+        kind: TodoRowKind = TodoRowKind::group, index: usize = 0, group: u64 = 0, item: u64 = 0, section: u32 = 0, at: u32 = 0,
+        count: u32 = 0, done: u32 = 0, live: u32 = 0, folded: bool = false, version: u32 = 0,
     }
 
-    // The field written in place: an item's text, a group's name, a new item of a group, a new
-    // group of the list (`id`: the item, the group, the group, the list); its project; whether it
-    // takes the focus next frame, whether it had it last frame (leaving it saves an edit) and the
-    // frame it was last drawn in (a field not drawn, its row scrolled away or its lists being read
-    // again, isn't left by losing the focus); the editor's version when it opened (its text then
-    // is TodoPanel.edit_from).
+    // The field written in place: a task's text, a group's name, a new task of a group, a new
+    // group (`id`: the task, the group, the group, 0); its project; whether it takes the focus
+    // next frame, whether it had it last frame (leaving it saves an edit) and the frame it was
+    // last drawn in (a field not drawn, its row scrolled away or its list being read again, isn't
+    // left by losing the focus); the editor's version when it opened (its text then is
+    // TodoPanel.edit_from).
     enum TodoEditKind: u8 { none, item_text, group_name, new_item, new_group }
     struct TodoEdit { kind: TodoEditKind = TodoEditKind::none, id: u64 = 0, project: ProjectRef = ProjectRef{ .. }, focus: bool = false, had_focus: bool = false, seen: u64 = 0, version: u32 = 0 }
 
-    // An item's notes being written: the item, its editor, the hash of the notes it began from
+    // A task's notes being written: the task, its editor, the hash of the notes it began from
     // (`base`: the server's as the editor last matched them), whether it is folded out, whether
     // its editor takes the focus next frame, and the save it waits for (0: none).
     struct TodoNotes { project: ProjectRef, item: u64, edit: ui::TextEdit, base: u64, open: bool = true, focus: bool = false, waiting: u32 = 0 }
 
     // A change asked for and not answered yet: its request, what it was, its project, what it
-    // was to (the item, the group, the list), and what you wrote, kept until it is answered.
-    enum TodoAskKind: u8 { other, new_list, rename_list, delete_list, new_group, rename_group, delete_group, new_item, edit_text, edit_notes }
+    // was to (the task, the group), and what you wrote, kept until it is answered.
+    enum TodoAskKind: u8 { other, new_group, rename_group, delete_group, new_item, edit_text, edit_notes }
     struct TodoAsk { request: u32, kind: TodoAskKind, project: ProjectRef, target: u64, text: list::List(u8, heap::Heap) }
 
-    // A change that didn't go through: what it was, why (the server's words; empty: its item, group
-    // or list went while it was written), and what you wrote.
-    struct TodoRefusal { kind: TodoAskKind, why: list::List(u8, heap::Heap), text: list::List(u8, heap::Heap) }
+    // A change that didn't go through: what it was, why (the server's words; empty: its task or
+    // group went while it was written), and what you wrote.
+    // `unsent`: it never went, its server not reached (its words are the panel's then).
+    struct TodoRefusal { kind: TodoAskKind, why: list::List(u8, heap::Heap), text: list::List(u8, heap::Heap), unsent: bool = false }
 
-    // The dialog open: what it does, to which project, list and group; the name typed; the
-    // request it waits for (0: none) and the server's answer when it refused; for a delete, what
-    // goes, counted at a version of the model (`counted`: its stamp).
-    enum TodoDialogKind: u8 { new_list, rename_list, delete_list, delete_group }
+    // The dialog open (Delete group): its project and group; the group's name; whether its tasks
+    // go with it (`with_items`: 1; 0, the default, moves them to the top level); the request it
+    // waits for (0: none) and the server's answer when it refused; the group's tasks, counted at a
+    // version of the model (`counted`: its stamp).
     struct TodoDialog {
-        open: bool = false, kind: TodoDialogKind = TodoDialogKind::new_list, project: ProjectRef = ProjectRef{ .. }, list: u64 = 0, group: u64 = 0,
-        name: [1000]u8 = [0; 1000], len: usize = 0, request: u32 = 0, why: [512]u8 = [0; 512], why_len: usize = 0,
-        counted: u64 = 0, group_count: i64 = 0, item_count: i64 = 0,
+        open: bool = false, project: ProjectRef = ProjectRef{ .. }, group: u64 = 0,
+        name: [1000]u8 = [0; 1000], len: usize = 0, with_items: i32 = 0, request: u32 = 0, why: [512]u8 = [0; 512], why_len: usize = 0,
+        counted: u64 = 0, item_count: i64 = 0,
     }
 
-    // The list picked in a project.
-    struct TodoPick { project: ProjectRef, list: u64 }
-
-    // Where a dragged item would land: before or after an item, first or last in a group (`id`:
-    // the item or the group).
+    // Where a dragged task would land: before or after a task (`id`: the task), first or last in a
+    // section (`id`: its group, todos::TOP for the top level).
     enum TodoDropKind: u8 { before, after, first, last }
     struct TodoDrop { kind: TodoDropKind, id: u64 }
 
-    // The row a menu was opened on, by its kind and ids: found again in each frame's rows.
-    // The project and list it was opened in: shown with another (a thread of another server or
-    // project followed meanwhile), it closes and acts on nothing.
-    struct TodoMenu { kind: TodoRowKind = TodoRowKind::group, group: u64 = 0, item: u64 = 0, keyed: bool = false, project: ProjectRef = ProjectRef{ .. }, list: u64 = 0 }
+    // The row a menu was opened on, by its kind and ids: found again in each frame's rows. The
+    // project it was opened in: shown with another (a thread of another server or project
+    // followed meanwhile), it closes and acts on nothing.
+    struct TodoMenu { kind: TodoRowKind = TodoRowKind::group, group: u64 = 0, item: u64 = 0, keyed: bool = false, project: ProjectRef = ProjectRef{ .. } }
 
     // What the rows were made from: when any of it changes, they are made again.
-    struct TodoStamp { project: ProjectRef = ProjectRef{ .. }, list: u64 = 0, version: u64 = 0, looks: u32 = 0, items: usize = 0, groups: usize = 0 }
+    struct TodoStamp { project: ProjectRef = ProjectRef{ .. }, version: u64 = 0, looks: u32 = 0, items: usize = 0, groups: usize = 0 }
 
     // The panel's state, kept while the app runs.
     struct TodoPanel {
         project: ProjectRef = ProjectRef{ .. }, followed: ThreadRef = ThreadRef{ .. },
-        picks: list::List(TodoPick, heap::Heap),
         rows: ui::RowCache, row_list: list::List(TodoRow, heap::Heap), keys: list::List(u64, heap::Heap),
         // Each row's place by its key; what the rows were made from, whether any were, whether
-        // they were made this frame; what the panel shows besides the model (a field, notes).
+        // they were made this frame; what the panel shows besides the model (a field, notes, a
+        // fold).
         at_key: map::Map(u64, u32, heap::Heap), stamp: TodoStamp = TodoStamp{ .. }, built: bool = false, rebuilt: bool = false, looks: u32 = 0,
-        // The list's groups in order (their places in the model's groups, and their ids), the
-        // lists that have a group (Move to group), and the scratch the rows are made with: each
-        // group's place in the list by id, its items' counts and start.
-        groups: list::List(usize, heap::Heap), group_ids: list::List(u64, heap::Heap), list_groups: map::Map(u64, bool, heap::Heap), slots: map::Map(u64, u32, heap::Heap),
+        // The sections in order (the top level, then each group: its id), each one's place by its
+        // group's id, and the scratch the rows are made with: each section's tasks' counts and
+        // start.
+        sections: list::List(u64, heap::Heap), slots: map::Map(u64, u32, heap::Heap),
         counts: list::List(u32, heap::Heap), starts: list::List(u32, heap::Heap), order: list::List(usize, heap::Heap),
         // The keys: the row last focused (the list's tab stop) and its place, the row that had the
         // focus this frame (seen) and last frame; a row to give the focus to and one to bring into
         // view (0: none); the row whose menu is open.
         current: u64 = 0, current_at: u32 = 0, focus_seen: u64 = 0, focused: u64 = 0, focus_key: u64 = 0, scroll_key: u64 = 0, menu: TodoMenu = TodoMenu{ .. },
         edit: ui::TextEdit, edit_from: list::List(u8, heap::Heap), editing: TodoEdit = TodoEdit{ .. },
+        // A group this app made, its first task's field to open once the group is in the list
+        // too (its reply and its record come in either order; `made_group` 0: none).
+        made_group: u64 = 0, made_project: ProjectRef = ProjectRef{ .. },
+        // "Add a task…": its editor, and whether it takes the focus next frame.
+        adder: ui::TextEdit, adder_focus: bool = false,
         notes: list::List(TodoNotes, heap::Heap),
         asks: list::List(TodoAsk, heap::Heap),
         refusals: list::List(TodoRefusal, heap::Heap),
         dialog: TodoDialog = TodoDialog{ .. },
-        // An item dragged (0: none), its row's id, whether its row was drawn this frame, its text's
+        // A task dragged (0: none), its row's id, whether its row was drawn this frame, its text's
         // first line (its ghost's).
         // `drag_project`: the project it began in; let go over another's rows, nothing moves.
         dragging: u64 = 0, drag_project: ProjectRef = ProjectRef{ .. }, drag_id: ui::Id = ui::NO_ID, drag_seen: bool = false, drag_text: list::List(u8, heap::Heap),
@@ -152,14 +165,13 @@ namespace desk {
 
     fn make_todo_panel { heap: *mut heap::Heap } -> TodoPanel {
         return TodoPanel{
-            picks = list::new(TodoPick){ realloc = heap::alloc, heap },
             rows = ui::make_row_cache{ heap, guess = 30.0, follow = false },
             row_list = list::new(TodoRow){ realloc = heap::alloc, heap }, keys = list::new(u64){ realloc = heap::alloc, heap },
             at_key = map::make(u64, u32, heap::Heap){ realloc = heap::alloc, heap },
-            groups = list::new(usize){ realloc = heap::alloc, heap }, group_ids = list::new(u64){ realloc = heap::alloc, heap },
-            list_groups = map::make(u64, bool, heap::Heap){ realloc = heap::alloc, heap }, slots = map::make(u64, u32, heap::Heap){ realloc = heap::alloc, heap },
+            sections = list::new(u64){ realloc = heap::alloc, heap }, slots = map::make(u64, u32, heap::Heap){ realloc = heap::alloc, heap },
             counts = list::new(u32){ realloc = heap::alloc, heap }, starts = list::new(u32){ realloc = heap::alloc, heap }, order = list::new(usize){ realloc = heap::alloc, heap },
             edit = ui::make_text_edit{ heap }, edit_from = list::new(u8){ realloc = heap::alloc, heap },
+            adder = ui::make_text_edit{ heap },
             notes = list::new(TodoNotes){ realloc = heap::alloc, heap },
             asks = list::new(TodoAsk){ realloc = heap::alloc, heap },
             refusals = list::new(TodoRefusal){ realloc = heap::alloc, heap },
@@ -168,7 +180,7 @@ namespace desk {
         }
     }
 
-    // ---- which project and list
+    // ---- which project
 
     // The project shown: the one of the thread followed when that changes (a thread of another
     // project focused), else the one picked; one the server no longer lists, the first.
@@ -194,23 +206,22 @@ namespace desk {
         return app.todos.project
     }
 
-    // The list shown in `project`: the one picked there while it is there, else the first.
-    fn find_todo_list { app: App, model: todos::Model, project: ProjectRef } -> u64 {
-        for p in list::items{ list = app.todos.picks } {
-            if p.project == project and todos::find_list{ model, id = p.list } != null { return p.list }
-        }
-        let lists = list::items{ list = model.lists }
-        return if lists.len > 0 { lists[0].id } else { 0 }
+    // ---- folds
+
+    // Whether group `group` of `project` is folded in this app (settings.ctx).
+    fn is_todo_folded { app: App, project: ProjectRef, group: u64 } -> bool {
+        let sh = hash_server{ address = get_server_address{ app, server = project.server } }
+        return is_group_folded{ settings = app.settings, server = sh, project = project.id, group }
     }
 
-    fn set_todo_list { mut panel: TodoPanel, project: ProjectRef, list: u64 } {
-        for &p in list::items{ list = panel.picks } {
-            if p.project == project {
-                p.list = list
-                return
-            }
+    // Folds or unfolds group `group` of `project`: kept in the settings (saved), and the rows made
+    // again.
+    fn fold_todo_group { mut app: App, project: ProjectRef, group: u64, folded: bool } {
+        let sh = hash_server{ address = get_server_address{ app, server = project.server } }
+        if set_group_folded{ settings = &app.settings, server = sh, project = project.id, group, folded } {
+            app.dirty = true
+            app.todos.looks = app.todos.looks +% 1
         }
-        list::push{ list = &panel.picks, item = TodoPick{ project, list } } iferr {}
     }
 
     // ---- the panel
@@ -229,22 +240,20 @@ namespace desk {
             ui::end{ &ui, scope = col }
             return
         }
-        let list = find_todo_list{ app, model = p.model, project }
-        show_todo_bar{ &ui, &app, &mailbox, &mem, project, model = p.model, list }
+        show_todo_bar{ &ui, &app, &mailbox, &mem, project }
         show_todo_refusals{ &ui, &app }
         if not p.ready {
             // A snapshot coming in pieces: nothing in it is judged gone, nor drawn, until it is
             // whole; its rows are made again then, its places being new.
             app.todos.built = false
             show_todo_note{ &ui, text = if is_cut_off{ app, server = project.server } { tr::todos_offline{ lang } } else { tr::todos_loading{ lang } } }
-        } else if list == 0 {
-            let name = if let pr = find_project_of{ app, project } { get_project_name{ path = list::items{ list = pr.path } } } else { "" }
-            ui::write_fmt{ &ui, text = tr::todos_no_lists{ lang, project = name, _ } }
-            let none = ui::take_text{ &ui }
-            show_todo_note{ &ui, text = none }
         } else {
-            follow_todo_rows{ &app, model = p.model, project, list } iferr {}
-            show_todo_rows{ &ui, &app, &mailbox, &mem, project, model = p.model, list, followed }
+            follow_todo_rows{ &app, model = p.model, project } iferr {}
+            if app.todos.row_list.len == 0 {
+                show_todo_note{ &ui, text = tr::todos_empty{ lang } }
+            } else {
+                show_todo_rows{ &ui, &app, &mailbox, &mem, project, model = p.model, followed }
+            }
         }
         ui::end{ &ui, scope = col }
     }
@@ -257,11 +266,12 @@ namespace desk {
         ui::end{ &ui, scope = body }
     }
 
-    // The bar: the project (with several), the list, New list and the list's menu.
-    fn show_todo_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, list: u64 } {
+    // The top: the project, where the app has several; then "Add a task…", ready to type in, and
+    // New group.
+    fn show_todo_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef } {
         let t = ui.theme
         let lang = ui.lang
-        let bar = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 6.0, bottom = 6.0 }, gap = 6.0, align_y = ui::Align::center,
+        let bar = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 6.0, bottom = 8.0 }, gap = 6.0,
             border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
         let mut names_heap = heap::new{ &mem }
         let mut names = list::new([]u8){ realloc = heap::alloc, heap = &names_heap }
@@ -286,54 +296,49 @@ namespace desk {
             }
         }
         if picks.len > 1 {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
             ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.marks[2].color }
             let before = value
-            _ = ui::add_combo{ &ui, label = "todo project", value = &value, items = list::items{ list = names }, opts = ui::Opts{ tip = tr::todos_project_tip{ lang }, box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, min = 90.0, max = 220.0, .. }, .. }, .. } }
+            _ = ui::add_combo{ &ui, label = "todo project", value = &value, items = list::items{ list = names }, opts = ui::Opts{ tip = tr::todos_project_tip{ lang }, box = ui::Box{ width = ui::GROW, .. }, .. } }
             if value != before and value >= 0 and @as(usize, value) < picks.len {
                 app.todos.project = list::items{ list = picks }[value]
                 app.todos.changes = app.todos.changes +% 1
             }
+            ui::end{ &ui, scope = row }
         }
-        list::clear{ list = &names }
-        let lists = list::items{ list = model.lists }
-        if lists.len > 0 {
-            let mut value: i32 = 0
-            for l at k in lists {
-                list::push{ list = &names, item = list::items{ list = l.name } } iferr {}
-                if l.id == list { value = @as(i32, k) }
-            }
-            ui::add_icon{ &ui, icon = ui::lucide::list_todo, size = t.font_size, color = t.text_muted }
-            let before = value
-            _ = ui::add_combo{ &ui, label = "todo list", value = &value, items = list::items{ list = names }, opts = ui::Opts{ tip = tr::todos_list_tip{ lang }, box = ui::Box{ width = ui::GROW, .. }, .. } }
-            if value != before and value >= 0 and @as(usize, value) < lists.len {
-                set_todo_list{ panel = &app.todos, project, list = lists[value].id }
-                app.todos.changes = app.todos.changes +% 1
-            }
-        } else {
-            ui::add_spacer{ &ui }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::start, .. }, .. } }
+        show_todo_adder{ &ui, &app, &mailbox, &mem, project }
+        if ui::add_button{ &ui, label = tr::todos_new_group{ lang }, opts = ui::Opts{ id = "new group", icon = ui::lucide::folder_plus, tip = tr::todos_new_group_tip{ lang }, .. } } {
+            open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_group, id = 0, project, text = "" }
+            app.todos.scroll_key = make_todo_key{ project, kind = TODO_ADD_GROUP, id = 0 }
         }
-        if ui::add_button{ &ui, label = tr::todos_new_list{ lang }, opts = ui::Opts{ id = "new list", icon = ui::lucide::list_plus, tip = tr::todos_new_list_tip{ lang }, .. } } {
-            open_todo_dialog{ &app, kind = TodoDialogKind::new_list, project, list = 0, group = 0, name = "" }
-        }
-        let asked = add_row_button{ &ui, name = "list menu", icon = ui::lucide::ellipsis_vertical, tip = tr::todos_list_menu_tip{ lang }, enabled = list != 0 }
-        let anchor = ui::make_id{ ui, name = "list menu" }
+        ui::end{ &ui, scope = row }
         ui::end{ &ui, scope = bar }
-        let menu = ui::begin_button_menu{ &ui, id = "todo list menu", anchor, open = asked, opts = ui::Opts{ .. } }
-        if menu.open {
-            let l = todos::find_list{ model, id = list }
-            if ui::add_menu_item{ &ui, label = tr::todos_rename_list{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, enabled = l != null, .. } } {
-                if let x = l { open_todo_dialog{ &app, kind = TodoDialogKind::rename_list, project, list, group = 0, name = list::items{ list = x.name } } }
-            }
-            if ui::add_menu_item{ &ui, label = tr::todos_add_group{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_plus, enabled = l != null, .. } } {
-                open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_group, id = list, project, text = "" }
-                app.todos.scroll_key = make_tree_key{ kind = TODO_ADD_GROUP, server = list, id = 0 }
-            }
-            ui::add_menu_separator{ &ui }
-            if ui::add_menu_item{ &ui, label = tr::todos_delete_list{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, enabled = l != null, .. } } {
-                if let x = l { open_todo_dialog{ &app, kind = TodoDialogKind::delete_list, project, list, group = 0, name = list::items{ list = x.name } } }
-            }
+    }
+
+    // "Add a task…": a field always there, its own editor (not a field written in place, so
+    // opening one leaves what it holds). Enter adds its text, trimmed, at the end of the top level
+    // of the project shown, and empties it for the next; Escape empties it.
+    fn show_todo_adder { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef } {
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "add task" }
+        if app.todos.adder_focus {
+            ui::set_focus{ &ui, id }
+            app.todos.adder_focus = false
         }
-        ui::end{ &ui, scope = menu }
+        if ui::is_focused{ ui, id } and ui::get_edit_text{ edit = app.todos.adder }.len > 0 and ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } {
+            _ = ui::set_edit_text{ edit = &app.todos.adder, text = "" } iferr {}
+            ui::clear_edit_history{ edit = &app.todos.adder }
+        }
+        let e = ui::add_text_editor{ &ui, label = "add task", edit = &app.todos.adder, rules = ui::EditorRules{ hint = tr::todos_add_hint{ lang }, min_lines = 1, max_lines = 4, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. },
+            opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        if not e.submitted { return }
+        let text = trim{ text = ui::get_edit_text{ edit = app.todos.adder } }
+        if text.len == 0 { return }
+        // Not sent (its server can't be reached): what was typed stays, and the refusal says so.
+        if ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::add_item{ group = todos::TOP, text, notes = null, at = null, id = null }, kind = TodoAskKind::new_item, target = todos::TOP, text } == null { return }
+        _ = ui::set_edit_text{ edit = &app.todos.adder, text = "" } iferr {}
+        ui::clear_edit_history{ edit = &app.todos.adder }
     }
 
     // ---- what didn't go through
@@ -353,7 +358,7 @@ namespace desk {
             ui::add_icon{ &ui, icon = ui::lucide::triangle_alert, size = t.font_size, color = t.danger }
             {
                 let texts = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
-                let why: []u8 = if r.why.len > 0 { list::items{ list = r.why } } else { tr::todos_gone{ lang } }
+                let why: []u8 = if r.unsent { tr::todos_not_sent{ lang } } else if r.why.len > 0 { list::items{ list = r.why } } else { tr::todos_gone{ lang } }
                 ui::write_fmt{ &ui, text = tr::todos_refused{ lang, what = get_ask_key{ kind = r.kind }, why, _ } }
                 let said = ui::take_text{ &ui }
                 ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
@@ -396,14 +401,19 @@ namespace desk {
     // What a change was, as the strings select on it.
     fn get_ask_key { kind: TodoAskKind } -> []u8 {
         return match kind {
-            new_list => "new_list", rename_list => "rename_list", delete_list => "delete_list", new_group => "new_group", rename_group => "rename_group",
-            delete_group => "delete_group", new_item => "new_item", edit_text => "edit_text", edit_notes => "edit_notes", other => "other",
+            new_group => "new_group", rename_group => "rename_group", delete_group => "delete_group", new_item => "new_item",
+            edit_text => "edit_text", edit_notes => "edit_notes", other => "other",
         }
     }
 
     // A refusal of `kind` with `why` and what you wrote, `text`.
     fn add_todo_refusal { mut panel: TodoPanel, heap: *mut heap::Heap, kind: TodoAskKind, why: []u8, text: []u8 } {
-        let mut r = TodoRefusal{ kind, why = list::new(u8){ realloc = heap::alloc, heap }, text = list::new(u8){ realloc = heap::alloc, heap } }
+        put_todo_refusal{ &panel, heap, kind, why, text, unsent = false }
+    }
+
+    // A refusal as add_todo_refusal's, or (`unsent`) of a change that never went.
+    fn put_todo_refusal { mut panel: TodoPanel, heap: *mut heap::Heap, kind: TodoAskKind, why: []u8, text: []u8, unsent: bool } {
+        let mut r = TodoRefusal{ kind, why = list::new(u8){ realloc = heap::alloc, heap }, text = list::new(u8){ realloc = heap::alloc, heap }, unsent }
         client::add_text{ text = &r.why, bytes = why } iferr {}
         client::add_text{ text = &r.text, bytes = text } iferr {}
         list::push{ list = &panel.refusals, item = r } iferr {
@@ -415,13 +425,22 @@ namespace desk {
 
     // ---- changes asked for
 
-    // `change` asked of the project's lists, kept with what it was and what you wrote until it is
-    // answered (follow_todo_asks): the request, or null when it couldn't be asked (no memory).
+    // `change` asked of the project's list, kept with what it was and what you wrote until it is
+    // answered (follow_todo_asks): the request, or null when it couldn't be asked (its server
+    // can't be reached, or no memory), which shows as a refusal that says so with what you wrote;
+    // a caller that would empty its field keeps it then.
     fn ask_todo { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, change: proto::TodoChange, kind: TodoAskKind, target: u64, text: []u8 } -> ?u32 {
         // Nothing goes to a server the app lost (or can't reach): what was asked of it acts on
-        // nothing. (One still being connected to the first time takes it when it connects.)
-        if is_cut_off{ app, server = project.server } { return null }
-        let request = client::ask_change_todos{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, change } iferr { return null }
+        // nothing, and says so. (One still being connected to the first time takes it when it
+        // connects.)
+        if is_cut_off{ app, server = project.server } {
+            put_todo_refusal{ panel = &app.todos, heap = app.heap, kind, why = "", text, unsent = true }
+            return null
+        }
+        let request = client::ask_change_todos{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, change } iferr {
+            put_todo_refusal{ panel = &app.todos, heap = app.heap, kind, why = "", text, unsent = true }
+            return null
+        }
         let mut kept = list::new(u8){ realloc = heap::alloc, heap = app.heap }
         client::add_text{ text = &kept, bytes = text } iferr {}
         list::push{ list = &app.todos.asks, item = TodoAsk{ request, kind, project, target, text = kept } } iferr { list::free{ list = &kept } }
@@ -429,8 +448,9 @@ namespace desk {
     }
 
     // The answers that came: a refusal shows with what you wrote (in the dialog, when the dialog
-    // asked and is still open); notes whose save was answered may be saved again; a new list made
-    // is picked, a new group made gets the field of a new item when no other field is open.
+    // asked and is still open); notes whose save was answered may be saved again; a new group made
+    // gets the field of a new task when no other field is open, once it is in the list too
+    // (open_made_group).
     fn follow_todo_asks { mut app: App } {
         let mut i: usize = 0
         while i < app.todos.asks.len {
@@ -460,36 +480,54 @@ namespace desk {
             } else if not result.ok {
                 add_todo_refusal{ panel = &app.todos, heap = app.heap, kind = a.kind, why, text = list::items{ list = text } }
             }
-            if result.ok {
-                if a.kind == TodoAskKind::new_list {
-                    if let id = made { set_todo_list{ panel = &app.todos, project = a.project, list = id } }
-                }
-                if a.kind == TodoAskKind::new_group and app.todos.editing.kind == TodoEditKind::none {
-                    if let id = made {
-                        _ = ui::set_edit_text{ edit = &app.todos.edit, text = "" } iferr {}
-                        ui::clear_edit_history{ edit = &app.todos.edit }
-                        app.todos.editing = TodoEdit{ kind = TodoEditKind::new_item, id, project = a.project, focus = true, version = app.todos.edit.version, .. }
-                        app.todos.looks = app.todos.looks +% 1
-                    }
+            if result.ok and a.kind == TodoAskKind::new_group {
+                if let id = made {
+                    app.todos.made_group = id
+                    app.todos.made_project = a.project
                 }
             }
             list::free{ list = &text }
         }
+        open_made_group{ &app }
+    }
+
+    // The field of the first task of the group this app made, once the group is in its project's
+    // list as well as made (whichever came first), where no other field is open then; another
+    // field open, nothing opens.
+    fn open_made_group { mut app: App } {
+        let id = app.todos.made_group
+        if id == 0 { return }
+        let project = app.todos.made_project
+        if app.todos.editing.kind != TodoEditKind::none {
+            app.todos.made_group = 0
+            return
+        }
+        let p = client::find_todos{ client = get_client{ app, server = project.server }, project = project.id } ifnull {
+            app.todos.made_group = 0
+            return
+        }
+        if not p.ready or todos::find_group{ model = p.model, id } == null { return }
+        app.todos.made_group = 0
+        _ = ui::set_edit_text{ edit = &app.todos.edit, text = "" } iferr {}
+        ui::clear_edit_history{ edit = &app.todos.edit }
+        app.todos.editing = TodoEdit{ kind = TodoEditKind::new_item, id, project, focus = true, version = app.todos.edit.version, .. }
+        app.todos.scroll_key = make_todo_key{ project, kind = TODO_ADD_ITEM, id }
+        app.todos.looks = app.todos.looks +% 1
     }
 
     // ---- fields and notes whose thing went
 
-    // What a project's lists are at, for keep_orphans: their version and whether they are whole;
-    // a project the client doesn't follow (no longer listed) its own mark.
+    // What a project's list is at, for keep_orphans: its version and whether it is whole; a
+    // project the client doesn't follow (no longer listed) its own mark.
     fn get_todos_mark { app: App, project: ProjectRef } -> u64 {
         if let p = client::find_todos{ client = get_client{ app, server = project.server }, project = project.id } { return mix_hash{ h = p.model.version, v = if p.ready { 3 } else { 2 } } }
         return 1
     }
 
-    // A field whose project, list, group or item is gone, and notes whose project or item is,
-    // with what was written in them: kept as a refusal, the field closed, the notes dropped. Only
-    // a project whose lists are whole is judged (one coming in pieces is judged once whole), and
-    // only when what the fields and notes are of, or their projects' lists, changed.
+    // A field whose project, group or task is gone, and notes whose project or task is, with what
+    // was written in them: kept as a refusal, the field closed, the notes dropped. Only a project
+    // whose list is whole is judged (one coming in pieces is judged once whole), and only when what
+    // the fields and notes are of, or their projects' lists, changed.
     fn keep_orphans { mut app: App } {
         let e = app.todos.editing
         let mut h = mix_hash{ h = mix_hash{ h = @as(u64, @as(u8, e.kind)), v = e.id }, v = mix_hash{ h = @hash(e.project), v = get_todos_mark{ app, project = e.project } } }
@@ -504,8 +542,7 @@ namespace desk {
                     there = match e.kind {
                         item_text => todos::find_item{ model, id = e.id } != null,
                         group_name | new_item => todos::find_group{ model, id = e.id } != null,
-                        new_group => todos::find_list{ model, id = e.id } != null,
-                        none => true,
+                        new_group | none => true,
                     }
                 }
             } else {
@@ -540,51 +577,58 @@ namespace desk {
 
     // ---- the rows
 
-    // The rows made again when what they show changed: the model, the project, the list, the
-    // fields and notes open.
-    fn follow_todo_rows { mut app: App, model: todos::Model, project: ProjectRef, list: u64 } -> ! {
-        let stamp = TodoStamp{ project, list, version = model.version, looks = app.todos.looks, items = model.items.len, groups = model.groups.len }
+    // The rows made again when what they show changed: the model, the project, a fold, the fields
+    // and notes open.
+    fn follow_todo_rows { mut app: App, model: todos::Model, project: ProjectRef } -> ! {
+        let stamp = TodoStamp{ project, version = model.version, looks = app.todos.looks, items = model.items.len, groups = model.groups.len }
         if stamp == app.todos.stamp and app.todos.built { return }
         app.todos.stamp = stamp
         app.todos.built = true
         app.todos.rebuilt = true
-        try list_todo_rows{ panel = &app.todos, model, list }
+        let sh = hash_server{ address = get_server_address{ app, server = project.server } }
+        try list_todo_rows{ panel = &app.todos, model, settings = app.settings, server = sh, project }
+    }
+
+    // A row's key: its kind and id, and its project (its server's and its own), so no two
+    // projects' rows, nor what is kept of them across frames (a drag, a field), share one.
+    fn make_todo_key { project: ProjectRef, kind: u64, id: u64 } -> u64 {
+        return make_tree_key{ kind, server = (@as(u64, project.server) << 32) | @as(u64, project.id), id }
     }
 
     fn mix_hash { h: u64, v: u64 } -> u64 {
         return (h ^ v) *% 1099511628211
     }
 
-    // The list's rows, in order, their keys given to the row list: each group's heading, its
-    // items, the row that adds an item; the note when there is no group; the row that adds a
-    // group. Every item is placed once: its group's place found by id (a map), the items counted
-    // by group, then put in their groups' runs, in the order they come (a group's order). Each
-    // row's place by its key; the lists that have groups; the row last focused found again, or,
-    // gone, the row now in its place, which takes the focus when it had it.
-    fn list_todo_rows { mut panel: TodoPanel, model: todos::Model, list: u64 } -> ! {
+    // The list's rows, in order, their keys given to the row list: the top level's tasks; then
+    // each group's heading and, unfolded (`settings`' folds of the server whose address hashes to
+    // `server`, and of `project`), its tasks; the field that adds a task to a group, at its end
+    // while it is open; the field that adds a group, at the end while it is open (a field only in
+    // its own project). Every task is
+    // placed once: its section found by its group's id (a map), the tasks counted by section, then
+    // put in their sections' runs, in the order they come (a section's order). Each row's place by
+    // its key; the row last focused found again, or, gone, the row now in its place, which takes
+    // the focus when it had it.
+    fn list_todo_rows { mut panel: TodoPanel, model: todos::Model, settings: Settings, server: u64, project: ProjectRef } -> ! {
         list::clear{ list = &panel.row_list }
         list::clear{ list = &panel.keys }
-        list::clear{ list = &panel.groups }
-        list::clear{ list = &panel.group_ids }
+        list::clear{ list = &panel.sections }
         map::clear{ m = &panel.slots }
         map::clear{ m = &panel.at_key }
-        map::clear{ m = &panel.list_groups }
         let groups = list::items{ list = model.groups }
-        let mut n: u32 = 0
-        for g at gi in groups {
-            try map::put{ m = &panel.list_groups, key = g.list, value = true }
-            if g.list != list { continue }
-            try map::put{ m = &panel.slots, key = g.id, value = n }
-            try list::push{ list = &panel.groups, item = gi }
-            try list::push{ list = &panel.group_ids, item = g.id }
-            n = n + 1
+        try list::reserve{ list = &panel.sections, extra = groups.len + 1 }
+        try list::push{ list = &panel.sections, item = todos::TOP }
+        try map::put{ m = &panel.slots, key = todos::TOP, value = 0 }
+        for g in groups {
+            try map::put{ m = &panel.slots, key = g.id, value = @as(u32, panel.sections.len) }
+            try list::push{ list = &panel.sections, item = g.id }
         }
+        let n = panel.sections.len
         list::clear{ list = &panel.counts }
         list::clear{ list = &panel.starts }
-        try list::reserve{ list = &panel.counts, extra = @as(usize, n) * 3 }
-        try list::reserve{ list = &panel.starts, extra = @as(usize, n) + 1 }
-        // Per group: its items, those done, those not dropped.
-        for _ in 0..@as(usize, n) * 3 { try list::push{ list = &panel.counts, item = 0 } }
+        try list::reserve{ list = &panel.counts, extra = n * 3 }
+        try list::reserve{ list = &panel.starts, extra = n + 1 }
+        // Per section: its tasks, those done, those not dropped.
+        for _ in 0..n * 3 { try list::push{ list = &panel.counts, item = 0 } }
         let counts = list::items{ list = panel.counts }
         let items = list::items{ list = model.items }
         let mut total: usize = 0
@@ -597,7 +641,7 @@ namespace desk {
             total = total + 1
         }
         let mut start: u32 = 0
-        for k in 0..@as(usize, n) {
+        for k in 0..n {
             try list::push{ list = &panel.starts, item = start }
             start = start + counts[k * 3]
         }
@@ -607,40 +651,47 @@ namespace desk {
         for _ in 0..total { try list::push{ list = &panel.order, item = 0 } }
         let order = list::items{ list = panel.order }
         let starts = list::items{ list = panel.starts }
-        // `fill` runs through each group's run: a copy of the starts, moved along as items go in.
+        // `fill` runs through each section's run: a copy of the starts, moved along as tasks go in.
         let mut fill = list::new(u32){ realloc = heap::alloc, heap = model.heap }
         defer list::free{ list = &fill }
-        try list::reserve{ list = &fill, extra = @as(usize, n) }
-        for k in 0..@as(usize, n) { try list::push{ list = &fill, item = starts[k] } }
+        try list::reserve{ list = &fill, extra = n }
+        for k in 0..n { try list::push{ list = &fill, item = starts[k] } }
         let fills = list::items{ list = fill }
         for it at ii in items {
             let k = map::get{ m = panel.slots, key = it.group } ifnull { continue }
             order[fills[k]] = ii
             fills[k] = fills[k] + 1
         }
-        try list::reserve{ list = &panel.row_list, extra = total + @as(usize, n) * 2 + 2 }
-        try list::reserve{ list = &panel.keys, extra = total + @as(usize, n) * 2 + 2 }
-        let shown = list::items{ list = panel.groups }
-        for k in 0..@as(usize, n) {
-            let g = groups[shown[k]]
+        try list::reserve{ list = &panel.row_list, extra = total + n * 2 + 1 }
+        try list::reserve{ list = &panel.keys, extra = total + n * 2 + 1 }
+        for k in 0..n {
+            let section = @as(u32, k)
             let count = counts[k * 3]
             let done = counts[k * 3 + 1]
             let live = counts[k * 3 + 2]
-            let place = @as(u32, k)
-            try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::group, index = shown[k], group = g.id, place, count, done, live,
-                version = @trunc(u32, mix_hash{ h = @hash(list::items{ list = g.name }), v = @as(u64, done) +% (@as(u64, live) << 32) }), .. }, key = make_tree_key{ kind = TODO_GROUP, server = list, id = g.id } }
+            let mut folded = false
+            let mut group = todos::TOP
+            if k > 0 {
+                let g = groups[k - 1]
+                group = g.id
+                folded = is_group_folded{ settings, server, project = project.id, group }
+                try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::group, index = k - 1, group, section, count, done, live, folded,
+                    version = @trunc(u32, mix_hash{ h = @hash(list::items{ list = g.name }), v = @as(u64, done) +% (@as(u64, live) << 32) }), .. }, key = make_todo_key{ project, kind = TODO_GROUP, id = group } }
+            }
+            if folded { continue }
             for j in starts[k]..starts[k + 1] {
                 let ii = order[j]
                 let it = items[ii]
-                try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::item, index = ii, group = g.id, item = it.id, at = j - starts[k], place, count, done, live,
-                    version = get_item_version{ panel, it } }, key = make_tree_key{ kind = TODO_ITEM, server = list, id = it.id } }
+                try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::item, index = ii, group, item = it.id, section, at = j - starts[k], count, done, live,
+                    version = get_item_version{ panel, it }, .. }, key = make_todo_key{ project, kind = TODO_ITEM, id = it.id } }
             }
-            try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::add_item, index = shown[k], group = g.id, place, count, done, live,
-                version = if panel.editing.kind == TodoEditKind::new_item and panel.editing.id == g.id { 1 } else { 0 }, .. }, key = make_tree_key{ kind = TODO_ADD_ITEM, server = list, id = g.id } }
+            if k > 0 and panel.editing.kind == TodoEditKind::new_item and panel.editing.id == group and panel.editing.project == project {
+                try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::add_item, index = k - 1, group, section, count, done, live, .. }, key = make_todo_key{ project, kind = TODO_ADD_ITEM, id = group } }
+            }
         }
-        if n == 0 { try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::no_groups, .. }, key = make_tree_key{ kind = TODO_NO_GROUPS, server = list, id = 0 } } }
-        try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::add_group, place = n, version = if panel.editing.kind == TodoEditKind::new_group { 1 } else { 0 }, .. },
-            key = make_tree_key{ kind = TODO_ADD_GROUP, server = list, id = 0 } }
+        if panel.editing.kind == TodoEditKind::new_group and panel.editing.project == project {
+            try add_todo_row{ &panel, row = TodoRow{ kind = TodoRowKind::add_group, section = @as(u32, n), .. }, key = make_todo_key{ project, kind = TODO_ADD_GROUP, id = 0 } }
+        }
         try ui::sync_rows{ rows = &panel.rows, keys = list::items{ list = panel.keys } }
         // A row whose content changed out of view is measured again when it shows.
         let versions = list::items{ list = panel.rows.versions }
@@ -656,8 +707,8 @@ namespace desk {
         try list::push{ list = &panel.keys, item = key }
     }
 
-    // The row last focused, found in the rows made again; gone, the row now at its place (the
-    // nearest that takes the keys), which takes the focus when the row gone had it.
+    // The row last focused, found in the rows made again; gone, the row now at its place, which
+    // takes the focus when the row gone had it.
     fn settle_current { mut panel: TodoPanel } {
         if panel.current == 0 { return }
         if let at = map::get{ m = panel.at_key, key = panel.current } {
@@ -670,22 +721,37 @@ namespace desk {
             return
         }
         let mut k = @min(@as(usize, panel.current_at), rows.len - 1)
-        while k > 0 and rows[k].kind == TodoRowKind::no_groups { k = k - 1 }
-        if rows[k].kind == TodoRowKind::no_groups and k + 1 < rows.len { k = k + 1 }
+        while k > 0 and not is_keyed_row{ r = rows[k] } { k = k - 1 }
         let had = panel.focus_seen == panel.current
         panel.current = list::items{ list = panel.keys }[k]
         panel.current_at = @as(u32, k)
         if had { panel.focus_key = panel.current }
     }
 
-    // Row `kind` (TODO_ITEM, TODO_GROUP, ...) of `id` as the rows have it now, for the list shown.
-    fn find_todo_row { panel: TodoPanel, kind: u64, list: u64, id: u64 } -> ?TodoRow {
-        if panel.stamp.list != list { return null }
-        let at = map::get{ m = panel.at_key, key = make_tree_key{ kind, server = list, id } } ifnull { return null }
+    // Whether a row takes the keys: a heading or a task (a field's row is its field's).
+    fn is_keyed_row { r: TodoRow } -> bool {
+        return r.kind == TodoRowKind::group or r.kind == TodoRowKind::item
+    }
+
+    // Row `kind` (TODO_ITEM, TODO_GROUP, ...) of `id` as the rows have it now, for the project
+    // shown.
+    fn find_todo_row { panel: TodoPanel, project: ProjectRef, kind: u64, id: u64 } -> ?TodoRow {
+        if panel.stamp.project != project { return null }
+        let at = map::get{ m = panel.at_key, key = make_todo_key{ project, kind, id } } ifnull { return null }
         return list::items{ list = panel.row_list }[at]
     }
 
-    // What an item's row's height depends on: its text, its state, its links, its notes and
+    // Section `group` (todos::TOP: the top level) as the rows have it now: its place, and its
+    // tasks; null where it isn't there.
+    struct TodoSection { section: u32, count: u32 }
+
+    fn find_todo_section { panel: TodoPanel, project: ProjectRef, group: u64 } -> ?TodoSection {
+        if panel.stamp.project != project { return null }
+        let k = map::get{ m = panel.slots, key = group } ifnull { return null }
+        return TodoSection{ section = k, count = list::items{ list = panel.counts }[@as(usize, k) * 3] }
+    }
+
+    // What a task's row's height depends on: its text, its state, its links, its notes and
     // whether they are folded out, and whether its text is being edited.
     fn get_item_version { panel: TodoPanel, it: todos::Item } -> u32 {
         let mut h = @hash(list::items{ list = it.text })
@@ -698,15 +764,9 @@ namespace desk {
         return @trunc(u32, h ^ (h >> 32))
     }
 
-    // Whether a row takes the keys (the note of no groups doesn't).
-    fn is_keyed_row { r: TodoRow } -> bool {
-        return r.kind != TodoRowKind::no_groups
-    }
-
-    // The rows as a row list: each drawn by its kind, a dragged item's place shown where it would
+    // The rows as a row list: each drawn by its kind, a dragged task's place shown where it would
     // land, the row a key moved to brought into view and given the focus; the row's menu after.
-    fn show_todo_rows { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, list: u64, followed: ThreadRef } {
-        let t = ui.theme
+    fn show_todo_rows { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, followed: ThreadRef } {
         app.todos.focused = app.todos.focus_seen
         app.todos.focus_seen = 0
         if app.todos.scroll_key != 0 {
@@ -714,7 +774,7 @@ namespace desk {
             app.todos.scroll_key = 0
         }
         app.todos.drag_seen = false
-        let rows = ui::begin_row_list{ &ui, id = "todo rows", rows = &app.todos.rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 4.0, bottom = 8.0 }, .. }, tab_stop = false, .. } }
+        let rows = ui::begin_row_list{ &ui, id = "todo rows", rows = &app.todos.rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 6.0, bottom = 8.0 }, .. }, tab_stop = false, .. } }
         // The list's one tab stop: the row focused last where it is drawn, else the first drawn
         // that takes the keys.
         let count = @as(u32, app.todos.row_list.len)
@@ -732,19 +792,16 @@ namespace desk {
             let item = ui::begin_list_item{ &ui, rows = app.todos.rows, index = i, version = r.version, box = ui::Box{ .. } }
             let tab = stop == i
             match r.kind {
-                group => { if show_todo_group_row{ &ui, &app, &mailbox, &mem, project, model, list, r, index = i, tab } { opened = true } }
-                item => { if show_todo_item_row{ &ui, &app, &mailbox, &mem, project, model, list, r, index = i, tab } { opened = true } }
-                add_item => { show_todo_add_row{ &ui, &app, &mailbox, &mem, project, list, r, index = i, tab } }
-                add_group => { show_todo_add_row{ &ui, &app, &mailbox, &mem, project, list, r, index = i, tab } }
-                no_groups => {
-                    ui::add_text{ &ui, text = tr::todos_no_groups{ lang = ui.lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, .. } }
-                }
+                group => { if show_todo_group_row{ &ui, &app, &mailbox, &mem, project, model, r, index = i, tab } { opened = true } }
+                item => { if show_todo_item_row{ &ui, &app, &mailbox, &mem, project, model, r, index = i, tab } { opened = true } }
+                add_item => { show_todo_add_row{ &ui, &app, &mailbox, &mem, r } }
+                add_group => { show_todo_add_row{ &ui, &app, &mailbox, &mem, r } }
             }
-            if dragging and r.kind != TodoRowKind::no_groups and r.kind != TodoRowKind::add_group { take_todo_drop{ &ui, &app, &mailbox, &mem, project, list, r, id = item.id } }
+            if dragging and r.kind != TodoRowKind::add_group { take_todo_drop{ &ui, &app, &mailbox, &mem, project, r, id = item.id } }
             ui::end{ &ui, scope = item.scope }
         }
         ui::end{ &ui, scope = rows.scope }
-        // An item dragged whose row scrolled out of view: its drag goes on, its ghost drawn here
+        // A task dragged whose row scrolled out of view: its drag goes on, its ghost drawn here
         // from the text kept when it began.
         if app.todos.dragging != 0 and not app.todos.drag_seen {
             let it = ui::press{ &ui, id = app.todos.drag_id, opts = ui::PressOpts{ tab_stop = false, .. } }
@@ -767,7 +824,7 @@ namespace desk {
                 }
             }
         }
-        show_todo_menu{ &ui, &app, &mailbox, &mem, project, model, list, opened, followed }
+        show_todo_menu{ &ui, &app, &mailbox, &mem, project, model, opened, followed }
     }
 
     // ---- a row's keys
@@ -833,16 +890,15 @@ namespace desk {
     }
 
     // A menu opened on row `r` (by the keys: its first item lit).
-    fn note_todo_menu { mut panel: TodoPanel, r: TodoRow, keyed: bool, project: ProjectRef, list: u64 } {
-        panel.menu = TodoMenu{ kind = r.kind, group = r.group, item = r.item, keyed, project, list }
+    fn note_todo_menu { mut panel: TodoPanel, r: TodoRow, keyed: bool, project: ProjectRef } {
+        panel.menu = TodoMenu{ kind = r.kind, group = r.group, item = r.item, keyed, project }
     }
 
-    // Up and Down: the focus to the row before or after (not the note of no groups), brought
-    // into view.
+    // Up and Down: the focus to the row before or after that takes the keys, brought into view.
     fn move_todo_focus { mut panel: TodoPanel, index: u32, key: TodoKey } {
         let rows = list::items{ list = panel.row_list }
-        let mut k = @as(i64, index)
         let step: i64 = if key == TodoKey::up { -1 } else if key == TodoKey::down { 1 } else { return }
+        let mut k = @as(i64, index)
         while true {
             k = k + step
             if k < 0 or k >= @as(i64, rows.len) { return }
@@ -855,9 +911,10 @@ namespace desk {
 
     // ---- a group's heading
 
-    // A group's heading: its name (or the field that renames it), how many of its items are
-    // done of those not dropped, Add item, its menu. Whether its menu opened.
-    fn show_todo_group_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, list: u64, r: TodoRow, index: u32, tab: bool } -> bool {
+    // A group's heading, a bar across the list: a chevron (folded: pointing right), its name (or
+    // the field that renames it), how many of its tasks are done of those not dropped, Add task,
+    // its menu. A click folds or unfolds it; a double click renames it. Whether its menu opened.
+    fn show_todo_group_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, r: TodoRow, index: u32, tab: bool } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let g = list::items{ list = model.groups }[r.index]
@@ -867,62 +924,93 @@ namespace desk {
         let it = touch.it
         let e = app.todos.editing
         let editing = e.kind == TodoEditKind::group_name and e.id == g.id and e.project == project
-        let fill: ?ui::Color = if it.hovered and not editing { ui::get_control_hovered{ theme = t } } else { null }
+        if it.hovered and not editing { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+        let fill = if editing { t.control } else if it.held and it.hovered { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
+        // Space above every heading but the list's first row, so the groups read as sections.
+        let outer = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = if index == 0 { 0.0 } else { 8.0 }, bottom = 2.0, .. }, .. }, .. } }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 4.0, top = if r.place == 0 { 2.0 } else { 12.0 }, bottom = 4.0 }, gap = 8.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+            width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 4.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, ..
         } }
-        ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = 1.0, flags = ui::NODE_OPEN | get_focus_flag{ it } }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = 1.0, flags = (if r.folded { 0 } else { ui::NODE_OPEN }) | get_focus_flag{ it } }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size, color = get_todo_ink{ theme = t, fill, color = t.text_muted } }
         let mut menu_button = false
+        let mut add = false
         if editing {
             let act = show_todo_field{ &ui, &app, hint = tr::todos_edit_hint{ lang } }
             take_todo_field{ &app, &mailbox, &mem, act }
         } else {
-            ui::add_text{ &ui, text = name, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = name, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, color = get_todo_ink{ theme = t, fill, color = t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
             ui::write_fmt{ &ui, text = tr::todos_group_count{ lang, done = @as(i64, r.done), count = @as(i64, r.live), _ } }
             let count = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = if r.live > 0 and r.done == r.live { t.success } else { t.text_disabled }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = get_todo_ink{ theme = t, fill, color = if r.live > 0 and r.done == r.live { t.success } else { t.text_muted } }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
             ui::add_spacer{ &ui }
-            if add_row_button{ &ui, name = "add item", icon = ui::lucide::plus, tip = tr::todos_add_item_tip{ lang }, enabled = true } { open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_item, id = g.id, project, text = "" } }
+            add = add_row_button{ &ui, name = "add to group", icon = ui::lucide::plus, tip = tr::todos_add_item_tip{ lang }, enabled = true }
             menu_button = add_row_button{ &ui, name = "group menu", icon = ui::lucide::ellipsis_vertical, tip = tr::todos_group_menu_tip{ lang }, enabled = true }
         }
-        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = outer }
         let mut menu = touch.menu
         if menu_button {
             ui::open_popup_on{ &ui, id = TODO_MENU, anchor = ui::make_id{ ui, name = "group menu" }, side = ui::PopupSide::below }
             menu = true
         }
-        if menu { note_todo_menu{ panel = &app.todos, r, keyed = touch.menu and it.focused and not menu_button, project, list } }
-        if (it.clicked and it.clicks >= 2) or touch.key == TodoKey::enter { open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::group_name, id = g.id, project, text = name } }
+        if menu { note_todo_menu{ panel = &app.todos, r, keyed = touch.menu and it.focused and not menu_button, project } }
+        if add { open_todo_new_item{ &app, &mailbox, &mem, project, group = g.id, folded = r.folded } }
+        if it.clicked and not editing and not ui::has_dragged{ &ui, id } {
+            // A click folds or unfolds; the second of a double click undoes the first's and
+            // renames.
+            fold_todo_group{ &app, project, group = g.id, folded = not r.folded }
+            if it.clicks >= 2 { open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::group_name, id = g.id, project, text = name } }
+        }
         match touch.key {
-            raise => { ask_move_group{ &app, &mailbox, &mem, project, list, group = g.id, step = -1 } }
-            lower => { ask_move_group{ &app, &mailbox, &mem, project, list, group = g.id, step = 1 } }
-            delete => { open_todo_dialog{ &app, kind = TodoDialogKind::delete_group, project, list, group = g.id, name } }
-            insert => {
-                open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_item, id = g.id, project, text = "" }
-                app.todos.scroll_key = make_tree_key{ kind = TODO_ADD_ITEM, server = list, id = g.id }
-            }
+            enter => { open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::group_name, id = g.id, project, text = name } }
+            space => { fold_todo_group{ &app, project, group = g.id, folded = not r.folded } }
+            left => { if not r.folded { fold_todo_group{ &app, project, group = g.id, folded = true } } }
+            right => { if r.folded { fold_todo_group{ &app, project, group = g.id, folded = false } } }
+            raise => { ask_move_group{ &app, &mailbox, &mem, project, group = g.id, step = -1 } }
+            lower => { ask_move_group{ &app, &mailbox, &mem, project, group = g.id, step = 1 } }
+            delete => { open_todo_dialog{ &app, project, group = g.id, name } }
+            insert => { open_todo_new_item{ &app, &mailbox, &mem, project, group = g.id, folded = r.folded } }
             else => { move_todo_focus{ panel = &app.todos, index, key = touch.key } }
         }
         return menu
     }
 
-    // Group `group` moved one place up or down its list (none past either end), its place found
-    // in the rows as they are now.
-    fn ask_move_group { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, list: u64, group: u64, step: i32 } {
-        if app.todos.stamp.project != project { return }
-        let r = find_todo_row{ panel = app.todos, kind = TODO_GROUP, list, id = group } ifnull { return }
-        let groups = app.todos.group_ids.len
-        if step < 0 and r.place == 0 { return }
-        if step > 0 and @as(usize, r.place) + 1 >= groups { return }
-        let at = if step < 0 { r.place - 1 } else { r.place + 1 }
-        _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::move_group{ group, at }, kind = TodoAskKind::other, target = group, text = "" }
+    // Words of `color` on `fill` (null: the panel's own ground): as they are, or moved towards
+    // the text's colour until they have a text's contrast on it, so a hovered or held row's words
+    // read as well as at rest.
+    fn get_todo_ink { theme: ui::Theme, fill: ?ui::Color, color: ui::Color } -> ui::Color {
+        let f = fill ifnull { return color }
+        return ui::hold_contrast{ front = color, field = f, selection = f, toward = theme.text }
     }
 
-    // ---- an item
+    // The field that adds a task at group `group`'s end, opened and brought into view: a folded
+    // group unfolds to show it.
+    fn open_todo_new_item { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, group: u64, folded: bool } {
+        if folded { fold_todo_group{ &app, project, group, folded = false } }
+        open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_item, id = group, project, text = "" }
+        app.todos.scroll_key = make_todo_key{ project, kind = TODO_ADD_ITEM, id = group }
+    }
 
-    // An item's row, and its notes folded out under it. Whether its menu opened.
-    fn show_todo_item_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, list: u64, r: TodoRow, index: u32, tab: bool } -> bool {
+    // Group `group` moved one place up or down the groups (none past either end), its place found
+    // in the rows as they are now.
+    fn ask_move_group { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, group: u64, step: i32 } {
+        let r = find_todo_row{ panel = app.todos, project, kind = TODO_GROUP, id = group } ifnull { return }
+        let place = r.section - 1
+        let groups = app.todos.sections.len - 1
+        if step < 0 and place == 0 { return }
+        if step > 0 and @as(usize, place) + 1 >= groups { return }
+        let at = if step < 0 { place - 1 } else { place + 1 }
+        _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::move_group{ group, at }, kind = TodoAskKind::other, target = group, text = "" }
+        app.todos.scroll_key = make_todo_key{ project, kind = TODO_GROUP, id = group }
+    }
+
+    // ---- a task
+
+    // A task's row, and its notes folded out under it; set in under its group's heading. Whether
+    // its menu opened.
+    fn show_todo_item_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, r: TodoRow, index: u32, tab: bool } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let item = list::items{ list = model.items }[r.index]
@@ -932,9 +1020,13 @@ namespace desk {
         let id = ui::make_id{ ui, name = "row" }
         let touch = press_todo_row{ &ui, panel = &app.todos, id, index, tab }
         let it = touch.it
-        // Dragged: its ghost follows the pointer, and the rows show where it would land.
+        // Dragged: its ghost follows the pointer, and the rows show where it would land. A drag is
+        // its task's and its project's together: a task of the same id in another project shown
+        // meanwhile (its row's id another, its key having the project) neither takes it over nor
+        // ends it.
+        let mine = app.todos.dragging == item.id and app.todos.drag_project == project
         if ui::follow_drag{ &ui, it, payload = ui::Payload{ kind = TODO_DRAG, value = @as(i64, item.id) } } {
-            if app.todos.dragging != item.id {
+            if not mine {
                 list::clear{ list = &app.todos.drag_text }
                 client::add_text{ text = &app.todos.drag_text, bytes = get_first_line{ text } } iferr {}
             }
@@ -943,16 +1035,17 @@ namespace desk {
             app.todos.drag_id = id
             app.todos.drag_seen = true
             show_todo_ghost{ &ui, line = get_first_line{ text } }
-        } else if app.todos.dragging == item.id {
+        } else if mine {
             app.todos.dragging = 0
             app.todos.drag_seen = true
         }
-        let dragged = app.todos.dragging == item.id
+        let dragged = app.todos.dragging == item.id and app.todos.drag_project == project
         let e = app.todos.editing
         let editing = e.kind == TodoEditKind::item_text and e.id == item.id and e.project == project
         let notes_open = if let k = find_todo_notes{ panel = app.todos, project, item = item.id } { list::items{ list = app.todos.notes }[k].open } else { false }
         let fill: ?ui::Color = if dragged { t.selection } else if it.hovered and not editing { ui::get_control_hovered{ theme = t } } else { null }
-        let outer = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, opacity = if dragged { 0.6 } else { 1.0 }, .. }, .. } }
+        let indent: f32 = if r.section > 0 { TODO_INDENT } else { 0.0 }
+        let outer = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, padding = ui::Insets{ left = indent, .. }, opacity = if dragged { 0.6 } else { 1.0 }, .. }, .. } }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             width = ui::GROW, padding = ui::Insets{ left = 2.0, right = 4.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::start, fill, radius = ui::round{ radius = 4.0 }, ..
         } }
@@ -960,7 +1053,7 @@ namespace desk {
         // The grip: a drag starts anywhere on the row; it shows where while the row is hovered.
         {
             let grip = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height - 6.0 }, align_y = ui::Align::center, .. } }
-            ui::add_icon{ &ui, icon = if it.hovered or dragged { ui::lucide::grip_vertical } else { null }, size = t.font_size * 0.9, color = t.text_disabled }
+            ui::add_icon{ &ui, icon = if it.hovered or dragged { ui::lucide::grip_vertical } else { null }, size = t.font_size * 0.9, color = t.text_muted }
             ui::end{ &ui, scope = grip }
         }
         let state = add_todo_mark{ &ui, state = item.state, label = text }
@@ -972,14 +1065,14 @@ namespace desk {
                 let act = show_todo_field{ &ui, &app, hint = tr::todos_edit_hint{ lang } }
                 take_todo_field{ &app, &mailbox, &mem, act }
             } else {
-                let color = match item.state { done => t.text_muted, dropped => t.text_disabled, else => t.text }
+                let color = match item.state { done => get_todo_ink{ theme = t, fill, color = t.text_muted }, dropped => t.text_disabled, else => t.text }
                 ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             }
             if item.state == proto::TodoState::dropped or item.threads.len > 0 {
                 // Links past the row's width are cut off at its edge; the menu opens each.
                 let links = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, align_y = ui::Align::center, clip = true, .. }, .. } }
                 if item.state == proto::TodoState::dropped {
-                    ui::add_text{ &ui, text = tr::todos_dropped{ lang }, style = ui::TextStyle{ color = t.text_disabled, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+                    ui::add_text{ &ui, text = tr::todos_dropped{ lang }, style = ui::TextStyle{ color = get_todo_ink{ theme = t, fill, color = t.text_muted }, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
                 }
                 // Each link's ids by its thread, so a link taken out meanwhile moves none to its place.
                 for id in list::items{ list = item.threads } {
@@ -1013,20 +1106,23 @@ namespace desk {
             ui::open_popup_on{ &ui, id = TODO_MENU, anchor = ui::make_id{ ui, name = "item menu" }, side = ui::PopupSide::below }
             menu = true
         }
-        if menu { note_todo_menu{ panel = &app.todos, r, keyed = touch.menu and it.focused and not menu_button, project, list } }
+        if menu { note_todo_menu{ panel = &app.todos, r, keyed = touch.menu and it.focused and not menu_button, project } }
         let double = it.clicked and it.clicks >= 2 and not ui::has_dragged{ &ui, id }
         if (double or touch.key == TodoKey::enter) and not editing { open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::item_text, id = item.id, project, text } }
         match touch.key {
             space => { ask_todo_state{ &app, &mailbox, &mem, project, item = item.id, state = if item.state == proto::TodoState::open { proto::TodoState::done } else { proto::TodoState::open } } }
             drop => { ask_todo_state{ &app, &mailbox, &mem, project, item = item.id, state = if item.state == proto::TodoState::dropped { proto::TodoState::open } else { proto::TodoState::dropped } } }
-            raise => { ask_move_item{ &app, &mailbox, &mem, project, list, item = item.id, step = -1 } }
-            lower => { ask_move_item{ &app, &mailbox, &mem, project, list, item = item.id, step = 1 } }
+            raise => { ask_move_item{ &app, &mailbox, &mem, project, item = item.id, step = -1 } }
+            lower => { ask_move_item{ &app, &mailbox, &mem, project, item = item.id, step = 1 } }
             delete => { _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::delete_item{ item = item.id }, kind = TodoAskKind::other, target = item.id, text = "" } }
             right => { if not notes_open { toggle_todo_notes{ &app, project, item, open = true } } }
             left => { if notes_open { toggle_todo_notes{ &app, project, item, open = false } } }
             insert => {
-                open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_item, id = r.group, project, text = "" }
-                app.todos.scroll_key = make_tree_key{ kind = TODO_ADD_ITEM, server = list, id = r.group }
+                if r.group == todos::TOP {
+                    app.todos.adder_focus = true
+                } else {
+                    open_todo_new_item{ &app, &mailbox, &mem, project, group = r.group, folded = false }
+                }
             }
             else => { move_todo_focus{ panel = &app.todos, index, key = touch.key } }
         }
@@ -1034,7 +1130,7 @@ namespace desk {
         return menu
     }
 
-    // A dragged item's ghost: the dock's card at the pointer (across it by the surface's right or
+    // A dragged task's ghost: the dock's card at the pointer (across it by the surface's right or
     // bottom edge), its grip and its text's first line, cut short past GHOST_MOST units.
     const GHOST_MOST: f32 = 320.0
     fn show_todo_ghost { mut ui: ui::Ui, line: []u8 } {
@@ -1050,105 +1146,115 @@ namespace desk {
         ui::end{ &ui, scope = card }
     }
 
-    // Where a dragged item would land on row `r` (its element `id`), shown as a line in the accent
-    // colour: on an item, before it in the upper half of its row, after it in the lower; on a
-    // group's heading, its group's first place; on the row that adds an item, its group's end.
-    // Let go there, the item is moved (send_todo_drop), unless the rows changed this frame: what
-    // was under the pointer is then not what was drawn there.
-    fn take_todo_drop { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, list: u64, r: TodoRow, id: ui::Id } {
+    // Where a dragged task would land on row `r` (its element `id`), shown as a line in the accent
+    // colour: on a task, before it in the upper half of its row, after it in the lower; on a
+    // group's heading, its upper half the end of what is above it (the top level, or the group
+    // before), its lower half the group's first place; on the field that adds a task, its group's
+    // end. Let go there, the task is moved (send_todo_drop), unless the rows changed this frame:
+    // what was under the pointer is then not what was drawn there.
+    fn take_todo_drop { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, r: TodoRow, id: ui::Id } {
         let d = ui::accept_drop{ &ui, target = id, kind = TODO_DRAG }
         if not d.over { return }
         let rect = ui::get_rect{ ui, id } ifnull { return }
         let upper = ui::get_pointer{ ui }.y < rect.y + rect.h / 2
         let drop = match r.kind {
             item => if upper { TodoDrop{ kind = TodoDropKind::before, id = r.item } } else { TodoDrop{ kind = TodoDropKind::after, id = r.item } },
-            group => TodoDrop{ kind = TodoDropKind::first, id = r.group },
+            group => if upper { TodoDrop{ kind = TodoDropKind::last, id = list::items{ list = app.todos.sections }[r.section - 1] } } else { TodoDrop{ kind = TodoDropKind::first, id = r.group } },
             add_item => TodoDrop{ kind = TodoDropKind::last, id = r.group },
             else => { return },
         }
-        add_drop_line{ &ui, below = drop.kind == TodoDropKind::after or drop.kind == TodoDropKind::first }
+        add_drop_line{ &ui, below = drop.kind == TodoDropKind::after or (r.kind == TodoRowKind::group and not upper), indent = if r.kind != TodoRowKind::group and r.section > 0 { TODO_INDENT } else { 0.0 } }
         if not d.dropped { return }
         let moved = @as(u64, d.value)
         app.todos.dragging = 0
         if app.todos.rebuilt or app.todos.drag_project != project { return }
-        send_todo_drop{ &app, &mailbox, &mem, project, list, moved, drop }
+        send_todo_drop{ &app, &mailbox, &mem, project, moved, drop }
     }
 
-    // A drop sent: its item still in the list shown, its target still there, the place found in
-    // the rows as they are now (among the target group's items without the one moved).
-    fn send_todo_drop { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, list: u64, moved: u64, drop: TodoDrop } {
-        if app.todos.stamp.project != project { return }
-        let m = find_todo_row{ panel = app.todos, kind = TODO_ITEM, list, id = moved } ifnull { return }
-        let mut group: u64 = 0
+    // A drop sent: its task still in the list shown, its target still there, the place found in
+    // the rows as they are now (among the target section's tasks without the one moved).
+    fn send_todo_drop { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, moved: u64, drop: TodoDrop } {
+        let m = find_todo_row{ panel = app.todos, project, kind = TODO_ITEM, id = moved } ifnull { return }
+        let mut group: u64 = todos::TOP
         let mut at: u32 = 0
         match drop.kind {
             before | after => {
-                let target = find_todo_row{ panel = app.todos, kind = TODO_ITEM, list, id = drop.id } ifnull { return }
+                let target = find_todo_row{ panel = app.todos, project, kind = TODO_ITEM, id = drop.id } ifnull { return }
                 group = target.group
                 at = if drop.kind == TodoDropKind::after { target.at + 1 } else { target.at }
             }
             first => {
-                let g = find_todo_row{ panel = app.todos, kind = TODO_GROUP, list, id = drop.id } ifnull { return }
-                group = g.group
+                let s = find_todo_section{ panel = app.todos, project, group = drop.id } ifnull { return }
+                if s.section == 0 { return }
+                group = drop.id
             }
             last => {
-                let g = find_todo_row{ panel = app.todos, kind = TODO_GROUP, list, id = drop.id } ifnull { return }
-                group = g.group
-                at = g.count
+                let s = find_todo_section{ panel = app.todos, project, group = drop.id } ifnull { return }
+                group = drop.id
+                at = s.count
             }
         }
         if m.group == group and m.at < at { at = at - 1 }
         if m.group == group and m.at == at { return }
+        unfold_todo_target{ &app, project, group }
         _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::move_item{ item = moved, group, at }, kind = TodoAskKind::other, target = moved, text = "" }
     }
 
-    // The line a drop would land at: at the top of the row open now, or at its bottom.
-    fn add_drop_line { mut ui: ui::Ui, below: bool } {
+    // A task moved into group `group` stays in view: the group, folded, unfolds (the top level
+    // never folds). Every move does it: the keys, a drop, Move to.
+    fn unfold_todo_target { mut app: App, project: ProjectRef, group: u64 } {
+        if group != todos::TOP and is_todo_folded{ app, project, group } { fold_todo_group{ &app, project, group, folded = false } }
+    }
+
+    // The line a drop would land at: at the top of the row open now, or at its bottom; set in as
+    // the tasks it lands among are.
+    fn add_drop_line { mut ui: ui::Ui, below: bool, indent: f32 } {
         let t = ui.theme
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            width = ui::take{ part = 1.0 }, height = ui::fix{ size = 2.0 }, place = ui::Place{ anchor_y = if below { 1.0 } else { 0.0 }, y = if below { -2.0 } else { 0.0 }, .. },
+            width = ui::take{ part = 1.0 }, height = ui::fix{ size = 2.0 }, place = ui::Place{ anchor_y = if below { 1.0 } else { 0.0 }, x = indent, y = if below { -2.0 } else { 0.0 }, .. },
             fill = t.accent, radius = ui::round{ radius = 1.0 }, ..
         } }
         ui::end{ &ui, scope = line }
     }
 
-    // Item `item` moved one place up or down; past its group's first place into the end of the
-    // group before, past its last into the start of the group after. Its place, its group's and
-    // the groups around it are found in the rows as they are now.
-    fn ask_move_item { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, list: u64, item: u64, step: i32 } {
-        if app.todos.stamp.project != project { return }
-        let r = find_todo_row{ panel = app.todos, kind = TODO_ITEM, list, id = item } ifnull { return }
-        let groups = list::items{ list = app.todos.group_ids }
-        let place = @as(usize, r.place)
-        if place >= groups.len { return }
+    // Task `item` moved one place up or down; past its section's first place into the end of the
+    // section before (the top level is before the first group), past its last into the start of
+    // the section after. A folded group it goes into unfolds, so it stays in view. Its place, its
+    // section's and the sections around it are found in the rows as they are now.
+    fn ask_move_item { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, item: u64, step: i32 } {
+        let r = find_todo_row{ panel = app.todos, project, kind = TODO_ITEM, id = item } ifnull { return }
+        let sections = list::items{ list = app.todos.sections }
+        let section = @as(usize, r.section)
+        if section >= sections.len { return }
         let mut group = r.group
         let mut at: ?u32 = null
         if step < 0 {
             if r.at > 0 {
                 at = r.at - 1
             } else {
-                if place == 0 { return }
-                group = groups[place - 1]
+                if section == 0 { return }
+                group = sections[section - 1]
             }
         } else {
             if r.at + 1 < r.count {
                 at = r.at + 1
             } else {
-                if place + 1 >= groups.len { return }
-                group = groups[place + 1]
+                if section + 1 >= sections.len { return }
+                group = sections[section + 1]
                 at = 0
             }
         }
+        if group != r.group { unfold_todo_target{ &app, project, group } }
         _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::move_item{ item, group, at }, kind = TodoAskKind::other, target = item, text = "" }
-        app.todos.scroll_key = make_tree_key{ kind = TODO_ITEM, server = list, id = item }
+        app.todos.scroll_key = make_todo_key{ project, kind = TODO_ITEM, id = item }
     }
 
     fn ask_todo_state { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, item: u64, state: proto::TodoState } {
         _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::set_state{ item, state }, kind = TodoAskKind::other, target = item, text = "" }
     }
 
-    // An item's tick box: open, an empty box; done, the accent with a check; dropped, a box with a
-    // cross in the disabled colour. Its node is a check box labelled `label` (the item's text),
+    // A task's tick box: open, an empty box; done, the accent with a check; dropped, a box with a
+    // cross in the disabled colour. Its node is a check box labelled `label` (the task's text),
     // its value the state (0 open, 1 done, 2 dropped). The state a click asks for: done or open;
     // with Shift held, dropped or open.
     fn add_todo_mark { mut ui: ui::Ui, state: proto::TodoState, label: []u8 } -> ?proto::TodoState {
@@ -1182,7 +1288,7 @@ namespace desk {
         return if state == proto::TodoState::open { proto::TodoState::done } else { proto::TodoState::open }
     }
 
-    // A thread linked to an item: its title (a thread the server no longer lists by its number,
+    // A thread linked to a task: its title (a thread the server no longer lists by its number,
     // disabled; an archived one muted, said so), a click opens it; its node is "Open “TITLE”".
     fn add_thread_chip { mut ui: ui::Ui, app: App, thread: ThreadRef } -> bool {
         let t = ui.theme
@@ -1206,7 +1312,7 @@ namespace desk {
         if enabled and it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
         let fill = if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
         let archived = if let x = th { x.archived } else { false }
-        let color = if not enabled { t.text_disabled } else if archived { t.text_muted } else { t.info }
+        let color = if not enabled { t.text_disabled } else { get_todo_ink{ theme = t, fill, color = if archived { t.text_muted } else { t.info } } }
         let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             padding = ui::Insets{ left = 5.0, right = 6.0, top = 1.0, bottom = 1.0 }, gap = 4.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
         } }
@@ -1221,7 +1327,7 @@ namespace desk {
         return enabled and it.clicked
     }
 
-    // The notes' button: their icon, in the text's colour when the item has notes; the accent
+    // The notes' button: their icon, in the text's colour when the task has notes; the accent
     // while they are folded out.
     fn add_notes_button { mut ui: ui::Ui, open: bool, has_notes: bool } -> bool {
         let t = ui.theme
@@ -1240,7 +1346,7 @@ namespace desk {
         return it.clicked
     }
 
-    // Who changed an item last, as a dot: an agent's in its colour (as the transcript's), another
+    // Who changed a task last, as a dot: an agent's in its colour (as the transcript's), another
     // device's or the server's computer's muted, yours a ring; who and when in its tooltip.
     fn add_by_dot { mut ui: ui::Ui, app: App, server: u32, by: proto::By, time: u64 } {
         let t = ui.theme
@@ -1313,7 +1419,7 @@ namespace desk {
         return null
     }
 
-    // An item's notes folded out or in. Folded in, notes not saved stay, to fold out again; saved
+    // A task's notes folded out or in. Folded in, notes not saved stay, to fold out again; saved
     // or never changed, their editor goes.
     fn toggle_todo_notes { mut app: App, project: ProjectRef, item: todos::Item, open: bool } {
         app.todos.looks = app.todos.looks +% 1
@@ -1343,7 +1449,7 @@ namespace desk {
         panel.looks = panel.looks +% 1
     }
 
-    // An item's notes, folded out: a multi-line editor of what you write, Save (Ctrl+Enter) while
+    // A task's notes, folded out: a multi-line editor of what you write, Save (Ctrl+Enter) while
     // it differs from the server's and no save of it waits for its answer, Revert to theirs.
     // Notes changed elsewhere while you hadn't changed them come in; while you had, a line says so.
     fn show_todo_notes { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, item: todos::Item, at: usize } {
@@ -1413,9 +1519,9 @@ namespace desk {
         return TodoFieldAct::none
     }
 
-    // What a field was told, done: Enter saves (a new item: adds it, the field staying for the
-    // next; a new group: adds it, and its first item's field opens once it is made); Escape closes
-    // it; its focus gone saves an edit and leaves a new one's field as it is.
+    // What a field was told, done: Enter saves (a new task: adds it, the field staying for the
+    // next; a new group: adds it, and its first task's field opens once it is made); Escape closes
+    // it; its focus gone saves an edit and closes a new one's field, saving nothing.
     fn take_todo_field { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, act: TodoFieldAct } {
         match act {
             none => {}
@@ -1425,8 +1531,10 @@ namespace desk {
             }
             submit => {
                 let kind = app.todos.editing.kind
-                commit_todo_edit{ &app, &mailbox, &mem }
+                let sent = commit_todo_edit{ &app, &mailbox, &mem }
                 if kind == TodoEditKind::new_item {
+                    // Not sent: what was typed stays in the field, and the refusal says so.
+                    if not sent { return }
                     _ = ui::set_edit_text{ edit = &app.todos.edit, text = "" } iferr {}
                     ui::clear_edit_history{ edit = &app.todos.edit }
                 } else {
@@ -1437,7 +1545,10 @@ namespace desk {
             leave => {
                 let kind = app.todos.editing.kind
                 if kind == TodoEditKind::item_text or kind == TodoEditKind::group_name {
-                    commit_todo_edit{ &app, &mailbox, &mem }
+                    _ = commit_todo_edit{ &app, &mailbox, &mem }
+                    close_todo_edit{ panel = &app.todos }
+                } else if trim{ text = ui::get_edit_text{ edit = app.todos.edit } }.len == 0 {
+                    // A new one's field left empty goes; one with words in it stays for them.
                     close_todo_edit{ panel = &app.todos }
                 }
             }
@@ -1452,7 +1563,7 @@ namespace desk {
             app.todos.editing.focus = true
             return
         }
-        if e.kind != TodoEditKind::none { commit_todo_edit{ &app, &mailbox, &mem } }
+        if e.kind != TodoEditKind::none { _ = commit_todo_edit{ &app, &mailbox, &mem } }
         ui::set_edit_text{ edit = &app.todos.edit, text } iferr {}
         ui::clear_edit_history{ edit = &app.todos.edit }
         ui::select_edit_text{ edit = &app.todos.edit, anchor = 0, caret = text.len }
@@ -1470,78 +1581,49 @@ namespace desk {
         panel.looks = panel.looks +% 1
     }
 
-    // The field's text sent, trimmed, to the field's own project: an item's text, a group's name,
-    // a new item at its group's end, a new group at the list's end. An edit left untouched (its
-    // editor as it opened, or its text as it was then) sends nothing, so a change made elsewhere
-    // meanwhile stays; nor does an empty text.
-    fn commit_todo_edit { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    // The field's text sent, trimmed, to the field's own project: a task's text, a group's name,
+    // a new task at its group's end, a new group at the end. An edit left untouched (its editor as
+    // it opened, or its text as it was then) sends nothing, so a change made elsewhere meanwhile
+    // stays; nor does an empty text. Whether what it held is taken care of (sent, or nothing to
+    // send); false where it couldn't be sent, kept as a refusal by ask_todo.
+    fn commit_todo_edit { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
         let e = app.todos.editing
         let text = trim{ text = ui::get_edit_text{ edit = app.todos.edit } }
-        if text.len == 0 { return }
+        if text.len == 0 { return true }
         let project = e.project
         let edit = e.kind == TodoEditKind::item_text or e.kind == TodoEditKind::group_name
-        if edit and (app.todos.edit.version == e.version or text == trim{ text = list::items{ list = app.todos.edit_from } }) { return }
-        match e.kind {
-            item_text => {
-                _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::edit_item{ item = e.id, text, notes = null }, kind = TodoAskKind::edit_text, target = e.id, text }
-            }
-            group_name => {
-                _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::rename_group{ group = e.id, name = text }, kind = TodoAskKind::rename_group, target = e.id, text }
-            }
-            new_item => {
-                _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::add_item{ group = e.id, text, notes = null, at = null, id = null }, kind = TodoAskKind::new_item, target = e.id, text }
-            }
-            new_group => {
-                _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::add_group{ list = e.id, name = text, at = null, id = null }, kind = TodoAskKind::new_group, target = e.id, text }
-            }
-            none => {}
+        if edit and (app.todos.edit.version == e.version or text == trim{ text = list::items{ list = app.todos.edit_from } }) { return true }
+        let asked = match e.kind {
+            item_text => ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::edit_item{ item = e.id, text, notes = null }, kind = TodoAskKind::edit_text, target = e.id, text },
+            group_name => ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::rename_group{ group = e.id, name = text }, kind = TodoAskKind::rename_group, target = e.id, text },
+            new_item => ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::add_item{ group = e.id, text, notes = null, at = null, id = null }, kind = TodoAskKind::new_item, target = e.id, text },
+            new_group => ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::add_group{ name = text, at = null, id = null }, kind = TodoAskKind::new_group, target = 0, text },
+            none => null,
         }
+        return asked != null or e.kind == TodoEditKind::none
     }
 
-    // The row that adds an item to its group, or a group to the list: a link, or the field while
-    // it is open.
-    fn show_todo_add_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, list: u64, r: TodoRow, index: u32, tab: bool } {
+    // The field that adds a task to its group, under its tasks, or a group, at the end; shown only
+    // while it is open.
+    fn show_todo_add_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TodoRow } {
         let t = ui.theme
         let lang = ui.lang
         let group = r.kind == TodoRowKind::add_item
-        let kind = if group { TodoEditKind::new_item } else { TodoEditKind::new_group }
-        let target = if group { r.group } else { list }
-        let e = app.todos.editing
-        let open = e.kind == kind and e.id == target and e.project == project
-        let label = if group { tr::todos_add_item{ lang } } else { tr::todos_add_group{ lang } }
-        if open {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = if group { 30.0 } else { 6.0 }, right = 4.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-            ui::add_icon{ &ui, icon = if group { ui::lucide::plus } else { ui::lucide::folder_plus }, size = t.font_size * 0.9, color = t.text_muted }
-            let act = show_todo_field{ &ui, &app, hint = if group { tr::todos_add_item_hint{ lang } } else { tr::todos_add_group_hint{ lang } } }
-            ui::end{ &ui, scope = row }
-            take_todo_field{ &app, &mailbox, &mem, act }
-            return
-        }
-        let id = ui::make_id{ ui, name = "add" }
-        let touch = press_todo_row{ &ui, panel = &app.todos, id, index, tab }
-        let it = touch.it
-        if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
-        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
-        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = if group { 30.0 } else { 6.0 }, right = 4.0, top = if group { 2.0 } else { 12.0 }, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
-        } }
-        ui::add_icon{ &ui, icon = if group { ui::lucide::plus } else { ui::lucide::folder_plus }, size = t.font_size * 0.85, color = if it.hovered { t.info } else { t.text_disabled } }
-        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = if it.hovered { t.info } else { t.text_muted }, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = if group { TODO_INDENT + 6.0 } else { 6.0 }, right = 4.0, top = if group { 3.0 } else { 10.0 }, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_icon{ &ui, icon = if group { ui::lucide::plus } else { ui::lucide::folder_plus }, size = t.font_size * 0.9, color = t.text_muted }
+        let act = show_todo_field{ &ui, &app, hint = if group { tr::todos_add_item_hint{ lang } } else { tr::todos_add_group_hint{ lang } } }
         ui::end{ &ui, scope = row }
-        ui::describe{ &ui, id, role = ui::Role::button, label, value = 0.0, flags = get_focus_flag{ it } }
-        if it.clicked or touch.key == TodoKey::enter or touch.key == TodoKey::space or touch.key == TodoKey::insert { open_todo_edit{ &app, &mailbox, &mem, kind, id = target, project, text = "" } }
-        move_todo_focus{ panel = &app.todos, index, key = touch.key }
+        take_todo_field{ &app, &mailbox, &mem, act }
     }
 
     // ---- the row's menu
 
     // The menu of the row it was opened on (app.todos.menu, by its ids), that row found in this
-    // frame's rows (gone: the menu closes): a group's Rename, Add item, Move up and down, Delete
-    // group…; an item's Edit text, Notes, its state, Link to the thread followed, its links opened
-    // and unlinked, Move up and down, Move to group (this list's groups, and each other list's in
-    // a menu of its own), Delete. Each acts on the ids, its places found again as it sends.
-    fn show_todo_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, list: u64, opened: bool, followed: ThreadRef } {
+    // frame's rows (gone: the menu closes): a group's Rename, Add task, Fold or Unfold, Move up
+    // and down, Delete group…; a task's Edit text, Notes, its state, Link to the thread followed,
+    // its links opened and unlinked, Move up and down, Move to (the top level, or another group),
+    // Delete. Each acts on the ids, its places found again as it sends.
+    fn show_todo_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, opened: bool, followed: ThreadRef } {
         let lang = ui.lang
         let m = app.todos.menu
         let menu = ui::begin_open_menu{ &ui, id = TODO_MENU, first = opened and m.keyed, fresh = opened, opts = ui::Opts{ .. } }
@@ -1549,32 +1631,32 @@ namespace desk {
             ui::end{ &ui, scope = menu }
             return
         }
-        // Opened in another project or list than the one shown: closed, nothing done.
-        let same = m.project == project and m.list == list
-        let found = if not same { null } else if m.kind == TodoRowKind::group {
-            find_todo_row{ panel = app.todos, kind = TODO_GROUP, list, id = m.group }
+        // Opened in another project than the one shown: closed, nothing done.
+        let found = if m.project != project { null } else if m.kind == TodoRowKind::group {
+            find_todo_row{ panel = app.todos, project, kind = TODO_GROUP, id = m.group }
         } else if m.kind == TodoRowKind::item {
-            find_todo_row{ panel = app.todos, kind = TODO_ITEM, list, id = m.item }
+            find_todo_row{ panel = app.todos, project, kind = TODO_ITEM, id = m.item }
         } else { null }
         let r = found ifnull {
             ui::close_popup{ &ui }
             ui::end{ &ui, scope = menu }
             return
         }
-        let groups = list::items{ list = app.todos.group_ids }
+        let sections = list::items{ list = app.todos.sections }
         if r.kind == TodoRowKind::group {
             let g = list::items{ list = model.groups }[r.index]
             let name: []u8 = list::items{ list = g.name }
             if ui::add_menu_item{ &ui, label = tr::todos_rename{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, tip = "F2", .. } } { open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::group_name, id = r.group, project, text = name } }
-            if ui::add_menu_item{ &ui, label = tr::todos_add_item{ lang }, opts = ui::Opts{ icon = ui::lucide::plus, tip = "Insert", .. } } {
-                open_todo_edit{ &app, &mailbox, &mem, kind = TodoEditKind::new_item, id = r.group, project, text = "" }
-                app.todos.scroll_key = make_tree_key{ kind = TODO_ADD_ITEM, server = list, id = r.group }
+            if ui::add_menu_item{ &ui, label = tr::todos_add_item{ lang }, opts = ui::Opts{ icon = ui::lucide::plus, tip = "Insert", .. } } { open_todo_new_item{ &app, &mailbox, &mem, project, group = r.group, folded = r.folded } }
+            if ui::add_menu_item{ &ui, label = if r.folded { tr::todos_unfold{ lang } } else { tr::todos_fold{ lang } }, opts = ui::Opts{ icon = if r.folded { ui::lucide::chevron_down } else { ui::lucide::chevron_right }, tip = "Space", .. } } {
+                fold_todo_group{ &app, project, group = r.group, folded = not r.folded }
             }
             ui::add_menu_separator{ &ui }
-            if ui::add_menu_item{ &ui, label = tr::todos_move_up{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_up, tip = tr::todos_move_up_tip{ lang }, enabled = r.place > 0, .. } } { ask_move_group{ &app, &mailbox, &mem, project, list, group = r.group, step = -1 } }
-            if ui::add_menu_item{ &ui, label = tr::todos_move_down{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_down, tip = tr::todos_move_down_tip{ lang }, enabled = @as(usize, r.place) + 1 < groups.len, .. } } { ask_move_group{ &app, &mailbox, &mem, project, list, group = r.group, step = 1 } }
+            let place = r.section - 1
+            if ui::add_menu_item{ &ui, label = tr::todos_move_up{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_up, tip = tr::todos_move_up_tip{ lang }, enabled = place > 0, .. } } { ask_move_group{ &app, &mailbox, &mem, project, group = r.group, step = -1 } }
+            if ui::add_menu_item{ &ui, label = tr::todos_move_down{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_down, tip = tr::todos_move_down_tip{ lang }, enabled = @as(usize, r.section) + 1 < sections.len, .. } } { ask_move_group{ &app, &mailbox, &mem, project, group = r.group, step = 1 } }
             ui::add_menu_separator{ &ui }
-            if ui::add_menu_item{ &ui, label = tr::todos_delete_group{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, .. } } { open_todo_dialog{ &app, kind = TodoDialogKind::delete_group, project, list, group = r.group, name } }
+            if ui::add_menu_item{ &ui, label = tr::todos_delete_group{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, tip = "Delete", .. } } { open_todo_dialog{ &app, project, group = r.group, name } }
             ui::end{ &ui, scope = menu }
             return
         }
@@ -1605,7 +1687,7 @@ namespace desk {
             _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::link{ item = r.item, thread = followed.id }, kind = TodoAskKind::other, target = r.item, text = "" }
         }
         // Each link's items by its thread's id, so a link taken out meanwhile moves none to its
-        // place; an unlink is sent only for a link the item still has.
+        // place; an unlink is sent only for a link the task still has.
         for id in list::items{ list = i.threads } {
             let key_scope = ui::push_key{ &ui, key = id }
             let th = ThreadRef{ server = project.server, id }
@@ -1622,11 +1704,11 @@ namespace desk {
             ui::end{ &ui, scope = key_scope }
         }
         ui::add_menu_separator{ &ui }
-        let first = r.place == 0 and r.at == 0
-        let last = @as(usize, r.place) + 1 >= groups.len and r.at + 1 >= r.count
-        if ui::add_menu_item{ &ui, label = tr::todos_move_up{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_up, tip = tr::todos_move_up_tip{ lang }, enabled = not first, .. } } { ask_move_item{ &app, &mailbox, &mem, project, list, item = r.item, step = -1 } }
-        if ui::add_menu_item{ &ui, label = tr::todos_move_down{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_down, tip = tr::todos_move_down_tip{ lang }, enabled = not last, .. } } { ask_move_item{ &app, &mailbox, &mem, project, list, item = r.item, step = 1 } }
-        show_move_to{ &ui, &app, &mailbox, &mem, project, model, list, r }
+        let first = r.section == 0 and r.at == 0
+        let last = @as(usize, r.section) + 1 >= sections.len and r.at + 1 >= r.count
+        if ui::add_menu_item{ &ui, label = tr::todos_move_up{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_up, tip = tr::todos_move_up_tip{ lang }, enabled = not first, .. } } { ask_move_item{ &app, &mailbox, &mem, project, item = r.item, step = -1 } }
+        if ui::add_menu_item{ &ui, label = tr::todos_move_down{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_down, tip = tr::todos_move_down_tip{ lang }, enabled = not last, .. } } { ask_move_item{ &app, &mailbox, &mem, project, item = r.item, step = 1 } }
+        show_move_to{ &ui, &app, &mailbox, &mem, project, model, r }
         ui::add_menu_separator{ &ui }
         if ui::add_menu_item{ &ui, label = tr::todos_delete_item{ lang }, opts = ui::Opts{ icon = ui::lucide::trash_2, tip = "Delete", .. } } {
             _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::delete_item{ item = r.item }, kind = TodoAskKind::other, target = r.item, text = "" }
@@ -1642,35 +1724,20 @@ namespace desk {
         return ui::take_text{ &ui }
     }
 
-    // Move to group: this list's other groups, then each other list that has groups, its groups
-    // in a menu of its own; the item goes to the group's end. A group is sent only where it is
-    // still there.
-    fn show_move_to { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, list: u64, r: TodoRow } {
+    // Move to: the top level (for a task in a group), then every other group; the task goes to
+    // its end. A group is sent only where it is still there.
+    fn show_move_to { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, r: TodoRow } {
         let lang = ui.lang
-        let sub = ui::begin_submenu{ &ui, label = tr::todos_move_to{ lang }, opts = ui::Opts{ id = "move to", icon = ui::lucide::folder_input, .. } }
+        let sub = ui::begin_submenu{ &ui, label = tr::todos_move_to{ lang }, opts = ui::Opts{ id = "move to", icon = ui::lucide::folder_input, enabled = model.groups.len > 0, .. } }
         if sub.open {
-            let groups = list::items{ list = model.groups }
-            for g in groups {
-                if g.list != list or g.id == r.group { continue }
-                let key_scope = ui::push_key{ &ui, key = g.id }
-                if ui::add_menu_item{ &ui, label = list::items{ list = g.name }, opts = ui::Opts{ .. } } { ask_move_to{ &app, &mailbox, &mem, project, model, item = r.item, group = g.id } }
-                ui::end{ &ui, scope = key_scope }
+            if r.group != todos::TOP {
+                if ui::add_menu_item{ &ui, label = tr::todos_move_to_top{ lang }, opts = ui::Opts{ id = "top level", icon = ui::lucide::arrow_up_to_line, .. } } { ask_move_to{ &app, &mailbox, &mem, project, model, item = r.item, group = todos::TOP } }
+                ui::add_menu_separator{ &ui }
             }
-            for l in list::items{ list = model.lists } {
-                if l.id == list or map::get{ m = app.todos.list_groups, key = l.id } == null { continue }
-                let key_scope = ui::push_key{ &ui, key = l.id }
-                ui::write_fmt{ &ui, text = tr::todos_move_to_list{ lang, list = list::items{ list = l.name }, _ } }
-                let label = ui::take_text{ &ui }
-                let other = ui::begin_submenu{ &ui, label, opts = ui::Opts{ icon = ui::lucide::list_todo, .. } }
-                if other.open {
-                    for g in groups {
-                        if g.list != l.id { continue }
-                        let group_scope = ui::push_key{ &ui, key = g.id }
-                        if ui::add_menu_item{ &ui, label = list::items{ list = g.name }, opts = ui::Opts{ .. } } { ask_move_to{ &app, &mailbox, &mem, project, model, item = r.item, group = g.id } }
-                        ui::end{ &ui, scope = group_scope }
-                    }
-                }
-                ui::end{ &ui, scope = other }
+            for g in list::items{ list = model.groups } {
+                if g.id == r.group { continue }
+                let key_scope = ui::push_key{ &ui, key = g.id }
+                if ui::add_menu_item{ &ui, label = list::items{ list = g.name }, opts = ui::Opts{ icon = ui::lucide::folder, .. } } { ask_move_to{ &app, &mailbox, &mem, project, model, item = r.item, group = g.id } }
                 ui::end{ &ui, scope = key_scope }
             }
         }
@@ -1678,21 +1745,22 @@ namespace desk {
     }
 
     fn ask_move_to { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: ProjectRef, model: todos::Model, item: u64, group: u64 } {
-        if todos::find_item{ model, id = item } == null or todos::find_group{ model, id = group } == null { return }
+        if todos::find_item{ model, id = item } == null { return }
+        if group != todos::TOP and todos::find_group{ model, id = group } == null { return }
+        unfold_todo_target{ &app, project, group }
         _ = ask_todo{ &app, &mailbox, &mem, project, change = proto::TodoChange::move_item{ item, group, at = null }, kind = TodoAskKind::other, target = item, text = "" }
     }
 
-    // ---- the dialogs
+    // ---- the dialog
 
-    // A dialog opened: `name` the list's or group's (in the field for a rename, in the question
-    // for a delete).
-    fn open_todo_dialog { mut app: App, kind: TodoDialogKind, project: ProjectRef, list: u64, group: u64, name: []u8 } {
+    // Delete group opened for group `group` of `project`, named `name`: its tasks to move to the
+    // top level unless asked otherwise.
+    fn open_todo_dialog { mut app: App, project: ProjectRef, group: u64, name: []u8 } {
         let d = &app.todos.dialog
         d.open = true
-        d.kind = kind
         d.project = project
-        d.list = list
         d.group = group
+        d.with_items = 0
         d.request = 0
         d.why_len = 0
         d.counted = 0
@@ -1702,93 +1770,59 @@ namespace desk {
         app.todos.changes = app.todos.changes +% 1
     }
 
-    // The dialog open, in the main window, its size fixed whatever it says: New list and Rename
-    // list (a name, Enter or the button sends it), Delete list and Delete group (the name on a line
-    // of its own, cut short with dots, and what goes with it, in a box of four lines that cuts
-    // what is past them); a line under them says it waits for the server, or why it refused.
+    // The dialog open, in the main window, its size fixed whatever it says: the group's name on a
+    // line of its own, cut short with dots; how many tasks it has; where they go, the top level
+    // (picked first) or away with the group, both choices there and not to be picked when it has
+    // none; a line that says it waits for the server, or why it refused.
     fn show_todo_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         follow_todo_asks{ &app }
         if not app.todos.dialog.open { return }
         let t = ui.theme
         let lang = ui.lang
-        let kind = app.todos.dialog.kind
-        let title = match kind {
-            new_list => tr::todos_new_list_title{ lang },
-            rename_list => tr::todos_rename_list_title{ lang },
-            delete_list => tr::todos_delete_list_title{ lang },
-            delete_group => tr::todos_delete_group_title{ lang },
-        }
-        let naming = kind == TodoDialogKind::new_list or kind == TodoDialogKind::rename_list
-        if not naming { count_todo_delete{ &app } }
-        let dlg = ui::begin_dialog{ &ui, title, open = &app.todos.dialog.open, opts = ui::Opts{ id = "todo dialog", box = get_dialog_box{ width = 440.0 }, .. } }
+        count_todo_delete{ &app }
+        let dlg = ui::begin_dialog{ &ui, title = tr::todos_delete_group_title{ lang }, open = &app.todos.dialog.open, opts = ui::Opts{ id = "todo dialog", box = get_dialog_box{ width = 440.0 }, .. } }
         if dlg.open {
             let d = &app.todos.dialog
             let waiting = d.request != 0
-            let mut entered = false
-            if naming {
-                let mut name = ui::TextBuf{ bytes = d.name[..], len = d.len }
-                entered = ui::add_text_field{ &ui, label = "todo list name", text = &name, rules = ui::TextRules{ hint = tr::todos_list_name_hint{ lang }, .. }, opts = ui::Opts{ enabled = not waiting, box = ui::Box{ width = ui::GROW, .. }, .. } }
-                d.len = name.len
-            } else {
-                ui::add_text{ &ui, text = get_first_line{ text = d.name[..d.len] }, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                if kind == TodoDialogKind::delete_list {
-                    ui::write_fmt{ &ui, text = tr::todos_delete_list_text{ lang, groups = d.group_count, items = d.item_count, _ } }
-                } else {
-                    ui::write_fmt{ &ui, text = tr::todos_delete_group_text{ lang, items = d.item_count, _ } }
-                }
-                let what = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = what, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 4.0 }, clip = true, .. } }
-            }
-            let name = trim{ text = d.name[..d.len] }
-            let long = naming and name.len > TODO_NAME_MOST
+            ui::add_text{ &ui, text = get_first_line{ text = d.name[..d.len] }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::write_fmt{ &ui, text = tr::todos_delete_group_text{ lang, items = d.item_count, _ } }
+            let what = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = what, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, clip = true, .. } }
+            let choose = d.item_count > 0 and not waiting
+            _ = ui::add_radio{ &ui, label = tr::todos_delete_group_keep{ lang }, value = &d.with_items, choice = 0, opts = ui::Opts{ id = "keep tasks", enabled = choose, .. } }
+            _ = ui::add_radio{ &ui, label = tr::todos_delete_group_all{ lang }, value = &d.with_items, choice = 1, opts = ui::Opts{ id = "delete tasks", enabled = choose, .. } }
             // The line is there, empty or not, so the dialog keeps its size; it cuts what is past it.
-            let note: []u8 = if waiting { tr::todos_waiting{ lang } } else if d.why_len > 0 { d.why[..d.why_len] } else if long { tr::todos_name_long{ lang } } else { "" }
+            let note: []u8 = if waiting { tr::todos_waiting{ lang } } else if d.why_len > 0 { d.why[..d.why_len] } else { "" }
             ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = if waiting { t.text_muted } else { t.danger }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, clip = true, .. } }
-            let can = not waiting and (not naming or (name.len > 0 and not long))
             let buttons = begin_buttons{ &ui }
             if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { d.open = false }
-            let label = match kind { new_list => tr::button_add{ lang }, rename_list => tr::button_save{ lang }, else => tr::button_delete{ lang } }
-            let go = ui::add_button{ &ui, label, opts = ui::Opts{ id = "todo dialog go", enabled = can, .. } }
+            let go = ui::add_button{ &ui, label = tr::todos_delete_group_go{ lang }, opts = ui::Opts{ id = "todo dialog go", icon = ui::lucide::trash_2, enabled = not waiting, .. } }
             ui::end{ &ui, scope = buttons }
-            if (go or entered) and can { send_todo_dialog{ &app, &mailbox, &mem } }
+            if go and not waiting { send_todo_dialog{ &app, &mailbox, &mem } }
         }
         ui::end{ &ui, scope = dlg }
     }
 
-    // What a delete takes with it, counted again only when the model's version or what is
-    // deleted changed: one pass over the groups and one over the items.
+    // How many tasks the group has, counted again only when the model's version or the group
+    // changed: one pass over the tasks.
     fn count_todo_delete { mut app: App } {
         let d = app.todos.dialog
         let p = client::find_todos{ client = get_client{ app, server = d.project.server }, project = d.project.id } ifnull { return }
-        let stamp = mix_hash{ h = mix_hash{ h = mix_hash{ h = p.model.version, v = d.list }, v = d.group }, v = @as(u64, @as(u8, d.kind)) + 1 }
+        let stamp = mix_hash{ h = mix_hash{ h = p.model.version, v = d.group }, v = @hash(d.project) } | 1
         if stamp == d.counted { return }
-        let mut groups: i64 = 0
         let mut items: i64 = 0
-        let mut of = map::make(u64, bool, heap::Heap){ realloc = heap::alloc, heap = app.heap }
-        defer map::free{ m = &of }
-        for g in list::items{ list = p.model.groups } {
-            let counted = if d.kind == TodoDialogKind::delete_list { g.list == d.list } else { g.id == d.group }
-            if not counted { continue }
-            groups = groups + 1
-            map::put{ m = &of, key = g.id, value = true } iferr { return }
-        }
-        for i in list::items{ list = p.model.items } { if map::get{ m = of, key = i.group } != null { items = items + 1 } }
+        for i in list::items{ list = p.model.items } { if i.group == d.group { items = items + 1 } }
         let dd = &app.todos.dialog
         dd.counted = stamp
-        dd.group_count = groups
         dd.item_count = items
     }
 
-    // The dialog's change asked for; the dialog waits for its answer (follow_todo_asks).
+    // The delete asked for, its tasks kept or not as picked; the dialog waits for its answer
+    // (follow_todo_asks).
     fn send_todo_dialog { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let d = app.todos.dialog
-        let name = trim{ text = d.name[..d.len] }
-        let asked = match d.kind {
-            new_list => ask_todo{ &app, &mailbox, &mem, project = d.project, change = proto::TodoChange::add_list{ name, id = null }, kind = TodoAskKind::new_list, target = 0, text = name },
-            rename_list => ask_todo{ &app, &mailbox, &mem, project = d.project, change = proto::TodoChange::rename_list{ list = d.list, name }, kind = TodoAskKind::rename_list, target = d.list, text = name },
-            delete_list => ask_todo{ &app, &mailbox, &mem, project = d.project, change = proto::TodoChange::delete_list{ list = d.list }, kind = TodoAskKind::delete_list, target = d.list, text = "" },
-            delete_group => ask_todo{ &app, &mailbox, &mem, project = d.project, change = proto::TodoChange::delete_group{ group = d.group }, kind = TodoAskKind::delete_group, target = d.group, text = "" },
-        }
+        let with_items = d.item_count > 0 and d.with_items == 1
+        let asked = ask_todo{ &app, &mailbox, &mem, project = d.project, change = proto::TodoChange::delete_group{ group = d.group, with_items }, kind = TodoAskKind::delete_group, target = d.group, text = "" }
         if let request = asked {
             app.todos.dialog.request = request
             app.todos.dialog.why_len = 0

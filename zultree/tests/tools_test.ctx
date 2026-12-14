@@ -183,11 +183,6 @@ namespace tools_e2e_tests {
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = e2e_tests::has_project })
         let project = list::items{ list = c.projects }[0].id
-        // A list and a group, which the tools have no way to make.
-        let adding = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_list{ name = "Release", id = null } }
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = adding, _ } })
-        let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ list = 1, name = "Now", at = null, id = null } }
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = grouping, _ } })
 
         let mut token: [64]u8
         try pair_device{ &net, &threads, &random, &mem, at = address, token = local[..], into_token = &token }
@@ -210,10 +205,16 @@ namespace tools_e2e_tests {
         @expect(&t, contains{ text = read.body, part = "### Turn 1: Claude 1\\nDevice 1: What is the name of the file you created?\\nClaude 1: notes.txt\\n" })
         let listed = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
         @expect(&t, contains{ text = listed.body, part = "- thread 1: \\\"What is the name of the file you created?\\\"; idle\\n    agents: 1 Claude 1 (claude, auto_edit)" })
-        let added = try call{ &net, at = address, token = device, session, name = "add_todo_item", arguments = "{\"group\":1,\"text\":\"Check notes.txt\"}", into }
-        @expect(&t, contains{ text = added.body, part = "Added item 1 to group 1." })
-        let list = try call{ &net, at = address, token = device, session, name = "read_todo_list", arguments = "{\"list\":1}", into }
-        @expect(&t, contains{ text = list.body, part = "- item 1 [open] Check notes.txt\\n    last changed by device 1" })
+        // The project's todo list, with nothing made first: an item at the top level, a group, an
+        // item in it; read back in order.
+        let added = try call{ &net, at = address, token = device, session, name = "add_todo_item", arguments = "{\"text\":\"Check notes.txt\"}", into }
+        @expect(&t, contains{ text = added.body, part = "Added item 1 at the top level." })
+        let grouped = try call{ &net, at = address, token = device, session, name = "add_todo_group", arguments = "{\"name\":\"Later\"}", into }
+        @expect(&t, contains{ text = grouped.body, part = "Added group 1." })
+        let inside = try call{ &net, at = address, token = device, session, name = "add_todo_item", arguments = "{\"text\":\"Tidy up\",\"group\":1}", into }
+        @expect(&t, contains{ text = inside.body, part = "Added item 2 to group 1." })
+        let list = try call{ &net, at = address, token = device, session, name = "read_todos", arguments = "{}", into }
+        @expect(&t, contains{ text = list.body, part = "Top level\\n- item 1 [open] Check notes.txt\\n    last changed by device 1\\n\\nGroup 1: \\\"Later\\\" (0 of 1 done)\\n- item 2 [open] Tidy up\\n" })
         // Roles: saved, listed and read over MCP, by the device; the client sees the role live.
         let saved = try call{ &net, at = address, token = device, session, name = "save_role", arguments = "{\"name\":\"Note checker\",\"brief\":\"Check notes.txt.\",\"agent\":\"claude\"}", into }
         @expect(&t, contains{ text = saved.body, part = "Saved role \\\"Note checker\\\" (role 1), version 1." })

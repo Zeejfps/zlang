@@ -91,8 +91,8 @@ fn keeps_the_current_layout_past_one_left_out { mut t: Test, mut mem: Mem } -> !
     for i in 0..spoiled.len - 12 {
         if view[i..i + 11] == "\"version\":3" {
             seen = seen + 1
-            // the settings' own version first; then the 2nd and 3rd docks written are Broken's saved and live forms
-            if seen == 3 or seen == 4 { spoiled[i + 10] = '9' }
+            // the settings' own version is 4; the 2nd and 3rd docks written are Broken's saved and live forms
+            if seen == 2 or seen == 3 { spoiled[i + 10] = '9' }
         }
     }
     let read = try desk::read_settings{ text = spoiled, heap = &h }
@@ -132,7 +132,7 @@ fn leaves_a_later_versions_file_alone { mut t: Test, mut fs: Fs, mut mem: Mem } 
     try desk::make_folders{ &fs, dir }
     let mut fb: [4096]u8
     let path = try desk::join_path{ into = fb[..], dir, name = "settings.json" }
-    _ = try fs::write_all{ &fs, path, bytes = "{\"version\":4,\"theme\":\"light\"}" }
+    _ = try fs::write_all{ &fs, path, bytes = "{\"version\":5,\"theme\":\"light\"}" }
     let loaded = desk::load_settings{ &fs, &mem, heap = &h, dir }
     _ = fs::remove{ &fs, path } iferr {}
     _ = fs::remove_dir{ &fs, path = dir } iferr {}

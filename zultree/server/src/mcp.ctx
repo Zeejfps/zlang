@@ -55,7 +55,7 @@ namespace mcp {
     // What initialize says of the server.
     const SERVER_NAME: []u8 = "zultree"
     const SERVER_VERSION: []u8 = "0.1.0"
-    const INSTRUCTIONS: []u8 = "zultree runs Claude and Codex agents in threads, each thread in a git worktree (a slot) of a project. These tools read and change the project's todo lists, start threads (in a new slot, or in yours), send them messages, wait for their turns to end, and read their transcripts. Lists, groups, items and threads are named by their ids, which the tools' answers give."
+    const INSTRUCTIONS: []u8 = "zultree runs Claude and Codex agents in threads, each thread in a git worktree (a slot) of a project. These tools read and change the project's todo list (items at its top level and in groups), start threads (in a new slot, or in yours), send them messages, wait for their turns to end, and read their transcripts. Groups, items and threads are named by their ids, which the tools' answers give."
 
     // JSON-RPC's error codes.
     const PARSE_ERROR: i64 = -32700

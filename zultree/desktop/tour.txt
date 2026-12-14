@@ -6,7 +6,7 @@
 # dialog, all the changes, a diff of 50,000 lines), the composer (PLAN.md §6.3: the agent picker, the agent's model, Add
 # agent with a saved role, the @ list, a message's picture, what waits and its menu, a change that
 # applies next turn, running turn and Stop), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
-# card is out of view), the Todos panel (PLAN.md §6.4: notes, the menu, a drag), a thread's
+# card is out of view), the Todos panel (PLAN.md §6.4: a group unfolded, notes, the menu, a drag), a thread's
 # tab torn off into a window of its own by its menu, and the servers (PLAN.md §6.1, M7 step 6:
 # the demo's three, a laptop that dropped unfolded and its thread's tab with the bar, a server's
 # menu, Add a server with a link pasted and a code turned down). It drives the main window at its
@@ -254,11 +254,13 @@ frames 4
 click "std: json reader"
 frames 4
 
-# The Todos panel (PLAN.md §6.4), made taller by its splitter: zlang's first list, its groups and
-# items open, done and dropped, who changed each last (a dot: Codex 2's teal, Claude 1's orange,
-# another device's muted, yours a ring), the threads linked; an item's notes folded out by Right,
-# its menu by the Menu key, and an item dragged over another group (its ghost, and the line where it
-# would land).
+# The Todos panel (PLAN.md §6.4), made taller by its splitter: zlang's list, its two tasks at the
+# top level, then its groups, Transcript (folded as the demo starts) unfolded by a click on its
+# heading: tasks open, done and dropped, who changed each last (a dot: Codex 2's teal, Claude 1's
+# orange, another device's muted, yours a ring), the threads linked; a task's notes folded out by
+# Right; Transcript folded again, a task's menu by the Menu key, and a task dragged over Transcript's
+# heading's upper half, out of its group to the top level's end (its ghost, and the line where it
+# would land). todos.txt has the rest: "Add a task…", folding, Move to, Delete group.
 move 1215 537
 frames 1
 down
@@ -268,6 +270,8 @@ frames 1
 move 1215 120
 frames 1
 up
+frames 4
+click "Transcript"
 frames 4
 expect "row/Approval cards: every kind, why, who answered"
 expect "tick/Agents told apart, by name and colour" checked
@@ -283,6 +287,8 @@ click "row/Approval cards: every kind, why, who answered"
 frames 2
 key left
 frames 3
+click "Transcript"
+frames 4
 click "row/Drag items between groups, with the dock's ghost"
 frames 2
 key menu
@@ -291,13 +297,13 @@ expect "move to"
 shot ui/out/zultree-todos-menu.png
 key escape
 frames 2
-move 1150 700
+move 1150 735
 frames 1
 down
 frames 1
-move 1150 680
+move 1150 715
 frames 1
-move 1150 330
+move 1150 649
 frames 3
 shot ui/out/zultree-todos-drag.png
 key escape

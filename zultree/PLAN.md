@@ -25,7 +25,7 @@ not worked around in zultree.
 | **Agent** | One Claude or Codex taking part in a thread, with its own model, effort and permission mode, numbered in its thread (1, 2, 3...). |
 | **Turn** | One message to an agent and everything that agent does in reply. |
 | **Slot** | A git worktree in the project's pool. Every thread works in a slot, never in the project folder. |
-| **Todo list** | A project's checklist, in groups, that you and agents can both read and change. |
+| **Todo list** | A project's one checklist of tasks, some in named groups, that you and agents can both read and change. |
 | **Role** | A saved brief for an agent: how to do a kind of job. Written by agents, reusable. |
 | **zultree tools** | Tools the server offers to agents (through MCP) so they can use zultree themselves. |
 | **Event** | One thing that happened in a thread: text from an agent, a command it ran, an approval it asked for. |
@@ -38,10 +38,10 @@ not worked around in zultree.
 1. **Threads.** A thread has one or more agents and works in one slot. You can add an agent to a
    thread at any time, send a message to any agent in it, and change an agent's model or switch it
    between Claude and Codex.
-2. **Todo lists.** Each project can have todo lists: items in groups, each item open, done or
-   dropped, with optional notes and links to the threads working on it. You and agents can both
-   edit them.
-3. **zultree tools.** Agents can read and edit todo lists, start threads, send messages to other
+2. **Todo lists.** Each project has one todo list: tasks, each open, done or dropped, with
+   optional notes and links to the threads working on it, at the top of the list or in a named
+   group. You and agents can both edit it.
+3. **zultree tools.** Agents can read and edit the todo list, start threads, send messages to other
    threads, wait for them, and read their transcripts. "Do items 3 and 4 and have Codex review
    it" is something you say to an agent, and it uses these tools to do it.
 4. **Roles.** When you add an agent you can pick a saved role or describe one in a sentence. A new
@@ -343,28 +343,34 @@ M5 step 4 built this (`server/src/role.ctx`, `core/client.ctx`).
 
 ### 4.4 Todo lists
 
-M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
+M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`); M8 step 5 made it one list a
+project.
 
-- A project has any number of todo lists, in the order they were made. A list has a name and
-  groups; a group has a name and items. A list's groups and a group's items each have an order.
-- An item has text, a state (open, done or dropped), notes (empty: none), the threads linked to it
-  (in the order they were linked), and who made its last change, and when: you (a client with the
-  server's local token), a paired device (its number), or an agent of a thread (the thread and
-  the agent's number, with the zultree tools: §4.5).
-- Lists, groups and items are numbered in their project, each kind from 1. A number is never
-  given again, a deleted one's neither. Numbers and versions go up to 2^53 - 1; a change past
-  that is refused.
-- A name is 1 to 1,000 bytes, an item's text 1 to 10,000, its notes at most 100,000. An item links
-  at most 100 threads.
-- **Changes**, each one request (`change_todos`): add, rename and delete a list; add, rename, move
-  and delete a group (a group moves within its list); add an item; edit its text or notes; set its
-  state; link and unlink a thread; move an item within its group or to another group, of any list;
-  delete an item. Deleting a list deletes its groups and their items; deleting a group, its items.
+- **One list a project.** Every project has exactly one todo list. It is always there, so a task
+  can be added at once, with nothing made first.
+- **Tasks.** A task (an *item* in the protocol) has text, a state (open, done or dropped), notes
+  (empty: none), the threads linked to it (in the order they were linked), and who made its last
+  change, and when: you (a client with the server's local token), a paired device (its number), or
+  an agent of a thread (the thread and the agent's number, with the zultree tools: §4.5).
+- **Groups.** A group is an optional named section of the list. A task is either at the top level
+  of the list or in one group. The top level's tasks come first, then the groups, each with its
+  tasks. The groups have an order, and so do the tasks of the top level and of each group.
+- Whether a group is folded is not part of the list: each app keeps its own folds (§6.4).
+- Groups and tasks are numbered in their project, each kind from 1. A number is never given again,
+  a deleted one's neither. Numbers and versions go up to 2^53 - 1; a change past that is refused.
+- A group's name is 1 to 1,000 bytes, a task's text 1 to 10,000, its notes at most 100,000. A task
+  links at most 100 threads.
+- **Changes**, each one request (`change_todos`):
+  - tasks: add (at the top level, or in a group), edit its text or notes, set its state, link and
+    unlink a thread, move (within the top level or a group, or between them), delete;
+  - groups: add, rename, move, delete.
+  - Deleting a group says what happens to its tasks: they move to the end of the top level, in
+    their order, or they are deleted with it.
   - An edit names the fields it changes, and the others stay: two edits of different fields of
-    one item both stay; of one field, the later wins.
-  - A place is a number from 0 among the group's items (a list's groups), without the one moved.
-    None, or one past the end, is the end.
-  - The server makes changes one at a time. A change to a list, group or item that was deleted is
+    one task both stay; of one field, the later wins.
+  - A place is a number from 0 among the tasks of the top level or of a group (among the groups),
+    without the one moved. None, or one past the end, is the end.
+  - The server makes changes one at a time. A change to a group or task that was deleted is
     refused, saying so ("item 7 was deleted"); one that never was, too ("the project has no item
     7"). A change that changes nothing (a name, text, notes or state as it was, a link that is
     there, an unlink of one that isn't, a move to where it is) works and is no change.
@@ -372,35 +378,44 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
     thread is archived or no longer listed; a client shows which from the thread list.
   - The reply to an add says what it made (`made`), and core keeps it by the request's number.
 - **Versions:** each change is a record (`proto::TodoRecord`): its number, one past the last (the
-  lists' version), when, who, and the change with the ids and places the server gave it.
-- **Live:** a client follows a project's lists with `subscribe_todos{project, after}`. With `after`
-  0, or a version the server can't go on from, it is sent the lists whole first (`todos`, in pieces
-  of about 1 MiB: the lists, then the groups, then the items, each in its order), then every
-  record as it is made (`todo_changes`), as is every other client that follows the project. The
-  server keeps the records since it started, at most 16 MiB of them; a client that follows from a
-  version among them is sent only the records after it. The project list doesn't carry the lists.
-- **core** follows every project the server lists and keeps its lists (`client::ProjectTodos`),
+  list's version), when, who, and the change with the ids and places the server gave it.
+- **Live:** a client follows a project's list with `subscribe_todos{project, after}`. With `after`
+  0, or a version the server can't go on from, it is sent the list whole first (`todos`, in pieces
+  of about 1 MiB: the groups, then the tasks, each in its order), then every record as it is made
+  (`todo_changes`), as is every other client that follows the project. The server keeps the
+  records since it started, at most 16 MiB of them; a client that follows from a version among
+  them is sent only the records after it. The project list doesn't carry the list.
+- **core** follows every project the server lists and keeps its list (`client::ProjectTodos`),
   making each record as the server made it. On a new connection it follows them again from the
-  version it has; a record that doesn't follow on from that version, it asks for them whole again.
-  `ask_change_todos` makes a change and gives its request's number; `take_made_todo` of that
+  version it has; a record that doesn't follow on from that version, it asks for the list whole
+  again. `ask_change_todos` makes a change and gives its request's number; `take_made_todo` of that
   number is what an add made, and `take_todo_result` how it came out: made, or refused with the
   server's words (or that the connection dropped before the answer; an answer that came before
   the drop, still in the inbox, wins).
-- **Stored** in `projects/<id>/todos.json`: the lists whole, their version and each kind's next
-  number, written to a new file and renamed over the old after each change, before any client is
-  sent it. Everything else a change needs is made first (the lists as they will be, as a copy,
-  the file's text, the record and room for it), so a change whose file can't be written leaves
-  the lists, their version and next numbers as they were, and one whose file is written is sent.
-  A server that stops while it writes leaves the file as the change before left it.
-  - A file is held to the limits a change is. One that can't be read is kept as `todos.json.bad`,
-    and the project's lists start empty, their numbers past every number written in it, and their
-    version 2^32 past those. An entry that doesn't fit (a number given twice or past the most, a
-    group of no list, an item of no group or of no state the server knows, a name, text or notes
-    too long, more than 100 links) is left out, its number used up, the version one past the
-    file's, and the file kept as `todos.json.bad` too. Either way every client is behind the
-    version, and is sent the lists whole. The server says so as it starts, and starts.
+- **Stored** in `projects/<id>/todos.json` (format 2): the list whole, its version and each kind's
+  next number, written to a new file and renamed over the old after each change, before any client
+  is sent it. Everything else a change needs is made first (the list as it will be, as a copy, the
+  file's text, the record and room for it), so a change whose file can't be written leaves the
+  list, its version and next numbers as they were, and one whose file is written is sent. A server
+  that stops while it writes leaves the file as the change before left it.
+  - A file is held to the limits a change is. One that can't be read (or of a format the server
+    doesn't know) is kept as `todos.json.bad`, and the project's list starts empty, its numbers
+    past every number written in it, and its version 2^32 past those. An entry that doesn't fit (a
+    number given twice or past the most, a task of no group or of no state the server knows, a
+    name, text or notes too long, more than 100 links) is left out, its number used up, the version
+    one past the file's, and the file kept as `todos.json.bad` too. Either way every client is
+    behind the version, and is sent the list whole. The server says so as it starts, and starts.
+  - **Migration.** A file of format 1 (from before M8 step 5: several lists, each with groups) is
+    made one list as the server starts:
+    - Each old list's groups become groups, the lists in their order and each list's groups in
+      theirs. Where the file had more than one list, each group's name starts with its list's
+      name: "M7 · Server" (cut to 1,000 bytes where a character starts).
+    - An old list had no tasks outside its groups, so a list with no groups leaves nothing.
+    - Tasks keep their ids, groups, states, notes, links and authors; groups keep their ids.
+    - The old file is kept as `todos.json.v1`, and the list is saved in format 2 at once, its
+      version one past the old file's, so every client is sent it whole.
 - The zultree tools (§4.5) make the same changes (`todo::change`, the caller as who) and read the
-  same lists (`todo::find_todos`).
+  same list (`todo::find_todos`).
 
 ### 4.5 zultree tools
 
@@ -456,9 +471,14 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
 - **Model, effort and name** (here and in every request that takes them, §4.2): a model and an
   effort are at most 100 letters, digits and `. _ : / [ ] -`, as they go on the agent's command
   line; a name is at most 200 bytes, with no control characters.
-- **Todo lists:** `list_todo_lists`, `read_todo_list`, `add_todo_item`, `edit_todo_item`,
-  `set_todo_state`, `add_todo_group`: §4.4's changes, by the caller. Adding, renaming and deleting
-  lists is left to clients.
+- **The todo list** (§4.4), one a project:
+  - `read_todos`: the list whole, the top level's tasks, then each group (its id, name and how
+    many of its tasks are done) and its tasks, each with its id, state, text, notes, links and who
+    changed it last.
+  - `add_todo_item`: a task, at the top level, or in a group where `group` is given.
+  - `edit_todo_item`, `set_todo_state`: a task's text or notes, its state.
+  - `add_todo_group`: a group, whose id `add_todo_item` takes.
+  - Each change is by the caller. Moving, renaming and deleting are left to clients.
 - **Threads:**
   - `start_thread`: an agent of Claude or Codex, its first message, its mode, model, effort and
     name, a slot (`new`, the default, or `mine`), and for a new slot the branch to start from. The
@@ -536,7 +556,7 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     whether a sub-agent of the agent asks), approval answered (how, who answered, and why it was
     cancelled).
   - **Plan:** an agent's to-do list changed.
-- A project's todo lists have records of their own (§4.4), not a thread's events.
+- A project's todo list has records of its own (§4.4), not a thread's events.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
 - When a streamed item finishes, its final event holds the whole text. Loading old history can
   skip the pieces.
@@ -560,7 +580,7 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     branch its branch was made from (its commit where it was made from none; none for a thread
     from before M7 step 5, or one in another's slot). Its agents, and any change of agent 1, are the log's: a thread from before several
     agents loads as one with agent 1, its log unchanged.
-- Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists
+- Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo list
   (`todos.json`, §4.4) and roles (`roles.json`, §4.3). A thread's folder holds the brief file each
   Claude agent with a role is started with.
 - The project list and the slots of each project's pool live in `state.json`.
@@ -905,7 +925,7 @@ Every agent has a mode, and the mode can change between turns:
 - On connect, the client gets the thread list with title, status, agents, last activity, any
   waiting approval, the thread that started it and the thread whose slot it works in (§4.5,
   protocol 10), and the models each agent offers (Codex's come once a Codex process has
-  started). It follows each project's todo lists (`subscribe_todos`, §4.4), and is sent each
+  started). It follows each project's todo list (`subscribe_todos`, §4.4), and is sent each
   project's roles (§4.3, protocol 11).
 - Messages that change things (new thread, add, change or take out an agent, send message, answer
   approval, stop, archive, revert, change mode, change a todo list, change a role) get a reply saying whether they
@@ -1514,49 +1534,60 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
 
 ### 6.4 Todo lists
 
-M7 step 4 built this (`desktop/todo_panel.ctx`; `core/client.ctx`'s `take_todo_result`).
+M7 step 4 built this (`desktop/todo_panel.ctx`; `core/client.ctx`'s `take_todo_result`); M8 step 5
+made it one list a project.
 
-- **Which lists.** The Todos panel shows the lists of the project of the thread tab focused last,
-  and says which thread that is. A bar under it: the project (a menu, when the server has
-  several), the list (a menu of the project's lists), New list, and the list's menu: Rename list…,
-  Add group, Delete list…. A thread of another project focused shows that project; the list picked
-  is kept for each project while the app runs. Until the lists are whole (they come in pieces, the
-  first time and when they are sent whole again) it says they are being read; a project with none
-  says so.
-- **Groups and items.** Each group is a heading: its name, how many of its items are done of those
-  not dropped ("2/3"), Add item, and its menu (Rename, Add item, Move up, Move down, Delete
-  group…). Under it its items, then a row that adds an item; after the last group, a row that
-  adds a group. The rows are a list that draws only those in view (ui's row list), so a list of
-  any length shows.
-- **An item** is a row: a tick box, its text, the threads linked to it, a notes button, a dot of
+- **Which list.** The Todos panel shows the list of the project of the thread tab focused last,
+  and says which thread that is. Where the app has several projects, a project menu is at its top,
+  and a thread of another project focused shows that project. Until the list is whole (it comes in
+  pieces, the first time and when it is sent whole again) it says it is being read.
+- **The top.** "Add a task…" is always there, ready to type in: Enter adds the task at the end of
+  the top level, and the field stays for the next; Escape empties it. New group, a small button
+  beside it, opens a field at the end of the list for the group's name.
+- **The list.** The top level's tasks come first, then each group. An empty list says how to
+  begin. The rows are a list that draws only those in view (ui's row list), so a list of any
+  length shows.
+- **A group** is a heading across the list: a chevron, its name, how many of its tasks are done of
+  those not dropped ("2/5"), Add task, and its menu (Rename, Add task, Fold or Unfold, Move up, Move
+  down, Delete group…). Its tasks are set in under it.
+  - A click on the heading folds or unfolds it; so do Space, and Left and Right, on the focused
+    heading. A folded group shows its heading and count only.
+  - Folds are this app's, not the server's: kept in the app's settings (`todo_folds`, by the
+    server's address, the project and the group), so they are as they were when the app starts
+    again.
+  - Add task opens a field at the end of the group's tasks (a folded group unfolds); it stays for
+    the next, and goes when it is left empty.
+- **A task** is a row: a tick box, its text, the threads linked to it, a notes button, a dot of
   who changed it last, and its menu. The tick box is empty while open, ticked while done, a cross
   while dropped; a click makes it done or open again, Shift+click dropped or open again. A done
-  item's text is muted, a dropped one's in the disabled colour with "dropped" under it.
-- **Editing in place.** A double click, Enter or F2 opens an item's text (or a group's name) in a
+  task's text is muted, a dropped one's in the disabled colour with "dropped" under it.
+- **Editing in place.** A double click, Enter or F2 opens a task's text (or a group's name) in a
   field, all of it selected: Enter saves, Escape leaves it as it was, and leaving the field saves
-  it. Add item and Add group open a field at their row: Enter adds what was typed at the end; an
-  item's field stays for the next, and a group, once the server made it, gets the field of its
-  first item. Opening another field, of any project, saves the one open first, to its own
-  project. A field shows only in its own project. Nothing is sent for an empty text, nor for a
-  field left untouched or with its text as it was when it opened, so a change made elsewhere
-  meanwhile stays. A field whose row isn't drawn (scrolled away, the lists being read again)
-  isn't left by losing the focus.
-- **Notes** fold out under the item (its notes button, Right; Left folds them in): a multi-line
+  it. A new group, once the server made it, gets the field of its first task. Opening another
+  field, of any project, saves the one open first, to its own project. A field shows only in its
+  own project. Nothing is sent for an empty text, nor for a field left untouched or with its text
+  as it was when it opened, so a change made elsewhere meanwhile stays. A field whose row isn't
+  drawn (scrolled away, the list being read again) isn't left by losing the focus.
+- **Notes** fold out under the task (its notes button, Right; Left folds them in): a multi-line
   editor, Save notes (Ctrl+Enter) while they differ from the server's and no save of them waits
-  for its answer, and Revert. Notes changed
-  elsewhere come in while yours are as they were; once you wrote in them, a line says they changed
-  elsewhere and Save puts yours in their place. Folded in unsaved, they are kept to fold out again.
-- **Deleting.** An item's menu, or Delete on its row, deletes it. Deleting a group or a list asks
-  first, saying how many groups and items go.
-- **Moving.** An item is dragged by its row (a grip shows while the row is hovered): its ghost is
+  for its answer, and Revert. Notes changed elsewhere come in while yours are as they were; once
+  you wrote in them, a line says they changed elsewhere and Save puts yours in their place. Folded
+  in unsaved, they are kept to fold out again.
+- **Deleting.** A task's menu, or Delete on its row, deletes it. Delete group… (or Delete on a
+  heading) asks first, in a dialog of a fixed size: the group's name, how many tasks it has, and
+  where they go: to the top level (picked first, so nothing is lost by default) or deleted with
+  it. A group of no tasks offers no choice.
+- **Moving.** A task is dragged by its row (a grip shows while the row is hovered): its ghost is
   the dock's card, its row is dimmed, and a line in the accent colour shows where it would land:
-  above an item in the item's upper half, below it in its lower half, first in a group over its
-  heading, last over its Add item row. The list scrolls while the pointer is near its top or
-  bottom. A drop is sent only for an item still in the list, next to a target still there, and
-  not in a frame whose rows changed. Alt+Up and Alt+Down move the focused item one place, and past its group's first or last
-  place into the end of the group before or the start of the group after. The menu has Move up,
-  Move down and Move to group: the list's other groups, and each other list's groups in a menu of
-  its own. A group moves by Alt+Up and Alt+Down on its heading, or its menu.
+  above a task in the task's upper half, below it in its lower half; on a group's heading, its
+  upper half the end of what is above it (the top level, or the group before), its lower half the
+  group's first place. The list scrolls while the pointer is near its top or bottom. A drop is sent
+  only for a task still in the list, next to a target still there, and not in a frame whose rows
+  changed. Alt+Up and Alt+Down move the focused task one place, and past the end of the top level
+  or a group into the next (the first group's first task up goes to the top level's end); a folded
+  group a task moves into unfolds. The menu has Move up, Move down and Move to: the top level (for
+  a task in a group), then every other group. A group moves by Alt+Up and Alt+Down on its heading,
+  or its menu.
 - **Links.** Each linked thread shows by its title ("… (archived)" for an archived one, "Thread 7"
   for one the server no longer lists, which can't be opened); a click opens its tab. Links past
   the row's width are cut off; the menu opens and unlinks each ("Open “…”", "Unlink “…”"), and has
@@ -1566,28 +1597,28 @@ M7 step 4 built this (`desktop/todo_panel.ctx`; `core/client.ctx`'s `take_todo_r
   and when: "Last changed by Codex 2 in “std: json reader”, 3h ago", "… by Device 2, …", "… by
   you, just now"; an agent the app doesn't list by its number ("agent 2 in “Thread 41”").
   Every change, an agent's too, shows as the server sends it.
-- **Races.** The panel keeps every project, list, group, item and thread by its id, never by a
-  row's place: a menu, a press on a link and a drag act on the ids they began on. A place a change
-  sends (a move, a drop) is found as it sends, in the rows made from the lists as they are, its
-  item and target checked to be there. A change the server refuses (an item deleted meanwhile)
-  shows under the bar: what it was, the server's words ("An item's new text didn't go through:
-  item 8 was deleted"), what you wrote with Copy, and Dismiss. A field or notes whose project,
-  list, group or item goes while you write in them (the project's last list too) close, and what
-  you wrote shows the same way; this is judged only once the project's lists are whole.
-- **Dialogs**, of a fixed size: New list and Rename list (a name of at most 1,000 bytes; Enter
-  sends it), Delete list and Delete group (the name on a line of its own, cut short with dots, then
-  what goes with it, counted once a version of the lists). A line under them says the dialog waits for
-  the server, or why it refused; done, the dialog closes, and a new list is picked.
+- **Races.** The panel keeps every project, group, task and thread by its id, never by a row's
+  place: a menu, a press on a link and a drag act on the ids they began on. A place a change sends
+  (a move, a drop) is found as it sends, in the rows made from the list as it is, its task and
+  target checked to be there. A change the server refuses (a task deleted meanwhile) shows under
+  the top: what it was, the server's words ("A task's new text didn't go through: item 8 was
+  deleted"), what you wrote with Copy, and Dismiss. A field or notes whose project, group or task
+  goes while you write in them close, and what you wrote shows the same way; this is judged only
+  once the project's list is whole.
 - **Keys.** The rows are one tab stop, the row focused last, or the first in view where that one
   isn't drawn. A focused row that goes gives the focus to the row now in its place. Up and Down
-  go from row to row, Space ticks, Shift+Space drops, Enter and F2 edit, Insert adds an item to
-  the row's group, Delete deletes, Right and Left fold the notes out and in, Alt+Up and Alt+Down
-  move, and the Menu key or a right click opens the row's menu.
-- Everything shows in the dark and light palettes and in `en-XA`. `--demo 1` has zlang's two lists
-  (the first of three groups with items open, done and dropped, notes, links, and changes by you,
-  Device 2, the server's computer, Claude 1 and Codex 2) and kotor's one; with `--demo-notice` an
-  agent of thread 12 ticks an item. The tour (`desktop/tour.txt`) folds an item's notes out, opens
-  its menu, and drags an item over another group.
+  go from row to row, Space ticks (on a heading, folds), Shift+Space drops, Enter and F2 edit,
+  Insert adds a task to the row's group (on a top-level task: focuses "Add a task…"), Delete
+  deletes, Right and Left fold a task's notes out and in (a group: unfold, fold), Alt+Up and
+  Alt+Down move, and the Menu key or a right click opens the row's menu.
+- **Looks.** Words on a heading, and on a row or a link hovered or held, keep a text's contrast
+  (4.5) in both palettes. Everything shows in the dark and light palettes and in `en-XA`.
+- `--demo 1` has zlang's list (two tasks at the top level; Transcript, folded, Todos and Diff view,
+  with tasks open, done and dropped, notes, links, and changes by you, Device 2, the server's
+  computer, Claude 1 and Codex 2) and kotor's (a group); with `--demo-notice` an agent of thread 12
+  ticks a task. The tour (`desktop/tour.txt`) unfolds a group, folds a task's notes out, opens its
+  menu, and drags a task to the top level; `desktop/todos.txt` photographs the list, "Add a task…",
+  a group unfolded, a group's menu, Delete group, Move to and New group (`ui/out/zultree-todos-*.png`).
 
 ### 6.5 Diff view
 
@@ -1933,7 +1964,7 @@ app, lists what differs, and changes the app (and `ui/` where it needs to).
 - [x] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
 - [x] 3. The diff view and its states (MainDiff, DiffStates).
 - [x] 4. Approvals (Approvals).
-- [ ] 5. Todo lists (Todos).
+- [x] 5. Todo lists (Todos): one list a project, groups optional and foldable.
 - [ ] 6. New thread, add project, add agent (NewThread, AddProject, AddAgent).
 - [ ] 7. Archive, roles, project settings (Archive, Roles, ProjectSettings).
 - [ ] 8. Servers and devices (Servers, Devices).

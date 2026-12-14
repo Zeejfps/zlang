@@ -15,8 +15,8 @@
 // the agent's own line, kept in the server's log for fixing bugs). `received` is the number of
 // the last event taken, from which a reconnect follows the thread again.
 //
-// Every project's todo lists (PLAN.md §4.4) are kept live: the client follows each project the
-// server lists, gets its lists whole, then each change as it is made (todos.ctx makes it), and
+// Every project's todo list (PLAN.md §4.4) is kept live: the client follows each project the
+// server lists, gets its list whole, then each change as it is made (todos.ctx makes it), and
 // on a new connection follows them again from the version it has. Each change asked for says how
 // it came out, by its request (`take_todo_result`): made, or refused with the server's words.
 //
@@ -309,14 +309,13 @@ namespace client {
     // device was revoked since (`stale`: a window showing them asks again).
     struct Devices { have: bool, stale: bool, list: list::List(Device, heap::Heap) }
 
-    // A project's todo lists, as the server last sent them: whether they are whole (`ready`: the
-    // last piece of the lists whole came, and every change since), and whether they are to be
-    // asked for whole again (`lost`: a change came that doesn't follow the version the client
-    // has). `model.version` counts their changes, so a window redoes only what changed.
+    // A project's todo list, as the server last sent it: whether it is whole (`ready`: the last
+    // piece of the list whole came, and every change since), and whether it is to be asked for
+    // whole again (`lost`: a change came that doesn't follow the version the client has).
+    // `model.version` counts its changes, so a window redoes only what changed.
     struct ProjectTodos { project: u32, model: todos::Model, ready: bool = false, lost: bool = false }
 
-    // What a change_todos request added: the request's number, and the list's, group's or item's
-    // id.
+    // What a change_todos request added: the request's number, and the group's or item's id.
     struct Made { request: u32, id: u64 }
 
     // How a change_todos request came out (take_todo_result): made, or refused with why (the
@@ -363,7 +362,7 @@ namespace client {
         devices: Devices,                       // the paired devices, as the last ask_devices had them
         listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
-        todos: list::List(ProjectTodos, heap::Heap),    // each listed project's todo lists
+        todos: list::List(ProjectTodos, heap::Heap),    // each listed project's todo list
         made_todos: list::List(Made, heap::Heap),       // what change_todos requests added, each until it is taken
         roles: list::List(Role, heap::Heap),            // every listed project's roles, each project's in order
         roles_version: u32,                             // counts the changes to `roles`
@@ -482,7 +481,7 @@ namespace client {
                 try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
                 for e in list::items{ list = tr.entries } { if let a = e.approval { a.sent = false } }
             }
-            // And each project's todo lists, from the version it has whole.
+            // And each project's todo list, from the version it has whole.
             for &p in list::items{ list = client.todos } {
                 let after = if p.ready { p.model.version } else { 0 }
                 if not p.ready { p.lost = false }
@@ -620,7 +619,7 @@ namespace client {
         try ask_diff_pages{ &client, &mailbox, &mem }
     }
 
-    // Follows the todo lists of each project the server lists that the client doesn't follow
+    // Follows the todo list of each project the server lists that the client doesn't follow
     // yet, and asks again for those whose changes stopped following on: whole, either way. A
     // project no longer listed is dropped.
     fn follow_todos { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
@@ -649,7 +648,7 @@ namespace client {
         }
     }
 
-    // The project's todo lists, as the client has them; null for a project it doesn't follow.
+    // The project's todo list, as the client has it; null for a project it doesn't follow.
     fn find_todos { client: Client, project: u32 } -> ?*mut ProjectTodos from client {
         for &p in list::items{ list = client.todos } { if p.project == project { return &p } }
         return null
@@ -857,13 +856,12 @@ namespace client {
                 answer.done = true
                 try set_devices{ &client, devices }
             }
-            todos{ project, version, lists, groups, items, first, last } => {
+            todos{ project, version, groups, items, first, last } => {
                 let p = find_todos{ client, project } ifnull { return }
                 if first {
                     todos::clear{ model = &p.model }
                     p.ready = false
                 }
-                for l in lists { try todos::push_list{ model = &p.model, from = l } }
                 for g in groups { try todos::push_group{ model = &p.model, from = g } }
                 for i in items { try todos::push_item{ model = &p.model, from = i } }
                 if last {
@@ -878,7 +876,7 @@ namespace client {
                 for r in records {
                     if r.n <= p.model.version { continue }     // sent before, on another connection
                     if r.n != p.model.version + 1 {
-                        // A change missed: the lists whole again.
+                        // A change missed: the list whole again.
                         p.ready = false
                         p.lost = true
                         return
@@ -2894,7 +2892,7 @@ namespace client {
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::subscribe{ thread, after = 0 } }
     }
 
-    // Makes `change` to the project's todo lists (proto::TodoChange; an add's `id` null, its `at`
+    // Makes `change` to the project's todo list (proto::TodoChange; an add's `id` null, its `at`
     // null for the end): the request's number. The change comes back as the server makes it, to
     // this client and every other that follows the project; what an add added comes back for
     // take_made_todo, and why the last change was refused in the reply (get_answer).
@@ -2904,7 +2902,7 @@ namespace client {
         return request
     }
 
-    // The list, group or item change_todos request `request` added, once; null before its reply,
+    // The group or item change_todos request `request` added, once; null before its reply,
     // and for a request that failed or added nothing.
     fn take_made_todo { mut client: Client, request: u32 } -> ?u64 {
         let made = list::items{ list = client.made_todos }

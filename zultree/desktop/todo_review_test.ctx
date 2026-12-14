@@ -1,8 +1,8 @@
-// The Todos panel's review (Codex, M7 step 4): a test a finding, each failing without its fix.
-// The panel keeps everything by its project, list, group, item and thread ids, finds places in
-// the rows as they are when it sends, and checks what it sends is still there; these tests change
-// the lists between the frames a press, a menu or a drag spans. The data is demo.ctx's, through
-// todo_test.ctx's pane.
+// The Todos panel's review (Codex, M7 step 4): a test a finding, each failing without its fix,
+// kept through M8 step 5's one list. The panel keeps everything by its project, group, task and
+// thread ids, finds places in the rows as they are when it sends, and checks what it sends is
+// still there; these tests change the list between the frames a press, a menu or a drag spans.
+// The data is demo.ctx's, through todo_test.ctx's pane.
 
 use std::{Mem, Test, Threads, heap, list, sync}
 
@@ -83,9 +83,9 @@ namespace todo_review_tests {
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // #2: an item's menu open while the groups before its own go: its places are found again,
-    // Move up has nowhere to go (the item is first in the list now) and Move down sends the
-    // place it has now.
+    // #2: a task's menu open while the tasks and groups before it go and an agent moves it to the
+    // top level's first place: its places are found again, Move up has nowhere to go (the task is
+    // first in the list now) and Move down sends the place it has now.
     #test
     fn a_menu_acts_on_the_rows_as_they_are { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -95,7 +95,7 @@ namespace todo_review_tests {
         try start{ &p, &app, &mailbox, &mem }
         @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Long diffs without slowing down" })
         todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::menu, mods = 0 }
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_group\",\"group\":1}},{\"n\":42,\"time\":6,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_group\",\"group\":2}}]}" }
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_group\",\"group\":1,\"with_items\":true}},{\"n\":42,\"time\":6,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_group\",\"group\":2,\"with_items\":true}},{\"n\":43,\"time\":7,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"delete_item\",\"item\":12}},{\"n\":44,\"time\":8,\"by\":{\"type\":\"agent\",\"thread\":9,\"agent\":1},\"change\":{\"type\":\"move_item\",\"item\":8,\"group\":0,\"at\":0}}]}" }
         let up = todo_tests::find_node{ ui = p.ui, role = ui::Role::menu_item, label = "Move up" } ifnull {
             @expect(&t, false)
             return
@@ -104,27 +104,26 @@ namespace todo_review_tests {
         todo_tests::click_node{ &p, &app, &mailbox, &mem, n = up, dx = 20, mods = 0, clicks = 1 }
         let none: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
         @expect(&t, none.len == 0)
-        // Alt+Down on the row: its place now, 0 of 2
+        // Alt+Down on the row: its place now, 0 of 2 at the top level
         @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Long diffs without slowing down" })
         todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::down, mods = ui::MOD_ALT }
         let down: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
-        @expect(&t, down == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"move_item\",\"item\":8,\"group\":3,\"at\":1}}\n")
+        @expect(&t, down == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"move_item\",\"item\":8,\"group\":0,\"at\":1}}\n")
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // Kotor's lists made over as zlang's ids: list 1, four groups, ten items, at version 43 (40
-    // xor project 1 is 43 xor project 2).
+    // Kotor's list made over as zlang's ids: four groups, ten tasks, at version 43 (40 xor project
+    // 1 is 43 xor project 2).
     fn add_twin_project { mut app: desk::App } -> ! {
         let p = client::find_todos{ client = desk::get_client{ app = app, server = 0 }, project = 2 } ifnull { return }
         todos::clear{ model = &p.model }
-        try todos::push_list{ model = &p.model, from = proto::TodoList{ id = 1, name = "Twin" } }
-        for g in 1..5 { try todos::push_group{ model = &p.model, from = proto::TodoGroup{ id = @as(u64, g), list = 1, name = "Twin group" } } }
+        for g in 1..5 { try todos::push_group{ model = &p.model, from = proto::TodoGroup{ id = @as(u64, g), name = "Twin group" } } }
         let names: [10][]u8 = ["P2 item 1", "P2 item 2", "P2 item 3", "P2 item 4", "P2 item 5", "P2 item 6", "P2 item 7", "P2 item 8", "P2 item 9", "P2 item 10"]
         for name at k in names { try todos::push_item{ model = &p.model, from = proto::TodoItem{ id = @as(u64, k) + 1, group = 1 + @as(u64, k) % 4, text = name, state = proto::TodoState::open, by = proto::By::you, time = 1, .. } } }
         p.model.version = 43
     }
 
-    // #3: another project whose lists have the same list id, counts and a version that xors to the
+    // #3: another project whose list has the same ids, counts and a version that xors to the
     // same: its own rows show.
     #test
     fn another_project_makes_its_own_rows { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
@@ -183,17 +182,19 @@ namespace todo_review_tests {
         @expect(&t, left.len == 0 and app.todos.editing.kind == desk::TodoEditKind::none)
         // a group's name the same, by Enter
         let group = todo_tests::find_node{ ui = p.ui, role = ui::Role::tree_node, label = "Diff view" } ifnull { return }
-        todo_tests::click_node{ &p, &app, &mailbox, &mem, n = group, dx = 20, mods = 0, clicks = 2 }
+        todo_tests::double_click_node{ &p, &app, &mailbox, &mem, n = group, dx = 60 }
+        @expect(&t, app.todos.editing.kind == desk::TodoEditKind::group_name)
         todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
         let entered: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
         @expect(&t, entered.len == 0)
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // #6: the project's only list deleted while its item's notes and its text are written in:
-    // both kept, shown with the panel's note of no lists.
+    // #6 (once the project's last list; now its group): a group deleted with its tasks while a
+    // task's notes and its text are written in: both kept, shown with the panel's note of an
+    // empty list.
     #test
-    fn keeps_what_was_written_when_the_last_list_goes { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    fn keeps_what_was_written_when_its_group_goes { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try todo_tests::make_app{ heap = &h }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
@@ -208,16 +209,17 @@ namespace todo_review_tests {
         todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
         _ = ui_test::type_text{ ui = &p.ui, text = "Rolls round down" }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":2,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_list\",\"list\":3}}]}" }
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":2,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_group\",\"group\":5,\"with_items\":true}}]}" }
         @expect(&t, app.todos.refusals.len == 2 and app.todos.notes.len == 0 and app.todos.editing.kind == desk::TodoEditKind::none)
+        @expect(&t, todo_tests::count_starting{ ui = p.ui, start = "No tasks yet." } == 1)
         @expect(&t, has_shape{ ui = p.ui, text = "What you wrote: Notes of mine" } and has_shape{ ui = p.ui, text = "What you wrote: Rolls round down" })
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // #7: the lists sent whole again, in pieces: until the last piece nothing is judged gone, so
-    // a field on an item in a later piece stays open, what it holds kept.
+    // #7: the list sent whole again, in pieces: until the last piece nothing is judged gone, so
+    // a field on a task in a later piece stays open, what it holds kept.
     #test
-    fn waits_for_the_whole_lists_before_judging { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    fn waits_for_the_whole_list_before_judging { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try todo_tests::make_app{ heap = &h }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
@@ -227,10 +229,10 @@ namespace todo_review_tests {
         todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
         _ = ui_test::type_text{ ui = &p.ui, text = "Mine" }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":50,\"lists\":[{\"id\":1,\"name\":\"M7\"}],\"groups\":[{\"id\":3,\"list\":1,\"name\":\"Diff view\"}],\"items\":[],\"first\":true,\"last\":false}" }
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":50,\"groups\":[{\"id\":3,\"name\":\"Diff view\"}],\"items\":[],\"first\":true,\"last\":false}" }
         @expect(&t, app.todos.editing.kind == desk::TodoEditKind::item_text and app.todos.refusals.len == 0)
-        @expect(&t, has_shape{ ui = p.ui, text = "Reading the todo lists…" })
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":50,\"lists\":[],\"groups\":[],\"items\":[{\"id\":8,\"group\":3,\"text\":\"Long diffs without slowing down\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":5}],\"first\":false,\"last\":true}" }
+        @expect(&t, has_shape{ ui = p.ui, text = "Reading the todo list…" })
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todos\",\"project\":1,\"version\":50,\"groups\":[],\"items\":[{\"id\":8,\"group\":3,\"text\":\"Long diffs without slowing down\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":5}],\"first\":false,\"last\":true}" }
         @expect(&t, app.todos.editing.kind == desk::TodoEditKind::item_text and app.todos.refusals.len == 0)
         @expect(&t, ui::get_edit_text{ edit = app.todos.edit } == "Mine")
         @expect(&t, todo_tests::find_node{ ui = p.ui, role = ui::Role::text_field, label = "field" } != null)
@@ -293,9 +295,9 @@ namespace todo_review_tests {
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // A drag of item 5 begun and held over item 2's row.
-    fn drag_over { mut p: todo_tests::Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
-        let from = todo_tests::find_node{ ui = p.ui, role = ui::Role::list_row, label = "Drag items between groups, with the dock's ghost" } ifnull { return false }
+    // A drag of the task `text` begun and held over task 2's row.
+    fn drag_over { mut p: todo_tests::Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> bool {
+        let from = todo_tests::find_node{ ui = p.ui, role = ui::Role::list_row, label = text } ifnull { return false }
         let to = todo_tests::find_node{ ui = p.ui, role = ui::Role::list_row, label = "Tool calls as blocks that open" } ifnull { return false }
         _ = ui_test::move_pointer{ ui = &p.ui, x = from.rect.x + 80, y = from.rect.y + from.rect.h / 2 }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
@@ -305,11 +307,12 @@ namespace todo_review_tests {
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
         _ = ui_test::move_pointer{ ui = &p.ui, x = to.rect.x + 80, y = to.rect.y + 3 }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
-        return app.todos.dragging == 5
+        return app.todos.dragging != 0
     }
 
-    // #11: an item dragged into another list by an agent meanwhile is not pulled back by the
-    // drop; a drop in the frame the rows changed (what was under the pointer moved) sends nothing.
+    // #11: a task an agent deleted meanwhile is not moved by the drop (once: dragged into
+    // another list); a drop in the frame the rows changed (what was under the pointer moved)
+    // sends nothing.
     #test
     fn a_drop_checks_its_item_and_its_place { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -317,16 +320,16 @@ namespace todo_review_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut p = try todo_tests::make_pane{ heap = &h }
         try start{ &p, &app, &mailbox, &mem }
-        @require(&t, drag_over{ &p, &app, &mailbox, &mem })
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"agent\",\"thread\":9,\"agent\":2},\"change\":{\"type\":\"move_item\",\"item\":5,\"group\":4,\"at\":0}}]}" }
+        @require(&t, drag_over{ &p, &app, &mailbox, &mem, text = "Drag items between groups, with the dock's ghost" })
+        @expect(&t, app.todos.dragging == 5)
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"agent\",\"thread\":9,\"agent\":2},\"change\":{\"type\":\"delete_item\",\"item\":5}}]}" }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
         let pulled: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
         @expect(&t, pulled.len == 0)
-        // back, then a drop in the frame the rows change
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":42,\"time\":6,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"move_item\",\"item\":5,\"group\":2,\"at\":0}}]}" }
-        @require(&t, drag_over{ &p, &app, &mailbox, &mem })
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":43,\"time\":7,\"by\":{\"type\":\"agent\",\"thread\":9,\"agent\":1},\"change\":{\"type\":\"add_item\",\"group\":1,\"text\":\"New at the top\",\"at\":0,\"id\":20}}]}" }
+        // a drop in the frame the rows change
+        @require(&t, drag_over{ &p, &app, &mailbox, &mem, text = "Alt+Up and Alt+Down move an item, and a Move to group menu" })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":42,\"time\":7,\"by\":{\"type\":\"agent\",\"thread\":9,\"agent\":1},\"change\":{\"type\":\"add_item\",\"group\":1,\"text\":\"New at the top\",\"at\":0,\"id\":20}}]}" }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
         let shifted: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
@@ -334,9 +337,8 @@ namespace todo_review_tests {
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // #13: a list with no groups keeps a tab stop (Add group); a focused item that goes gives the
-    // focus to the row now in its place; scrolled away from the row last focused, Tab lands on a
-    // row in view.
+    // #13: a focused task that goes gives the focus to the row now in its place; an empty list
+    // still has a tab stop, "Add a task…", before New group.
     #test
     fn keeps_a_tab_stop_and_the_focus { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -344,7 +346,7 @@ namespace todo_review_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut p = try todo_tests::make_pane{ heap = &h }
         try start{ &p, &app, &mailbox, &mem }
-        // the focused item goes
+        // the focused task goes
         @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Long diffs without slowing down" })
         try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"delete_item\",\"item\":8}}]}" }
         let now = find_focused{ ui = p.ui } ifnull {
@@ -352,23 +354,25 @@ namespace todo_review_tests {
             return
         }
         @expect(&t, now.role == ui::Role::list_row and now.label == "Revert to this turn from the diff")
-        // a list of no groups: Tab from New list reaches Add group
-        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":42,\"time\":6,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"add_list\",\"name\":\"Empty\",\"id\":4}}]}" }
-        desk::set_todo_list{ panel = &app.todos, project = desk::ProjectRef{ id = 1, .. }, list = 4 }
+        // kotor's list emptied: Shift+Tab from New group reaches "Add a task…"
+        let pt = client::find_todos{ client = desk::get_client{ app, server = 0 }, project = 2 } ifnull { return }
+        todos::clear{ model = &pt.model }
+        pt.model.version = 50
+        p.followed = 5
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
-        let new_list = todo_tests::find_node{ ui = p.ui, role = ui::Role::button, label = "new list" } ifnull { return }
-        ui::set_focus{ ui = &p.ui, id = new_list.id }
+        let new_group = todo_tests::find_node{ ui = p.ui, role = ui::Role::button, label = "new group" } ifnull { return }
+        ui::set_focus{ ui = &p.ui, id = new_group.id }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
-        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
         let stop = find_focused{ ui = p.ui } ifnull {
             @expect(&t, false)
             return
         }
-        @expect(&t, stop.role == ui::Role::button and stop.label == "Add group")
+        @expect(&t, stop.role == ui::Role::text_field and stop.label == "add task")
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
-    // #14: a frame with nothing new makes no rows; a delete's counts are made once a version.
+    // #14: a frame with nothing new makes no rows; a delete's count is made once a version.
     #test
     fn does_no_whole_list_work_on_a_frame_with_nothing_new { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -377,14 +381,14 @@ namespace todo_review_tests {
         let mut p = try todo_tests::make_pane{ heap = &h }
         try start{ &p, &app, &mailbox, &mem }
         @expect(&t, not app.todos.rebuilt)
-        desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_list, project = desk::ProjectRef{ id = 1, .. }, list = 1, group = 0, name = "M7: the desktop app" }
+        desk::open_todo_dialog{ &app, project = desk::ProjectRef{ id = 1, .. }, group = 3, name = "Diff view" }
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
         let counted = app.todos.dialog.counted
-        @expect(&t, counted != 0 and app.todos.dialog.group_count == 3 and app.todos.dialog.item_count == 9)
+        @expect(&t, counted != 0 and app.todos.dialog.item_count == 2)
         todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
         @expect(&t, app.todos.dialog.counted == counted and not app.todos.rebuilt)
         try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"delete_item\",\"item\":9}}]}" }
-        @expect(&t, app.todos.dialog.counted != counted and app.todos.dialog.item_count == 8)
+        @expect(&t, app.todos.dialog.counted != counted and app.todos.dialog.item_count == 1)
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 
@@ -416,16 +420,170 @@ namespace todo_review_tests {
         for k in 0..1000 { long[k] = if k % 6 == 5 { ' ' } else { 'w' } }
         for xa in [false, true] {
             if xa { p.ui.lang = l10n::pick_tag{ tag = "en-XA" } }
-            desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_group, project = desk::ProjectRef{ id = 1, .. }, list = 1, group = 3, name = "Diff view" }
+            desk::open_todo_dialog{ &app, project = desk::ProjectRef{ id = 1, .. }, group = 3, name = "Diff view" }
             todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
             let short = todo_tests::find_node{ ui = p.ui, role = ui::Role::dialog, label = "" } ifnull { return }
-            desk::open_todo_dialog{ &app, kind = desk::TodoDialogKind::delete_group, project = desk::ProjectRef{ id = 1, .. }, list = 1, group = 3, name = long[..] }
+            desk::open_todo_dialog{ &app, project = desk::ProjectRef{ id = 1, .. }, group = 3, name = long[..] }
             todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
             let big = todo_tests::find_node{ ui = p.ui, role = ui::Role::dialog, label = "" } ifnull { return }
             @expect(&t, big.rect == short.rect)
             app.todos.dialog.open = false
             todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
         }
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // ---- M8 step 5's review (Codex): a test a finding of the panel's
+
+    // How many rows are of `kind`.
+    fn count_kind { app: desk::App, kind: desk::TodoRowKind } -> u32 {
+        let mut n: u32 = 0
+        for r in list::items{ list = app.todos.row_list } { if r.kind == kind { n = n + 1 } }
+        return n
+    }
+
+    // #1: a new group's field, and a new task's of a group whose id another project's group has
+    // too, show only in their own project: another project followed, neither is drawn there, and
+    // back, each is as it was, its project its own.
+    #test
+    fn a_new_field_shows_only_in_its_project { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        try add_twin_project{ &app }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try todo_tests::make_pane{ heap = &h }
+        try start{ &p, &app, &mailbox, &mem }
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::button, label = "new group" })
+        _ = ui_test::type_text{ ui = &p.ui, text = "Mine" }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
+        p.followed = 5
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, count_kind{ app, kind = desk::TodoRowKind::add_group } == 0)
+        @expect(&t, todo_tests::find_node{ ui = p.ui, role = ui::Role::text_field, label = "field" } == null)
+        p.followed = 9
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, count_kind{ app, kind = desk::TodoRowKind::add_group } == 1 and ui::get_edit_text{ edit = app.todos.edit } == "Mine")
+        @expect(&t, app.todos.editing.project == desk::ProjectRef{ id = 1, .. })
+        // a task's field of zlang's group 1 (the group's field put away first, so nothing is
+        // saved); the twin has a group 1 too
+        desk::close_todo_edit{ panel = &app.todos }
+        desk::open_todo_new_item{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. }, group = 1, folded = false }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, count_kind{ app, kind = desk::TodoRowKind::add_item } == 1)
+        p.followed = 5
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, count_kind{ app, kind = desk::TodoRowKind::add_item } == 0)
+        @expect(&t, todo_tests::find_node{ ui = p.ui, role = ui::Role::text_field, label = "field" } == null)
+        let none: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, none.len == 0)
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // #2: a server that can't be reached: "Add a task…" keeps what was typed and says it wasn't
+    // sent; so does a group's new task's field.
+    #test
+    fn keeps_what_was_typed_when_it_cant_be_sent { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try todo_tests::make_pane{ heap = &h }
+        try start{ &p, &app, &mailbox, &mem }
+        desk::find_client{ app = &app, server = 0 }.state = client::State::down
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::text_field, label = "add task" })
+        _ = ui_test::type_text{ ui = &p.ui, text = "Offline task" }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+        let none: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, none.len == 0)
+        @expect(&t, ui::get_edit_text{ edit = app.todos.adder } == "Offline task")
+        @expect(&t, todo_tests::count_starting{ ui = p.ui, start = "A new task didn't go through: its server" } == 1)
+        @expect(&t, app.todos.refusals.len == 1 and list::items{ list = app.todos.refusals }[0].unsent)
+        // a group's new task's field: the same
+        desk::open_todo_new_item{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. }, group = 3, folded = false }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        _ = ui_test::type_text{ ui = &p.ui, text = "Grouped" }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+        @expect(&t, app.todos.editing.kind == desk::TodoEditKind::new_item and ui::get_edit_text{ edit = app.todos.edit } == "Grouped")
+        @expect(&t, app.todos.refusals.len == 2)
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // #7: a new group's reply before its record: its first task's field opens once the record
+    // comes, not before (when keep_orphans would close it).
+    #test
+    fn a_new_groups_field_waits_for_its_record { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try todo_tests::make_pane{ heap = &h }
+        try start{ &p, &app, &mailbox, &mem }
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::button, label = "new group" })
+        _ = ui_test::type_text{ ui = &p.ui, text = "Later" }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 1 }
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+        _ = try todo_tests::take_sent{ &mailbox, &mem }
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"project\":1,\"made\":6}" }
+        @expect(&t, app.todos.editing.kind == desk::TodoEditKind::none and app.todos.refusals.len == 0)
+        try post{ &p, &app, &mailbox, &mem, text = "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":41,\"time\":5,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"add_group\",\"name\":\"Later\",\"at\":3,\"id\":6}}]}" }
+        @expect(&t, app.todos.editing.kind == desk::TodoEditKind::new_item and app.todos.editing.id == 6)
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, app.todos.editing.kind == desk::TodoEditKind::new_item and app.todos.refusals.len == 0)
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // #8: a task dropped on a folded group's heading, or sent there by Move to, unfolds it.
+    #test
+    fn a_move_into_a_folded_group_unfolds_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try todo_tests::make_pane{ heap = &h }
+        try start{ &p, &app, &mailbox, &mem }
+        desk::fold_todo_group{ &app, project = desk::ProjectRef{ id = 1, .. }, group = 3, folded = true }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        let diff = todo_tests::find_node{ ui = p.ui, role = ui::Role::tree_node, label = "Diff view" } ifnull { return }
+        @require(&t, todo_tests::drag_to{ &p, &app, &mailbox, &mem, from = "Decide what M9 starts with", to = diff, y = diff.rect.h - 3 })
+        let sent: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, sent == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"move_item\",\"item\":12,\"group\":3,\"at\":0}}\n")
+        @expect(&t, not todo_tests::is_folded{ app, group = 3 })
+        // Move to
+        desk::fold_todo_group{ &app, project = desk::ProjectRef{ id = 1, .. }, group = 2, folded = true }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Decide what M9 starts with" })
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key = ui::Key::menu, mods = 0 }
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::menu, label = "move to" })
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::menu_item, label = "Todos" })
+        let moved: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, moved == "{\"type\":\"change_todos\",\"request\":2,\"project\":1,\"change\":{\"type\":\"move_item\",\"item\":12,\"group\":2}}\n")
+        @expect(&t, not todo_tests::is_folded{ app, group = 2 })
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // #9: a drag held while another project of a task of the same id is followed stays its own
+    // project's: that task's row neither takes the drag over nor ends it, and a drop there sends
+    // nothing.
+    #test
+    fn a_drag_keeps_its_project { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        try add_twin_project{ &app }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try todo_tests::make_pane{ heap = &h }
+        try start{ &p, &app, &mailbox, &mem }
+        @require(&t, drag_over{ &p, &app, &mailbox, &mem, text = "Drag items between groups, with the dock's ghost" })
+        @expect(&t, app.todos.dragging == 5)
+        p.followed = 5
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 4 }
+        @expect(&t, app.todos.dragging == 5 and app.todos.drag_project == desk::ProjectRef{ id = 1, .. })
+        let over = todo_tests::find_node{ ui = p.ui, role = ui::Role::list_row, label = "P2 item 1" } ifnull { return }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = over.rect.x + 80, y = over.rect.y + 3 }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, app.todos.drag_project == desk::ProjectRef{ id = 1, .. })
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        todo_tests::step{ &p, &app, &mailbox, &mem, count = 2 }
+        let none: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, none.len == 0 and app.todos.dragging == 0)
         @expect(&t, todo_tests::is_clean{ ui = p.ui })
     }
 }

@@ -1061,9 +1061,9 @@ namespace e2e_tests {
         let p = todos_of{ c } ifnull { return 0 }
         return p.model.items.len
     }
-    fn has_list { c: client::Client } -> bool {
+    fn has_group { c: client::Client } -> bool {
         let p = todos_of{ c } ifnull { return false }
-        return p.model.lists.len == 1 and p.model.groups.len == 1
+        return p.model.groups.len == 1
     }
     fn has_two_items { c: client::Client } -> bool { return count_items{ c } == 2 }
     fn has_one_item { c: client::Client } -> bool { return count_items{ c } == 1 }
@@ -1082,11 +1082,11 @@ namespace e2e_tests {
         for i in list::items{ list = p.model.items } { try utf8::push_fmt{ &b, text = @fmt("{},", list::items{ list = i.text }) } }
     }
 
-    // Two clients follow a project's todo lists: what one makes shows up in the other; both add
+    // Two clients follow a project's todo list: what one makes shows up in the other; both add
     // an item at once, and both end with the two in the same order; one edits an item's text
     // while the other marks it done, and both changes stay; an edit of an item the other deleted
-    // is refused, saying so. The server started again, a new client finds the lists as they were,
-    // at the same version.
+    // is refused, saying so. The server started again, a new client finds the list as it was, at
+    // the same version.
     #test
     fn two_clients_edit_a_todo_list_at_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
         let server = test::program{ &t, name = "zultree-server" } ifnull {
@@ -1141,13 +1141,10 @@ namespace e2e_tests {
             @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_todos })
             let project = list::items{ list = c.projects }[0].id
 
-            let adding = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_list{ name = "Release", id = null } }
-            @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = adding, _ } })
-            let list_id = client::take_made_todo{ client = &c, request = adding } ifnull { return no_ready_line }
-            let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ list = list_id, name = "Now", at = null, id = null } }
+            let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ name = "Now", at = null, id = null } }
             @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = grouping, _ } })
             let group = client::take_made_todo{ client = &c, request = grouping } ifnull { return no_ready_line }
-            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_list })
+            @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_group })
 
             // Both add an item at the top at once.
             _ = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_item{ group, text = "one", notes = null, at = 0, id = null } }
@@ -1189,7 +1186,7 @@ namespace e2e_tests {
             @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_one_item })
             let q = todos_of{ c } ifnull { return no_ready_line }
             let q2 = todos_of{ c = c2 } ifnull { return no_ready_line }
-            @expect(&t, q.model.version == q2.model.version and q.model.version == 7)
+            @expect(&t, q.model.version == q2.model.version and q.model.version == 6)
             version = q.model.version
             try write_items{ c, b = &items }
         }

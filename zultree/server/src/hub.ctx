@@ -161,7 +161,7 @@ namespace hub {
     // the pool's folder, the free slots kept ready and the most slots, the variables (each
     // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), the
     // mode a new thread's agent starts in, and the most a catch-up holds, in tokens (§4.2). And
-    // its todo lists (§4.4, todo.ctx) and roles (§4.3, role.ctx).
+    // its todo list (§4.4, todo.ctx) and roles (§4.3, role.ctx).
     struct Project {
         id: u32,
         repo: []mut u8,

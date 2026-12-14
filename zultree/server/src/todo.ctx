@@ -1,44 +1,50 @@
-// A project's todo lists on the server (PLAN.md §4.4): its changes, one at a time under the hub's
+// A project's todo list on the server (PLAN.md §4.4): its changes, one at a time under the hub's
 // lock, its file, and what the clients that follow it are sent.
 //
-// `change` checks a change against the lists as they are, and fills its ids and places: a record
-// (proto::TodoRecord), numbered one past the lists' version. Everything that can fail comes before
-// the file: the lists as they will be (a copy of them, the change made to it by todos::apply, the
-// same a client's copy makes), their file's text, the record's line, and room for it among those
-// kept. Then the file is written whole to projects/<id>/todos.json (a new file, renamed over the
-// old: store::replace), and only then do the copy and the next ids take the lists' place and the
-// record go to the clients, which can't fail. A change whose file can't be written leaves the
-// lists as they were. A change that changes nothing (a name, a text or a state as it was, a link
-// that is there) makes no record. An add's id is one past the last of its kind (lists, groups and
-// items each numbered in the project), never used again. Ids and versions are at most
-// NUMBER_MOST; a change past it is refused.
+// `change` checks a change against the list as it is, and fills its ids and places: a record
+// (proto::TodoRecord), numbered one past the list's version. Everything that can fail comes before
+// the file: the list as it will be (a copy of it, the change made to it by todos::apply, the same
+// a client's copy makes), its file's text, the record's line, and room for it among those kept.
+// Then the file is written whole to projects/<id>/todos.json (a new file, renamed over the old:
+// store::replace), and only then do the copy and the next ids take the list's place and the record
+// go to the clients, which can't fail. A change whose file can't be written leaves the list as it
+// was. A change that changes nothing (a name, a text or a state as it was, a link that is there)
+// makes no record. An add's id is one past the last of its kind (groups and items each numbered
+// in the project), never used again. Ids and versions are at most NUMBER_MOST; a change past it
+// is refused.
 //
 // The records since the server started are kept, at most KEEP_MOST bytes of them (the oldest
-// go): a client that follows the lists from a version among them is sent the records after it;
-// one from any other version (0, older, or one the server never had) is sent the lists whole
-// first (`write_pieces`).
+// go): a client that follows the list from a version among them is sent the records after it;
+// one from any other version (0, older, or one the server never had) is sent the list whole first
+// (`write_pieces`).
 //
 // `load` reads todos.json as the server starts, held to the limits a change is. One that can't be
-// read is kept as todos.json.bad and the lists start empty, their next ids past every number in
-// it and their version JUMP past that, so no id is used again and every client's version is
-// behind, and it is sent the lists whole. A list, group or item that doesn't fit (an id given
-// twice or past NUMBER_MOST, a group whose list isn't there, a name, text or notes too long, too
-// many links) is left out, its id still used up, the lists' version one past the file's, and the
-// file kept as todos.json.bad too. The server goes on either way, and says which projects' lists
-// were damaged.
+// read is kept as todos.json.bad and the list starts empty, its next ids past every number in it
+// and its version JUMP past that, so no id is used again and every client's version is behind,
+// and it is sent the list whole. A group or item that doesn't fit (an id given twice or past
+// NUMBER_MOST, an item whose group isn't there, a name, text or notes too long, too many links)
+// is left out, its id still used up, the list's version one past the file's, and the file kept as
+// todos.json.bad too. The server goes on either way, and says which projects' lists were damaged.
+//
+// A file of format 1, from before a project had one list, is migrated as it loads (`migrate`):
+// its lists' groups become the list's groups, in order, each named "LIST · GROUP" where the file
+// had more than one list; its items keep their ids, groups, states, notes, links and authors. A
+// list with no groups had no items, and leaves nothing. The file is kept as todos.json.v1 and the
+// list saved in format 2 at once, its version one past the file's, so every client is sent it
+// whole. The server says how many projects' lists it migrated as it starts.
 
 use std::{Fs, Mem, Threads, alloc, arena, fixed, fs, heap, json, list, map, utf8}
 
 namespace todo {
-    // The longest name of a list or group, an item's text and its notes, in bytes; the most
+    // The longest name of a group, an item's text and its notes, in bytes; the most
     // threads linked to an item.
     const NAME_MOST: usize = 1000
     const TEXT_MOST: usize = 10000
     const NOTES_MOST: usize = 100000
     const LINKS_MOST: usize = 100
-    // The most bytes of records kept for clients that follow the lists.
+    // The most bytes of records kept for clients that follow the list.
     const KEEP_MOST: usize = 16777216
-    // About the most bytes of the lists whole one `todos` message holds.
+    // About the most bytes of the list whole one `todos` message holds.
     const PIECE_MOST: usize = 1048576
     // A place past every other: the end.
     const END: u32 = 4294967295
@@ -47,26 +53,44 @@ namespace todo {
     const NUMBER_MOST: u64 = 9007199254740991
     const JUMP: u64 = 4294967296
 
-    // todos.json: the lists' version, the next id of each kind, and the lists.
+    // todos.json's format: 1, a project's todo lists (lists, their groups, the groups' items),
+    // which has no `format`; 2, its one list (groups, and items at the top level or in a group).
+    const FORMAT: u32 = 2
+
+    // todos.json: its format, the list's version, the next id of each kind, and the list.
     #json_gen::codec
-    struct SavedTodos { version: u64, next_list: u64, next_group: u64, next_item: u64, lists: []proto::TodoList, groups: []proto::TodoGroup, items: []proto::TodoItem }
+    struct SavedTodos { format: u32 = 1, version: u64, next_group: u64, next_item: u64, groups: []proto::TodoGroup, items: []proto::TodoItem }
+
+    // The format a todos.json says it is, before the rest is read.
+    #json_gen::codec
+    struct SavedFormat { format: u32 = 1 }
+
+    // A todos.json of format 1: the lists' version, the next id of each kind, and the lists, each
+    // of whose groups names its list.
+    #json_gen::codec
+    struct SavedLists { version: u64, next_list: u64, next_group: u64, next_item: u64, lists: []OldList, groups: []OldGroup, items: []proto::TodoItem }
+
+    #json_gen::codec
+    struct OldList { id: u64, name: []u8 }
+
+    #json_gen::codec
+    struct OldGroup { id: u64, list: u64, name: []u8 }
 
     // The next id of each kind.
-    struct Next { list: u64, group: u64, item: u64 }
+    struct Next { group: u64, item: u64 }
 
-    // A project's todo lists: the lists, the next id of each kind, the records after version
-    // `base` (each a line, as clients are sent it), and whether the file was damaged when it was
-    // loaded.
+    // A project's todo list: the groups and items, the next id of each kind, the records after
+    // version `base` (each a line, as clients are sent it), and whether the file was damaged, and
+    // whether it was migrated, when it was loaded.
     struct Todos {
         model: todos::Model,
         next: Next,
         lines: log::Lines,
         base: u64,
         damaged: bool,
+        migrated: bool = false,
     }
 
-    error no_list{ list: u64 }              // the project never had such a list
-    error list_deleted{ list: u64 }
     error no_group{ group: u64 }
     error group_deleted{ group: u64 }
     error no_item{ item: u64 }
@@ -77,11 +101,12 @@ namespace todo {
     error too_many_links{ item: u64 }
     error bad_change                        // a change this server doesn't know
     error out_of_numbers                    // an id or the version would pass NUMBER_MOST
+    error unknown_format{ format: u32 }     // a todos.json of a format this server doesn't know
 
     fn new_todos { heap: *mut heap::Heap } -> Todos {
         return Todos{
-            model = todos::new_model{ heap }, next = Next{ list = 1, group = 1, item = 1 },
-            lines = log::new_lines{ heap }, base = 0, damaged = false,
+            model = todos::new_model{ heap }, next = Next{ group = 1, item = 1 },
+            lines = log::new_lines{ heap }, base = 0, damaged = false, migrated = false,
         }
     }
 
@@ -92,8 +117,8 @@ namespace todo {
 
     // ---- a change
 
-    // Makes `change` to the project's lists, by `by` at `time`, as the header says: what it added
-    // (a list's, a group's or an item's id), 0 for any other change.
+    // Makes `change` to the project's list, by `by` at `time`, as the header says: what it added
+    // (a group's or an item's id), 0 for any other change.
     fn change { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, by: proto::By, time: u64, change: proto::TodoChange } -> !u64 {
         let checked = try check{ value, project, change }
         let filled = checked ifnull { return 0 }
@@ -101,36 +126,18 @@ namespace todo {
         return try make{ &threads, t, &fs, &mem, data, project, record = proto::TodoRecord{ n = t.model.version + 1, time, by, change = filled } }
     }
 
-    // The change checked against the project's lists, its ids and places filled; null where it
+    // The change checked against the project's list, its ids and places filled; null where it
     // changes nothing.
     fn check { value: hub::Hub, project: u32, change: proto::TodoChange } -> !?proto::TodoChange {
         let t = find_todos{ value, project } ifnull { return hub::no_project{ id = project } }
         let m = t.model
         if m.version >= NUMBER_MOST { return out_of_numbers }
         match change {
-            add_list{ name } => {
+            add_group{ name, at } => {
                 try check_name{ name }
-                if t.next.list > NUMBER_MOST { return out_of_numbers }
-                return proto::TodoChange::add_list{ name, id = t.next.list }
-            }
-            rename_list{ list = id, name } => {
-                try check_name{ name }
-                let l = try get_list{ t = t.*, id }
-                let have: []u8 = list::items{ list = l.name }
-                if have == name { return null }
-                return change
-            }
-            delete_list{ list = id } => {
-                _ = try get_list{ t = t.*, id }
-                return change
-            }
-            add_group{ list = parent, name, at } => {
-                try check_name{ name }
-                _ = try get_list{ t = t.*, id = parent }
-                let n = todos::count_groups{ model = m, list = parent }
                 if t.next.group > NUMBER_MOST { return out_of_numbers }
                 let want: u32 = at ifnull END
-                return proto::TodoChange::add_group{ list = parent, name, at = @min(want, n), id = t.next.group }
+                return proto::TodoChange::add_group{ name, at = @min(want, @as(u32, m.groups.len)), id = t.next.group }
             }
             rename_group{ group = id, name } => {
                 try check_name{ name }
@@ -142,7 +149,7 @@ namespace todo {
             move_group{ group = id, at } => {
                 let g = try get_group{ t = t.*, id }
                 let want: u32 = at ifnull END
-                let to = @min(want, todos::count_groups{ model = m, list = g.list } - 1)
+                let to = @min(want, @as(u32, m.groups.len) - 1)
                 if to == find_group_place{ model = m, group = g.* } { return null }
                 return proto::TodoChange::move_group{ group = id, at = to }
             }
@@ -153,7 +160,7 @@ namespace todo {
             add_item{ group, text, notes, at } => {
                 try check_text{ text }
                 if let n = notes { try check_notes{ notes = n } }
-                _ = try get_group{ t = t.*, id = group }
+                if group != todos::TOP { _ = try get_group{ t = t.*, id = group } }
                 let n = todos::count_items{ model = m, group }
                 let mut kept: ?[]u8 = null
                 if let x = notes { if x.len > 0 { kept = x } }
@@ -199,7 +206,7 @@ namespace todo {
             }
             move_item{ item = id, group, at } => {
                 let i = try get_item{ t = t.*, id }
-                _ = try get_group{ t = t.*, id = group }
+                if group != todos::TOP { _ = try get_group{ t = t.*, id = group } }
                 let mut others = todos::count_items{ model = m, group }
                 if i.group == group { others = others - 1 }
                 let want: u32 = at ifnull END
@@ -229,15 +236,7 @@ namespace todo {
         if notes.len > NOTES_MOST { return bad_text{ why = "an item's notes are at most 100000 bytes" } }
     }
 
-    // List `id`; list_deleted where the project had it, no_list where it never did.
-    fn get_list { t: Todos, id: u64 } -> !*mut todos::List from t {
-        let l = todos::find_list{ model = t.model, id } ifnull {
-            if id > 0 and id < t.next.list { return list_deleted{ list = id } }
-            return no_list{ list = id }
-        }
-        return l
-    }
-
+    // Group `id`; group_deleted where the project had it, no_group where it never did.
     fn get_group { t: Todos, id: u64 } -> !*mut todos::Group from t {
         let g = todos::find_group{ model = t.model, id } ifnull {
             if id > 0 and id < t.next.group { return group_deleted{ group = id } }
@@ -254,17 +253,13 @@ namespace todo {
         return i
     }
 
-    // The group's place among its list's groups, from 0.
+    // The group's place among the groups, from 0.
     fn find_group_place { model: todos::Model, group: todos::Group } -> u32 {
-        let mut n: u32 = 0
-        for g in list::items{ list = model.groups } {
-            if g.id == group.id { return n }
-            if g.list == group.list { n = n + 1 }
-        }
-        return n
+        for g at n in list::items{ list = model.groups } { if g.id == group.id { return @as(u32, n) } }
+        return @as(u32, model.groups.len)
     }
 
-    // The item's place among its group's items, from 0.
+    // The item's place among its group's items (the top level's), from 0.
     fn find_item_place { model: todos::Model, item: todos::Item } -> u32 {
         let mut n: u32 = 0
         for i in list::items{ list = model.items } {
@@ -274,11 +269,11 @@ namespace todo {
         return n
     }
 
-    // Makes the record's change and saves the lists, then keeps the record for the clients, as
+    // Makes the record's change and saves the list, then keeps the record for the clients, as
     // the header says: what it added (0: nothing).
     fn make { mut threads: Threads, t: *mut Todos, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, record: proto::TodoRecord } -> !u64 {
         let mut h = heap::new{ &mem }
-        // The lists as they will be.
+        // The list as it will be.
         let mut next = todos::new_model{ heap = t.model.heap }
         let mut kept = false
         defer if not kept { todos::free_model{ model = &next } }
@@ -287,10 +282,6 @@ namespace todo {
         let mut numbers = t.next
         let mut made: u64 = 0
         match record.change {
-            add_list{ id } => {
-                made = id ifnull 0
-                numbers.list = made + 1
-            }
             add_group{ id } => {
                 made = id ifnull 0
                 numbers.group = made + 1
@@ -314,7 +305,7 @@ namespace todo {
         try list::reserve{ list = &t.lines.ends, extra = 1 }
         try save_file{ &threads, &fs, data, project, text = json::view{ writer } }
 
-        // Saved: the change is the lists', and goes to the clients. Nothing here fails.
+        // Saved: the change is the list's, and goes to the clients. Nothing here fails.
         kept = true
         let mut old = t.model
         t.model = next
@@ -339,16 +330,14 @@ namespace todo {
         try store::replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "todos.json" }, bytes = text }
     }
 
-    // ---- the lists whole
+    // ---- the list whole
 
-    // The lists as proto's values, pointing into the lists, in memory from `heap` (free_copied).
-    struct Copied { lists: []mut proto::TodoList, groups: []mut proto::TodoGroup, items: []mut proto::TodoItem }
+    // The list as proto's values, pointing into the model, in memory from `heap` (free_copied).
+    struct Copied { groups: []mut proto::TodoGroup, items: []mut proto::TodoItem }
 
     fn copy_out { m: todos::Model, mut heap: heap::Heap } -> !Copied from m {
-        let lists = try alloc::make(proto::TodoList, heap::Heap){ realloc = heap::alloc, &heap, count = m.lists.len }
-        for l at k in list::items{ list = m.lists } { lists[k] = proto::TodoList{ id = l.id, name = list::items{ list = l.name } } }
         let groups = try alloc::make(proto::TodoGroup, heap::Heap){ realloc = heap::alloc, &heap, count = m.groups.len }
-        for g at k in list::items{ list = m.groups } { groups[k] = proto::TodoGroup{ id = g.id, list = g.list, name = list::items{ list = g.name } } }
+        for g at k in list::items{ list = m.groups } { groups[k] = proto::TodoGroup{ id = g.id, name = list::items{ list = g.name } } }
         let items = try alloc::make(proto::TodoItem, heap::Heap){ realloc = heap::alloc, &heap, count = m.items.len }
         for i at k in list::items{ list = m.items } {
             items[k] = proto::TodoItem{
@@ -356,23 +345,22 @@ namespace todo {
                 threads = list::items{ list = i.threads }, by = i.by, time = i.time,
             }
         }
-        return Copied{ lists, groups, items }
+        return Copied{ groups, items }
     }
 
     fn free_copied { mut heap: heap::Heap, copied: Copied } {
-        _ = alloc::resize(proto::TodoList, heap::Heap){ realloc = heap::alloc, &heap, mem = copied.lists, count = 0 }
         _ = alloc::resize(proto::TodoGroup, heap::Heap){ realloc = heap::alloc, &heap, mem = copied.groups, count = 0 }
         _ = alloc::resize(proto::TodoItem, heap::Heap){ realloc = heap::alloc, &heap, mem = copied.items, count = 0 }
     }
 
-    // todos.json's text, of lists `model` and next ids `numbers`, with its line feed.
+    // todos.json's text, of list `model` and next ids `numbers`, with its line feed.
     fn write_whole { model: todos::Model, numbers: Next, mut writer: json::Writer(heap::Heap), mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let c = try copy_out{ m = model, heap = &h }
         defer free_copied{ heap = &h, copied = c }
         try write_saved_todos{ &writer, value = SavedTodos{
-            version = model.version, next_list = numbers.list, next_group = numbers.group, next_item = numbers.item,
-            lists = c.lists, groups = c.groups, items = c.items,
+            format = FORMAT, version = model.version, next_group = numbers.group, next_item = numbers.item,
+            groups = c.groups, items = c.items,
         } }
         try json::end_line{ &writer }
     }
@@ -387,8 +375,8 @@ namespace todo {
         _ = alloc::resize(usize, heap::Heap){ realloc = heap::alloc, heap = &h, mem = pieces.ends, count = 0 }
     }
 
-    // The project's lists whole, as `todos` messages of about PIECE_MOST bytes each (a single
-    // list, group or item may make one longer), at least one.
+    // The project's list whole, as `todos` messages of about PIECE_MOST bytes each (a single
+    // group or item may make one longer), at least one.
     fn write_pieces { t: Todos, project: u32, mut mem: Mem } -> !Pieces {
         let mut h = heap::new{ &mem }
         let c = try copy_out{ m = t.model, heap = &h }
@@ -396,30 +384,16 @@ namespace todo {
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
         let mut ends = list::new(usize){ realloc = heap::alloc, heap = &h }
         let version = t.model.version
-        // The piece being made: lists from l0, groups from g0 and items from i0, about `size`
-        // bytes.
-        let mut l0: usize = 0
+        // The piece being made: groups from g0 and items from i0, about `size` bytes.
         let mut g0: usize = 0
         let mut i0: usize = 0
         let mut size: usize = 0
-        let mut l: usize = 0
         let mut g: usize = 0
         let mut i: usize = 0
-        while l < c.lists.len {
-            let s = 40 + c.lists[l].name.len
-            if size > 0 and size + s > PIECE_MOST {
-                try push_piece{ &out, &ends, &mem, project, version, lists = c.lists[l0..l], groups = c.groups[g0..g], items = c.items[i0..i], last = false }
-                l0 = l
-                size = 0
-            }
-            size = size + s
-            l = l + 1
-        }
         while g < c.groups.len {
-            let s = 60 + c.groups[g].name.len
+            let s = 40 + c.groups[g].name.len
             if size > 0 and size + s > PIECE_MOST {
-                try push_piece{ &out, &ends, &mem, project, version, lists = c.lists[l0..l], groups = c.groups[g0..g], items = c.items[i0..i], last = false }
-                l0 = l
+                try push_piece{ &out, &ends, &mem, project, version, groups = c.groups[g0..g], items = c.items[i0..i], last = false }
                 g0 = g
                 size = 0
             }
@@ -429,8 +403,7 @@ namespace todo {
         while i < c.items.len {
             let s = 160 + c.items[i].text.len + c.items[i].notes.len + 21 * c.items[i].threads.len
             if size > 0 and size + s > PIECE_MOST {
-                try push_piece{ &out, &ends, &mem, project, version, lists = c.lists[l0..l], groups = c.groups[g0..g], items = c.items[i0..i], last = false }
-                l0 = l
+                try push_piece{ &out, &ends, &mem, project, version, groups = c.groups[g0..g], items = c.items[i0..i], last = false }
                 g0 = g
                 i0 = i
                 size = 0
@@ -438,16 +411,16 @@ namespace todo {
             size = size + s
             i = i + 1
         }
-        try push_piece{ &out, &ends, &mem, project, version, lists = c.lists[l0..l], groups = c.groups[g0..g], items = c.items[i0..i], last = true }
+        try push_piece{ &out, &ends, &mem, project, version, groups = c.groups[g0..g], items = c.items[i0..i], last = true }
         return Pieces{ bytes = try list::take{ list = &out }, ends = try list::take{ list = &ends } }
     }
 
     // A `todos` message after those in `out`, its end in `ends`: the first if `out` is empty.
-    fn push_piece { mut out: list::List(u8, heap::Heap), mut ends: list::List(usize, heap::Heap), mut mem: Mem, project: u32, version: u64, lists: []proto::TodoList, groups: []proto::TodoGroup, items: []proto::TodoItem, last: bool } -> ! {
+    fn push_piece { mut out: list::List(u8, heap::Heap), mut ends: list::List(usize, heap::Heap), mut mem: Mem, project: u32, version: u64, groups: []proto::TodoGroup, items: []proto::TodoItem, last: bool } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try proto::write_to_client{ &writer, value = proto::ToClient::todos{ project, version, lists, groups, items, first = ends.len == 0, last } }
+        try proto::write_to_client{ &writer, value = proto::ToClient::todos{ project, version, groups, items, first = ends.len == 0, last } }
         let text = json::view{ writer }
         try list::reserve{ list = &out, extra = text.len }
         for b in text { try list::push{ list = &out, item = b } }
@@ -480,61 +453,85 @@ namespace todo {
 
     // ---- loading
 
-    // Reads project `project`'s lists from projects/<id>/todos.json, if it is there, as the
-    // header says.
-    fn load { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut scratch: arena::Arena, data: []u8, project: u32 } -> ! {
+    // How a file read: all of it fitted; something didn't (damaged); or it was of format 1, and
+    // was migrated (`damaged` too where something of it didn't fit).
+    struct Read { damaged: bool, migrated: bool }
+
+    // Reads project `project`'s list from projects/<id>/todos.json, if it is there, as the header
+    // says.
+    fn load { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, data: []u8, project: u32 } -> ! {
         let t = find_todos{ value, project } ifnull { return }
         let mut pb: [4200]u8
         let path = try slot::write_fmt{ into = pb[..], text = @fmt("{}/projects/{}/todos.json", data, project) }
         if fs::size{ &fs, path } is fs::not_found { return }
         let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path }
-        let mut whole = false
+        let mut read = Read{ damaged = false, migrated = false }
         match read_text{ t, text, &scratch } {
-            ok{ value = read } => { whole = read }
+            ok{ value = r } => { read = r }
             err{ error } => {
                 if error is alloc::out_of_memory { return error }
                 // Unreadable: empty, its ids past every number it holds, its version further.
                 todos::clear{ model = &t.model }
                 let past = find_past{ text }
                 t.model.version = @min(past + JUMP, NUMBER_MOST)
-                t.next = Next{ list = past, group = past, item = past }
+                t.next = Next{ group = past, item = past }
+                read = Read{ damaged = true, migrated = false }
             }
         }
         t.base = t.model.version
-        if whole { return }
-        t.damaged = true
-        let mut bb: [4210]u8
-        try store::replace{ &threads, &fs, path = try slot::write_fmt{ into = bb[..], text = @fmt("{}.bad", path) }, bytes = text }
+        if read.damaged {
+            t.damaged = true
+            let mut bb: [4210]u8
+            try store::replace{ &threads, &fs, path = try slot::write_fmt{ into = bb[..], text = @fmt("{}.bad", path) }, bytes = text }
+        }
+        if read.migrated {
+            t.migrated = true
+            // The file as it was kept, then the list saved as it is now.
+            let mut vb: [4210]u8
+            try store::replace{ &threads, &fs, path = try slot::write_fmt{ into = vb[..], text = @fmt("{}.v1", path) }, bytes = text }
+            let mut h = heap::new{ &mem }
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            try write_whole{ model = t.model, numbers = t.next, &writer, &mem }
+            try save_file{ &threads, &fs, data, project, text = json::view{ writer } }
+        }
     }
 
-    // Reads todos.json's `text` into the lists, which are empty: whether all of it fitted, held
-    // to a change's limits. Its next ids are raised past any id it holds, kept or not; where
-    // something didn't fit, its version is one past the file's.
-    fn read_text { t: *mut Todos, text: []u8, mut scratch: arena::Arena } -> !bool {
+    // Reads todos.json's `text` into the list, which is empty, as `load` says, held to a change's
+    // limits; a file of format 1 migrated. Its next ids are raised past any id it holds, kept or
+    // not; where something didn't fit, or it was migrated, its version is one past the file's.
+    fn read_text { t: *mut Todos, text: []u8, mut scratch: arena::Arena } -> !Read {
+        let mut fr = json::Reader{ input = text, .. }
+        let format = try read_saved_format{ reader = &fr, heap = &scratch, realloc = arena::alloc }
         let mut reader = json::Reader{ input = text, .. }
+        if format.format == 1 {
+            let old = try read_saved_lists{ &reader, heap = &scratch, realloc = arena::alloc }
+            _ = try json::read_token{ &reader }
+            let m = try migrate{ old, &scratch }
+            let whole = try take_saved{ t, saved = m.saved, behind = true, &scratch }
+            return Read{ damaged = not whole or not m.whole, migrated = true }
+        }
+        if format.format != FORMAT { return unknown_format{ format = format.format } }
         let saved = try read_saved_todos{ &reader, heap = &scratch, realloc = arena::alloc }
         _ = try json::read_token{ &reader }
+        let whole = try take_saved{ t, saved, behind = false, &scratch }
+        return Read{ damaged = not whole, migrated = false }
+    }
+
+    // A list of format 2 into the list, which is empty: whether all of it fitted. Its version is
+    // one past the file's where something didn't fit or every client is `behind` it anyway (a
+    // migrated file): once, either way.
+    fn take_saved { t: *mut Todos, saved: SavedTodos, behind: bool, mut scratch: arena::Arena } -> !bool {
         let mut whole = true
-        let mut lists = map::make(u64, bool){ realloc = arena::alloc, heap = &scratch }
         let mut groups = map::make(u64, bool){ realloc = arena::alloc, heap = &scratch }
         let mut items = map::make(u64, bool){ realloc = arena::alloc, heap = &scratch }
         let mut next = Next{
-            list = @min(@max(t.next.list, saved.next_list), NUMBER_MOST + 1),
             group = @min(@max(t.next.group, saved.next_group), NUMBER_MOST + 1),
             item = @min(@max(t.next.item, saved.next_item), NUMBER_MOST + 1),
         }
-        for l in saved.lists {
-            if l.id <= NUMBER_MOST { next.list = @max(next.list, l.id + 1) }
-            if l.id == 0 or l.id > NUMBER_MOST or map::has{ m = lists, key = l.id } or not is_name{ name = l.name } {
-                whole = false
-                continue
-            }
-            try map::put{ m = &lists, key = l.id, value = true }
-            try todos::push_list{ model = &t.model, from = l }
-        }
         for g in saved.groups {
             if g.id <= NUMBER_MOST { next.group = @max(next.group, g.id + 1) }
-            if g.id == 0 or g.id > NUMBER_MOST or map::has{ m = groups, key = g.id } or not map::has{ m = lists, key = g.list } or not is_name{ name = g.name } {
+            if g.id == 0 or g.id > NUMBER_MOST or map::has{ m = groups, key = g.id } or not is_name{ name = g.name } {
                 whole = false
                 continue
             }
@@ -544,7 +541,8 @@ namespace todo {
         for i in saved.items {
             if i.id <= NUMBER_MOST { next.item = @max(next.item, i.id + 1) }
             let fits = i.text.len > 0 and i.text.len <= TEXT_MOST and i.notes.len <= NOTES_MOST and i.threads.len <= LINKS_MOST
-            if i.id == 0 or i.id > NUMBER_MOST or map::has{ m = items, key = i.id } or not map::has{ m = groups, key = i.group } or i.state == proto::TodoState::unknown or not fits {
+            let placed = i.group == todos::TOP or map::has{ m = groups, key = i.group }
+            if i.id == 0 or i.id > NUMBER_MOST or map::has{ m = items, key = i.id } or not placed or i.state == proto::TodoState::unknown or not fits {
                 whole = false
                 continue
             }
@@ -556,14 +554,85 @@ namespace todo {
             version = NUMBER_MOST
             whole = false
         }
-        // Something left out: every client is behind, and is sent the lists whole.
-        if not whole and version < NUMBER_MOST { version = version + 1 }
+        // Something left out, or migrated: every client is behind, and is sent the list whole.
+        if (not whole or behind) and version < NUMBER_MOST { version = version + 1 }
         t.model.version = version
         t.next = next
         return whole
     }
 
-    // Whether a list's or group's name is within a change's limits.
+    // A file of format 1 as one of format 2, and whether all of it fitted.
+    struct Migrated { saved: SavedTodos, whole: bool }
+
+    // A file of format 1 made one of format 2, in memory from `scratch`, held to format 1's rules
+    // first: each list's groups, the lists in order, each list's groups in theirs, named
+    // "LIST · GROUP" where it had more than one list; its items as they were. A list whose id or
+    // name doesn't fit, or given twice, is left out with its groups (and so their items); a group
+    // of no such list, or whose id or name doesn't fit, or given twice, too; an item of no group
+    // kept (group 0, which format 1 never gave, among them) too. Every id written counts toward the
+    // next ids, kept or not. Its version is the file's: take_saved puts it one past, once.
+    fn migrate { old: SavedLists, mut scratch: arena::Arena } -> !Migrated {
+        let mut whole = true
+        let mut next_group = @min(old.next_group, NUMBER_MOST + 1)
+        let mut next_item = @min(old.next_item, NUMBER_MOST + 1)
+        let mut lists = map::make(u64, usize){ realloc = arena::alloc, heap = &scratch }
+        for l at k in old.lists {
+            if l.id == 0 or l.id > NUMBER_MOST or map::has{ m = lists, key = l.id } or not is_name{ name = l.name } {
+                whole = false
+                continue
+            }
+            try map::put{ m = &lists, key = l.id, value = k }
+        }
+        // The groups kept: each by its id, the old list it was of.
+        let mut kept = map::make(u64, u64){ realloc = arena::alloc, heap = &scratch }
+        for g in old.groups {
+            if g.id <= NUMBER_MOST { next_group = @max(next_group, g.id + 1) }
+            if g.id == 0 or g.id > NUMBER_MOST or map::has{ m = kept, key = g.id } or map::get{ m = lists, key = g.list } == null or not is_name{ name = g.name } {
+                whole = false
+                continue
+            }
+            try map::put{ m = &kept, key = g.id, value = g.list }
+        }
+        let several = old.lists.len > 1
+        let mut groups = list::new(proto::TodoGroup){ realloc = arena::alloc, heap = &scratch }
+        for l at k in old.lists {
+            if map::get{ m = lists, key = l.id } != k { continue }
+            // A group given twice is kept at its first place only.
+            let mut placed = map::make(u64, bool){ realloc = arena::alloc, heap = &scratch }
+            for g in old.groups {
+                if g.list != l.id or map::get{ m = kept, key = g.id } != l.id or map::has{ m = placed, key = g.id } { continue }
+                try map::put{ m = &placed, key = g.id, value = true }
+                let name = if several { try name_group{ list = l.name, group = g.name, &scratch } } else { g.name }
+                try list::push{ list = &groups, item = proto::TodoGroup{ id = g.id, name } }
+            }
+        }
+        let mut items = list::new(proto::TodoItem){ realloc = arena::alloc, heap = &scratch }
+        for i in old.items {
+            if i.id <= NUMBER_MOST { next_item = @max(next_item, i.id + 1) }
+            if i.group == 0 or not map::has{ m = kept, key = i.group } {
+                whole = false
+                continue
+            }
+            try list::push{ list = &items, item = i }
+        }
+        return Migrated{
+            saved = SavedTodos{ format = FORMAT, version = old.version, next_group, next_item, groups = list::items{ list = groups }, items = list::items{ list = items } },
+            whole,
+        }
+    }
+
+    // A migrated group's name: "LIST · GROUP", cut to NAME_MOST bytes where a character starts.
+    fn name_group { list: []u8, group: []u8, mut scratch: arena::Arena } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+        try utf8::push_fmt{ &b, text = @fmt("{} \u{00B7} {}", list, group) }
+        let whole: []u8 = utf8::view{ b }.bytes
+        if whole.len <= NAME_MOST { return whole }
+        let mut n = NAME_MOST
+        while n > 0 and whole[n] >= 0x80 and whole[n] < 0xC0 { n = n - 1 }
+        return whole[..n]
+    }
+
+    // Whether a group's name is within a change's limits.
     fn is_name { name: []u8 } -> bool { return name.len > 0 and name.len <= NAME_MOST }
 
     // One past the largest number written in `text` that is an id or version may be (at most
@@ -588,6 +657,13 @@ namespace todo {
         return most + 1
     }
 
+    // How many projects' lists were migrated from format 1 when they were loaded.
+    fn count_migrated { value: hub::Hub } -> u32 {
+        let mut n: u32 = 0
+        for p in list::items{ list = value.projects } { if p.todos.migrated { n = n + 1 } }
+        return n
+    }
+
     // How many projects' lists were damaged when they were loaded.
     fn count_damaged { value: hub::Hub } -> u32 {
         let mut n: u32 = 0
@@ -601,11 +677,7 @@ namespace todo {
     fn write_failure { error: error, into: []mut u8 } -> []u8 {
         let mut f = fixed::new{ buf = into }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
-        if error is no_list{ list } {
-            utf8::push_fmt{ &b, text = @fmt("the project has no todo list {}", list) } iferr {}
-        } else if error is list_deleted{ list } {
-            utf8::push_fmt{ &b, text = @fmt("todo list {} was deleted", list) } iferr {}
-        } else if error is no_group{ group } {
+        if error is no_group{ group } {
             utf8::push_fmt{ &b, text = @fmt("the project has no group {}", group) } iferr {}
         } else if error is group_deleted{ group } {
             utf8::push_fmt{ &b, text = @fmt("group {} was deleted", group) } iferr {}
@@ -622,7 +694,7 @@ namespace todo {
         } else if error is too_many_links{ item } {
             utf8::push_fmt{ &b, text = @fmt("item {} has 100 threads linked, its most", item) } iferr {}
         } else if error is out_of_numbers {
-            utf8::push_fmt{ &b, text = @fmt("the project's todo lists have used every number they may") } iferr {}
+            utf8::push_fmt{ &b, text = @fmt("the project's todo list has used every number it may") } iferr {}
         } else if error is bad_change {
             utf8::push_fmt{ &b, text = @fmt("this server doesn't know that change to a todo list") } iferr {}
         } else if error is hub::no_project{ id } {

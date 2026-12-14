@@ -1,0 +1,98 @@
+# The Todos panel of M8 step 5 (PLAN.md §6.4) on the demo's zlang: its one list, two tasks at the
+# top level, then three groups, Transcript folded (its count still showing) and Todos and Diff view
+# open; "Add a task…" always at the top with New group beside it. The main window at its default
+# size (1440 by 900 units), Changes closed so Todos has the right column. It names nodes by the
+# demo's data and by ids, never by the app's own words, so it runs in every language and palette;
+# run it once each, renaming the pictures after each run (-light, -en-XA), each with an app folder
+# of its own:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --app-data DIR --script zultree/desktop/todos.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-todos-*.png.
+
+frames 10
+
+# Changes closed, so Todos has the right column: the first item (Close) of its group's menu, the
+# ⋮ at the group's right end (a place no language moves).
+move 1421 50
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 4
+move 700 870
+frames 2
+
+# The list as it starts: the top level's tasks, Transcript folded, Todos and Diff view open.
+expect "row/Decide what M9 starts with"
+expect "row/Drag items between groups, with the dock's ghost"
+shot ui/out/zultree-todos-list.png
+
+# A task typed into "Add a task…" (Enter would add it at the top level), clicked near its left
+# end (its words are the editor's own text, which a click by its path can't reach); Escape
+# empties it.
+move 1100 161
+frames 1
+down
+frames 1
+up
+frames 2
+type "Write the release notes"
+frames 3
+expect "add task" focused
+shot ui/out/zultree-todos-add.png
+key escape
+frames 2
+
+# Transcript unfolded by a click on its heading: its tasks, done, open and dropped.
+click "Transcript"
+frames 4
+expect "row/Approval cards: every kind, why, who answered"
+shot ui/out/zultree-todos-open.png
+
+# Diff view's heading focused (Up from its first task) and its menu by the Menu key.
+click "row/Long diffs without slowing down"
+frames 2
+key up
+frames 3
+key menu
+frames 3
+shot ui/out/zultree-todos-group-menu.png
+key escape
+frames 2
+
+# Delete on the heading: the dialog asks where its tasks go, the top level picked.
+key delete
+frames 4
+expect "keep tasks" checked
+shot ui/out/zultree-todos-delete.png
+key escape
+frames 3
+
+# A task's menu, Move to opened: the top level, then the other groups.
+click "row/Drag items between groups, with the dock's ghost"
+frames 2
+key menu
+frames 3
+click "move to"
+frames 3
+expect "top level"
+shot ui/out/zultree-todos-move.png
+key escape
+frames 2
+key escape
+frames 2
+
+# New group: its field at the list's end, a name typed.
+click "new group"
+frames 3
+type "Release"
+frames 3
+shot ui/out/zultree-todos-new-group.png
+key escape
+frames 2

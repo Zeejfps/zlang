@@ -1,7 +1,8 @@
-// Todo lists (PLAN.md §4.4, todo.ctx): every change, what each refuses, changes that race, the
-// lists read back as the server starts again, a write cut short, a damaged file, a change whose
-// file can't be written, and what a client that follows them is sent. Its data folders are made
-// beside this file, and removed.
+// The todo list (PLAN.md §4.4, todo.ctx): every change, an item added with nothing made first,
+// a group deleted with its items and without, what each change refuses, changes that race, the
+// list read back as the server starts again, a write cut short, a damaged file, a change whose
+// file can't be written, a file of the old format migrated, and what a client that follows the
+// list is sent. Its data folders are made beside this file, and removed.
 
 use std::{Fs, Mem, Test, Threads, alloc, arena, fs, heap, json, list, mem, utf8}
 
@@ -25,13 +26,17 @@ namespace todo_tests {
         try store::save_projects{ &threads, &value, &fs, &mem, data }
     }
 
-    // A change to project 1's lists, by you: what it added.
+    // A change to project 1's list, by you: what it added.
     fn change { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, change: proto::TodoChange } -> !u64 {
         return try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = proto::By::you, time = TIME, change }
     }
 
+    fn add_group { name: []u8 } -> proto::TodoChange { return proto::TodoChange::add_group{ name, at = null, id = null } }
+
+    fn add_item { group: u64, text: []u8 } -> proto::TodoChange { return proto::TodoChange::add_item{ group, text, notes = null, at = null, id = null } }
+
     // The number of threads linked to item `item` of project 1 (0 for no such item). A change
-    // puts new lists in place of the old, so a pointer into them lasts until the next change.
+    // puts a new list in place of the old, so a pointer into it lasts until the next change.
     fn count_links { value: hub::Hub, item: u64 } -> usize {
         let m = model_of{ value, project = 1 }
         let i = todos::find_item{ model = m.*, id = item } ifnull { return 0 }
@@ -43,7 +48,8 @@ namespace todo_tests {
         return &t.model
     }
 
-    // The texts of the group's items in order, each followed by a comma.
+    // The texts of the group's items (todos::TOP: the top level's) in order, each followed by a
+    // comma.
     fn items_of { mut mem: Mem, model: todos::Model, group: u64 } -> []u8 {
         let mut h = heap::new{ &mem }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -54,18 +60,17 @@ namespace todo_tests {
         return list::take{ list = &b.bytes } iferr { "" }
     }
 
-    // The names of the list's groups in order, each followed by a comma.
-    fn groups_of { mut mem: Mem, model: todos::Model, list: u64 } -> []u8 {
+    // The names of the groups in order, each followed by a comma.
+    fn groups_of { mut mem: Mem, model: todos::Model } -> []u8 {
         let mut h = heap::new{ &mem }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         for g in list::items{ list = model.groups } {
-            if g.list != list { continue }
             utf8::push_fmt{ &b, text = @fmt("{},", list::items{ list = g.name }) } iferr { return "" }
         }
         return list::take{ list = &b.bytes } iferr { "" }
     }
 
-    // todos.json as the lists would be written now.
+    // todos.json as the list would be written now.
     fn write_now { value: hub::Hub, mut mem: Mem, project: u32 } -> ![]u8 {
         let t = todo::find_todos{ value, project } ifnull { return "" }
         let mut h = heap::new{ &mem }
@@ -86,9 +91,16 @@ namespace todo_tests {
         return try slot_tests::join{ heap = &h, a, b }
     }
 
-    // Every change, made and kept: lists, groups and items added in their places, renamed,
-    // moved, edited field by field, linked and unlinked, deleted with what they hold; a change
-    // that changes nothing makes no record; each record numbered one past the last.
+    // A file's text, read whole.
+    fn read_file { mut fs: Fs, mut mem: Mem, path: []u8 } -> ![]u8 {
+        let mut h = heap::new{ &mem }
+        return try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
+    }
+
+    // Every change, made and kept: groups and items added in their places, at the top level and
+    // in groups, renamed, moved (between the top level and groups too), edited field by field,
+    // linked and unlinked, deleted; a change that changes nothing makes no record; each record
+    // numbered one past the last.
     #test
     fn every_change_is_made_in_order { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -98,30 +110,28 @@ namespace todo_tests {
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         defer hub::close_files{ &value, &fs }
 
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "Release", id = null } } == 1)
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "Later", id = null } } == 2)
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "Now", at = null, id = null } } == 1)
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "Soon", at = 0, id = null } } == 2)
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "Now" } } == 1)
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ name = "Soon", at = 0, id = null } } == 2)
         let m = model_of{ value, project = 1 }
-        @expect(&t, groups_of{ &mem, model = m.*, list = 1 } == "Soon,Now,")
+        @expect(&t, groups_of{ &mem, model = m.* } == "Soon,Now,")
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_group{ group = 2, at = 9 } }
-        @expect(&t, groups_of{ &mem, model = m.*, list = 1 } == "Now,Soon,")
+        @expect(&t, groups_of{ &mem, model = m.* } == "Now,Soon,")
         // No place: the end, as for an item.
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_group{ group = 1, at = null } }
-        @expect(&t, groups_of{ &mem, model = m.*, list = 1 } == "Soon,Now,")
+        @expect(&t, groups_of{ &mem, model = m.* } == "Soon,Now,")
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_group{ group = 1, at = 0 } }
-        @expect(&t, groups_of{ &mem, model = m.*, list = 1 } == "Now,Soon,")
+        @expect(&t, groups_of{ &mem, model = m.* } == "Now,Soon,")
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::rename_group{ group = 1, name = "Today" } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::rename_list{ list = 2, name = "Someday" } }
-        @expect(&t, groups_of{ &mem, model = m.*, list = 1 } == "Today,Soon,")
-        let later = todos::find_list{ model = m.*, id = 2 } ifnull { return todo::no_list{ list = 2 } }
-        let name: []u8 = list::items{ list = later.name }
-        @expect(&t, name == "Someday")
+        @expect(&t, groups_of{ &mem, model = m.* } == "Today,Soon,")
 
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "A", notes = null, at = null, id = null } } == 1)
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 1, text = "A" } } == 1)
         @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "B", notes = null, at = 0, id = null } } == 2)
         @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "C", notes = "about C", at = 7, id = null } } == 3)
         @expect(&t, items_of{ &mem, model = m.*, group = 1 } == "B,A,C,")
+        // At the top level, in its own order.
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "T" } } == 4)
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = todos::TOP, text = "S", notes = null, at = 0, id = null } } == 5)
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "S,T,")
         // An edit names its fields: the text alone, then the notes alone.
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::edit_item{ item = 1, text = "A2", notes = null } }
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::edit_item{ item = 1, text = null, notes = "why A" } }
@@ -140,6 +150,7 @@ namespace todo_tests {
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::rename_group{ group = 1, name = "Today" } }
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::edit_item{ item = 1, text = "A2", notes = "why A" } }
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_group{ group = 2, at = 1 } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_item{ item = 4, group = todos::TOP, at = 1 } }
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::unlink{ item = 1, thread = 1 } }
         @expect(&t, m.version == version)
 
@@ -160,17 +171,23 @@ namespace todo_tests {
         let c = todos::find_item{ model = m.*, id = 3 } ifnull { return todo::no_item{ item = 3 } }
         let c_notes: []u8 = list::items{ list = c.notes }
         @expect(&t, c_notes == "about C")
-
-        // Deleted, with what they hold.
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_item{ item = 1 } }
+        // From a group to the top level and from it to a group, keeping its links and notes.
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_item{ item = 1, group = todos::TOP, at = 1 } }
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "S,A2,T,")
         @expect(&t, items_of{ &mem, model = m.*, group = 1 } == "B,")
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 2 } }
-        @expect(&t, m.items.len == 1 and m.groups.len == 1)
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_list{ list = 1 } }
-        @expect(&t, m.items.len == 0 and m.groups.len == 0 and m.lists.len == 1)
+        @expect(&t, count_links{ value, item = 1 } == 1)
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::move_item{ item = 5, group = 2, at = 0 } }
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "A2,T,")
+        @expect(&t, items_of{ &mem, model = m.*, group = 2 } == "S,C,")
+
+        // Deleted.
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_item{ item = 1 } }
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "T,")
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 2, with_items = true } }
+        @expect(&t, m.items.len == 2 and m.groups.len == 1)
 
         // A record each, numbered in order, as clients are sent them.
-        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_list{ list = 0 } }
+        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_group{ group = 0 } }
         @expect(&t, log::count{ lines = todo.lines } == m.version and todo.base == 0)
         let mut scratch = try log_tests::new_arena{ &mem }
         for n in 1..m.version + 1 {
@@ -178,13 +195,75 @@ namespace todo_tests {
             let r = try proto::read_todo_record{ &reader, heap = &scratch, realloc = arena::alloc }
             @expect(&t, r.n == n)
         }
-        let mut reader = json::Reader{ input = log::get{ lines = todo.lines, n = 3 }, .. }
-        let third = try proto::read_todo_record{ &reader, heap = &scratch, realloc = arena::alloc }
-        @expect(&t, third.change is add_group{ id == 1, at == 0 })
-        // Ids aren't used again: the next list is 3, the next item 4.
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "Again", id = null } } == 3)
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 3, name = "G", at = null, id = null } } == 3)
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 3, text = "D", notes = null, at = null, id = null } } == 4)
+        let mut reader = json::Reader{ input = log::get{ lines = todo.lines, n = 1 }, .. }
+        let first = try proto::read_todo_record{ &reader, heap = &scratch, realloc = arena::alloc }
+        @expect(&t, first.change is add_group{ id == 1, at == 0 })
+        // Ids aren't used again: the next group is 3, the next item 6.
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "Again" } } == 3)
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 3, text = "D" } } == 6)
+    }
+
+    // A project's list is there from the start: an item goes in at the top level with nothing
+    // made first, and is saved.
+    #test
+    fn an_item_is_added_with_nothing_made_first { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try path_of{ &t, &mem, name = "todo_first_data" }
+        let mut value = hub::new{ heap = &h }
+        try make_hub{ &threads, &value, &fs, &mem, data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer hub::close_files{ &value, &fs }
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "First" } } == 1)
+        let m = model_of{ value, project = 1 }
+        @expect(&t, m.groups.len == 0 and m.version == 1)
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "First,")
+        let saved = try read_file{ &fs, &mem, path = try join{ &mem, a = data, b = "projects/1/todos.json" } }
+        @expect(&t, agent_tests::contains{ text = saved, part = "\"format\":2" })
+        @expect(&t, agent_tests::contains{ text = saved, part = "\"group\":0,\"text\":\"First\"" })
+    }
+
+    // A group deleted: its items go to the end of the top level, in their order, or go with it;
+    // the other groups' items stay where they are.
+    #test
+    fn a_group_is_deleted_with_its_items_or_without { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try path_of{ &t, &mem, name = "todo_delete_group_data" }
+        let mut value = hub::new{ heap = &h }
+        try make_hub{ &threads, &value, &fs, &mem, data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer hub::close_files{ &value, &fs }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "top" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "Kept" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "Gone" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 2, text = "x" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 1, text = "k" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 2, text = "y" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "top2" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::set_state{ item = 4, state = proto::TodoState::done } }
+        let m = model_of{ value, project = 1 }
+        // Deleted by another than who made its tasks: they say so (review #10).
+        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = proto::By::device{ device = 2 }, time = 7000, change = proto::TodoChange::delete_group{ group = 2, with_items = false } }
+        @expect(&t, groups_of{ &mem, model = m.* } == "Kept,")
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "top,top2,x,y,")
+        @expect(&t, items_of{ &mem, model = m.*, group = 1 } == "k,")
+        // Each keeps its id and state.
+        let y = todos::find_item{ model = m.*, id = 4 } ifnull { return todo::no_item{ item = 4 } }
+        @expect(&t, y.state == proto::TodoState::done and y.group == todos::TOP)
+        @expect(&t, y.by is device{ device == 2 } and y.time == 7000)
+        let k = todos::find_item{ model = m.*, id = 3 } ifnull { return todo::no_item{ item = 3 } }
+        @expect(&t, k.by is you and k.time == TIME)
+        // The record says which way.
+        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_group{ group = 0 } }
+        let mut scratch = try log_tests::new_arena{ &mem }
+        let mut reader = json::Reader{ input = log::get{ lines = todo.lines, n = m.version }, .. }
+        let r = try proto::read_todo_record{ &reader, heap = &scratch, realloc = arena::alloc }
+        @expect(&t, r.change is delete_group{ group == 2, with_items == false })
+        // With its items: they go too.
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 1, with_items = true } }
+        @expect(&t, m.groups.len == 0 and m.items.len == 4)
+        @expect(&t, todos::find_item{ model = m.*, id = 3 } == null)
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "top,top2,x,y,")
+        @expect(&t, change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 1, with_items = false } } is todo::group_deleted{ group == 1 })
     }
 
     // What each change refuses, in words, and that a refused change makes no record.
@@ -196,28 +275,26 @@ namespace todo_tests {
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         defer hub::close_files{ &value, &fs }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "I", notes = null, at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "Gone", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 2, name = "Gone", at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 2, text = "Gone", notes = null, at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_list{ list = 2 } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "G" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 1, text = "I" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "Gone" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 2, text = "Gone" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 2, with_items = true } }
         let m = model_of{ value, project = 1 }
         let version = m.version
         let long = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 100001 }
         for &c in long { c = 'x' }
         let cases: [_]proto::TodoChange = [
-            proto::TodoChange::add_list{ name = "", id = null },
-            proto::TodoChange::add_list{ name = long[..1001], id = null },
-            proto::TodoChange::add_item{ group = 1, text = "", notes = null, at = null, id = null },
-            proto::TodoChange::add_item{ group = 1, text = long[..10001], notes = null, at = null, id = null },
+            add_group{ name = "" },
+            add_group{ name = long[..1001] },
+            add_item{ group = todos::TOP, text = "" },
+            add_item{ group = todos::TOP, text = long[..10001] },
             proto::TodoChange::edit_item{ item = 1, text = null, notes = long[..] },
-            proto::TodoChange::rename_list{ list = 9, name = "x" },
-            proto::TodoChange::rename_list{ list = 2, name = "x" },
-            proto::TodoChange::add_group{ list = 2, name = "x", at = null, id = null },
             proto::TodoChange::rename_group{ group = 9, name = "x" },
-            proto::TodoChange::add_item{ group = 2, text = "x", notes = null, at = null, id = null },
+            proto::TodoChange::rename_group{ group = 2, name = "x" },
+            proto::TodoChange::move_group{ group = 2, at = 0 },
+            proto::TodoChange::delete_group{ group = 9, with_items = false },
+            add_item{ group = 2, text = "x" },
             proto::TodoChange::move_item{ item = 1, group = 2, at = null },
             proto::TodoChange::set_state{ item = 2, state = proto::TodoState::done },
             proto::TodoChange::edit_item{ item = 9, text = "x", notes = null },
@@ -232,9 +309,9 @@ namespace todo_tests {
             "an item's text can't be empty",
             "an item's text is at most 10000 bytes",
             "an item's notes are at most 100000 bytes",
-            "the project has no todo list 9",
-            "todo list 2 was deleted",
-            "todo list 2 was deleted",
+            "the project has no group 9",
+            "group 2 was deleted",
+            "group 2 was deleted",
             "the project has no group 9",
             "group 2 was deleted",
             "group 2 was deleted",
@@ -254,7 +331,7 @@ namespace todo_tests {
                 @expect(&t, said == words[k])
             }
         }
-        let no_project = todo::change{ &threads, &value, &fs, &mem, data, project = 7, by = proto::By::you, time = TIME, change = proto::TodoChange::add_list{ name = "x", id = null } }
+        let no_project = todo::change{ &threads, &value, &fs, &mem, data, project = 7, by = proto::By::you, time = TIME, change = add_group{ name = "x" } }
         @expect(&t, no_project is hub::no_project{ id == 7 })
         @expect(&t, m.version == version)
     }
@@ -268,9 +345,7 @@ namespace todo_tests {
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         defer hub::close_files{ &value, &fs }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "I", notes = null, at = null, id = null } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "I" } }
         for id in 3..104 {
             let mut b: [4200]u8
             let dir = try slot::write_fmt{ into = b[..], text = @fmt("{}/threads/{}", data, id) }
@@ -299,9 +374,8 @@ namespace todo_tests {
         defer hub::close_files{ &value, &fs }
         let you = proto::By::you
         let phone = proto::By::device{ device = 2 }
-        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
-        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::add_group{ list = 1, name = "H", at = null, id = null } }
+        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = add_group{ name = "G" } }
+        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = add_group{ name = "H" } }
         let one = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::add_item{ group = 1, text = "one", notes = null, at = 0, id = null } }
         let two = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = phone, time = TIME, change = proto::TodoChange::add_item{ group = 1, text = "two", notes = null, at = 0, id = null } }
         let m = model_of{ value, project = 1 }
@@ -318,34 +392,34 @@ namespace todo_tests {
         _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::delete_item{ item = 2 } }
         let late = todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = phone, time = TIME, change = proto::TodoChange::edit_item{ item = 2, text = "too late", notes = null } }
         @expect(&t, late is todo::item_deleted{ item == 2 })
-        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = phone, time = TIME, change = proto::TodoChange::delete_group{ group = 2 } }
+        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = phone, time = TIME, change = proto::TodoChange::delete_group{ group = 2, with_items = false } }
         let into = todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::move_item{ item = 1, group = 2, at = null } }
         @expect(&t, into is todo::group_deleted{ group == 2 })
-        let add = todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::add_item{ group = 2, text = "x", notes = null, at = null, id = null } }
+        let add = todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = add_item{ group = 2, text = "x" } }
         @expect(&t, add is todo::group_deleted{ group == 2 })
         // Deleting what is already deleted fails the same.
         @expect(&t, todo::change{ &threads, &value, &fs, &mem, data, project = 1, by = you, time = TIME, change = proto::TodoChange::delete_item{ item = 2 } } is todo::item_deleted)
         @expect(&t, items_of{ &mem, model = m.*, group = 1 } == "one, better,")
     }
 
-    // The lists, saved as each change is made, come back as the server starts again (store::load),
-    // with their version and next ids; a link to a thread that is archived stays.
+    // The list, saved as each change is made, comes back as the server starts again (store::load),
+    // with its version and next ids; a link to a thread that is archived stays.
     #test
-    fn the_lists_come_back_after_a_restart { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+    fn the_list_comes_back_after_a_restart { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let data = try path_of{ &t, &mem, name = "todo_restart_data" }
         let mut value = hub::new{ heap = &h }
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "M", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "G" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "M" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "T" } }
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "I \"quoted\"\nline", notes = "n", at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "J", notes = null, at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::link{ item = 1, thread = 1 } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::set_state{ item = 2, state = proto::TodoState::dropped } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_list{ list = 2 } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_item{ item = 2 } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 1, text = "J" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::link{ item = 2, thread = 1 } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::set_state{ item = 3, state = proto::TodoState::dropped } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 2, with_items = true } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_item{ item = 3 } }
         // Thread 1 archived: its link stays.
         _ = try hub::record{ &value, &fs, &mem, thread = 1, agent = null, time = TIME, event = proto::Event::archived{ slot = "s", files = 0, head = "agent/1", detached = false } }
         let before = try write_now{ value, &mem, project = 1 }
@@ -356,52 +430,54 @@ namespace todo_tests {
         try store::load{ &threads, value = &again, &fs, &mem, data }
         @expect(&t, try write_now{ value = again, &mem, project = 1 } == before)
         let m = model_of{ value = again, project = 1 }
-        @expect(&t, m.version == 9 and m.items.len == 1)
-        let i = todos::find_item{ model = m.*, id = 1 } ifnull { return todo::no_item{ item = 1 } }
+        @expect(&t, m.version == 9 and m.items.len == 2 and m.groups.len == 1)
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "T,")
+        let i = todos::find_item{ model = m.*, id = 2 } ifnull { return todo::no_item{ item = 2 } }
         let text: []u8 = list::items{ list = i.text }
-        @expect(&t, text == "I \"quoted\"\nline" and i.threads.len == 1)
+        @expect(&t, text == "I \"quoted\"\nline" and i.threads.len == 1 and i.group == 1)
         @expect(&t, todo::count_damaged{ value = again } == 0)
         // Ids go on past those deleted, and so does the version.
-        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "N", id = null } } == 3)
-        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "K", notes = null, at = null, id = null } } == 3)
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_group{ name = "N" } } == 3)
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_item{ group = 1, text = "K" } } == 4)
         @expect(&t, m.version == 11)
         // A record the clients that follow are sent: only those since the server started.
-        let todo = todo::find_todos{ value = again, project = 1 } ifnull { return todo::no_list{ list = 0 } }
+        let todo = todo::find_todos{ value = again, project = 1 } ifnull { return todo::no_group{ group = 0 } }
         @expect(&t, todo.base == 9 and log::count{ lines = todo.lines } == 2)
-        // The other project has no lists, and no file.
-        @expect(&t, model_of{ value = again, project = 2 }.lists.len == 0)
+        // The other project's list is empty, and has no file.
+        let o = model_of{ value = again, project = 2 }
+        @expect(&t, o.groups.len == 0 and o.items.len == 0)
     }
 
-    // A server that stopped part way through writing the lists left todos.json.new, cut short:
+    // A server that stopped part way through writing the list left todos.json.new, cut short:
     // todos.json is as the last change left it, and loads so; the next change writes over it.
     #test
-    fn a_write_cut_short_leaves_the_last_lists { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+    fn a_write_cut_short_leaves_the_last_list { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let data = try path_of{ &t, &mem, name = "todo_cut_data" }
         let mut value = hub::new{ heap = &h }
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "L" } }
         let before = try write_now{ value, &mem, project = 1 }
         hub::close_files{ &value, &fs }
         let fresh = try join{ &mem, a = data, b = "projects/1/todos.json.new" }
-        _ = try fs::write_all{ &fs, path = fresh, bytes = "{\"version\":2,\"next_list\":3,\"lists\":[{\"id\":1,\"na" }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "{\"format\":2,\"version\":2,\"next_group\":3,\"groups\":[{\"id\":1,\"na" }
 
         let mut again = hub::new{ heap = &h }
         defer hub::close_files{ value = &again, &fs }
         try store::load{ &threads, value = &again, &fs, &mem, data }
         @expect(&t, try write_now{ value = again, &mem, project = 1 } == before)
         @expect(&t, todo::count_damaged{ value = again } == 0)
-        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "M", id = null } } == 2)
-        let saved = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try join{ &mem, a = data, b = "projects/1/todos.json" } }
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_group{ name = "M" } } == 2)
+        let saved = try read_file{ &fs, &mem, path = try join{ &mem, a = data, b = "projects/1/todos.json" } }
         @expect(&t, agent_tests::contains{ text = saved, part = "\"name\":\"M\"" })
         @expect(&t, fs::size{ &fs, path = fresh } is fs::not_found)
     }
 
     // A todos.json that can't be read doesn't stop the server: it is kept as todos.json.bad, the
-    // lists start empty, their ids past every number it held, their version JUMP past that.
-    // One that reads but holds a group of no list loads without it, kept as todos.json.bad too.
-    // The other project's lists load as they were.
+    // list starts empty, its ids past every number it held, its version JUMP past that. One that
+    // reads but holds an item of no group loads without it, kept as todos.json.bad too, and so
+    // does one of a format this server doesn't know. The other project's list loads as it was.
     #test
     fn a_damaged_file_doesnt_stop_the_server { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -409,48 +485,58 @@ namespace todo_tests {
         let mut value = hub::new{ heap = &h }
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::add_list{ name = "Other", id = null } }
-        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::add_group{ list = 1, name = "Kept", at = null, id = null } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "L" } }
+        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = add_group{ name = "Kept" } }
+        _ = try todo::change{ &threads, &value, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = add_item{ group = todos::TOP, text = "Top" } }
         hub::close_files{ &value, &fs }
         let one = try join{ &mem, a = data, b = "projects/1/todos.json" }
-        let broken: []u8 = "{\"version\":41,\"next_list\":7,\"lists\":[{\"id\":1,\"name\":\"L\"},{\"id\":"
+        let broken: []u8 = "{\"format\":2,\"version\":41,\"next_group\":7,\"groups\":[{\"id\":1,\"name\":\"L\"},{\"id\":"
         _ = try fs::write_all{ &fs, path = one, bytes = broken }
 
         let mut again = hub::new{ heap = &h }
         try store::load{ &threads, value = &again, &fs, &mem, data }
         @expect(&t, todo::count_damaged{ value = again } == 1)
         let m = model_of{ value = again, project = 1 }
-        @expect(&t, m.lists.len == 0 and m.version == 42 + todo::JUMP)
-        let bad = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try join{ &mem, a = data, b = "projects/1/todos.json.bad" } }
-        let kept: []u8 = bad
-        @expect(&t, kept == broken)
-        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "M", id = null } } == 42)
+        @expect(&t, m.groups.len == 0 and m.version == 42 + todo::JUMP)
+        let bad = try read_file{ &fs, &mem, path = try join{ &mem, a = data, b = "projects/1/todos.json.bad" } }
+        @expect(&t, bad == broken)
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_group{ name = "M" } } == 42)
         @expect(&t, m.version == 43 + todo::JUMP)
         let other = model_of{ value = again, project = 2 }
-        @expect(&t, other.lists.len == 1 and other.groups.len == 1)
+        @expect(&t, other.groups.len == 1 and other.items.len == 1)
         hub::close_files{ value = &again, &fs }
 
-        // A group whose list isn't there.
+        // An item whose group isn't there, a group of no name, a group given twice, an item of
+        // no state this server knows. Group 2's id is used up though it is left out, and so are
+        // items 5's and 6's.
         let two = try join{ &mem, a = data, b = "projects/2/todos.json" }
-        // Group 2's id is used up though it is left out (the file says next_group 2), and so is
-        // item 5's, of no state this server knows.
-        _ = try fs::write_all{ &fs, path = two, bytes = "{\"version\":5,\"next_list\":2,\"next_group\":2,\"next_item\":1,\"lists\":[{\"id\":1,\"name\":\"Other\"}],\"groups\":[{\"id\":1,\"list\":1,\"name\":\"Kept\"},{\"id\":2,\"list\":9,\"name\":\"Lost\"},{\"id\":1,\"list\":1,\"name\":\"Twice\"}],\"items\":[{\"id\":5,\"group\":1,\"text\":\"x\",\"state\":\"later\",\"by\":{\"type\":\"you\"},\"time\":1}]}\n" }
+        _ = try fs::write_all{ &fs, path = two, bytes = "{\"format\":2,\"version\":5,\"next_group\":2,\"next_item\":1,\"groups\":[{\"id\":1,\"name\":\"Kept\"},{\"id\":2,\"name\":\"\"},{\"id\":1,\"name\":\"Twice\"}],\"items\":[{\"id\":5,\"group\":1,\"text\":\"x\",\"state\":\"later\",\"by\":{\"type\":\"you\"},\"time\":1},{\"id\":6,\"group\":9,\"text\":\"lost\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":1},{\"id\":4,\"group\":0,\"text\":\"top\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":1}]}\n" }
         let mut third = hub::new{ heap = &h }
-        defer hub::close_files{ value = &third, &fs }
         try store::load{ &threads, value = &third, &fs, &mem, data }
         @expect(&t, todo::count_damaged{ value = third } == 1)
         let o = model_of{ value = third, project = 2 }
         // Its version is one past the file's: a client that had version 5 is behind, and is sent
-        // the lists whole.
-        @expect(&t, o.groups.len == 1 and o.items.len == 0 and o.version == 6)
-        let o_todos = todo::find_todos{ value = third, project = 2 } ifnull { return todo::no_list{ list = 0 } }
+        // the list whole.
+        @expect(&t, o.groups.len == 1 and o.items.len == 1 and o.version == 6)
+        let o_todos = todo::find_todos{ value = third, project = 2 } ifnull { return todo::no_group{ group = 0 } }
         @expect(&t, o_todos.base == 6)
         @expect(&t, conn::is_whole_due{ t = o_todos.*, s = hub::TodoSub{ project = 2, sent = 5, whole = false } })
-        @expect(&t, groups_of{ &mem, model = o.*, list = 1 } == "Kept,")
+        @expect(&t, groups_of{ &mem, model = o.* } == "Kept,")
+        @expect(&t, items_of{ &mem, model = o.*, group = todos::TOP } == "top,")
         @expect(&t, fs::size{ &fs, path = try join{ &mem, a = data, b = "projects/2/todos.json.bad" } } is ok)
-        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::add_group{ list = 1, name = "New", at = null, id = null } } is ok{ value == 3 })
-        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::add_item{ group = 1, text = "New", notes = null, at = null, id = null } } is ok{ value == 6 })
+        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = add_group{ name = "New" } } is ok{ value == 3 })
+        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = add_item{ group = 1, text = "New" } } is ok{ value == 7 })
+        hub::close_files{ value = &third, &fs }
+
+        // A format this server doesn't know: unreadable, its numbers used up.
+        let later: []u8 = "{\"format\":3,\"version\":5,\"next_group\":2,\"next_item\":1,\"groups\":[],\"items\":[]}\n"
+        _ = try fs::write_all{ &fs, path = two, bytes = later }
+        let mut fourth = hub::new{ heap = &h }
+        defer hub::close_files{ value = &fourth, &fs }
+        try store::load{ &threads, value = &fourth, &fs, &mem, data }
+        @expect(&t, todo::count_damaged{ value = fourth } == 1)
+        @expect(&t, model_of{ value = fourth, project = 2 }.version == 6 + todo::JUMP)
+        @expect(&t, try read_file{ &fs, &mem, path = try join{ &mem, a = data, b = "projects/2/todos.json.bad" } } == later)
     }
 
     // A file's numbers near the largest a u64 holds: a number in an unreadable file past
@@ -468,8 +554,8 @@ namespace todo_tests {
         let two = try join{ &mem, a = data, b = "projects/2/todos.json" }
         try client::make_dirs{ &fs, dir = try join{ &mem, a = data, b = "projects/1" } }
         try client::make_dirs{ &fs, dir = try join{ &mem, a = data, b = "projects/2" } }
-        _ = try fs::write_all{ &fs, path = one, bytes = "{\"version\":3,\"lists\":[{\"id\":1,\"name\":\"18446744073709551615\"" }
-        _ = try fs::write_all{ &fs, path = two, bytes = "{\"version\":9007199254740990,\"next_list\":18446744073709551615,\"next_group\":1,\"next_item\":1,\"lists\":[{\"id\":18446744073709551615,\"name\":\"Huge\"},{\"id\":4,\"name\":\"L\"}],\"groups\":[],\"items\":[]}\n" }
+        _ = try fs::write_all{ &fs, path = one, bytes = "{\"format\":2,\"version\":3,\"groups\":[{\"id\":1,\"name\":\"18446744073709551615\"" }
+        _ = try fs::write_all{ &fs, path = two, bytes = "{\"format\":2,\"version\":9007199254740990,\"next_group\":18446744073709551615,\"next_item\":1,\"groups\":[{\"id\":18446744073709551615,\"name\":\"Huge\"},{\"id\":4,\"name\":\"L\"}],\"items\":[]}\n" }
         let mut again = hub::new{ heap = &h }
         defer hub::close_files{ value = &again, &fs }
         try store::load{ &threads, value = &again, &fs, &mem, data }
@@ -477,20 +563,20 @@ namespace todo_tests {
         // Unreadable, a number past the most in it: ids from 4, the version past them.
         let m = model_of{ value = again, project = 1 }
         @expect(&t, m.version == 4 + todo::JUMP)
-        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "M", id = null } } == 4)
-        // Readable: the list of an id past the most left out, no add past the most, and the last
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_group{ name = "M" } } == 4)
+        // Readable: the group of an id past the most left out, no add past the most, and the last
         // version reached, then no more.
         let o = model_of{ value = again, project = 2 }
-        @expect(&t, o.lists.len == 1 and o.version == 9007199254740991)
-        @expect(&t, todo::change{ &threads, value = &again, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_list{ list = 4, name = "M" } } is todo::out_of_numbers)
-        _ = try fs::write_all{ &fs, path = two, bytes = "{\"version\":9007199254740989,\"next_list\":18446744073709551615,\"next_group\":1,\"next_item\":1,\"lists\":[{\"id\":4,\"name\":\"L\"}],\"groups\":[],\"items\":[]}\n" }
+        @expect(&t, o.groups.len == 1 and o.version == 9007199254740991)
+        @expect(&t, todo::change{ &threads, value = &again, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_group{ group = 4, name = "M" } } is todo::out_of_numbers)
+        _ = try fs::write_all{ &fs, path = two, bytes = "{\"format\":2,\"version\":9007199254740989,\"next_group\":18446744073709551615,\"next_item\":1,\"groups\":[{\"id\":4,\"name\":\"L\"}],\"items\":[]}\n" }
         let mut third = hub::new{ heap = &h }
         defer hub::close_files{ value = &third, &fs }
         try store::load{ &threads, value = &third, &fs, &mem, data }
         let p = model_of{ value = third, project = 2 }
         @expect(&t, p.version == 9007199254740989)
-        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::add_list{ name = "M", id = null } } is todo::out_of_numbers)
-        _ = try todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_list{ list = 4, name = "M" } }
+        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = add_group{ name = "M" } } is todo::out_of_numbers)
+        _ = try todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_group{ group = 4, name = "M" } }
         @expect(&t, p.version == 9007199254740990)
         // Its record goes to a client, numbered so, without overflow.
         let conn = try conn::add_conn{ value = &third, device = 0 }
@@ -499,12 +585,12 @@ namespace todo_tests {
         @expect(&t, agent_tests::contains{ text = took.bytes, part = "\"n\":9007199254740990" })
         conn::free_took{ &mem, took }
         conn::remove_conn{ value = &third, conn }
-        _ = try todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_list{ list = 4, name = "N" } }
-        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_list{ list = 4, name = "O" } } is todo::out_of_numbers)
+        _ = try todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_group{ group = 4, name = "N" } }
+        @expect(&t, todo::change{ &threads, value = &third, &fs, &mem, data, project = 2, by = proto::By::you, time = TIME, change = proto::TodoChange::rename_group{ group = 4, name = "O" } } is todo::out_of_numbers)
     }
 
     // A file is held to the limits a change is: an item with more than 100 links, or notes past
-    // 100,000 bytes, and a list of a name past 1,000 bytes, are left out, the file kept as
+    // 100,000 bytes, and a group of a name past 1,000 bytes, are left out, the file kept as
     // todos.json.bad.
     #test
     fn a_file_is_held_to_a_changes_limits { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
@@ -515,11 +601,11 @@ namespace todo_tests {
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         hub::close_files{ &value, &fs }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try utf8::push_fmt{ &b, text = @fmt("{{\"version\":3,\"next_list\":1,\"next_group\":1,\"next_item\":1,\"lists\":[{{\"id\":1,\"name\":\"L\"}},{{\"id\":2,\"name\":\"") }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"format\":2,\"version\":3,\"next_group\":1,\"next_item\":1,\"groups\":[{{\"id\":1,\"name\":\"G\"}},{{\"id\":2,\"name\":\"") }
         for _ in 0..1001 { try utf8::push_fmt{ &b, text = @fmt("x") } }
-        try utf8::push_fmt{ &b, text = @fmt("\"}}],\"groups\":[{{\"id\":1,\"list\":1,\"name\":\"G\"}}],\"items\":[{{\"id\":1,\"group\":1,\"text\":\"kept\",\"state\":\"open\",\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":2,\"group\":1,\"text\":\"links\",\"state\":\"open\",\"threads\":[") }
+        try utf8::push_fmt{ &b, text = @fmt("\"}}],\"items\":[{{\"id\":1,\"group\":1,\"text\":\"kept\",\"state\":\"open\",\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":2,\"group\":1,\"text\":\"links\",\"state\":\"open\",\"threads\":[") }
         for k in 0..101 { try utf8::push_fmt{ &b, text = @fmt("{}{}", if k > 0 { "," } else { "" }, k + 1) } }
-        try utf8::push_fmt{ &b, text = @fmt("],\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":3,\"group\":1,\"text\":\"notes\",\"state\":\"open\",\"notes\":\"") }
+        try utf8::push_fmt{ &b, text = @fmt("],\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":3,\"group\":0,\"text\":\"notes\",\"state\":\"open\",\"notes\":\"") }
         for _ in 0..100001 { try utf8::push_fmt{ &b, text = @fmt("n") } }
         try utf8::push_fmt{ &b, text = @fmt("\",\"by\":{{\"type\":\"you\"}},\"time\":1}}]}}\n") }
         try client::make_dirs{ &fs, dir = try join{ &mem, a = data, b = "projects/1" } }
@@ -529,14 +615,14 @@ namespace todo_tests {
         try store::load{ &threads, value = &again, &fs, &mem, data }
         @expect(&t, todo::count_damaged{ value = again } == 1)
         let m = model_of{ value = again, project = 1 }
-        @expect(&t, m.lists.len == 1 and m.items.len == 1 and m.version == 4)
+        @expect(&t, m.groups.len == 1 and m.items.len == 1 and m.version == 4)
         @expect(&t, items_of{ &mem, model = m.*, group = 1 } == "kept,")
-        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "next", notes = null, at = null, id = null } } == 4)
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_item{ group = 1, text = "next" } } == 4)
     }
 
-    // A change whose file can't be written (todos.json is a folder) fails and is undone: the lists
-    // and their version are as before, and no client is sent it; once the file can be written,
-    // the next change goes on from there.
+    // A change whose file can't be written (todos.json is a folder) fails and is undone: the list
+    // and its version are as before, and no client is sent it; once the file can be written, the
+    // next change goes on from there.
     #test
     fn a_change_that_cant_be_saved_is_undone { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -545,8 +631,8 @@ namespace todo_tests {
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         defer hub::close_files{ &value, &fs }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "G" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "I" } }
         let before = try write_now{ value, &mem, project = 1 }
         let file = try join{ &mem, a = data, b = "projects/1/todos.json" }
         try fs::remove{ &fs, path = file }
@@ -554,25 +640,168 @@ namespace todo_tests {
         let r = change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::rename_group{ group = 1, name = "H" } }
         @expect(&t, r is err)
         @expect(&t, try write_now{ value, &mem, project = 1 } == before)
-        // An add that fails uses up no id: list 2 is still one the project never had.
-        let add = change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "M", id = null } }
+        // An add that fails uses up no id: group 2 is still one the project never had.
+        let add = change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "M" } }
         @expect(&t, add is err)
         @expect(&t, try write_now{ value, &mem, project = 1 } == before)
-        @expect(&t, change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_list{ list = 2 } } is todo::no_list{ list == 2 })
+        @expect(&t, change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::delete_group{ group = 2, with_items = false } } is todo::no_group{ group == 2 })
         let m = model_of{ value, project = 1 }
         @expect(&t, m.version == 2)
-        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_list{ list = 0 } }
+        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_group{ group = 0 } }
         @expect(&t, log::count{ lines = todo.lines } == 2)
         try fs::remove_dir{ &fs, path = file }
         _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::rename_group{ group = 1, name = "H" } }
         @expect(&t, m.version == 3 and log::count{ lines = todo.lines } == 3)
-        @expect(&t, groups_of{ &mem, model = m.*, list = 1 } == "H,")
-        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "M", id = null } } == 2)
+        @expect(&t, groups_of{ &mem, model = m.* } == "H,")
+        @expect(&t, try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "M" } } == 2)
+    }
+
+    // ---- the old format
+
+    // A todos.json of format 1 (several lists, their groups, the groups' items, and a list with
+    // nothing in it) is migrated as the server starts: one list, each old list's groups in turn,
+    // named after their lists; the items as they were, by id, state, notes, links and author; the
+    // old file kept as todos.json.v1 and the new one saved at once, a version past the old, so a
+    // client is sent the list whole. A file of one list keeps its groups' names. Loaded again, the
+    // new file is as it was saved.
+    #test
+    fn a_file_of_several_lists_is_migrated { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try path_of{ &t, &mem, name = "todo_migrate_data" }
+        let mut value = hub::new{ heap = &h }
+        try make_hub{ &threads, &value, &fs, &mem, data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        hub::close_files{ &value, &fs }
+        let one = try join{ &mem, a = data, b = "projects/1/todos.json" }
+        let two = try join{ &mem, a = data, b = "projects/2/todos.json" }
+        try client::make_dirs{ &fs, dir = try join{ &mem, a = data, b = "projects/1" } }
+        try client::make_dirs{ &fs, dir = try join{ &mem, a = data, b = "projects/2" } }
+        // Lists 1 (M7: groups Server and Client), 2 (empty) and 3 (Friction: group std); the
+        // groups not in their lists' order in the file.
+        let old: []u8 = "{\"version\":20,\"next_list\":4,\"next_group\":6,\"next_item\":9,\"lists\":[{\"id\":1,\"name\":\"M7\"},{\"id\":2,\"name\":\"Empty\"},{\"id\":3,\"name\":\"Friction\"}],\"groups\":[{\"id\":5,\"list\":3,\"name\":\"std\"},{\"id\":1,\"list\":1,\"name\":\"Server\"},{\"id\":3,\"list\":1,\"name\":\"Client\"}],\"items\":[{\"id\":2,\"group\":1,\"text\":\"Pairing\",\"state\":\"done\",\"notes\":\"\",\"threads\":[1],\"by\":{\"type\":\"agent\",\"thread\":1,\"agent\":2},\"time\":5},{\"id\":4,\"group\":5,\"text\":\"json reader\",\"state\":\"dropped\",\"notes\":\"see the spec\",\"threads\":[],\"by\":{\"type\":\"device\",\"device\":2},\"time\":6},{\"id\":8,\"group\":3,\"text\":\"Reconnect\",\"state\":\"open\",\"notes\":\"\",\"threads\":[],\"by\":{\"type\":\"you\"},\"time\":7},{\"id\":3,\"group\":1,\"text\":\"Tokens\",\"state\":\"open\",\"notes\":\"\",\"threads\":[],\"by\":{\"type\":\"you\"},\"time\":8}]}\n"
+        _ = try fs::write_all{ &fs, path = one, bytes = old }
+        let single: []u8 = "{\"version\":3,\"next_list\":2,\"next_group\":2,\"next_item\":2,\"lists\":[{\"id\":1,\"name\":\"Only\"}],\"groups\":[{\"id\":1,\"list\":1,\"name\":\"Kept as it is\"}],\"items\":[{\"id\":1,\"group\":1,\"text\":\"x\",\"state\":\"open\",\"by\":{\"type\":\"you\"},\"time\":1}]}\n"
+        _ = try fs::write_all{ &fs, path = two, bytes = single }
+
+        let mut again = hub::new{ heap = &h }
+        try store::load{ &threads, value = &again, &fs, &mem, data }
+        @expect(&t, todo::count_damaged{ value = again } == 0 and todo::count_migrated{ value = again } == 2)
+        let m = model_of{ value = again, project = 1 }
+        @expect(&t, groups_of{ &mem, model = m.* } == "M7 \u{00B7} Server,M7 \u{00B7} Client,Friction \u{00B7} std,")
+        @expect(&t, items_of{ &mem, model = m.*, group = 1 } == "Pairing,Tokens,")
+        @expect(&t, items_of{ &mem, model = m.*, group = 3 } == "Reconnect,")
+        @expect(&t, items_of{ &mem, model = m.*, group = 5 } == "json reader,")
+        @expect(&t, items_of{ &mem, model = m.*, group = todos::TOP } == "")
+        let pairing = todos::find_item{ model = m.*, id = 2 } ifnull { return todo::no_item{ item = 2 } }
+        @expect(&t, pairing.state == proto::TodoState::done and pairing.threads.len == 1 and pairing.time == 5)
+        @expect(&t, pairing.by is agent{ thread == 1, agent == 2 })
+        let reader = todos::find_item{ model = m.*, id = 4 } ifnull { return todo::no_item{ item = 4 } }
+        let notes: []u8 = list::items{ list = reader.notes }
+        @expect(&t, reader.state == proto::TodoState::dropped and notes == "see the spec" and reader.by is device{ device == 2 })
+        @expect(&t, m.version == 21)
+        let o = model_of{ value = again, project = 2 }
+        @expect(&t, groups_of{ &mem, model = o.* } == "Kept as it is,")
+        @expect(&t, o.version == 4)
+        // A client that had the old version is sent it whole.
+        let todo = todo::find_todos{ value = again, project = 1 } ifnull { return todo::no_group{ group = 0 } }
+        @expect(&t, conn::is_whole_due{ t = todo.*, s = hub::TodoSub{ project = 1, sent = 20, whole = false } })
+        // Ids go on past the file's.
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_group{ name = "New" } } == 6)
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "New" } } == 9)
+        let after = try write_now{ value = again, &mem, project = 1 }
+        hub::close_files{ value = &again, &fs }
+        // The old files kept, the new ones of format 2.
+        @expect(&t, try read_file{ &fs, &mem, path = try join{ &mem, a = data, b = "projects/1/todos.json.v1" } } == old)
+        @expect(&t, try read_file{ &fs, &mem, path = try join{ &mem, a = data, b = "projects/2/todos.json.v1" } } == single)
+        let saved = try read_file{ &fs, &mem, path = one }
+        @expect(&t, agent_tests::contains{ text = saved, part = "\"format\":2" })
+        @expect(&t, not agent_tests::contains{ text = saved, part = "\"lists\"" })
+
+        // Loaded again: as it was saved, nothing migrated twice.
+        let mut third = hub::new{ heap = &h }
+        defer hub::close_files{ value = &third, &fs }
+        try store::load{ &threads, value = &third, &fs, &mem, data }
+        @expect(&t, try write_now{ value = third, &mem, project = 1 } == after)
+        @expect(&t, model_of{ value = third, project = 1 }.version == 23)
+        @expect(&t, todo::count_damaged{ value = third } == 0 and todo::count_migrated{ value = third } == 0)
+    }
+
+    // A damaged file of format 1 is held to format 1's rules before it is migrated (review #3 to
+    // #6): a group of no list, of an empty name or of a name too long (before its list's name is
+    // put before it), and an item of group 0, of no group given, or of a group left out, are all
+    // left out; every id written is used up, so none is given again; the version is one past the
+    // file's, once; the file is kept as todos.json.bad as well as todos.json.v1.
+    #test
+    fn a_damaged_file_of_several_lists_is_held_to_its_rules { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try path_of{ &t, &mem, name = "todo_migrate_damaged_data" }
+        let mut value = hub::new{ heap = &h }
+        try make_hub{ &threads, &value, &fs, &mem, data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        hub::close_files{ &value, &fs }
+        try client::make_dirs{ &fs, dir = try join{ &mem, a = data, b = "projects/1" } }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"version\":5,\"next_list\":3,\"next_group\":3,\"next_item\":2,\"lists\":[{{\"id\":1,\"name\":\"A\"}},{{\"id\":2,\"name\":\"B\"}}],\"groups\":[{{\"id\":1,\"list\":1,\"name\":\"Kept\"}},{{\"id\":4,\"list\":9,\"name\":\"Orphan\"}},{{\"id\":5,\"list\":1,\"name\":\"\"}},{{\"id\":6,\"list\":2,\"name\":\"") }
+        for _ in 0..1001 { try utf8::push_fmt{ &b, text = @fmt("x") } }
+        try utf8::push_fmt{ &b, text = @fmt("\"}}],\"items\":[{{\"id\":1,\"group\":1,\"text\":\"ok\",\"state\":\"open\",\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":7,\"group\":0,\"text\":\"top\",\"state\":\"open\",\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":8,\"text\":\"none\",\"state\":\"open\",\"by\":{{\"type\":\"you\"}},\"time\":1}},{{\"id\":9,\"group\":4,\"text\":\"orphan's\",\"state\":\"open\",\"by\":{{\"type\":\"you\"}},\"time\":1}}]}}\n") }
+        _ = try fs::write_all{ &fs, path = try join{ &mem, a = data, b = "projects/1/todos.json" }, bytes = utf8::view{ b }.bytes }
+        let mut again = hub::new{ heap = &h }
+        defer hub::close_files{ value = &again, &fs }
+        try store::load{ &threads, value = &again, &fs, &mem, data }
+        @expect(&t, todo::count_damaged{ value = again } == 1 and todo::count_migrated{ value = again } == 1)
+        let m = model_of{ value = again, project = 1 }
+        @expect(&t, groups_of{ &mem, model = m.* } == "A \u{00B7} Kept,")
+        @expect(&t, m.items.len == 1 and items_of{ &mem, model = m.*, group = 1 } == "ok,")
+        @expect(&t, m.version == 6)
+        @expect(&t, fs::size{ &fs, path = try join{ &mem, a = data, b = "projects/1/todos.json.bad" } } is ok)
+        @expect(&t, fs::size{ &fs, path = try join{ &mem, a = data, b = "projects/1/todos.json.v1" } } is ok)
+        // No id given again: groups past 6, items past 9.
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_group{ name = "New" } } == 7)
+        @expect(&t, try change{ &threads, value = &again, &fs, &mem, data, change = add_item{ group = todos::TOP, text = "New" } } == 10)
+    }
+
+    // A group of many tasks deleted keeping them goes in one pass (review #11): 200,000 tasks,
+    // half of them the group's, moved to the top level's end in their order, the others where
+    // they were.
+    #test
+    fn a_big_group_is_deleted_in_one_pass { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut m = todos::new_model{ heap = &h }
+        defer todos::free_model{ model = &m }
+        try todos::push_group{ model = &m, from = proto::TodoGroup{ id = 1, name = "Big" } }
+        for k in 0..200000 {
+            let group: u64 = if k % 2 == 0 { 1 } else { todos::TOP }
+            try todos::push_item{ model = &m, from = proto::TodoItem{ id = @as(u64, k) + 1, group, text = "t", state = proto::TodoState::open, by = proto::By::you, time = 1, .. } }
+        }
+        m.version = 1
+        try todos::apply{ model = &m, record = proto::TodoRecord{ n = 2, time = 9, by = proto::By::device{ device = 3 }, change = proto::TodoChange::delete_group{ group = 1, with_items = false } } }
+        let items = list::items{ list = m.items }
+        @require(&t, items.len == 200000 and m.groups.len == 0)
+        // the top level's own first, in order, then the moved ones, in order
+        @expect(&t, items[0].id == 2 and items[99999].id == 200000)
+        @expect(&t, items[100000].id == 1 and items[199999].id == 199999)
+        @expect(&t, items[100000].group == todos::TOP and items[100000].by is device{ device == 3 } and items[100000].time == 9)
+        @expect(&t, items[0].by is you)
+    }
+
+    // A migrated group's name past 1,000 bytes is cut short where a character starts.
+    #test
+    fn a_migrated_name_is_cut_where_a_character_starts { mut t: Test, mut mem: Mem } -> ! {
+        let mut scratch = try log_tests::new_arena{ &mem }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+        for _ in 0..995 { try utf8::push_fmt{ &b, text = @fmt("x") } }
+        let list: []u8 = utf8::view{ b }.bytes
+        // 995 x's, then " · " (4 bytes): the 1,000th byte starts an é, whose second byte is past.
+        let name = try todo::name_group{ list, group = "\u{00E9}\u{00E9}", &scratch }
+        @expect(&t, name.len == 999)
+        @expect(&t, name[995..] == " \u{00B7} ")
+        let short = try todo::name_group{ list = "L", group = "G", &scratch }
+        @expect(&t, short == "L \u{00B7} G")
     }
 
     // ---- what a following client is sent
 
-    // The next message a connection is sent about todo lists: its messages one after another.
+    // The next message a connection is sent about the todo list: its messages one after another.
     fn take_todo_messages { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !conn::Took {
         while true {
             let took = try conn::take_one{ &value, &mem, conn } ifnull { return proto_gone }
@@ -586,20 +815,20 @@ namespace todo_tests {
 
     error proto_gone
 
-    // A client follows project 1's lists: whole first, in pieces of about 1 MiB; then each change
+    // A client follows project 1's list: whole first, in pieces of about 1 MiB; then each change
     // as it is made; from a version among those kept, only the changes after it; from one the
     // server can't go on from, whole again.
     #test
-    fn a_client_is_sent_the_lists_whole_then_each_change { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+    fn a_client_is_sent_the_list_whole_then_each_change { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let data = try path_of{ &t, &mem, name = "todo_follow_data" }
         let mut value = hub::new{ heap = &h }
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         defer hub::close_files{ &value, &fs }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
-        // 30 items of 90 kB of notes each: the lists whole are 3 pieces at least.
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "G" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "H" } }
+        // 30 items of 90 kB of notes each: the list whole is 3 pieces at least.
         let notes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 90000 }
         for &c in notes { c = 'n' }
         for _ in 0..30 { _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "I", notes, at = null, id = null } } }
@@ -613,12 +842,12 @@ namespace todo_tests {
         let mut scratch = arena::new{ buf = pages }
         let mut from: usize = 0
         let mut items: usize = 0
-        let mut lists: usize = 0
+        let mut groups: usize = 0
         for end at k in whole.ends {
             let mut reader = json::Reader{ input = whole.bytes[from..end], .. }
             let m = try proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc }
             from = end
-            let todos{ project, version, lists = ls, items = its, first, last } = m else {
+            let todos{ project, version, groups = gs, items = its, first, last } = m else {
                 @expect(&t, false)
                 continue
             }
@@ -626,9 +855,9 @@ namespace todo_tests {
             @expect(&t, first == (k == 0) and last == (k + 1 == whole.ends.len))
             @expect(&t, end - (if k == 0 { 0 } else { whole.ends[k - 1] }) < 2 * todo::PIECE_MOST)
             items = items + its.len
-            lists = lists + ls.len
+            groups = groups + gs.len
         }
-        @expect(&t, items == 30 and lists == 1)
+        @expect(&t, items == 30 and groups == 2)
         conn::free_took{ &mem, took = whole }
 
         // Each change as it is made.
@@ -665,24 +894,24 @@ namespace todo_tests {
     }
 
     // The records kept are at most KEEP_MOST bytes: a client from a version older than those is
-    // sent the lists whole.
+    // sent the list whole.
     #test
-    fn a_client_too_far_behind_is_sent_the_lists_whole { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+    fn a_client_too_far_behind_is_sent_the_list_whole { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let data = try path_of{ &t, &mem, name = "todo_behind_data" }
         let mut value = hub::new{ heap = &h }
         try make_hub{ &threads, &value, &fs, &mem, data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
         defer hub::close_files{ &value, &fs }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_list{ name = "L", id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_group{ list = 1, name = "G", at = null, id = null } }
-        _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::add_item{ group = 1, text = "I", notes = null, at = null, id = null } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "G" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_group{ name = "H" } }
+        _ = try change{ &threads, &value, &fs, &mem, data, change = add_item{ group = 1, text = "I" } }
         let notes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 99000 }
         for k in 0..180 {
             for &c in notes { c = if k % 2 == 0 { 'a' } else { 'b' } }
             _ = try change{ &threads, &value, &fs, &mem, data, change = proto::TodoChange::edit_item{ item = 1, text = null, notes } }
         }
-        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_list{ list = 0 } }
+        let todo = todo::find_todos{ value, project = 1 } ifnull { return todo::no_group{ group = 0 } }
         @expect(&t, todo.base > 3 and todo.lines.text.len <= todo::KEEP_MOST)
         @expect(&t, log::count{ lines = todo.lines } == todo.model.version - todo.base)
         let conn = try conn::add_conn{ &value, device = 0 }

@@ -6,7 +6,7 @@
 // tools take no `project`, or that one. A device or you reach every project, and name one where
 // the server has several.
 //
-// - Todo lists (todo.ctx): list_todo_lists, read_todo_list, add_todo_item, edit_todo_item,
+// - The todo list (todo.ctx), one a project: read_todos, add_todo_item, edit_todo_item,
 //   set_todo_state, add_todo_group. A change is todo::change's, by the caller.
 // - Roles (role.ctx): list_roles and read_role (roles not deleted, by name), and save_role,
 //   which saves a version of the role of its name, or a new role, by the caller.
@@ -52,19 +52,18 @@ namespace tools {
     // The tools as tools/list gives them.
     const LIST: []u8 =
         \\{"tools":[
-        \\{"name":"list_todo_lists","title":"List todo lists","description":"Lists the project's todo lists: each list's id and name, and how many groups and items it has.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id. An agent's own project unless given; a session outside zultree names it where the server has several."}}},"annotations":{"readOnlyHint":true}},
-        \\{"name":"read_todo_list","title":"Read a todo list","description":"Reads a todo list whole: its groups in order, and each group's items in order, with each item's id, state (open, done or dropped), text, notes, linked threads and who changed it last.","inputSchema":{"type":"object","properties":{"list":{"type":"integer","description":"The list's id (list_todo_lists gives them)."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["list"]},"annotations":{"readOnlyHint":true}},
-        \\{"name":"add_todo_item","title":"Add a todo item","description":"Adds an item to a group of a todo list, open, at a place among the group's items (the end unless given). Answers the new item's id.","inputSchema":{"type":"object","properties":{"group":{"type":"integer","description":"The group's id (read_todo_list gives them)."},"text":{"type":"string","description":"The item's text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Notes for the item: at most 100000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the group's items, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["group","text"]}},
-        \\{"name":"edit_todo_item","title":"Edit a todo item","description":"Changes a todo item's text, its notes, or both; what isn't given stays.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"text":{"type":"string","description":"Its new text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Its new notes (empty: none): at most 100000 bytes."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["item"]}},
-        \\{"name":"set_todo_state","title":"Set a todo item's state","description":"Marks a todo item open, done or dropped.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"state":{"type":"string","enum":["open","done","dropped"]},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["item","state"]}},
-        \\{"name":"add_todo_group","title":"Add a group to a todo list","description":"Adds a group to a todo list, at a place among its groups (the end unless given). Answers the new group's id.","inputSchema":{"type":"object","properties":{"list":{"type":"integer","description":"The list's id."},"name":{"type":"string","description":"The group's name: 1 to 1000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the list's groups, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["list","name"]}},
-        \\{"name":"start_thread","title":"Start a thread","description":"Starts a zultree thread with one agent, Claude or Codex, and sends it a first message. It works in a new slot (a git worktree of the project, on a new branch) or in your own slot, beside you. Its mode is no freer than yours. It may have a saved role (role: its name), whose brief it gets and whose suggested program, model, effort and mode fill in what you leave out; or a new role (new_role: a sentence that describes it), which it researches and saves with save_role before it starts on your message. Answers the thread's id: wait_for_turn waits for its answer, and read_thread reads it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex"],"description":"The program the thread's agent runs; its role's suggestion unless given, which one of them must name."},"message":{"type":"string","description":"The first message to the agent."},"role":{"type":"string","description":"A saved role's name (list_roles lists them)."},"new_role":{"type":"string","description":"Instead of role: a sentence that describes a new role, at most 1000 bytes."},"slot":{"type":"string","enum":["new","mine"],"description":"new: a slot of its own (the default); mine: your slot, where it sees your files as they are and its edits are yours (a session outside zultree has none)."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"What the agent asks the user before: plan reads only; ask, every edit and command; auto_edit, commands only; full, nothing. Its role's, else the project's, unless given, and never freer than yours."},"model":{"type":"string","description":"The model, as the program names it (haiku, opus...); its role's, else the program's own, unless given."},"effort":{"type":"string","description":"The reasoning effort, as the program names it; its role's, else the program's own, unless given."},"name":{"type":"string","description":"A name for the agent."},"base":{"type":"string","description":"For a new slot: the branch it starts from; the project's unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["message"]}},
+        \\{"name":"read_todos","title":"Read the todo list","description":"Reads the project's todo list whole. A project has one list: items (tasks) at its top level, then its groups (named sections), each with its items, all in order. Each item has its id, state (open, done or dropped), text, notes, linked threads and who changed it last; each group its id, name and how many of its items are done.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id. An agent's own project unless given; a session outside zultree names it where the server has several."}}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"add_todo_item","title":"Add a todo item","description":"Adds an item (a task) to the project's todo list, open: at the top level, or in a group if given, at a place among its items (the end unless given). Answers the new item's id.","inputSchema":{"type":"object","properties":{"text":{"type":"string","description":"The item's text: 1 to 10000 bytes."},"group":{"type":"integer","description":"The group's id (read_todos gives them); the top level unless given."},"notes":{"type":"string","description":"Notes for the item: at most 100000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the items of its group (or of the top level), from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["text"]}},
+        \\{"name":"edit_todo_item","title":"Edit a todo item","description":"Changes a todo item's text, its notes, or both; what isn't given stays.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"text":{"type":"string","description":"Its new text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Its new notes (empty: none): at most 100000 bytes."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["item"]}},
+        \\{"name":"set_todo_state","title":"Set a todo item's state","description":"Marks a todo item open, done or dropped.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"state":{"type":"string","enum":["open","done","dropped"]},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["item","state"]}},
+        \\{"name":"add_todo_group","title":"Add a group to the todo list","description":"Adds a group (a named section) to the project's todo list, at a place among its groups (the end unless given). Answers the new group's id, which add_todo_item takes.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The group's name: 1 to 1000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the groups, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["name"]}},
+        \\{"name":"start_thread","title":"Start a thread","description":"Starts a zultree thread with one agent, Claude or Codex, and sends it a first message. It works in a new slot (a git worktree of the project, on a new branch) or in your own slot, beside you. Its mode is no freer than yours. It may have a saved role (role: its name), whose brief it gets and whose suggested program, model, effort and mode fill in what you leave out; or a new role (new_role: a sentence that describes it), which it researches and saves with save_role before it starts on your message. Answers the thread's id: wait_for_turn waits for its answer, and read_thread reads it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex"],"description":"The program the thread's agent runs; its role's suggestion unless given, which one of them must name."},"message":{"type":"string","description":"The first message to the agent."},"role":{"type":"string","description":"A saved role's name (list_roles lists them)."},"new_role":{"type":"string","description":"Instead of role: a sentence that describes a new role, at most 1000 bytes."},"slot":{"type":"string","enum":["new","mine"],"description":"new: a slot of its own (the default); mine: your slot, where it sees your files as they are and its edits are yours (a session outside zultree has none)."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"What the agent asks the user before: plan reads only; ask, every edit and command; auto_edit, commands only; full, nothing. Its role's, else the project's, unless given, and never freer than yours."},"model":{"type":"string","description":"The model, as the program names it (haiku, opus...); its role's, else the program's own, unless given."},"effort":{"type":"string","description":"The reasoning effort, as the program names it; its role's, else the program's own, unless given."},"name":{"type":"string","description":"A name for the agent."},"base":{"type":"string","description":"For a new slot: the branch it starts from; the project's unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["message"]}},
         \\{"name":"send_message","title":"Send a message to a thread","description":"Sends a message to an agent of a thread, as the user would: it waits for its turn if the thread is working. The agent's mode must be no freer than yours.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"text":{"type":"string","description":"The message."},"agent":{"type":"integer","description":"The agent's number in the thread; its first agent unless given."}},"required":["thread","text"]}},
         \\{"name":"wait_for_turn","title":"Wait for a thread","description":"Waits until a thread has finished working (its turn has ended and no message waits), and answers how its last turn ended with the agent's last text; it fails where the last message to the thread didn't run. Stops early when an agent of the thread waits for the user's approval, and at the timeout, saying so: call it again to wait on. A wait that would wait for your own turn (through the threads it waits for) is refused.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id; not your own."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"How long to wait: 300 unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"The most of the agent's last text to give: 100000 unless given. read_thread gives the same text up to its own max_bytes."}},"required":["thread"]}},
         \\{"name":"read_thread","title":"Read a thread","description":"Reads a thread's transcript, a turn at a time: each turn's message, the agent's texts, a line for each tool it called, its errors and how it ended. Without from_turn, its last turns; long turns are cut. Says which turns it left out, and the from_turn that reads on.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"from_turn":{"type":"integer","minimum":1,"description":"The first turn to read, then those after it; the last turns that fit unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"About the most text to give: 30000 unless given."}},"required":["thread"]},"annotations":{"readOnlyHint":true}},
-        \\{"name":"list_roles","title":"List roles","description":"Lists the project's roles (saved briefs for agents): each one's name, its latest version, who saved it, what it suggests (program, model, effort, mode) and its brief's size.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}}},"annotations":{"readOnlyHint":true}},
-        \\{"name":"read_role","title":"Read a role","description":"Reads a role's brief and what it suggests: its latest version, or the version given.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The role's name (list_roles lists them; letters' case doesn't count)."},"version":{"type":"integer","minimum":1,"description":"The version to read; the latest unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["name"]},"annotations":{"readOnlyHint":true}},
-        \\{"name":"save_role","title":"Save a role","description":"Saves a role: a brief for agents that do a kind of job (how to do it, what to check, which tools to use), with the program, model, effort and mode it suggests. Saving a role of a name the project has adds a version of it; every version is kept. Answers the role and its version.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The role's name: 1 to 100 bytes, no line breaks; letters' case doesn't count."},"brief":{"type":"string","description":"The brief, which an agent with the role gets with its instructions: 1 to 100000 bytes."},"agent":{"type":"string","enum":["claude","codex"],"description":"The program it suggests; none unless given."},"model":{"type":"string","description":"The model it suggests, as the program names it; none unless given."},"effort":{"type":"string","description":"The reasoning effort it suggests; none unless given."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"The mode it suggests, no freer than yours; none unless given."},"project":{"type":"integer","description":"The project's id, as list_todo_lists takes it."}},"required":["name","brief"]}},
+        \\{"name":"list_roles","title":"List roles","description":"Lists the project's roles (saved briefs for agents): each one's name, its latest version, who saved it, what it suggests (program, model, effort, mode) and its brief's size.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id, as read_todos takes it."}}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"read_role","title":"Read a role","description":"Reads a role's brief and what it suggests: its latest version, or the version given.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The role's name (list_roles lists them; letters' case doesn't count)."},"version":{"type":"integer","minimum":1,"description":"The version to read; the latest unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["name"]},"annotations":{"readOnlyHint":true}},
+        \\{"name":"save_role","title":"Save a role","description":"Saves a role: a brief for agents that do a kind of job (how to do it, what to check, which tools to use), with the program, model, effort and mode it suggests. Saving a role of a name the project has adds a version of it; every version is kept. Answers the role and its version.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The role's name: 1 to 100 bytes, no line breaks; letters' case doesn't count."},"brief":{"type":"string","description":"The brief, which an agent with the role gets with its instructions: 1 to 100000 bytes."},"agent":{"type":"string","enum":["claude","codex"],"description":"The program it suggests; none unless given."},"model":{"type":"string","description":"The model it suggests, as the program names it; none unless given."},"effort":{"type":"string","description":"The reasoning effort it suggests; none unless given."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"The mode it suggests, no freer than yours; none unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["name","brief"]}},
         \\{"name":"list_threads","title":"List threads","description":"Lists the project's threads: each one's id, title, whether it works, its agents (number, program, model, mode), the thread that started it and the thread whose slot it works in.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id; a session outside zultree lists every project's unless given."},"archived":{"type":"boolean","description":"Archived threads too: false unless given."}}},"annotations":{"readOnlyHint":true}}
         \\]}
 
@@ -74,10 +73,7 @@ namespace tools {
     struct ProjectArgs { project: ?u32 }
 
     #json_gen::codec
-    struct ListArgs { list: u64, project: ?u32 }
-
-    #json_gen::codec
-    struct AddItemArgs { group: u64, text: []u8, notes: ?[]u8, at: ?u32, project: ?u32 }
+    struct AddItemArgs { text: []u8, group: ?u64, notes: ?[]u8, at: ?u32, project: ?u32 }
 
     #json_gen::codec
     struct EditItemArgs { item: u64, text: ?[]u8, notes: ?[]u8, project: ?u32 }
@@ -86,7 +82,7 @@ namespace tools {
     struct StateArgs { item: u64, state: proto::TodoState, project: ?u32 }
 
     #json_gen::codec
-    struct AddGroupArgs { list: u64, name: []u8, at: ?u32, project: ?u32 }
+    struct AddGroupArgs { name: []u8, at: ?u32, project: ?u32 }
 
     // start_thread's slot: a new one, or the caller's own.
     #json_gen::codec
@@ -155,17 +151,13 @@ namespace tools {
 
     // The tool `name`, its arguments read from `reader`, as `call` says.
     fn run_tool { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, caller: proto::By, calling: ?hub::Calling, name: []u8, mut reader: json::Reader, mut scratch: arena::Arena, time: u64, mut said: slot::Said, mut b: utf8::Builder(heap::Heap) } -> ! {
-        if name == "list_todo_lists" {
+        if name == "read_todos" {
             let a = try read_project_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = list_lists{ caller, project = a.project, &b, _ } }
-        }
-        if name == "read_todo_list" {
-            let a = try read_list_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            return try sync::with{ guarded = &hub, run = read_list{ caller, list = a.list, project = a.project, &b, _ } }
+            return try sync::with{ guarded = &hub, run = read_todos{ caller, project = a.project, &b, _ } }
         }
         if name == "add_todo_item" {
             let a = try read_add_item_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            let change = proto::TodoChange::add_item{ group = a.group, text = a.text, notes = a.notes, at = a.at, id = null }
+            let change = proto::TodoChange::add_item{ group = a.group ifnull todos::TOP, text = a.text, notes = a.notes, at = a.at, id = null }
             return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "edit_todo_item" {
@@ -181,7 +173,7 @@ namespace tools {
         }
         if name == "add_todo_group" {
             let a = try read_add_group_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            let change = proto::TodoChange::add_group{ list = a.list, name = a.name, at = a.at, id = null }
+            let change = proto::TodoChange::add_group{ name = a.name, at = a.at, id = null }
             return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "list_roles" {
@@ -271,72 +263,62 @@ namespace tools {
         return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
     }
 
-    // ---- todo lists
+    // ---- the todo list
 
-    fn list_lists { value: hub::Hub, caller: proto::By, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
+    // The project's list whole: the top level's items, then each group's heading and items.
+    fn read_todos { value: hub::Hub, caller: proto::By, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
         let p = try find_project{ value, caller, given = project }
         let t = todo::find_todos{ value, project = p } ifnull { return hub::no_project{ id = p } }
         let m = t.model
-        if m.lists.len == 0 {
-            try utf8::push_fmt{ &b, text = @fmt("Project {} has no todo lists.", p) }
+        if m.items.len == 0 and m.groups.len == 0 {
+            try utf8::push_fmt{ &b, text = @fmt("Project {}'s todo list is empty (version {}): add_todo_item adds an item, add_todo_group a group.", p, m.version) }
             return
         }
-        try utf8::push_fmt{ &b, text = @fmt("The todo lists of project {} (version {}):\n", p, m.version) }
-        for l in list::items{ list = m.lists } {
-            let mut groups: u32 = 0
-            let mut opened: u32 = 0
-            let mut finished: u32 = 0
-            let mut gone: u32 = 0
-            for g in list::items{ list = m.groups } {
-                if g.list != l.id { continue }
-                groups = groups + 1
-                for i in list::items{ list = m.items } {
-                    if i.group != g.id { continue }
-                    match i.state { open => { opened = opened + 1 } done => { finished = finished + 1 } dropped => { gone = gone + 1 } unknown => {} }
-                }
-            }
-            try utf8::push_fmt{ &b, text = @fmt("- list {}: \"{}\": {} group{}; {} open, {} done, {} dropped\n", l.id, list::items{ list = l.name }, groups, if groups == 1 { "" } else { "s" }, opened, finished, gone) }
+        let top = todos::count_items{ model = m, group = todos::TOP }
+        try utf8::push_fmt{ &b, text = @fmt("The todo list of project {} (version {}): {} item{} at the top level, {} group{}.\n", p, m.version, top, if top == 1 { "" } else { "s" }, m.groups.len, if m.groups.len == 1 { "" } else { "s" }) }
+        if top > 0 {
+            try utf8::push_fmt{ &b, text = @fmt("\nTop level\n") }
+            try push_items{ &b, model = m, group = todos::TOP }
         }
-    }
-
-    fn read_list { value: hub::Hub, caller: proto::By, list: u64, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
-        let p = try find_project{ value, caller, given = project }
-        let t = todo::find_todos{ value, project = p } ifnull { return hub::no_project{ id = p } }
-        let l = try todo::get_list{ t = t.*, id = list }
-        let m = t.model
-        try utf8::push_fmt{ &b, text = @fmt("List {}: \"{}\" (project {}, version {})\n", l.id, list::items{ list = l.name }, p, m.version) }
-        let mut groups: u32 = 0
         for g in list::items{ list = m.groups } {
-            if g.list != list { continue }
-            groups = groups + 1
-            try utf8::push_fmt{ &b, text = @fmt("\nGroup {}: \"{}\"\n", g.id, list::items{ list = g.name }) }
-            let mut items: u32 = 0
+            let mut finished: u32 = 0
+            let mut live: u32 = 0
             for i in list::items{ list = m.items } {
                 if i.group != g.id { continue }
-                items = items + 1
-                try utf8::push_fmt{ &b, text = @fmt("- item {} [{}] ", i.id, state_name{ state = i.state }) }
-                try push_indented{ &b, text = list::items{ list = i.text } }
-                try utf8::push_fmt{ &b, text = @fmt("\n") }
-                if i.notes.len > 0 {
-                    try utf8::push_fmt{ &b, text = @fmt("    notes: ") }
-                    try push_indented{ &b, text = list::items{ list = i.notes } }
-                    try utf8::push_fmt{ &b, text = @fmt("\n") }
-                }
-                if i.threads.len > 0 {
-                    try utf8::push_fmt{ &b, text = @fmt("    threads:") }
-                    for th at k in list::items{ list = i.threads } { try utf8::push_fmt{ &b, text = @fmt("{} {}", if k == 0 { "" } else { "," }, th) } }
-                    try utf8::push_fmt{ &b, text = @fmt("\n") }
-                }
-                try utf8::push_fmt{ &b, text = @fmt("    last changed by ") }
-                try push_by{ &b, by = i.by }
-                try utf8::push_fmt{ &b, text = @fmt("\n") }
+                if i.state == proto::TodoState::done { finished = finished + 1 }
+                if i.state != proto::TodoState::dropped { live = live + 1 }
             }
-            if items == 0 { try utf8::push_fmt{ &b, text = @fmt("(no items)\n") } }
+            try utf8::push_fmt{ &b, text = @fmt("\nGroup {}: \"{}\" ({} of {} done)\n", g.id, list::items{ list = g.name }, finished, live) }
+            if todos::count_items{ model = m, group = g.id } == 0 { try utf8::push_fmt{ &b, text = @fmt("(no items)\n") } }
+            try push_items{ &b, model = m, group = g.id }
         }
-        if groups == 0 { try utf8::push_fmt{ &b, text = @fmt("\n(no groups: add_todo_group adds one)\n") } }
     }
 
-    // A change to the project's lists (todo::change), by the caller, and what it did.
+    // The items of group `group` (todos::TOP: the top level's), in order, each with its state,
+    // text, notes, links and who changed it last.
+    fn push_items { mut b: utf8::Builder(heap::Heap), model: todos::Model, group: u64 } -> ! {
+        for i in list::items{ list = model.items } {
+            if i.group != group { continue }
+            try utf8::push_fmt{ &b, text = @fmt("- item {} [{}] ", i.id, state_name{ state = i.state }) }
+            try push_indented{ &b, text = list::items{ list = i.text } }
+            try utf8::push_fmt{ &b, text = @fmt("\n") }
+            if i.notes.len > 0 {
+                try utf8::push_fmt{ &b, text = @fmt("    notes: ") }
+                try push_indented{ &b, text = list::items{ list = i.notes } }
+                try utf8::push_fmt{ &b, text = @fmt("\n") }
+            }
+            if i.threads.len > 0 {
+                try utf8::push_fmt{ &b, text = @fmt("    threads:") }
+                for th at k in list::items{ list = i.threads } { try utf8::push_fmt{ &b, text = @fmt("{} {}", if k == 0 { "" } else { "," }, th) } }
+                try utf8::push_fmt{ &b, text = @fmt("\n") }
+            }
+            try utf8::push_fmt{ &b, text = @fmt("    last changed by ") }
+            try push_by{ &b, by = i.by }
+            try utf8::push_fmt{ &b, text = @fmt("\n") }
+        }
+    }
+
+    // A change to the project's list (todo::change), by the caller, and what it did.
     fn change_todos { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, caller: proto::By, calling: ?hub::Calling, project: ?u32, time: u64, change: proto::TodoChange, mut b: utf8::Builder(heap::Heap) } -> ! {
         if not hub::is_calling{ value, calling } { return hub::caller_gone }
         let p = try find_project{ value, caller, given = project }
@@ -344,8 +326,10 @@ namespace tools {
         let made = try todo::change{ &threads, &value, &fs, &mem, data, project = p, by = caller, time, change }
         let after = if let t = todo::find_todos{ value, project = p } { t.model.version } else { 0 }
         match change {
-            add_item{ group } => { try utf8::push_fmt{ &b, text = @fmt("Added item {} to group {}.", made, group) } }
-            add_group{ list } => { try utf8::push_fmt{ &b, text = @fmt("Added group {} to list {}.", made, list) } }
+            add_item{ group } => {
+                if group == todos::TOP { try utf8::push_fmt{ &b, text = @fmt("Added item {} at the top level.", made) } } else { try utf8::push_fmt{ &b, text = @fmt("Added item {} to group {}.", made, group) } }
+            }
+            add_group => { try utf8::push_fmt{ &b, text = @fmt("Added group {}.", made) } }
             edit_item{ item } => {
                 if after == before { try utf8::push_fmt{ &b, text = @fmt("Item {} was so already: nothing changed.", item) } } else { try utf8::push_fmt{ &b, text = @fmt("Changed item {}.", item) } }
             }
@@ -908,7 +892,7 @@ namespace tools {
 
     // ---- in words
 
-    // Why a call failed, in words, into `into`: the tools' own errors, todo lists', agents',
+    // Why a call failed, in words, into `into`: the tools' own errors, the todo list's, agents',
     // threads' and slots' (`said`: what git or a script said), and the arguments' JSON.
     fn write_failure { error: error, said: slot::Said, into: []mut u8 } -> []u8 {
         let mut f = fixed::new{ buf = into }

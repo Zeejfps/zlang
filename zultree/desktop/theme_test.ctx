@@ -82,3 +82,20 @@ fn count_low_contrast { mut io: Io, theme: ui::Theme, name: []u8 } -> usize {
     }
     return n
 }
+
+// M8 step 5: the Todos panel's words keep a text's contrast on a group's heading at rest, hovered
+// and held, and on a task's row and a link hovered, in both palettes: the name, the count (muted,
+// or all done), a done task's text, "dropped", a link.
+#test
+fn the_todo_lists_words_read_in_every_state { mut t: Test } {
+    for theme in [ui::derive_theme{ theme = desk::make_zultree_dark{} }, ui::derive_theme{ theme = desk::make_zultree_light{} }] {
+        for fill in [theme.control, ui::get_control_hovered{ theme }, ui::get_control_pressed{ theme }] {
+            for c in [theme.text, theme.text_muted, theme.success, theme.info] {
+                // contrast: 4.5 at least on the heading's and the row's fills
+                @expect(&t, ui::get_contrast{ a = desk::get_todo_ink{ theme, fill, color = c }, b = fill } >= 4.5)
+            }
+        }
+        // at rest, on the panel's ground: unchanged
+        @expect(&t, desk::get_todo_ink{ theme, fill = null, color = theme.text_muted } == theme.text_muted)
+    }
+}

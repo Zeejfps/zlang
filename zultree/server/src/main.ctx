@@ -343,6 +343,8 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
     }
     let damaged = sync::with{ guarded = &hub, run = todo::count_damaged{ _ } }
     if damaged > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the todo lists of {} project{} couldn't all be read: each file is kept as todos.json.bad\n", damaged, if damaged == 1 { "" } else { "s" }) } }
+    let migrated = sync::with{ guarded = &hub, run = todo::count_migrated{ _ } }
+    if migrated > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the todo lists of {} project{} were made one list each: each old file is kept as todos.json.v1\n", migrated, if migrated == 1 { "" } else { "s" }) } }
     let lost = sync::with{ guarded = &hub, run = role::count_damaged{ _ } }
     if lost > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the roles of {} project{} couldn't all be read: each file is kept as roles.json.bad\n", lost, if lost == 1 { "" } else { "s" }) } }
     let mut listeners: [8]net::Listener

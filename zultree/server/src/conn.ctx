@@ -925,7 +925,7 @@ namespace conn {
         try list::push{ list = &c.subs, item = hub::Sub{ thread, sent } }
     }
 
-    // The client follows `project`'s todo lists from version `after` (0: whole); a project that
+    // The client follows `project`'s todo list from version `after` (0: whole); a project that
     // isn't there is ignored.
     fn subscribe_todos { mut value: hub::Hub, conn: u64, project: u32, after: u64 } -> ! {
         let c = find_conn{ value, conn } ifnull { return }
@@ -962,7 +962,7 @@ namespace conn {
     }
 
     // Messages for a connection, in memory from std's heap that the caller frees (free_took):
-    // one, or several where `ends` says where each ends (a project's todo lists whole); `last`:
+    // one, or several where `ends` says where each ends (a project's todo list whole); `last`:
     // it says the connection's device was revoked, and the connection then closes.
     struct Took { bytes: []mut u8, ends: []mut usize, last: bool }
 
@@ -997,7 +997,7 @@ namespace conn {
         return Took{ bytes = try take_bytes{ value, &mem, &writer, c }, ends = try make_ends{ &mem }, last = false }
     }
 
-    // take_one's message of a project's todo lists whole, when one is to be sent them; null for
+    // take_one's message of a project's todo list whole, when one is to be sent them; null for
     // none.
     fn take_todos { value: hub::Hub, mut mem: Mem, c: *mut hub::Conn } -> !?todo::Pieces {
         for &s in list::items{ list = c.todo_subs } {
