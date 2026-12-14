@@ -1992,7 +1992,11 @@ namespace drive {
     }
 
     // Whether the file at path declares `namespace name` at its top, as it parses.
+    // The file's text and its parse are freed before it returns: a look through a large tree
+    // reads many files, and keeping them would run the arena out.
     fn declares { mut fs: Fs, mut heap: Heap, path: []u8, name: []u8 } -> bool {
+        let m = arena::mark{ heap }
+        defer arena::restore{ &heap, to = m }
         let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr { return false }
         if not contains{ s = text, part = name } { return false }
         let mut diags = diag::new{ &heap }
