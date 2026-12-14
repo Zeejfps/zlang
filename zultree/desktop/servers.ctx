@@ -602,7 +602,7 @@ namespace desk {
             ui::add_text{ &ui, text = said, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 5.5 }, .. } }
             let buttons = begin_buttons{ &ui }
             if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.removing_open = false }
-            let remove = add_danger_button{ &ui, label = tr::remove_server_go{ lang }, id = "remove", enabled = true, icon = ui::lucide::trash_2, filled = true }
+            let remove = add_danger_button{ &ui, label = tr::remove_server_go{ lang }, id = "remove", enabled = true, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::dialog }
             ui::end{ &ui, scope = buttons }
             if remove {
                 remove_server{ &app, &mailbox, server = app.removing }

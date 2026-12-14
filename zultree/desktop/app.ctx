@@ -82,7 +82,9 @@ namespace desk {
         queued: list::List(u32, heap::Heap), queued_key: u64 = 0,
         // `guard_card`: the approval whose card was given the keys last frame, whose buttons take no
         // Enter or Space this frame (they went down before the focus showed).
-        keyed: KeyedCard = KeyedCard{ .. }, seen_card: u32 = 0, seen_before: u32 = 0, guard_card: u32 = 0,
+        // `seen_buttons` and `buttons_before`: which of that card's buttons each of those frames
+        // drew whole in view, each by its own rectangle (approvals.ctx's KEY_BUTTON_*).
+        keyed: KeyedCard = KeyedCard{ .. }, seen_card: u32 = 0, seen_before: u32 = 0, seen_buttons: u8 = 0, buttons_before: u8 = 0, guard_card: u32 = 0,
     }
 
     // A block's look asked to change by a click (EntryAct::toggle): entry `entry`'s `flag`, its row
@@ -839,7 +841,7 @@ namespace desk {
     // The status bar (PLAN.md §6.1): a strip of the chrome along the window's foot, its words
     // small and muted. The connection (status_servers: with one server a dot of how it stands and
     // its name; with several how many are connected), how many agents run, the approvals waiting
-    // in the warning colour (a button to the next thread waiting), a server's note; at the end the
+    // in the warning colour after a bell (a button to the next thread waiting), a server's note; at the end the
     // layout's name, a button with the layouts' menu.
     fn show_status { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
@@ -870,7 +872,7 @@ namespace desk {
             // A button to the next thread waiting (show_next_asking, after the bar).
             ui::write_fmt{ &ui, text = tr::status_approvals{ lang, count = approvals, _ } }
             let waiting = ui::take_text{ &ui }
-            if add_status_button{ &ui, name = "next approval", label = waiting, icon = null, color = t.warning, tip = tr::status_approvals_tip{ lang }, chevron = false } { app.next_asking = true }
+            if add_status_button{ &ui, name = "next approval", label = waiting, icon = ui::lucide::bell_ring, color = t.warning, tip = tr::status_approvals_tip{ lang }, chevron = false } { app.next_asking = true }
         }
         if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
         ui::add_spacer{ &ui }

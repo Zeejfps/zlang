@@ -1,0 +1,137 @@
+# The approval cards of M8 step 4 (PLAN.md §4.9, §6.2) on the demo's thread 14, "approvals: every
+# kind" (--demo-approvals): Claude 1 and Codex 2 have asked for every kind of approval, answered
+# every way (each answered card a line that opens) and waiting (each kind's card, its buttons,
+# what Allow for this agent would allow or why it can't be given); the main window at its default
+# size (1440 by 900 units), then narrower (910 by 1050: the buttons one under another). It names
+# no node by its words, so it runs in every language and palette; run it once each, renaming the
+# pictures after each run (-light, -en-XA):
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --demo-approvals --headless --thread 14 --app-data DIR --script zultree/desktop/approvals.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-approvals-*.png.
+
+frames 10
+
+# The end: Claude 1's plan waiting (Approve…, Keep planning…), Codex 2's sub-agent's command over
+# it; the oldest waiting card out of view, so the bar over the composer says what it asks and how
+# many more wait; the status bar's count with its bell.
+expect "#41/card buttons/plan approve"
+expect "show approval"
+shot ui/out/zultree-approvals-end.png
+
+# Approve…: the mode the agent goes on in.
+click "#41/card buttons/plan approve"
+frames 4
+shot ui/out/zultree-approvals-plan-menu.png
+key escape
+frames 2
+
+# Show: the oldest waiting card in view with the keys (Allow once focused, its ring): Codex 2's
+# command, why, its folder and Codex's reading, what Allow for this agent would allow (this exact
+# command only).
+click "show approval"
+frames 8
+expect "#32/card buttons/allow once" focused
+shot ui/out/zultree-approvals-command.png
+
+# Alt+D: Deny…'s field, a note typed (Codex is told nothing: the line under it says so), Deny in
+# the danger fill; closed again.
+key d alt
+frames 4
+expect "#32/deny why" focused
+type "Not now: the build is still running."
+frames 2
+shot ui/out/zultree-approvals-deny.png
+click "#32/deny close"
+frames 3
+
+# The other kinds waiting, down the transcript: a file change that would let Codex write under a
+# folder (said first, whole) and what it would write; a network host; input to a running command;
+# an MCP tool and its input; another tool; the sub-agent's command.
+move 700 450
+wheel -7
+frames 8
+shot ui/out/zultree-approvals-kinds-1.png
+wheel -7
+frames 8
+shot ui/out/zultree-approvals-kinds-2.png
+wheel -7
+frames 8
+shot ui/out/zultree-approvals-kinds-3.png
+
+# The answered, at the top: each a line, its answer in a few words and what it asked: allowed once,
+# for this agent on Device 2, by an earlier allow; denied; cancelled by a Stop; a plan kept
+# planning, then approved.
+wheel 200
+frames 8
+wheel 200
+frames 8
+shot ui/out/zultree-approvals-answered.png
+
+
+# The denied command opened (by its row's place in this picture), the view moved down to it: who
+# asked, why, the command, and the answer whole, with its message.
+move 400 507
+frames 1
+down
+frames 1
+up
+frames 6
+move 700 450
+wheel -3
+frames 8
+shot ui/out/zultree-approvals-answered-open.png
+wheel -6
+frames 8
+
+# Claude 1's plans answered, opened (the lower first): kept planning, with what to change, then
+# approved into Auto-edit, each plan whole.
+move 400 561
+frames 1
+down
+frames 1
+up
+frames 4
+move 400 528
+frames 1
+down
+frames 1
+up
+frames 6
+move 700 450
+wheel -6
+frames 8
+shot ui/out/zultree-approvals-plans.png
+wheel -12
+frames 8
+
+# Codex 2's: denied with a note it wasn't told (opened: the folder, its reading, the note and
+# that Codex wasn't told), cancelled as its turn ended, as its process ended, as the server
+# stopped.
+move 400 460
+frames 1
+down
+frames 1
+up
+frames 6
+move 700 450
+wheel -4
+frames 8
+shot ui/out/zultree-approvals-answered-codex.png
+
+# Narrower: the cards' buttons one under another, the oldest brought into view by the bar, with
+# the keys; its Deny… field on a line of its own.
+resize 910 1050
+frames 6
+click latest
+frames 8
+expect "show approval"
+click "show approval"
+frames 8
+expect "#32/card buttons/allow once" focused
+shot ui/out/zultree-approvals-narrow.png
+key d alt
+frames 4
+expect "#32/deny why" focused
+shot ui/out/zultree-approvals-narrow-deny.png

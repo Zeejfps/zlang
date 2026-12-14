@@ -1268,31 +1268,49 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
 - **The Latest button.** While the transcript is scrolled up from its end, a round button over its
   bottom, in the middle, says Latest (with a dot once an event came since the view left the end);
   a click, Enter or Space takes the view to the end, which it follows again.
-- **Approval cards** (M4 step 4, M7 step 3, `desktop/approvals.ctx`) are pieces of their agent's
-  group. A waiting card is on the warning surface with a warning border.
-  - A card says who asks ("Claude 1", or "Claude 1's sub-agent") and for what: a command, an edit
-    of files, an MCP tool, a plan, a network host, input to type into a running command, another
-    tool. Under it: why the agent asks, in its words ("It says: …"); a folder the answer would let
+- **Approval cards** (M4 step 4, M7 step 3, M8 step 4, `desktop/approvals.ctx`) are pieces of
+  their agent's group. A waiting card is on the warning surface, framed in the warning colour
+  halfway to that surface, rounded 8.
+  - Its heading: an icon of what it asks for in the warning colour (a terminal, a file with a pen,
+    a plug, a clipboard for a plan, a globe, a keyboard, a wrench), then in the bold face who asks
+    ("Claude 1", or "Claude 1's sub-agent") and for what: a command, an edit of files, an MCP
+    tool, a plan ("Claude 1's plan is ready"), a network host, input to type into a running
+    command, another tool. On the right, Show the call, a quiet button. Under it: why the agent asks, in its words ("It says: …"); a folder the answer would let
     the agent write anywhere under from then on (Codex's), in the warning colour, whole, never
-    cut short; the command, the files, the host or the question; a Codex command's folder and Codex's own reading of it; what an edit
+    cut short; the command, the files, the host or the question, in the monospace face in an
+    inset of the field's colour framed in a warm line; a Codex command's folder and Codex's own reading of it; what an edit
     would write, or a tool's input a field a line. A plan is shown as markdown, whole. A command or
     text over 30 lines or 6,000 bytes shows its start, "Showing 30 of 412 lines" and Show all, then
     Show less. The card's Show the call opens the tool call it asks about and brings it into view;
     that call's row says "waiting for you" while it waits.
-  - Buttons: Allow once, Allow for this agent and Deny…. Allow for this agent's tooltip says
+  - Over the buttons, what Allow for this agent would allow from then on, small and muted, as the
+    server matches it: for a command of plain words, "commands that start with these words and
+    are plain words only (letters, digits, spaces and . _ / : @ + = -); one with quotes, a pipe or
+    anything else is asked about again"; for one that isn't plain words, "this exact command only,
+    written exactly so"; the patterns under it in the monospace face, cut at 30 lines or 6,000
+    bytes with a Show all of their own (an exact command's pattern is the whole of it); or why it
+    can't be given ("A sub-agent's request is asked about every time."); a plan says neither.
+    Allow for this agent's tooltip says the same of a plain command's start.
+  - Buttons: Allow once, the primary one (on the accent, `ui::add_primary_button`), Allow for
+    this agent and Deny…, side by side, or one under another, Allow once first, each as wide as
+    the card, its label cut with dots where even that is short, where the card is too narrow for
+    them in a row (a narrow thread tab, a longer language): no button reaches past its card. Allow for this agent's tooltip says
     exactly what it allows from then on, the patterns a line each: commands of that tool starting
     with those words, or that exact command when it isn't plain words; edits of files like those,
     with any edit tool, inside the slot; the tool with any input. Where it can't be given (a plan, a
     sub-agent's request, a network host, input to a running command, leave to write under a
     folder, anything else the server makes no rule of) it is disabled, and its tooltip says why;
-    with a folder, Allow once's tooltip says it lets the agent write under it too. Deny… opens a field for the
-    agent's message, which Enter sends; for Codex the field says Codex won't be told why. A plan's
-    card has Approve… (a menu of the mode the agent goes on in: Auto-edit, Ask, Full) and Keep
-    planning… (a field for what to change).
+    with a folder, Allow once's tooltip says it lets the agent write under it too. Deny… opens a
+    field for the agent's message on a line of its own under the buttons, Deny and Cancel under it
+    (one under another where they don't fit side by side), which Enter sends, Deny in the danger fill; for Codex the field is a note for the thread's
+    log, and a line under it says Codex isn't told why. A plan's card has Approve…, the primary
+    one (a menu of the mode the agent goes on in: Auto-edit, Ask, Full), and Keep planning… (a
+    field for what to change).
   - Keys: Alt+A allows the thread's oldest waiting approval once (a plan's opens Approve…),
     Alt+Shift+A allows it for this agent, Alt+D opens its Deny… (a plan's Keep planning…), in the
     thread tab focused last. A key acts only on the approval whose card was drawn with its buttons
-    whole in view in the frame the key went down and the frame after, still waiting and not
+    whole in view, and the very button it presses whole in view by its own rectangle, across and
+    down, in the frame the key went down and the frame after, still waiting and not
     already answered from this app; any other press (a card out of view, not drawn yet, or
     answered meanwhile) brings the oldest waiting into view with the keys and answers nothing. A
     key's repeat (held down) does nothing, nor does a key while a menu, a popup or a dialog is up.
@@ -1302,9 +1320,19 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
     the focus showed presses nothing. One that came while the transcript was scrolled up doesn't
     move the view.
   - Several waiting: each is a card, in the order they were asked. While the oldest's card is out
-    of view, a bar over the composer says what it asks for and how many more wait ("Claude wants
-    to run a command · 1 more waiting"), with Show, which brings it into view with the keys.
-  - Once answered, the card says how: allowed once, for this agent, or without asking by an earlier
+    of view, a bar over the composer, as wide as the composer and framed as a waiting card, says
+    with a bell what it asks for and how many more wait ("Claude wants to run a command · 1 more
+    waiting"), with Show, which brings it into view with the keys.
+  - Once answered, the card is one line, framed as a tool's row and opened the same way (a click,
+    Enter or Space): its answer's mark (a check in the success colour for allowed, a ban in the
+    danger colour for denied, a pencil for a plan kept planning, a slashed circle for cancelled),
+    its answer in a few words ("Allowed once", "Allowed by an earlier allow", "Denied", "Approved,
+    then Auto-edit", "Cancelled by a Stop", "Withdrawn", with where it came from), then the first
+    line of what it asked as it is, muted (a plan's first markdown heading, else its first
+    words). Its tooltip says the answer whole. Opened, under a rule, the card as it waited
+    without its buttons, then its answer whole. A copy has the line, and the card's parts while
+    it is open, each only as much as shows (a long command's, preview's or patterns' start until
+    its Show all). The answer, whole, says how: allowed once, for this agent, or without asking by an earlier
     allow for this agent; denied, with the message, and that Codex wasn't told it; a plan approved
     into its mode, or kept planning; cancelled, and why (the turn was stopped, the agent's turn or
     process ended, the server stopped); or withdrawn, the agent having taken its request back. An
@@ -1313,11 +1341,31 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
     when this app's came too late. This app's answer waits for its event though the reply came
     first, and one sent on a connection that dropped is still this app's.
   - Across threads: the Threads tree's amber dot and a folded project's "1 approval" go by the
-    thread list's count; the status bar's "N approvals waiting" is a button that shows the next
+    thread list's count; the status bar's "N approvals waiting", after a bell in the warning colour, is a button that shows the next
     thread with one waiting after the thread followed, its oldest card brought into view with the
     keys. A desktop notification comes when a thread's count rises or it asks a new approval (its
     latest approval's number grew while one waits), and is taken back from the OS's list once none
     of that thread's approvals waits, unless a turn's end of the thread replaced it.
+  - Where M8 step 4 departs from the Approvals board, for the better or by the owner's word: the
+    native title bar and no tinted frame round the focused group (the owner's, M8 steps 1 and 2);
+    Deny… and Keep planning… are a field on the card, not a dialog, so the card stays in view
+    beside what it asks, and Enter sends; a plan waiting is on the warning surface as every
+    waiting card is (amber says it waits for you), and its mode is picked from Approve…'s menu,
+    one choice approving it into that mode, not a select beside Approve and start; an answered
+    line has its answer's mark, not a dot, no time (the turn's start says when), and a deny's
+    message in its tooltip and the opened card, not behind a Message link; a cancel says why on
+    its line, and Continue stays under the interrupted turn's group, not on the card; what Allow
+    for this agent would allow is muted with its patterns in the monospace face, not in the
+    warning colour, and a card that can't be allowed for the agent says why there too; the buttons
+    one under another on a narrow card, the bar framed as a card, the bell before the status
+    bar's count and the cards' icons are not on the board. Not built, and why: the status bar's
+    count opens no list across servers (it shows each thread waiting in turn, its oldest card in
+    view with the keys, and a list would be a second way to the same cards, where answering isn't
+    allowed); the thread tab shows no count of approvals beside its amber dot (the strip is the
+    dock's, shared by every tab, and the Threads row and the status bar say how many); the panel
+    of what Allow for this agent has allowed, with Remove, opens from the agent's chip popover,
+    the AddAgent board's (M8 step 6), and the server has no request that takes one rule back (a
+    stricter mode drops them all, §4.9).
 - **Selecting and copying.** Text can be selected and copied anywhere in the transcript, entries
   scrolled out of view too, in reading order. Each entry's texts are numbered as they read: what
   leads its row (its group's agent name, once a group; a turn's "Turn 7"), its own heading (your
@@ -1345,9 +1393,17 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   coming, two messages of yours waiting for its next. With `--demo-notice S` its text goes on S
   seconds in (the Latest button's dot). `--demo 1 --thread 13` shows approval cards: an edit
   allowed on Device 2, a command withdrawn, a command waiting with its call, and a sub-agent's
-  command waiting after it. The tour (`desktop/tour.txt`) opens the blocks and walks the turns,
+  command waiting after it. With `--demo-approvals`, `--thread 14` shows "approvals: every kind"
+  (M8 step 4): Claude 1 and Codex 2, in Ask mode, have asked every kind of approval, answered
+  every way (allowed once, for this agent on Device 2, by an earlier allow; denied with a message,
+  and Codex's not told; an MCP tool cancelled by a Stop; a plan kept planning, then approved into
+  Auto-edit; cancelled as a turn ended, as a process ended, as the server stopped) and waiting
+  (Codex 2's command with its folder and reading, a file change that would let it write under a
+  folder, a network host, input to a running command, an MCP tool, another tool, its sub-agent's
+  command; Claude 1's plan). The tour (`desktop/tour.txt`) opens the blocks and walks the turns,
   the cards' keys, Deny… and the bar; `desktop/uipass.txt` makes the step's pictures at 910 by 1050
-  units (`ui/out/zultree-uipass-*.png`).
+  units (`ui/out/zultree-uipass-*.png`), `desktop/approvals.txt` the approvals' in dark, light and
+  en-XA (`ui/out/zultree-approvals-*.png`).
 
 ### 6.3 Composer
 
@@ -1876,7 +1932,7 @@ app, lists what differs, and changes the app (and `ui/` where it needs to).
 - [x] 1. The main window: title area, Threads panel, tabs, status bar (Main).
 - [x] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
 - [x] 3. The diff view and its states (MainDiff, DiffStates).
-- [ ] 4. Approvals (Approvals).
+- [x] 4. Approvals (Approvals).
 - [ ] 5. Todo lists (Todos).
 - [ ] 6. New thread, add project, add agent (NewThread, AddProject, AddAgent).
 - [ ] 7. Archive, roles, project settings (Archive, Roles, ProjectSettings).

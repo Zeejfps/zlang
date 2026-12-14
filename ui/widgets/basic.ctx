@@ -85,6 +85,52 @@ namespace ui {
         return it.clicked or keyed
     }
 
+    // The button a view's main action is (a dialog's OK, an approval's Allow once): `add_button`'s
+    // size, label and behaviour on the accent, its label and icon `on_accent`. Hovered and held it
+    // takes `get_primary_hovered` and `get_primary_pressed`, which keep the label's contrast; its
+    // border is its fill, so it is as large as a plain button. Its focus ring has a line of
+    // `on_accent` inside it, which tells it from the accent fill whatever colour the ring is. Not
+    // enabled, it looks as a plain button not enabled does, and takes no input.
+    fn add_primary_button { mut ui: Ui, label: []u8, opts: Opts } -> bool {
+        let t = ui.theme
+        let name = get_widget_name{ opts, label }
+        let id = make_id{ ui, name }
+        let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }
+        let activated = opts.enabled and take_activation{ &ui, it }
+        let keyed = activated or (opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut })
+        let fill = if not opts.enabled { t.control } else if it.held and it.hovered { get_primary_pressed{ theme = t } } else if it.hovered { get_primary_hovered{ theme = t } } else { t.accent }
+        let side = t.padding * 1.5
+        let base = Box{
+            width = Size{ kind = SizeKind::fit, min = t.control_height, .. }, height = fix{ size = t.control_height },
+            padding = Insets{ left = side, right = side, .. }, gap = t.gap * 0.5,
+            align_x = Align::center, align_y = Align::center,
+            fill, border = color_sides{ color = fill }, border_width = inset{ by = if opts.enabled { t.border_width } else { 0.0 } },
+            radius = round{ radius = t.radius }, ..
+        }
+        let box = merge_box{ box = opts.box, base }
+        let el = begin_element{ &ui, id, axis = Axis::row, box }
+        let color = if opts.enabled { t.on_accent } else { t.text_disabled }
+        if let icon = opts.icon { add_icon{ &ui, icon, size = get_mark_size{ theme = t }, color } }
+        if label.len > 0 or opts.icon == null { add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ .. } } }
+        if it.focused and is_focus_visible{ ui } {
+            let w = get_ring_width{ theme = t }
+            let ring = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
+                width = GROW, height = GROW, place = Place{ .. }, padding = inset{ by = w },
+                border = color_sides{ color = t.focus_ring }, border_width = inset{ by = w }, radius = round{ radius = t.radius }, ..
+            } }
+            let inner = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
+                width = GROW, height = GROW, border = color_sides{ color = t.on_accent }, border_width = inset{ by = t.border_width },
+                radius = round{ radius = pick_max_f32{ a = 0.0, b = t.radius - w } }, ..
+            } }
+            end{ &ui, scope = inner }
+            end{ &ui, scope = ring }
+        }
+        end{ &ui, scope = el }
+        describe{ &ui, id, role = Role::button, label = name, value = 0.0, flags = get_widget_flags{ opts, it } }
+        finish_widget{ &ui, id, it, opts }
+        return it.clicked or keyed
+    }
+
     // ---- checkboxes and radio buttons
 
     // What a tick box or a radio button looks like in a state.

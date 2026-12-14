@@ -36,6 +36,9 @@
 //                        and thread 9's running answer goes on (the transcript's Latest button)
 //   --demo-link down     with --demo: the demo's connection is lost from the start (the composer's
 //                        trouble line; PLAN.md §6.3)
+//   --demo-approvals     with --demo: thread 14 too, "approvals: every kind", whose two agents
+//                        (Claude 1, Codex 2) have asked every kind of approval, answered every way
+//                        and waiting (demo.ctx's add_demo_cards; PLAN.md §6.2; approvals.txt)
 //   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
 //                        layouts, and drafts.json and drafts/ the threads' unsent drafts (drafts.ctx)
 //                        (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
@@ -95,6 +98,7 @@ struct Options {
     demo: u32,                      // --demo's servers; 0: the real server
     demo_notice: f32,               // --demo-notice's seconds; 0: none
     demo_down: bool,                // --demo-link down: the demo's connection lost
+    demo_approvals: bool,           // --demo-approvals: the demo's thread of every kind of approval
     app_data: ?[]u8, shots: ?[]u8,
     theme_given: bool,              // --theme was given: it is used over the settings'
     wait: f32,                      // headless: seconds to draw for; 0: two frames
@@ -105,7 +109,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--demo-approvals] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     // --server: This machine at a loopback address without --token; else a server of the run's.
@@ -210,6 +214,12 @@ fn main {
             io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
             return 1
         }
+        if opts.demo_approvals {
+            desk::add_demo_cards{ &app } iferr {
+                io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+                return 1
+            }
+        }
         // A demo has no connection: its links say what its servers' clients do, and nothing
         // comes into them.
         desk::put_demo_links{ app, &mailbox }
@@ -287,7 +297,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = null, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = null, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, demo_approvals = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -299,6 +309,12 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             }
             bad => { return null }
             other => {}
+        }
+        // The one option of ours that takes no value.
+        if slice::eq_bytes{ a = args[i], b = "--demo-approvals" } {
+            o.demo_approvals = true
+            i = i + 1
+            continue
         }
         let a = args[i]
         let v = ui_desk::get_value{ &io, program = PROGRAM, args, at = i } ifnull { return null }
@@ -342,7 +358,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     // Headless, a frame every tenth of a second for --wait seconds, as the server's messages come;
     // else two frames.
     if o.host.headless and o.host.frames < 0 and o.host.script == null and o.wait > 0.0 { o.host.frames = ui::ceil_pixels{ v = o.wait * 10.0 } }
-    if (o.demo_notice > 0.0 or o.demo_down) and o.demo == 0 { return null }
+    if (o.demo_notice > 0.0 or o.demo_down or o.demo_approvals) and o.demo == 0 { return null }
     ui_desk::finish_options{ opts = &o.host }
     return o
 }

@@ -1,7 +1,7 @@
 // Stage 9's tests: the stock widgets of basic.ctx and slider.ctx, the two themes and the marks.
 //
 //  - Goldens (golden/basic-*.txt) of each widget at rest, hovered, pressed, focused and disabled,
-//    in both themes; of the widgets that take no input at rest and disabled; of a tooltip; of every
+//    in both themes (a plain and a primary button among them); of the widgets that take no input at rest and disabled; of a tooltip; of every
 //    widget at scale 1.5; and a node snapshot.
 //  - Properties: no mark is text; at scale 1.5 every border is the same number of pixels on all
 //    four sides and the boxes are the sizes the conversion rules give their lengths; a scene of
@@ -24,6 +24,15 @@ fn draws_a_button_in_its_six_looks_in_the_dark_theme { mut t: Test, mut io: Io, 
     let mut heap = ui_check::make_heap{ &mem }
     let dump = try make_dump{ &heap }
     try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::button, dark = true, name = "button", theme = "dark" }
+}
+
+// The primary button (an approval's Allow once): the accent, its label on_accent, darker hovered
+// and pressed, an on_accent line inside its focus ring.
+#test
+fn draws_a_primary_button_in_its_six_looks_in_the_dark_theme { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::primary, dark = true, name = "primary", theme = "dark" }
 }
 
 #test
@@ -59,6 +68,13 @@ fn draws_a_button_in_its_six_looks_in_the_light_theme { mut t: Test, mut io: Io,
     let mut heap = ui_check::make_heap{ &mem }
     let dump = try make_dump{ &heap }
     try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::button, dark = false, name = "button", theme = "light" }
+}
+
+#test
+fn draws_a_primary_button_in_its_six_looks_in_the_light_theme { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_states{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, widget = Widget::primary, dark = false, name = "primary", theme = "light" }
 }
 
 #test
@@ -124,7 +140,7 @@ fn moves_every_widget_by_whole_pixels_at_scale_1_5 { mut t: Test, mut io: Io, mu
 
 // ---- the scenes
 
-enum Widget: u8 { button, checkbox, radio, slider, statics, all }
+enum Widget: u8 { button, primary, checkbox, radio, slider, statics, all }
 
 // What a scene shows and the application state its widgets change.
 struct Scene {
@@ -158,6 +174,7 @@ fn show_scene { mut ui: ui::Ui, mut s: Scene } {
     let opts = ui::Opts{ enabled = s.enabled, tip = s.tip, .. }
     match s.widget {
         button => show_button{ &ui, &s, opts }
+        primary => show_primary{ &ui, &s, opts }
         checkbox => show_checkbox{ &ui, &s, opts }
         radio => show_radio{ &ui, &s, opts }
         slider => show_slider{ &ui, &s, opts }
@@ -175,6 +192,10 @@ fn show_scene { mut ui: ui::Ui, mut s: Scene } {
 
 fn show_button { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
     if ui::add_button{ &ui, label = "Save", opts } { s.clicks = s.clicks + 1 }
+}
+
+fn show_primary { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
+    if ui::add_primary_button{ &ui, label = "Save", opts } { s.clicks = s.clicks + 1 }
 }
 
 fn show_checkbox { mut ui: ui::Ui, mut s: Scene, opts: ui::Opts } {
@@ -227,7 +248,7 @@ fn add_mark { mut ui: ui::Ui, icon: ui::Icon } {
 // The path a scene's widget is found by.
 fn get_path { widget: Widget } -> []u8 {
     return match widget {
-        button => "Save", checkbox => "Remember me", radio => "Large", slider => "volume", statics => "named", all => "Save",
+        button => "Save", primary => "Save", checkbox => "Remember me", radio => "Large", slider => "volume", statics => "named", all => "Save",
     }
 }
 

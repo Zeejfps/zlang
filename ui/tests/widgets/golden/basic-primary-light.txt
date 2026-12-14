@@ -1,0 +1,26 @@
+== at rest
+frame 240x80
+rect 10,10 52x28 fill=245FCCFF radius=4,4,4,4 border=1,1,1,1 245FCCFF,245FCCFF,245FCCFF,245FCCFF clip=0
+text 22,17 font=0 size=14 FFFFFFFF clip=0 "Save"
+== hovered
+frame 240x80
+rect 10,10 52x28 fill=2056B8FF radius=4,4,4,4 border=1,1,1,1 2056B8FF,2056B8FF,2056B8FF,2056B8FF clip=0
+text 22,17 font=0 size=14 FFFFFFFF clip=0 "Save"
+== pressed
+frame 240x80
+rect 10,10 52x28 fill=1D4CA3FF radius=4,4,4,4 border=1,1,1,1 1D4CA3FF,1D4CA3FF,1D4CA3FF,1D4CA3FF clip=0
+text 22,17 font=0 size=14 FFFFFFFF clip=0 "Save"
+== focused by a click
+frame 240x80
+rect 10,10 52x28 fill=245FCCFF radius=4,4,4,4 border=1,1,1,1 245FCCFF,245FCCFF,245FCCFF,245FCCFF clip=0
+text 22,17 font=0 size=14 FFFFFFFF clip=0 "Save"
+== focused by keys
+frame 240x80
+rect 10,10 52x28 fill=245FCCFF radius=4,4,4,4 border=1,1,1,1 245FCCFF,245FCCFF,245FCCFF,245FCCFF clip=0
+text 22,17 font=0 size=14 FFFFFFFF clip=0 "Save"
+rect 10,10 52x28 fill=00000000 radius=4,4,4,4 border=2,2,2,2 245FCCFF,245FCCFF,245FCCFF,245FCCFF clip=0
+rect 12,12 48x24 fill=00000000 radius=2,2,2,2 border=1,1,1,1 FFFFFFFF,FFFFFFFF,FFFFFFFF,FFFFFFFF clip=0
+== not enabled
+frame 240x80
+rect 10,10 52x28 fill=E7EBF1FF radius=4,4,4,4 border=0,0,0,0 E7EBF1FF,E7EBF1FF,E7EBF1FF,E7EBF1FF clip=0
+text 22,17 font=0 size=14 9098A4FF clip=0 "Save"

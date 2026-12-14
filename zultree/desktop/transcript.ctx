@@ -31,6 +31,8 @@ namespace desk {
     // An entry's look (TranscriptView.shown): its block open; its output shown whole.
     const SHOWN_OPEN: u8 = 1
     const SHOWN_ALL: u8 = 2
+    // A waiting approval's patterns (what Allow for this agent would allow) shown whole.
+    const SHOWN_PATTERNS: u8 = 4
     // How much of a tool's output shows before Show all.
     const OUTPUT_LINES: usize = 30
     const OUTPUT_BYTES: usize = 6000
@@ -87,8 +89,9 @@ namespace desk {
     // ---- a block's heading
 
     // A heading that opens and closes its block: its scope (the caller records its content, then
-    // end_block_head), its id, whether the block is open, and whether it was asked to open or close.
-    struct BlockHead { scope: ui::Scope, id: ui::Id, open: bool, focused: bool, toggled: bool }
+    // end_block_head), its id, whether the block is open, whether the pointer is over it, and
+    // whether it was asked to open or close.
+    struct BlockHead { scope: ui::Scope, id: ui::Id, open: bool, hovered: bool, focused: bool, toggled: bool }
 
     // Opens a block's heading (a tool's, a catch-up's): a click on it, or Enter or Space while it
     // has the focus, asks to open or close the block (SHOWN_OPEN in `shown`, the entry's look);
@@ -106,7 +109,24 @@ namespace desk {
         } }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label, value = if open { 1.0 } else { 0.0 }, flags = if open { ui::NODE_OPEN } else { 0 } }
         add_chevron{ &ui, folded = not open }
-        return BlockHead{ scope, id, open, focused = it.focused, toggled }
+        return BlockHead{ scope, id, open, hovered = it.hovered, focused = it.focused, toggled }
+    }
+
+    // The colour of a heading's quiet words: muted; under the pointer, a step at a time towards
+    // the text's colour until it has a text's contrast on the hovered fill (muted has less in the
+    // dark palette).
+    fn get_head_muted { theme: ui::Theme, head: BlockHead } -> ui::Color {
+        return get_head_color{ theme, hovered = head.hovered, color = theme.text_muted }
+    }
+
+    // A heading's words of `color` (an outcome's: success, danger, warning, info; a diff's
+    // counts): as they are at rest; under the pointer, moved towards the text's colour, a
+    // twentieth at a time, until they have a text's contrast on the hovered fill (the light
+    // palette's danger has 4.3 on it).
+    fn get_head_color { theme: ui::Theme, hovered: bool, color: ui::Color } -> ui::Color {
+        if not hovered { return color }
+        let fill = ui::get_control_hovered{ theme }
+        return ui::hold_contrast{ front = color, field = fill, selection = fill, toward = theme.text }
     }
 
     fn end_block_head { mut ui: ui::Ui, head: BlockHead } {
@@ -330,18 +350,19 @@ namespace desk {
         let head = begin_block_head{ &ui, label = head_text, shown }
         let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
         ui::add_text{ &ui, text = get_tool_title{ &ui, tool = tool.* }, style = ui::TextStyle{ font = mono, size = small, .. }, box = ui::Box{ .. } }
-        ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = small, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         let counted = not asking and tool.state == client::ToolState::done and tool.added + tool.removed > 0
         if counted {
             ui::write_fmt{ &ui, text = @fmt("+{}", tool.added) }
             let plus = ui::take_text{ &ui }
             ui::write_fmt{ &ui, text = @fmt("\u{2212}{}", tool.removed) }
             let minus = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = plus, style = ui::TextStyle{ color = ui::get_diff_added_text{ theme = t }, size = small, .. }, box = ui::Box{ .. } }
-            ui::add_text{ &ui, text = minus, style = ui::TextStyle{ color = ui::get_diff_removed_text{ theme = t }, size = small, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = plus, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color = ui::get_diff_added_text{ theme = t } }, size = small, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = minus, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color = ui::get_diff_removed_text{ theme = t } }, size = small, .. }, box = ui::Box{ .. } }
         } else {
             let outcome = write_tool_outcome{ &ui, tool = tool.*, asking }
-            ui::add_text{ &ui, text = outcome, style = ui::TextStyle{ color = get_tool_outcome_color{ theme = t, tool = tool.*, asking }, size = small, .. }, box = ui::Box{ .. } }
+            let color = get_tool_outcome_color{ theme = t, tool = tool.*, asking }
+            ui::add_text{ &ui, text = outcome, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color }, size = small, .. }, box = ui::Box{ .. } }
         }
         end_block_head{ &ui, head }
         let name: []u8 = list::items{ list = tool.name }
@@ -399,7 +420,7 @@ namespace desk {
         let label = get_reasoning_head{ ui, e }
         let head = begin_block_head{ &ui, label, shown }
         ui::add_icon{ &ui, icon = ui::lucide::brain, size = t.font_size * 0.9, color = t.text_muted }
-        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = get_head_muted{ theme = t, head }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         end_block_head{ &ui, head }
         if head.open {
             ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. },
@@ -446,7 +467,7 @@ namespace desk {
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
         let head = begin_block_head{ &ui, label = head_text, shown }
         ui::add_icon{ &ui, icon = ui::lucide::history, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
-        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color = get_head_muted{ theme = t, head }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         end_block_head{ &ui, head }
         ui::add_tooltip{ &ui, anchor = head.id, text = tr::entry_caught_up_tip{ lang } }
         if head.open {
@@ -546,7 +567,7 @@ namespace desk {
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
         let head = begin_block_head{ &ui, label = head_text, shown }
         ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = get_agent_mark{ theme = t, number }.color }
-        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = head_text, style = ui::TextStyle{ color = get_head_muted{ theme = t, head }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         end_block_head{ &ui, head }
         if head.open {
             ui::add_selectable_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. } }

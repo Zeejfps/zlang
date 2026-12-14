@@ -117,6 +117,37 @@ fn keeps_the_danger_fills_contrast_hovered_and_pressed { mut t: Test } {
     @expect(&t, listed == 2)
 }
 
+// A primary button hovered and held keeps its label's contrast: never less than at rest, in both
+// built-in palettes, in zultree's accent (#2f6fe0, white on it 4.7, a tenth towards white 4.0),
+// and with a dark label on a light accent.
+#test
+fn keeps_the_primary_buttons_contrast_hovered_and_pressed { mut t: Test } {
+    let mut wire = ui::make_dark_theme{}
+    wire.accent = ui::Color{ r = 47, g = 111, b = 224, .. }
+    wire.on_accent = ui::Color{ r = 255, g = 255, b = 255, .. }
+    let mut dark_label = ui::make_light_theme{}
+    dark_label.accent = ui::Color{ r = 140, g = 190, b = 255, .. }
+    dark_label.on_accent = ui::Color{ r = 20, g = 20, b = 20, .. }
+    for k in 0..4 {
+        let theme = match k { 0 => ui::make_dark_theme{}, 1 => ui::make_light_theme{}, 2 => wire, else => dark_label }
+        let rest = ui::get_contrast{ a = theme.on_accent, b = theme.accent }
+        let hovered = ui::get_contrast{ a = theme.on_accent, b = ui::get_primary_hovered{ theme } }
+        let pressed = ui::get_contrast{ a = theme.on_accent, b = ui::get_primary_pressed{ theme } }
+        // primary: hovered and pressed have at least the rest's contrast, more each step
+        @expect(&t, hovered >= rest and pressed >= hovered)
+        // primary: each state looks other than the rest
+        @expect(&t, ui::get_primary_hovered{ theme } != theme.accent and ui::get_primary_pressed{ theme } != ui::get_primary_hovered{ theme })
+    }
+    // primary: zultree's accent keeps a text's contrast hovered and pressed
+    @expect(&t, ui::get_contrast{ a = wire.on_accent, b = ui::get_primary_hovered{ theme = wire } } >= 4.5)
+    // primary: their pairs are listed, so a program's palette test checks them
+    let mut pairs: [ui::CONTRAST_PAIRS]ui::ContrastPair
+    let n = ui::list_contrast_pairs{ theme = wire, out = pairs[..] }
+    let mut listed: u32 = 0
+    for p in pairs[..n] { if p.what == "on_accent on primary hovered" or p.what == "on_accent on primary pressed" { listed = listed + 1 } }
+    @expect(&t, listed == 2)
+}
+
 // set_theme assigns the derived theme and keeps the font the program set.
 #test
 fn assigns_the_derived_theme_and_keeps_the_font { mut t: Test, mut mem: Mem } -> ! {

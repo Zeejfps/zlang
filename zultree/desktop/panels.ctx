@@ -1080,10 +1080,11 @@ namespace desk {
             let act = if e.kind == client::Kind::you {
                 show_message{ &ui, &app, e, look, lines = &texts[k], thread, room }
             } else {
-                show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, thread, deny = &app.deny }
+                show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, thread, deny = &app.deny, keyed = &view.keyed }
             }
-            // The card the keys act on, drawn: its buttons' row, for the next frame's strokes.
-            if look.keyed { view.keyed = KeyedCard{ approval = e.item, buttons = ui::make_id{ ui, name = "card buttons" }, list = rows.id } }
+            // The card the keys act on, drawn (its buttons, by show_approval_card): its list, for
+            // the next frame's strokes.
+            if look.keyed { view.keyed.list = rows.id }
             if let a = act {
                 // A block opened or closed: made in the next frame, its row held where it is.
                 if a is toggle{ flag } {
@@ -1293,7 +1294,7 @@ namespace desk {
     // held, then its text), an agent's note's and a tool's (its edit's lines or its input, then as
     // much of its output as shows) while open (`shown`, each entry's look); an approval's parts in
     // the order its card shows them (approvals.ctx's PART_*; its answer's words by `device`, this
-    // client's); a turn's end's usage, then why its checkpoint failed; null past them. `agents`:
+    // client's), an answered one's line, and its card's parts while it is open, each as much of it as shows; a turn's end's usage, then why its checkpoint failed; null past them. `agents`:
     // the client's, which name the entry's agent; `kind`: the thread's agent's program;
     // `several`: the thread has several agents; `when`: the time shown; `first`: the first row
     // loaded (find_lead).
@@ -1319,6 +1320,13 @@ namespace desk {
             }
             return null
         }
+        // An answered approval's line as it shows; its card's parts only while it is open.
+        if let a = e.approval {
+            if a.answer != proto::Answer::unknown {
+                if part == PART_HEAD { return write_answer_line{ &ui, e, a = a.*, device } }
+                if not open { return null }
+            }
+        }
         if part == PART_HEAD { return get_entry_head{ &ui, e, who = write_agent_label{ &ui, agents, thread, number = e.agent, kind, several }, several } }
         if let call = e.tool {
             if not open { return null }
@@ -1335,6 +1343,11 @@ namespace desk {
         // An approval's, in the order its card shows them (approvals.ctx's PART_*): a part it
         // hasn't is "", so a copy goes on to the next.
         if let a = e.approval {
+            let waiting = a.answer == proto::Answer::unknown
+            if part == PART_WHO {
+                if waiting { return "" }
+                return get_entry_head{ &ui, e, who = write_agent_label{ &ui, agents, thread, number = e.agent, kind, several }, several }
+            }
             if part == PART_WHY {
                 let why: []u8 = list::items{ list = a.why }
                 if why.len == 0 { return "" }
@@ -1342,9 +1355,20 @@ namespace desk {
                 return ui::take_text{ &ui }
             }
             if part == PART_ROOT { return write_root_text{ &ui, a = a.* } }
-            if part == PART_WHAT { return list::items{ list = e.text } }
+            // As much as the card shows: a long command's, files' or preview's start until its
+            // Show all, the patterns' until theirs; a plan whole.
+            let what: []u8 = list::items{ list = e.text }
+            if part == PART_WHAT { return if a.kind == proto::ApprovalKind::plan { what } else { get_shown_text{ text = what, shown = look } } }
             if part == PART_PLACE { return write_command_place{ &ui, a = a.* } }
-            if part == PART_PREVIEW { return list::items{ list = a.preview } }
+            if part == PART_PREVIEW {
+                let preview: []u8 = list::items{ list = a.preview }
+                return get_shown_text{ text = preview, shown = look }
+            }
+            if part == PART_COVER { return if waiting { write_cover_text{ &ui, a = a.*, summary = list::items{ list = e.text } } } else { "" } }
+            if part == PART_PATTERNS {
+                let patterns: []u8 = list::items{ list = a.patterns }
+                return if waiting and a.kind != proto::ApprovalKind::plan { get_shown_patterns{ patterns, shown = look } } else { "" }
+            }
             if part == PART_ANSWER { return write_answer_text{ &ui, a = a.*, device } }
             return null
         }
@@ -1416,7 +1440,7 @@ namespace desk {
     // role or taken out are quiet lines that open to what more they have; a mode, a session lost,
     // an archive, an unarchive and a revert quiet lines; an error of the thread's own a red inset.
     // What was pressed.
-    fn show_entry { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: ThreadRef, mut deny: DenyDraft } -> ?EntryAct {
+    fn show_entry { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: ThreadRef, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
         let t = ui.theme
         let key = look.key
         if look.hidden { return null }
@@ -1435,7 +1459,7 @@ namespace desk {
             }
             let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = PIECE_GAP, .. }, .. } }
             if look.lead is group { add_group_head{ &ui, key, label = look.label, detail = look.detail, state = look.state } }
-            let act = show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, thread, &deny }
+            let act = show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, thread, &deny, &keyed }
             ui::end{ &ui, scope = col }
             ui::end{ &ui, scope = row }
             return act
@@ -1460,18 +1484,18 @@ namespace desk {
             error => { add_error_inset{ &ui, key, text = list::items{ list = e.text } } }
             else => {
                 // A piece of no agent's (none comes so): as an agent's, across the whole row.
-                return show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, thread, &deny }
+                return show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, thread, &deny, &keyed }
             }
         }
         return null
     }
 
     // An agent's piece in its group's text column (show_entry).
-    fn show_piece { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: ThreadRef, mut deny: DenyDraft } -> ?EntryAct {
+    fn show_piece { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: ThreadRef, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
         let t = ui.theme
         let key = look.key
         match e.kind {
-            approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc } }
+            approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc, &keyed } }
             tool => {
                 let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking }
                 return if flag != 0 { EntryAct::toggle{ flag } } else { null }

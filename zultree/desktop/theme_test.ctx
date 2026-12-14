@@ -38,6 +38,41 @@ fn the_status_bars_words_read_on_the_chrome { mut t: Test } {
     }
 }
 
+// M8 step 4: what an approval shows keeps a text's contrast at rest, hovered and pressed, in
+// both palettes: the card's muted words and its quiet link on the warning surface, the bar's
+// words; the link hovered and held, an answered line hovered (its words turn the text's colour);
+// the status bar's count hovered; Allow once hovered and held.
+#test
+fn an_approvals_words_read_in_every_state { mut t: Test } {
+    for theme in [ui::derive_theme{ theme = desk::make_zultree_dark{} }, ui::derive_theme{ theme = desk::make_zultree_light{} }] {
+        let surface = ui::get_warning_surface{ theme }
+        // contrast: muted and text on the warning surface
+        @expect(&t, ui::get_contrast{ a = theme.text_muted, b = surface } >= 4.5 and ui::get_contrast{ a = theme.text, b = surface } >= 4.5)
+        // contrast: the text's colour on a hovered and a pressed fill
+        @expect(&t, ui::get_contrast{ a = theme.text, b = ui::get_control_hovered{ theme } } >= 4.5 and ui::get_contrast{ a = theme.text, b = ui::get_control_pressed{ theme } } >= 4.5)
+        // contrast: the status bar's count hovered
+        @expect(&t, ui::get_contrast{ a = theme.warning, b = ui::get_control_hovered{ theme } } >= 4.5)
+        // contrast: Allow once's label at rest, hovered and held
+        @expect(&t, ui::get_contrast{ a = theme.on_accent, b = theme.accent } >= 4.5 and ui::get_contrast{ a = theme.on_accent, b = ui::get_primary_hovered{ theme } } >= 4.5 and ui::get_contrast{ a = theme.on_accent, b = ui::get_primary_pressed{ theme } } >= 4.5)
+    }
+}
+
+// The review of M8 step 4, finding 7: a block's heading hovered keeps a text's contrast for
+// every colour its words take (an outcome's, a diff's counts, the muted ones), in both palettes;
+// at rest they are as they were.
+#test
+fn a_hovered_headings_words_read { mut t: Test } {
+    for theme in [ui::derive_theme{ theme = desk::make_zultree_dark{} }, ui::derive_theme{ theme = desk::make_zultree_light{} }] {
+        let fill = ui::get_control_hovered{ theme }
+        for c in [theme.success, theme.danger, theme.warning, theme.info, theme.text_muted, ui::get_diff_added_text{ theme }, ui::get_diff_removed_text{ theme }] {
+            // hovered: 4.5 at least on the hovered fill
+            @expect(&t, ui::get_contrast{ a = desk::get_head_color{ theme, hovered = true, color = c }, b = fill } >= 4.5)
+            // at rest: unchanged
+            @expect(&t, desk::get_head_color{ theme, hovered = false, color = c } == c)
+        }
+    }
+}
+
 // How many of `theme`'s pairs have less contrast than they need, each printed.
 fn count_low_contrast { mut io: Io, theme: ui::Theme, name: []u8 } -> usize {
     let mut low: [ui::CONTRAST_PAIRS]ui::ContrastPair

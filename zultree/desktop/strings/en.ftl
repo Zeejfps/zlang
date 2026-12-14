@@ -1128,7 +1128,7 @@ approval-asks = { $kind ->
     [command] { $who } wants to run a command
     [file_edit] { $who } wants to edit files
     [mcp] { $who } wants to use { $tool }
-    [plan] { $who } has a plan
+    [plan] { $who }'s plan is ready
     [network] { $who } wants to reach a network host
     [command_input] { $who } wants to type into a running command
    *[other] { $who } wants to use { $tool }
@@ -1162,10 +1162,20 @@ approval-allow-always = Allow for this agent
 # @arg kind: []u8
 # @arg tool: []u8
 approval-always-head = { $kind ->
-    [command] From now on, this agent in this thread runs { $tool } commands that start with these words without asking:
-    [command_exact] From now on, this agent in this thread runs this exact { $tool } command without asking (it isn't plain words, so only itself):
+    [command] From now on, this agent in this thread runs { $tool } commands that start with these words without asking, when they are plain words only (letters, digits, spaces and . _ / : @ + = -); any other command is asked about again:
+    [command_exact] From now on, this agent in this thread runs this exact { $tool } command without asking, written exactly so (it isn't plain words, so only itself):
     [file_edit] From now on, this agent in this thread edits files like these without asking, with any edit tool, inside its slot:
    *[tool] From now on, this agent in this thread uses this tool without asking, with any input:
+}
+# What Allow for this agent would allow from then on, said on a waiting card over its buttons
+# ($kind as approval-always-head's); the patterns follow, a line each.
+# @arg kind: []u8
+# @arg tool: []u8
+approval-covers = { $kind ->
+    [command] Allow for this agent would also cover { $tool } commands that start with these words and are plain words only (letters, digits, spaces and . _ / : @ + = -); one with quotes, a pipe or anything else is asked about again:
+    [command_exact] Allow for this agent would cover this exact command only, written exactly so (it isn't plain words):
+    [file_edit] Allow for this agent would also cover edits of files like these, inside the slot:
+   *[tool] Allow for this agent would cover this tool with any input:
 }
 # Why Allow for this agent can't be given ($why: plan, sub_agent, network, command_input, root,
 # or other): it is asked every time.
@@ -1185,6 +1195,8 @@ approval-deny = Deny…
 approval-deny-tip = Deny, with a message for the agent if you like
 approval-deny-hint = Why, for the agent (optional)
 approval-deny-hint-codex = Codex isn't told why: it takes no message with a refusal
+# Codex's deny field: what is typed is kept in the thread's log, not sent.
+approval-deny-hint-log = A note for the thread's log (optional)
 approval-deny-send = Deny
 approval-close = Cancel
 # A plan's card: approved, the agent goes on in the mode picked from the menu; or not.
@@ -1232,6 +1244,25 @@ approval-answered = { $answer ->
     [rule] Allowed without asking: an earlier "Allow for this agent" covers it
     [cancelled] Cancelled: the turn or the agent ended before an answer
    *[other] Answered
+}
+# How it was answered in a few words, on an answered card's line ($answer: once, always, rule,
+# deny, plan_approved with the mode's $name, plan_kept, stop, turn_ended, process_ended,
+# server_stopped, withdrawn, cancelled).
+# @arg answer: []u8
+# @arg name: []u8
+approval-short = { $answer ->
+    [once] Allowed once
+    [always] Allowed for this agent
+    [rule] Allowed by an earlier allow
+    [deny] Denied
+    [plan_approved] Approved, then { $name }
+    [plan_kept] Kept planning
+    [stop] Cancelled by a Stop
+    [turn_ended] Cancelled: the turn ended
+    [process_ended] Cancelled: the agent's process ended
+    [server_stopped] Cancelled: the server stopped
+    [withdrawn] Withdrawn
+   *[cancelled] Cancelled
 }
 # @arg message: []u8
 approval-denied-with = Denied: { $message }

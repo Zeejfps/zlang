@@ -417,6 +417,18 @@ namespace ui {
         return mix_color{ a = get_danger_fill{ theme }, b = get_away_from{ color = theme.on_accent }, amount = 0.2 }
     }
 
+    // A primary button (add_primary_button) hovered and held down: the accent moved away from
+    // `on_accent`, a tenth and a fifth of the way, as a destructive button's fill is, so its label
+    // keeps at least the resting contrast in every state (`accent_hovered` lightens towards
+    // `on_accent`, which is a checkbox's hover and would cost a white label its contrast).
+    fn get_primary_hovered { theme: Theme } -> Color {
+        return mix_color{ a = theme.accent, b = get_away_from{ color = theme.on_accent }, amount = 0.1 }
+    }
+
+    fn get_primary_pressed { theme: Theme } -> Color {
+        return mix_color{ a = theme.accent, b = get_away_from{ color = theme.on_accent }, amount = 0.2 }
+    }
+
     // Black for a light colour, white for a dark one: what a colour moves towards to stand out
     // from it more.
     fn get_away_from { color: Color } -> Color {
@@ -497,6 +509,8 @@ namespace ui {
         n = put_pair{ out, n, pair = ContrastPair{ what = "text on chrome", front = t.text, back = get_chrome{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on chrome", front = t.text_muted, back = get_chrome{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on accent", front = t.on_accent, back = t.accent, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on primary hovered", front = t.on_accent, back = get_primary_hovered{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on primary pressed", front = t.on_accent, back = get_primary_pressed{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on background", front = t.danger, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on surface", front = t.danger, back = t.surface, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on danger_surface", front = t.danger, back = get_danger_surface{ theme = t }, least = TEXT_CONTRAST, .. } }

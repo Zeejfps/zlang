@@ -403,6 +403,141 @@ namespace desk {
         try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 13, received = 0, entries, .. } }
     }
 
+    // --demo-approvals: thread 14, "approvals: every kind" (PLAN.md §6.2, M8 step 4), in Ask mode,
+    // listed in zlang with its two agents, Claude 1 and Codex 2, both working, and its transcript
+    // over the last half hour, as the client makes it of the events. Answered: Claude 1's command
+    // allowed once (its call above it), an edit allowed for this agent on Device 2, a command
+    // allowed by that earlier allow, a command denied with a message, an MCP tool cancelled by a
+    // Stop; a plan kept planning with a message, then approved into Auto-edit; Codex 2's command
+    // denied with a message it wasn't told, a network host cancelled as its turn ended, a command
+    // as its process ended, input to a running command as the server stopped. Waiting, in the
+    // order asked: Codex 2's command (its folder and its reading, why), a file change that would
+    // let it write under a folder (what it writes), a network host, input to a running command,
+    // an MCP tool, another tool, its sub-agent's command; Claude 1's plan.
+    fn add_demo_cards { mut app: App } -> ! {
+        let c = find_client{ &app, server = 0 }
+        try add_demo_thread{ c, d = DemoThread{ id = 14, project = 1, title = "approvals: every kind", running = true, approvals = 8, mode = proto::Mode::ask, .. }, now = app.now }
+        for a in [DemoAgent{ number = 1, agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::ask, running = true, .. }, DemoAgent{ number = 2, agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "", mode = proto::Mode::ask, running = true, .. }] {
+            let mut agent = client::Agent{
+                thread = 14, number = a.number, agent = a.agent, model = client::new_text{ client = get_client{ app, server = 0 } }, effort = client::new_text{ client = get_client{ app, server = 0 } }, mode = a.mode, name = client::new_text{ client = get_client{ app, server = 0 } },
+                running = a.running, approvals = if a.number == 1 { 1 } else { 7 }, process = true, removed = false, role = client::new_text{ client = get_client{ app, server = 0 } }, new_role = client::new_text{ client = get_client{ app, server = 0 } }, ..
+            }
+            try client::add_text{ text = &agent.model, bytes = a.model }
+            try client::add_text{ text = &agent.effort, bytes = a.effort }
+            try list::push{ list = &find_client{ &app, server = 0 }.agents, item = agent }
+        }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        let start = if app.now > 30 * MINUTE_MS { app.now - 30 * MINUTE_MS } else { 0 }
+        let mut d = DemoLog{ n = 0, start }
+        let none: [0][]u8 = []
+        let tests: [1][]u8 = ["ctxc test"]
+        let reader: [1][]u8 = ["C:/dev/zlang-pool/6/ctxlang/std/*.ctx"]
+        let remove: [1][]u8 = ["rm -r"]
+        let pull: [1][]u8 = ["mcp__github__create_pull_request"]
+        let server_tests: [1][]u8 = ["powershell.exe -Command 'ctxc test zultree/server'"]
+        let clean: [1][]u8 = ["powershell.exe -Command 'git clean -fdx'"]
+        let query: [1][]u8 = ["mcp__db__query"]
+        let fetch: [1][]u8 = ["fetch_page"]
+        let claude: [_]DemoEvent = [
+            DemoEvent{ at = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::ask, name = "", role = "", role_id = null, role_version = null, new_role = null } },
+            DemoEvent{ at = 1, event = proto::Event::mode{ mode = proto::Mode::ask } },
+            DemoEvent{ at = 20, event = proto::Event::user_text{ text = "Make the reader take tabs, run its tests, and open a pull request.", by = null, pictures = null } },
+            DemoEvent{ at = 21, event = proto::Event::turn_started{ turn = 1 } },
+            DemoEvent{ at = 25, event = proto::Event::tool_started{ item = 2, id = "t2", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test std/tests json\",\"description\":\"Run the JSON tests\"}" } } },
+            DemoEvent{ at = 26, event = proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc test std/tests json",
+                input = json::Raw{ text = "{\"command\":\"ctxc test std/tests json\",\"description\":\"Run the JSON tests\"}" }, patterns = tests[..], call = "t2", why = "Run the JSON tests", sub_agent = null, root = null } },
+            DemoEvent{ at = 30, event = proto::Event::approval_answered{ approval = 1, answer = proto::Answer::once, message = null, told = true, mode = null, by = proto::By::you, cancel = null } },
+            DemoEvent{ at = 50, event = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"tests: 41 run, 41 passed\"" }, failed = false, exit_code = 0 } },
+            DemoEvent{ at = 60, event = proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::file_edit, tool = "Edit", summary = "C:/dev/zlang-pool/6/ctxlang/std/json.ctx",
+                input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/6/ctxlang/std/json.ctx\",\"old_string\":\"text[i] == ' '\",\"new_string\":\"is_space{ c = text[i] }\"}" }, patterns = reader[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 70, event = proto::Event::approval_answered{ approval = 2, answer = proto::Answer::always, message = null, told = true, mode = null, by = proto::By::device{ device = 2 }, cancel = null } },
+            DemoEvent{ at = 90, event = proto::Event::approval{ approval = 3, kind = proto::ApprovalKind::command, tool = "Bash", summary = "ctxc test std/tests toml",
+                input = json::Raw{ text = "{\"command\":\"ctxc test std/tests toml\"}" }, patterns = tests[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 90, event = proto::Event::approval_answered{ approval = 3, answer = proto::Answer::rule, message = null, told = true, mode = null, by = null, cancel = null } },
+            DemoEvent{ at = 110, event = proto::Event::approval{ approval = 4, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm -r build",
+                input = json::Raw{ text = "{\"command\":\"rm -r build\",\"description\":\"Clear the old build\"}" }, patterns = remove[..], call = null, why = "Clear the old build", sub_agent = null, root = null } },
+            DemoEvent{ at = 125, event = proto::Event::approval_answered{ approval = 4, answer = proto::Answer::deny, message = "Leave build/: the server's tests use it.", told = true, mode = null, by = proto::By::you, cancel = null } },
+            DemoEvent{ at = 140, event = proto::Event::approval{ approval = 5, kind = proto::ApprovalKind::mcp, tool = "mcp__github__create_pull_request", summary = "Open a pull request",
+                input = json::Raw{ text = "{\"title\":\"json: tabs are whitespace\",\"base\":\"main\",\"draft\":true}" }, patterns = pull[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 150, event = proto::Event::approval_answered{ approval = 5, answer = proto::Answer::cancelled, message = null, told = true, mode = null, by = null, cancel = proto::Cancel::stop } },
+            DemoEvent{ at = 151, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 31200, output_tokens = 640, cost_usd = 0.142 } } },
+            DemoEvent{ at = 200, event = proto::Event::user_text{ text = "Plan the parser's error recovery first.", by = null, pictures = null } },
+            DemoEvent{ at = 201, event = proto::Event::turn_started{ turn = 2 } },
+            DemoEvent{ at = 230, event = proto::Event::approval{ approval = 6, kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = DEMO_PLAN_FIRST, input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 260, event = proto::Event::approval_answered{ approval = 6, answer = proto::Answer::deny, message = "Recover at the next declaration, not the next line.", told = true, mode = null, by = proto::By::you, cancel = null } },
+            DemoEvent{ at = 290, event = proto::Event::approval{ approval = 7, kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = DEMO_PLAN, input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 300, event = proto::Event::approval_answered{ approval = 7, answer = proto::Answer::once, message = null, told = true, mode = proto::Mode::auto_edit, by = proto::By::you, cancel = null } },
+            DemoEvent{ at = 420, event = proto::Event::turn_ended{ turn = 2, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 48900, output_tokens = 2210, cost_usd = 0.268 } } },
+        ]
+        for e in claude { try add_demo_event{ app, &entries, &d, agent = 1, e } }
+        let codex: [_]DemoEvent = [
+            DemoEvent{ at = 500, event = proto::Event::agent_added{ agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "", mode = proto::Mode::ask, name = "", role = "", role_id = null, role_version = null, new_role = null } },
+            DemoEvent{ at = 520, event = proto::Event::user_text{ text = "Clean the slot and fetch what the build needs.", by = null, pictures = null } },
+            DemoEvent{ at = 521, event = proto::Event::turn_started{ turn = 3 } },
+            DemoEvent{ at = 530, event = proto::Event::approval{ approval = 8, kind = proto::ApprovalKind::command, tool = "commandExecution", summary = "powershell.exe -Command 'git clean -fdx'",
+                input = json::Raw{ text = "{\"command\":\"powershell.exe -Command 'git clean -fdx'\",\"cwd\":\"C:/dev/zlang-pool/6\",\"actions\":[\"git clean -fdx\"]}" }, patterns = clean[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 545, event = proto::Event::approval_answered{ approval = 8, answer = proto::Answer::deny, message = "Not the whole tree: only build/.", told = false, mode = null, by = proto::By::you, cancel = null } },
+            DemoEvent{ at = 560, event = proto::Event::approval{ approval = 9, kind = proto::ApprovalKind::network, tool = "network", summary = "https://crates.io", input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = "Fetch the crates the build needs", sub_agent = null, root = null } },
+            DemoEvent{ at = 600, event = proto::Event::approval_answered{ approval = 9, answer = proto::Answer::cancelled, message = null, told = true, mode = null, by = null, cancel = proto::Cancel::turn_ended } },
+            DemoEvent{ at = 601, event = proto::Event::turn_ended{ turn = 3, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 12000, output_tokens = 300, cost_usd = null } } },
+            DemoEvent{ at = 620, event = proto::Event::user_text{ text = "Try the fetch again.", by = null, pictures = null } },
+            DemoEvent{ at = 621, event = proto::Event::turn_started{ turn = 4 } },
+            DemoEvent{ at = 630, event = proto::Event::approval{ approval = 10, kind = proto::ApprovalKind::command, tool = "commandExecution", summary = "cargo fetch",
+                input = json::Raw{ text = "{\"command\":\"cargo fetch\",\"cwd\":\"C:/dev/zlang-pool/6\"}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 640, event = proto::Event::approval_answered{ approval = 10, answer = proto::Answer::cancelled, message = null, told = true, mode = null, by = null, cancel = proto::Cancel::process_ended } },
+            DemoEvent{ at = 641, event = proto::Event::turn_ended{ turn = 4, end = proto::TurnEnd::failed, usage = proto::Usage{ input_tokens = 4000, output_tokens = 90, cost_usd = null } } },
+            DemoEvent{ at = 660, event = proto::Event::user_text{ text = "Go on.", by = null, pictures = null } },
+            DemoEvent{ at = 661, event = proto::Event::turn_started{ turn = 5 } },
+            DemoEvent{ at = 670, event = proto::Event::approval{ approval = 11, kind = proto::ApprovalKind::command_input, tool = "commandExecution/writeStdin", summary = "y", input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 680, event = proto::Event::approval_answered{ approval = 11, answer = proto::Answer::cancelled, message = null, told = true, mode = null, by = null, cancel = proto::Cancel::server_stopped } },
+            DemoEvent{ at = 681, event = proto::Event::turn_ended{ turn = 5, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 3000, output_tokens = 40, cost_usd = null } } },
+            // Waiting, in the order asked.
+            DemoEvent{ at = 1500, event = proto::Event::user_text{ text = "Build the server and run its tests.", by = null, pictures = null } },
+            DemoEvent{ at = 1501, event = proto::Event::turn_started{ turn = 6 } },
+            DemoEvent{ at = 1510, event = proto::Event::approval{ approval = 12, kind = proto::ApprovalKind::command, tool = "commandExecution", summary = "powershell.exe -Command 'ctxc test zultree/server'",
+                input = json::Raw{ text = "{\"command\":\"powershell.exe -Command 'ctxc test zultree/server'\",\"cwd\":\"C:/dev/zlang-pool/6\",\"actions\":[\"ctxc test zultree/server\"]}" }, patterns = server_tests[..], call = null, why = "Run the server's tests after the build", sub_agent = null, root = null } },
+            DemoEvent{ at = 1520, event = proto::Event::approval{ approval = 13, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/dev/zlang-pool/6/zultree/server/src/conn.ctx",
+                input = json::Raw{ text = "{\"changes\":[{\"path\":\"C:/dev/zlang-pool/6/zultree/server/src/conn.ctx\",\"type\":\"update\",\"diff\":\"@@ -96,2 +96,2 @@\\n-    let into = mem::reserve{ &mem, size }\\n+    let into = mem::pages{ &mem, size }\"}]}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = "C:/dev/zlang-pool/6/zultree" } },
+            DemoEvent{ at = 1530, event = proto::Event::approval{ approval = 14, kind = proto::ApprovalKind::network, tool = "network", summary = "https://static.rust-lang.org", input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = "Download the toolchain the build asks for", sub_agent = null, root = null } },
+            DemoEvent{ at = 1540, event = proto::Event::approval{ approval = 15, kind = proto::ApprovalKind::command_input, tool = "commandExecution/writeStdin", summary = "y", input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 1550, event = proto::Event::approval{ approval = 16, kind = proto::ApprovalKind::mcp, tool = "mcp__db__query", summary = "Count the threads",
+                input = json::Raw{ text = "{\"sql\":\"select count(*) from threads\",\"database\":\"zultree\"}" }, patterns = query[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 1560, event = proto::Event::approval{ approval = 17, kind = proto::ApprovalKind::other, tool = "fetch_page", summary = "Fetch a page",
+                input = json::Raw{ text = "{\"url\":\"https://example.com/schema.json\"}" }, patterns = fetch[..], call = null, why = null, sub_agent = null, root = null } },
+            DemoEvent{ at = 1570, event = proto::Event::approval{ approval = 18, kind = proto::ApprovalKind::command, tool = "commandExecution", summary = "git log --oneline -5",
+                input = json::Raw{ text = "{\"command\":\"git log --oneline -5\",\"cwd\":\"C:/dev/zlang-pool/6\"}" }, patterns = none[..], call = null, why = "See what changed last", sub_agent = true, root = null } },
+        ]
+        for e in codex { try add_demo_event{ app, &entries, &d, agent = 2, e } }
+        let plan: [_]DemoEvent = [
+            DemoEvent{ at = 1600, event = proto::Event::user_text{ text = "Plan the TOML reader the same way.", by = null, pictures = null } },
+            DemoEvent{ at = 1601, event = proto::Event::turn_started{ turn = 7 } },
+            DemoEvent{ at = 1680, event = proto::Event::approval{ approval = 19, kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = DEMO_PLAN_TOML, input = json::Raw{ text = "{}" }, patterns = none[..], call = null, why = null, sub_agent = null, root = null } },
+        ]
+        for e in plan { try add_demo_event{ app, &entries, &d, agent = 1, e } }
+        try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 14, received = d.n, entries, .. } }
+    }
+
+    const DEMO_PLAN_FIRST: []u8 =
+        \\## Parser error recovery
+        \\
+        \\1. On an error, skip to the end of the line.
+        \\2. Report it and go on.
+
+    const DEMO_PLAN: []u8 =
+        \\## Parser error recovery
+        \\
+        \\1. On an error, skip to the next declaration (`fn`, `struct`, `const`).
+        \\2. Keep the error, and parse on from there.
+        \\3. Test it: two broken functions in one file give two errors.
+
+    const DEMO_PLAN_TOML: []u8 =
+        \\## The TOML reader
+        \\
+        \\1. Read a table header, then its keys, as `json.ctx` reads an object.
+        \\2. Strings: basic and literal, one line and several.
+        \\3. Recover at the next table header after an error.
+        \\4. Tests: each kind of value, a broken table, and the spec's examples.
+
     const DEMO_QUESTION: []u8 = "How does the reader skip whitespace? Show me, and the test."
     const DEMO_ANSWER: []u8 =
         \\The reader skips whitespace in `skip_spaces`, before every value:

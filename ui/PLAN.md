@@ -2904,6 +2904,18 @@ units rule of section 2.0 and the conventions of section 7.
   `list_contrast_pairs`; `ui/tests/widgets` (`theme.ctx`,
   `darkens_the_danger_fill_until_its_label_reads`,
   `keeps_the_danger_fills_contrast_hovered_and_pressed`).
+  Added for zultree's approval cards (its M8 step 4, 2026-12-14): `ui::add_primary_button`, the
+  button a view's main action is (an approval's Allow once), `add_button`'s size, label and
+  behaviour on the accent with its label and icon `on_accent`; its border is its fill, so it is
+  as large as a plain button, and not enabled it looks as a plain button not enabled does.
+  Hovered and held it takes `get_primary_hovered` and `get_primary_pressed`, the accent a tenth
+  and a fifth of the way away from `on_accent`, as a destructive button's fill is: never less
+  contrast than at rest (`accent_hovered` lightens towards `on_accent`, a checkbox's hover, which
+  takes zultree's white on `#2f6fe0` from 4.7 to 4.0). Its focus ring has a line of `on_accent`
+  inside it, which tells the ring from the fill whatever their colours (zultree's light palette's
+  focus ring is its accent). Its pairs `on_accent on primary hovered` and `... pressed` are in
+  `list_contrast_pairs`; `ui/tests/widgets` (`basic.ctx`, goldens `basic-primary-dark`,
+  `basic-primary-light`; `theme.ctx`, `keeps_the_primary_buttons_contrast_hovered_and_pressed`).
 - **Unset is `?Color`, not alpha 0.** Every role that `derive_theme` may fill in is `?Color`, null
   when unset; a role set to transparent stays transparent. The widgets read the derived theme, so
   `ui.theme` after `derive_theme` has no nulls; `derive_theme` runs when a theme is assigned
