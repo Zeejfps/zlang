@@ -1,5 +1,6 @@
-// What the New thread, Add project and Add agent dialogs share (PLAN.md §6.1, M8 step 6): a
-// field's label above it, the status line, and the buttons.
+// What the New thread, Add project and Add agent dialogs share (PLAN.md §6.1, M8 step 6), and
+// since M8 step 7 the archive dialog, Project settings, the Roles panel's dialogs and an archived
+// thread's foot: a field's label above it, the status line, and the buttons.
 //
 //  - A field is a column: its label small and muted above it, the field the column's width.
 //  - The status line is a box of a fixed height under the fields, whatever it says: a hint (muted

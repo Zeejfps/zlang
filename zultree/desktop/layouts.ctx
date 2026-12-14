@@ -1,8 +1,9 @@
 // The desktop app's docked tabs (PLAN.md §6.1), as rules over a `ui::DockLayout` with no window,
 // so the tests (layouts_test.ctx) check them without one; app.ctx draws them.
 //
-// The tabs: Threads, Changes and Todos (TAB_THREADS to TAB_TODOS), which exist once each and hide
-// when closed (`ui::keep_dock_tab_hidden`: they stay in the layout with their place); and one tab
+// The tabs: Threads, Changes, Todos and Roles (TAB_THREADS to TAB_ROLES), which exist once each
+// and hide when closed (`ui::keep_dock_tab_hidden`: they stay in the layout with their place);
+// Roles starts hidden in the thread group, where it has the room for a role's brief; and one tab
 // for each open thread, numbered from THREAD_TAB_FIRST by `ThreadTabs`, which gives each thread a
 // tab of its own while the app runs (a thread is its server's and its id there, ThreadRef, so a
 // tab is not made of it). The
@@ -30,7 +31,8 @@ namespace desk {
     const TAB_THREADS: u64 = 1
     const TAB_CHANGES: u64 = 2
     const TAB_TODOS: u64 = 3
-    const PANEL_TABS: [3]u64 = [1, 2, 3]
+    const TAB_ROLES: u64 = 4
+    const PANEL_TABS: [4]u64 = [1, 2, 3, 4]
     // The first thread tab; the tabs below it are the panels', SEED_TAB and SIDE_SEED_TAB.
     const THREAD_TAB_FIRST: u64 = 256
     // A tab the default layout makes its thread group with, then closes.
@@ -100,18 +102,19 @@ namespace desk {
 
     fn is_thread_tab { tab: u64 } -> bool { return tab >= THREAD_TAB_FIRST }
 
-    fn is_panel_tab { tab: u64 } -> bool { return tab == TAB_THREADS or tab == TAB_CHANGES or tab == TAB_TODOS }
+    fn is_panel_tab { tab: u64 } -> bool { return tab == TAB_THREADS or tab == TAB_CHANGES or tab == TAB_TODOS or tab == TAB_ROLES }
 
     // ---- the default layout
 
-    // The wireframes' layout: Threads on the left, the thread group in the middle, Changes above
-    // Todos on the right.
+    // The wireframes' layout: Threads on the left, the thread group in the middle (Roles hidden
+    // in it), Changes above Todos on the right.
     fn make_default_layout {} -> ui::DockLayout {
         let mut layout = ui::make_dock_layout{}
         _ = ui::add_dock_tab{ &layout, tab = SEED_TAB, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
         let middle = ui::find_dock_group{ layout, tab = SEED_TAB } ifnull 0
         _ = ui::set_keep_when_empty{ &layout, group = middle, keep = true }
         _ = ui::set_dock_mark{ &layout, group = middle, mark = THREAD_MARK }
+        add_hidden_roles{ &layout, group = middle }
         _ = ui::add_dock_tab{ &layout, tab = TAB_CHANGES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
         let changes = ui::find_dock_group{ layout, tab = TAB_CHANGES } ifnull 0
         _ = ui::add_dock_tab{ &layout, tab = TAB_TODOS, to = ui::DockPlace::beside{ group = changes, side = ui::DockSide::bottom } }
@@ -134,6 +137,7 @@ namespace desk {
         let left = ui::find_dock_group{ layout, tab = SEED_TAB } ifnull 0
         _ = ui::set_keep_when_empty{ &layout, group = left, keep = true }
         _ = ui::set_dock_mark{ &layout, group = left, mark = THREAD_MARK }
+        add_hidden_roles{ &layout, group = left }
         _ = ui::add_dock_tab{ &layout, tab = TAB_CHANGES, to = ui::DockPlace::beside{ group = left, side = ui::DockSide::bottom } }
         let bottom = ui::find_dock_group{ layout, tab = TAB_CHANGES } ifnull 0
         _ = ui::add_dock_tab{ &layout, tab = TAB_TODOS, to = ui::DockPlace::in_group{ group = bottom, index = @as(u32, ui::DOCK_TABS) } }
@@ -148,6 +152,12 @@ namespace desk {
         _ = ui::close_dock_tab{ &layout, tab = SEED_TAB }
         _ = ui::close_dock_tab{ &layout, tab = SIDE_SEED_TAB }
         return layout
+    }
+
+    // Roles in `group`, hidden: shown (Ctrl+4, the View menu, a project's menu) it comes back there.
+    fn add_hidden_roles { mut layout: ui::DockLayout, group: u8 } {
+        if not ui::add_dock_tab{ &layout, tab = TAB_ROLES, to = ui::DockPlace::in_group{ group, index = @as(u32, ui::DOCK_TABS) } } { return }
+        _ = ui::hide_dock_tab{ &layout, tab = TAB_ROLES }
     }
 
     // The thread group: the group of the main window (root 0) marked THREAD_MARK, else (a layout
@@ -180,14 +190,20 @@ namespace desk {
     }
 
     // A layout read from a file made fit to use: the panels' tabs alone kept (a file holds no
-    // thread), each panel there (at its default place when it is missing), and a thread group in
-    // the main window. The default layout when it cannot be made so.
+    // thread), each panel there (at its default place when it is missing; Roles, which files from
+    // before it lack, hidden in the thread group), and a thread group in the main window. The
+    // default layout when it cannot be made so.
     fn mend_layout { layout: ui::DockLayout } -> ui::DockLayout {
         let mut out = layout
         _ = ui::keep_dock_tabs{ layout = &out, keep = is_panel_tab }
         if find_thread_group{ layout = out } == ui::DOCK_NONE or ui::find_dock_fault{ layout = out } != ui::DockFault::none { return make_default_layout{} }
         for tab in PANEL_TABS {
             if ui::find_dock_tab_at{ layout = out, tab } != null { continue }
+            if tab == TAB_ROLES {
+                add_hidden_roles{ layout = &out, group = find_thread_group{ layout = out } }
+                if ui::find_dock_tab_at{ layout = out, tab } == null { return make_default_layout{} }
+                continue
+            }
             let to = match tab {
                 1 => ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = THREADS_WIDTH }
                 else => ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH }

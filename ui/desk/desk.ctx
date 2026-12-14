@@ -51,6 +51,11 @@ namespace ui_desk {
         pause: u32,                                 // headless with a frame count: milliseconds between frames (0)
         frames: u32, unclean: u32, dropped: u32,
         quit: bool, failed: bool,
+        // The program decides when to quit: the main window's close button and the system's quit
+        // come to it as events (`Turn::event`, the close's of the main window, the quit's of no
+        // window), and only a reply's `quit` ends the loop (a program with work only it holds,
+        // which asks first). Off: either ends the loop at once.
+        ask_quit: bool = false,
     }
 
     // Opens the desk: SDL, the main window `opts.width` by `opts.height` logical units titled
@@ -93,7 +98,7 @@ namespace ui_desk {
         let mut desk = Desk{
             program, host, dev, staged, provider = null, windows = [WindowState{ .. }; 16],
             staged_slot = null, headless = opts.headless, scripted = opts.script != null, most = ui_sdl::FOREVER, tick_at = 0.0, clock = 0.0, pause = 0,
-            frames = 0, unclean = 0, dropped = 0, quit = false, failed = false,
+            frames = 0, unclean = 0, dropped = 0, quit = false, failed = false, ..
         }
         desk.windows[0] = WindowState{ window = ui_sdl::MAIN_WINDOW, open = true, zoom = opts.scale, least_width, least_height, width, height, owed = 2, .. }
         if opts.headless {

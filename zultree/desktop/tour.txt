@@ -9,7 +9,8 @@
 # card is out of view), the Todos panel (PLAN.md §6.4: a group unfolded, notes, the menu, a drag), a thread's
 # tab torn off into a window of its own by its menu, and the servers (PLAN.md §6.1, M7 step 6:
 # the demo's three, a laptop that dropped unfolded and its thread's tab with the bar, a server's
-# menu, Add a server with a link pasted and a code turned down). It drives the main window at its
+# menu, Add a server with a link pasted and a code turned down), then Roles (M8 step 7: a role's
+# brief, Compare, Copy to project) and a project's settings by its menu. It drives the main window at its
 # default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
 # pixel), with the thread given by --thread open; the torn-off window is in --shots' pictures
 # (zultree-dock-float1.png).
@@ -351,3 +352,40 @@ frames 4
 shot ui/out/zultree-tour-servers-add.png
 click cancel
 frames 3
+
+# Roles, archive and a project's settings (PLAN.md §4.3, §4.8, M8 step 7; manage.txt photographs
+# each state). Ctrl+4: Roles, shown in the thread group on the followed thread's project; the
+# role picked, its brief read; Compare on its second version, then back. Thread 9 followed first
+# (the laptop's thread, of a server that dropped, has no roles to read).
+click "std: json reader"
+frames 4
+key digit_4 ctrl
+frames 8
+expect "roles panel"
+expect "save role" disabled
+click "#2/compare"
+frames 6
+expect "close compare"
+shot ui/out/zultree-tour-roles-compare.png
+click "close compare"
+frames 3
+# Copy to project: kotor has a Reviewer, so the copy adds a version to it; Escape closes it.
+click "copy role"
+frames 4
+expect "role name" focused
+key escape
+frames 2
+# zlang's menu: its settings, the slots listed; Escape closes them.
+click zlang
+frames 2
+key menu
+frames 3
+click "project settings item"
+frames 6
+expect "#3/remove"
+expect save disabled
+shot ui/out/zultree-tour-settings.png
+key escape
+frames 2
+click zlang
+frames 2

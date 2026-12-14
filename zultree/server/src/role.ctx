@@ -95,6 +95,7 @@ namespace role {
     error out_of_numbers                    // a role's id or a version's number past NUMBER_MOST
     error no_project_roles                  // a new role for an agent of a thread in no project, which has no roles
     error both_roles                        // a request that names a saved role and a new one
+    error moved_on{ role: u64, latest: u64 }    // a save made from another version than the role's latest
 
     fn new_roles { heap: *mut heap::Heap } -> Roles {
         return Roles{ heap, roles = list::new(Role){ realloc = heap::alloc, heap }, next = 1, damaged = false }
@@ -203,6 +204,21 @@ namespace role {
         return saved
     }
 
+    // As save, made from version `base` of role `role` (null: from whatever it is now): refused
+    // with moved_on where the role's latest is another version, so a save never goes over one its
+    // sender didn't see.
+    fn save_from { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: ?u64, c: Content, base: ?u64, by: proto::By, time: u64 } -> !Saved {
+        if let id = role {
+            if let b = base {
+                let r = try get_roles{ value, project }
+                let x = try get_role{ r = r.*, id }
+                let latest = get_latest{ role = x.* }
+                if latest.n != b { return moved_on{ role = id, latest = latest.n } }
+            }
+        }
+        return try save{ &threads, &value, &fs, &mem, data, project, role, c, by, time }
+    }
+
     // The version `saved` made taken out again (the role with it, where the change made it), and
     // the file written without it, as well as it can be: its number, and the role's id, stay
     // used up. The clients are sent the roles anew.
@@ -258,15 +274,20 @@ namespace role {
         return try add_version{ &threads, &value, &fs, &mem, data, project, role, c = content_of{ v }, by, time, deleted = true, restored = 0, copied = null }
     }
 
-    // Copies role `role`'s version `version` (null: its latest) to project `to`: a version of
-    // `to`'s role of the same name, or a new role there, that says where it came from.
-    fn copy { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: u64, version: ?u64, to: u32, by: proto::By, time: u64 } -> !Saved {
+    // Copies role `role`'s version `version` (null: its latest) to project `to`, named `name`
+    // there (null: the version's own name): a version of `to`'s role of that name, or a new role
+    // there, that says where it came from.
+    fn copy { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, role: u64, version: ?u64, to: u32, name: ?[]u8, by: proto::By, time: u64 } -> !Saved {
         if to == project { return same_project }
         let r = try get_roles{ value, project }
         let x = try get_role{ r = r.*, id = role }
         let v = if let n = version { find_version{ role = x.*, n } ifnull { return no_version{ role, version = n } } } else { get_latest{ role = x.* } }
         let target = try get_roles{ value, project = to }
-        let c = content_of{ v }
+        let mut c = content_of{ v }
+        if let given = name {
+            c.name = given
+            try check_content{ c }
+        }
         let source = proto::RoleSource{ project, role, version = v.n }
         if let same = find_named{ r = target.*, name = c.name } {
             let latest = get_latest{ role = same.* }
@@ -733,6 +754,8 @@ namespace role {
             utf8::push_fmt{ &b, text = @fmt("the project's roles have used every number they may") } iferr {}
         } else if error is no_project_roles {
             utf8::push_fmt{ &b, text = @fmt("a thread in no project has no roles, so its agent can't research and save one") } iferr {}
+        } else if error is moved_on{ role, latest } {
+            utf8::push_fmt{ &b, text = @fmt("role {} moved on: its latest version is v{} now", role, latest) } iferr {}
         } else if error is both_roles {
             utf8::push_fmt{ &b, text = @fmt("give a saved role or a new role, not both") } iferr {}
         } else if error is hub::no_project{ id } {

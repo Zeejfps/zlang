@@ -79,9 +79,11 @@ namespace proto_tests {
             "{\"type\":\"add_agent\",\"request\":22,\"thread\":4,\"agent\":\"claude\",\"new_role\":\"a reviewer of READMEs\"}",
             "{\"type\":\"save_role\",\"request\":40,\"project\":1,\"name\":\"Reviewer\",\"brief\":\"Check it.\\n\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"mode\":\"plan\"}",
             "{\"type\":\"save_role\",\"request\":41,\"project\":1,\"role\":3,\"name\":\"Reviewer 2\",\"brief\":\"Check it.\"}",
+            "{\"type\":\"save_role\",\"request\":47,\"project\":1,\"role\":3,\"name\":\"Reviewer\",\"brief\":\"Check it.\",\"base\":2}",
             "{\"type\":\"restore_role\",\"request\":42,\"project\":1,\"role\":3,\"version\":1}",
             "{\"type\":\"delete_role\",\"request\":43,\"project\":1,\"role\":3}",
             "{\"type\":\"copy_role\",\"request\":44,\"project\":1,\"role\":3,\"to\":2}",
+            "{\"type\":\"copy_role\",\"request\":46,\"project\":1,\"role\":3,\"version\":2,\"to\":2,\"name\":\"Parser reviewer\"}",
             "{\"type\":\"read_role\",\"request\":45,\"project\":1,\"role\":3,\"version\":2}",
             "{\"type\":\"send\",\"request\":3,\"thread\":4,\"agent\":2,\"text\":\"what is this?\",\"pictures\":2}",
             "{\"type\":\"picture\",\"request\":50,\"thread\":4,\"name\":\"0123456789abcdef.png\"}",
@@ -92,8 +94,8 @@ namespace proto_tests {
         }
         let to_client: [_][]u8 = [
             "{\"type\":\"welcome\",\"version\":3,\"device\":0}",
-            "{\"type\":\"welcome\",\"version\":17,\"device\":2,\"machine\":\"build box\"}",
-            "{\"type\":\"paired\",\"version\":17,\"device\":2,\"token\":\"0f\",\"machine\":\"zbox\"}",
+            "{\"type\":\"welcome\",\"version\":18,\"device\":2,\"machine\":\"build box\"}",
+            "{\"type\":\"paired\",\"version\":18,\"device\":2,\"token\":\"0f\",\"machine\":\"zbox\"}",
             "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000}",
             "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":3}",
             "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":3}",
@@ -244,14 +246,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":17,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":18,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":17,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":18,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":18}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":19}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":18,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":19,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

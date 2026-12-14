@@ -286,13 +286,15 @@ M5 step 4 built this (`server/src/role.ctx`, `core/client.ctx`).
   none), who saved it and when. What a role is now is its latest version.
 - Each change adds a version:
   - **Save:** a new name, brief or suggestion. Saving under another name renames the role. A save
-    that would make a version the same as the latest makes none.
+    that would make a version the same as the latest makes none. A client's save may name the
+    version it was made from (`save_role`'s `base`, protocol 18): one whose role's latest is
+    another is refused, so a save never goes over a version its sender didn't see.
   - **Restore** an old version: a new version, the same as the old one, that says which it
     restores.
   - **Delete:** a new version that says the role is deleted. A deleted role is out of the tools'
     lists and frees its name. Restoring any of its versions brings it back.
-  - **Copy** to another project: a new version of that project's role of the same name, or a new
-    role there. It says where it came from. Only the version copied goes, not the history.
+  - **Copy** to another project, under the role's name or another (`copy_role`'s `name`,
+    protocol 18): a new version of that project's role of that name, or a new role there. It says where it came from. Only the version copied goes, not the history.
 - Roles are numbered in their project from 1, and versions in their role from 1; neither number
   is ever given again, not even after a damaged file. The file keeps the next of each. Among a
   project's roles that aren't deleted, no two have one name, the case of ASCII letters aside:
@@ -602,7 +604,7 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   the most slots (default 4), the three scripts, environment variables, other `claude` and `codex`
   programs, the branch new threads start from, the mode new threads' agents start in (§4.9;
   default Auto-edit), and the catch-up size (§4.2; default 16,000 tokens). They are changed in the
-  desktop's Project settings dialog (the project's context menu).
+  desktop's Project settings dialog (the project's context menu; §6.1, M8 step 7).
 - The server makes slots ahead of need, one at a time, while a project has fewer free slots than
   it keeps ready and fewer slots than its most. When all slots are busy and the pool is full,
   zultree asks before making another (the desktop in the New thread dialog's status line, §6.1);
@@ -977,7 +979,8 @@ Every agent has a mode, and the mode can change between turns:
 - A desktop app, designed for a mouse and keyboard: hover, tooltips, context menus, shortcuts.
 - The design is the artifact "zultree desktop wireframes" (boards Main and Docking).
 - The native title bar, with a menu bar under it: File, Edit, View, Window, Help.
-- Every panel is a tab: **Threads**, **Changes**, **Todos**, and one tab for each open thread.
+- Every panel is a tab: **Threads**, **Changes**, **Todos**, **Roles**, and one tab for each open
+  thread.
   Tabs live in groups: a tab strip with the shown tab's panel under it.
 - Tabs drag: within a strip, into another group, to split a group, to the window's edge, or out
   of the window into a window of their own. Floating windows dock back the same way.
@@ -1061,8 +1064,8 @@ Every agent has a mode, and the mode can change between turns:
   column 860 units wide at most, in the middle of the tab, the room beside it empty.
 - **Changes** and **Todos** follow the thread tab focused last, and say which thread that is
   ("Follows the focused thread tab: std: json reader", under the tab strip).
-- Threads, Changes and Todos exist once each. Closing one hides it (it stays in the layout with its
-  place: ui's hidden dock tabs); Ctrl+1 to 3, or its check in the View menu, show it and focus it,
+- Threads, Changes, Todos and Roles exist once each. Closing one hides it (it stays in the layout with its
+  place: ui's hidden dock tabs); Ctrl+1 to 4, or its check in the View menu, show it and focus it,
   wherever it is, or where it was when hidden. The thread group is kept when its
   last tab goes ("No thread open", "New thread · Ctrl+N"), unless another group of the main window
   holds a thread tab, which is the thread group then: the last one never closes.
@@ -1074,7 +1077,7 @@ Every agent has a mode, and the mode can change between turns:
   are connected, each one's state in its tooltip), agents running and approvals waiting over every
   server (in amber, a flat button to the next thread with one waiting, §6.2), and at the end the
   layout's name with a chevron (a flat button with the layouts' menu).
-- View menu: the three panels, named layouts (radio items), "Save layout as…", "Reset this layout". A layout
+- View menu: the four panels, named layouts (radio items), "Save layout as…", "Reset this layout". A layout
   holds where the groups and windows are and which panels are hidden, not which threads are open:
   switching layouts carries the open thread tabs into the new one's thread group, and a group or
   floating window that held only thread tabs is kept for them, empty. Each layout
@@ -1137,7 +1140,8 @@ Every agent has a mode, and the mode can change between turns:
   app's Show in Threads and Archive… (thread tabs only). The group's ⋮: Close every tab in this
   group, Split right and Split down (of the tab shown), and Open in a new window and Dock back for
   the group as a whole (ui's `float_dock_group`, `return_dock_group`). The View menu: Threads,
-  Changes and Todos as checks with Ctrl+1 to 3, then the layouts as radio items ("Layout:
+  Changes and Todos as checks with Ctrl+1 to 3 (Roles, with Ctrl+4, since M8 step 7), then the
+  layouts as radio items ("Layout:
   Default", "Layout: Review", ui's `add_menu_radio`), Save layout as… and Reset this layout; the
   demo has a saved Review (Threads and Todos hidden, Changes 640 wide) and, since M8 step 3, Side
   by side (the board MainDiff's layout, §6.5). The thread group closes
@@ -1218,15 +1222,119 @@ Every agent has a mode, and the mode can change between turns:
     reply), and no "Show what uses them" beside the question (Project settings lists the slots);
     Add project closes on success with no notice and shows no Open it for a project there already
     (Threads lists it); the git error is the server's words in the line, not a second mono line;
-    the role list has no line of each brief (the role list carries only its size; the Roles board,
+    the role list has no line of each brief (the role list carries only its size; the Roles panel,
     M8 step 7, reads briefs). `desktop/dialogs.txt` makes the pictures (`ui/out/zultree-dialogs-*.png`,
     each in dark, light and en-XA): each dialog's states, its errors, the pool's question, and New
     thread and Add agent in the least window; the demo answers their requests itself
     (`demo.ctx`'s `answer_demo_dialogs`).
+- **Roles, archive and a project's settings** (M8 step 7, after the wireframes' Roles, Archive
+  and ProjectSettings boards; `desktop/roles.ctx`, `pool.ctx`, `form.ctx`'s pieces).
+  - **Roles** is a panel like Todos: once in the app (Ctrl+4, the View menu, a project's menu in
+    Threads), hidden in the thread group as the app starts (where a brief has the room; a layout
+    from before it gets it there, hidden), on the project of the thread followed unless another
+    is picked (a combo, with several). Its list: each role's name and its version and suggestions
+    ("v3 · Codex · gpt-5.1-codex · high · Plan"), then a Deleted fold with the deleted ones, muted,
+    and a note that a role is made by adding an agent with a new role. A panel too narrow for the
+    list beside the details (660 units) has a combo of the roles over them instead. The role
+    picked: its name, its version now and who saved it when ("v3, saved by Codex 2, in “std: json
+    reader” · 12:41"), Rename…, Copy to project… and Delete… as icons with their names in
+    tooltips; its suggestions as fields (agent, model, effort, mode; two rows of two where
+    narrow); its brief as markdown, Edit making it the multi-line editor; its versions as a table,
+    newest first: the number, who saved it and what it did ("You, restoring v1", "Codex 2, in
+    “std: json reader”", "You, copying kotor's v2"), when, and Compare and Restore as icons (the
+    current one says so). Compare reads the old version (read_role with its number) and shows its
+    brief against the current one as a line diff, in the Changes tab's view and colours. A
+    deleted role shows read-only, its versions with Restore. The bar at the panel's foot, one
+    height: how many changes wait and the version Save makes, Saving…, Restoring v2…, a refusal
+    in red; Revert and Save (ui's primary button). While a change waits another role isn't picked
+    (the panel keeps its project too), and Restore is off. The panel keeps its own copies of the
+    latest brief and the compared one, so a read of another version never takes the brief away
+    (core's RoleRead now says the version asked, `asked`).
+  - **A draft is never lost without a word** (the review of this step): its changes are counted
+    against the version it began from, kept with it; while it holds any, another role isn't picked,
+    the project stays, Rename and Delete are off (Copy copies the version saved and leaves the
+    draft), and Quit (its key, the File menu, the main window's close, the system's quit: ui's
+    `Desk.ask_quit`) asks first ("Keep editing", "Quit anyway"). The role moving on under it
+    (another client's save, restore or delete) keeps it, and the bar says so ("Your changes began
+    from v3; Device 2 saved v4 since…"): Save is Save over, which names the latest as its base,
+    Copy brief copies the text, Revert takes the latest. Every request the panel follows (a read,
+    a save, a restore, a dialog's) is kept with its server, project, role and version and matched
+    by its request on that server (core's `take_result`, a result a request, never its kind's
+    last answer); a read for a role left is taken and the next asked; Copy sends the version its
+    dialog said. The details are a row list (the suggestions, the brief, the versions' head, a
+    row a version, the note), so a role of 10,000 versions records only the rows in view; Compare
+    tells a last line feed added or taken away (git's "\ No newline at end of file").
+  - **Rename…, Copy to project…, Delete…** are dialogs of form.ctx's kind, one size each. Rename
+    refuses an empty name, one past 100 bytes or one another role has (the case of ASCII letters
+    aside, as the server) before it sends, and saves a version with the brief and suggestions as
+    they are. Copy picks a project of the same server and a name there (the role's own at first):
+    a name the project has already says so in a warning ("kotor has a Reviewer (v5). Pick another
+    name, or add this as v6 of that one.") and the button says "Add as v6"; the copy is sent
+    with its name only when it differs (`copy_role`'s `name`, protocol 18, which the server
+    checks as a save's). Delete says what it does, its button the danger's.
+  - **Archive** (a thread's menu in Threads and on its tab, its item's id `archive item`): its
+    slot, its branch and the transcript, and in the status line where the uncommitted work goes;
+    an agent working ("Claude is working. Stop it first, or wait for its turn to end; an approval
+    waiting counts as working."), Archive being Stop turn, outlined in the danger's colour and
+    without Enter: every listed agent that works (else the thread's first), each stop naming the
+    turn its agent runs (from the thread's transcript, which the dialog follows; "Reading which
+    turn runs…" until it has it), so a Stop never stops the next turn; Stopping the turn… until
+    that turn ends; a stop refused says why and Stop is on again; Archiving… with its steps in
+    words; a refusal.
+    One size in every state; Archive is Enter.
+  - **An archived thread's tab:** where the composer was, a foot of one height: "Archived at Dec 3,
+    14:29. The branch agent/2 and the transcript stay; 3 uncommitted files are kept in
+    refs/agent-stash/2. Unarchive to send messages: it takes C:/dev/zlang-pool/3 again if that
+    slot is free." (from its transcript's last archive, else without the time, the files and the
+    slot), and Unarchive. Unarchiving…, then a full pool's question in the same foot (Not now,
+    Make a slot) while the thread's tab is shown, which the question dialog then leaves to it, or
+    the refusal. Unarchive from Threads (a row's button, a menu's item) brings the tab forward
+    too. Each unarchive is kept by its thread (server and id) and its request, apart from any
+    other's; Not now ends it. Back without its saved work (only where the server said so: its
+    reply refused and the thread's transcript's last unarchive saying the work didn't go back),
+    the foot says so where the composer would be, with Copy ref name (the hidden ref; the line then says how to put the
+    work back by hand) and Continue without it (the composer, with the keys).
+  - **Project settings** (a project's menu: New thread…, Todos, Roles, Project settings…, Copy
+    path): the project's folder and server under the title, then in an area that scrolls (248
+    units at the least window, up to 520 in a taller one, one height for a window's size) its
+    sections, each field's label above it: Slots (the slot folder, the free slots kept ready, the
+    most; the pool's slots as a table, each its number, its state as a dot and a word, the thread
+    it is busy with and its branch, Remove… for a free or a broken one, a broken one's why under
+    it), New threads (base branch, mode, catch-up size), Scripts (when a slot is made, before one
+    is removed, each time a thread gets one), Agent programs (claude, codex), Environment
+    variables (a line each). The status line counts the settings changed ("1 unsaved change: it
+    applies to slots made and agents started after saving"), or says what is wrong: a count that
+    isn't one, most under the slots in use (refused before it is sent), a setting too long, a
+    refusal; Save is off with nothing changed. Remove… asks in its row (Remove, filled in the
+    danger's colour, and Keep) and in the status line, which says what the teardown does; a slot
+    removed elsewhere meanwhile ends the question.
+  - Where they depart from the boards, for the better or by the owner's word: the native title
+    bar and no tinted frame round a focused group (the owner's); Roles is one panel that follows
+    the thread focused (as Todos), not a tab a project, and Project settings is a dialog of a
+    fixed size (the owner's brief for this step), not a tab; the versions' Compare and Restore
+    and the role's actions are icons with tooltips, so the table and the head keep their room in
+    every language; the archive dialog's and the unarchive's steps are words in the status line,
+    with no progress bar (the server says no step of either until its reply, as a new thread);
+    an archived thread's transcript isn't dimmed (it reads as it was); the variables are a
+    multi-line editor, a line each, not a table with Remove and Add variable; a slot's state
+    shows no setup's output and no script's last run (the server keeps them in its log, and
+    sends neither); a copy goes to a project of the same server only: the server records where a
+    copy came from, which a save on another server couldn't; Threads' archived rows show how long
+    ago, as the others do, not a date.
+  - `desktop/manage.txt` makes the pictures (`ui/out/zultree-manage-*.png`, each in dark, light
+    and en-XA): the Roles panel, a brief edited and saved, Compare, Copy (a name taken, another),
+    Rename refused, Delete, a deleted role restored; a project's menu and its settings (Remove…
+    asked, most under the slots in use, a change counted); Archive and Archiving…, a running
+    thread's Stop turn; an archived thread's tab, Unarchiving…, the pool's question in its foot,
+    the conflict and the composer back; the least window's Roles, Copy and settings. The demo
+    answers their requests itself (`demo_manage.ctx`): roles with their versions and briefs,
+    kotor's Reviewer of five versions, an archived thread's transcript, zlang's settings. The
+    tour (`desktop/tour.txt`) ends on Roles (Compare, Copy) and zlang's settings.
 - M6 step 7 built this; M7 step 1 the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4
   the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 6 several servers, M7 step 7 the
   transcript's and the composer's look, M8 step 1 the main window's look, M8 step 2 docking, M8
-  step 6 the New thread, Add project and Add agent dialogs.
+  step 6 the New thread, Add project and Add agent dialogs, M8 step 7 Roles, archive and project
+  settings.
 - The Threads tree hangs a thread under the thread that started it (core's `Thread`'s `parent`,
   which the thread list carries since M5 step 3). `--demo N` shows made-up data on N servers (1
   to 5: This machine; a laptop that dropped, with a project 1 and a thread 1 of its own; a build
@@ -2041,7 +2149,7 @@ app, lists what differs, and changes the app (and `ui/` where it needs to).
 - [x] 4. Approvals (Approvals).
 - [x] 5. Todo lists (Todos): one list a project, groups optional and foldable.
 - [x] 6. New thread, add project, add agent (NewThread, AddProject, AddAgent).
-- [ ] 7. Archive, roles, project settings (Archive, Roles, ProjectSettings).
+- [x] 7. Archive, roles, project settings (Archive, Roles, ProjectSettings).
 - [ ] 8. Servers and devices (Servers, Devices).
 
 **Done when:** every frame and the app agree, in dark and light, and the owner is happy with how

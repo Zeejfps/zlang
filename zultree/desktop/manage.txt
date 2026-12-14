@@ -1,0 +1,216 @@
+# The Roles panel, archive and unarchive, and a project's settings, of M8 step 7 (PLAN.md §6.1,
+# §4.3, §4.8), each in its states, on the demo's three servers with thread 9 ("std: json reader",
+# in zlang on This machine) open: the main window at its default size (1440 by 900 units), then
+# at the least the app allows (760 by 480), where the panel and the dialogs still fit. The demo
+# answers what the client asks itself (demo_manage.ctx): a role's versions and briefs, a save, a
+# restore, a copy and a delete after a few frames; an archive; an unarchive that first asks
+# whether to make a slot, then brings thread 2 back without its saved work; zlang's settings. It
+# names no node by its words but the threads' titles and the demo's own names, so it runs in every
+# language and palette; run it once each, renaming the pictures after each run (-light, -en-XA):
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 3 --headless --thread 9 --app-data DIR --script zultree/desktop/manage.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-manage-*.png.
+
+frames 10
+
+# ---- Roles
+
+# Ctrl+4: Roles, hidden in the thread group as the app starts, shown there on zlang (thread 9's
+# project); its first role, Reviewer, picked: its suggestions, its brief as markdown, its three
+# versions.
+key digit_4 ctrl
+frames 8
+shot ui/out/zultree-manage-roles.png
+
+# Its brief edited (Edit: the editor, the keys in it) and a suggestion changed: the bar counts them
+# and says the version they make.
+click "edit brief"
+frames 3
+key end ctrl
+key enter
+type "- Name the test that covers each finding."
+click "role effort"
+frames 2
+key down
+key enter
+frames 3
+shot ui/out/zultree-manage-roles-edit.png
+
+# Save: Saving…, then the fourth version, yours, current.
+click "save role"
+frames 3
+shot ui/out/zultree-manage-roles-saving.png
+frames 16
+shot ui/out/zultree-manage-roles-saved.png
+
+# Compare: version 3's brief (Codex 2's) against the current one's, yours, as a diff.
+click "#3/compare"
+frames 6
+shot ui/out/zultree-manage-roles-compare.png
+click "close compare"
+frames 3
+
+# Copy to project: kotor has a Reviewer of five versions, so the copy adds a sixth (warning);
+# another name makes a new role there.
+click "copy role"
+frames 4
+shot ui/out/zultree-manage-roles-copy-taken.png
+key a ctrl
+type "Parser reviewer"
+frames 2
+shot ui/out/zultree-manage-roles-copy.png
+key enter
+frames 3
+shot ui/out/zultree-manage-roles-copying.png
+frames 16
+
+# Rename: a name another role has is refused before it is sent.
+click "rename role"
+frames 4
+key a ctrl
+type "doc writer"
+frames 2
+shot ui/out/zultree-manage-roles-rename-taken.png
+key escape
+frames 2
+
+# Delete: what it does, the danger's button.
+click "delete role"
+frames 4
+shot ui/out/zultree-manage-roles-delete.png
+key escape
+frames 2
+
+# The Deleted fold opened, Net reviewer picked: read-only, its versions with Restore.
+click "roles/#3"
+frames 3
+click "roles/#4"
+frames 6
+shot ui/out/zultree-manage-roles-deleted.png
+
+# Restore its first version: Restoring v1…, then it is back.
+click "#1/restore"
+frames 3
+shot ui/out/zultree-manage-roles-restoring.png
+frames 16
+shot ui/out/zultree-manage-roles-restored.png
+
+# ---- Project settings
+
+# zlang's menu in Threads (the Menu key on its row): New thread…, Todos, Roles, Project
+# settings…, Copy path.
+click zlang
+frames 2
+key menu
+frames 3
+shot ui/out/zultree-manage-project-menu.png
+click "project settings item"
+frames 6
+shot ui/out/zultree-manage-settings.png
+
+# Remove… on the free slot 3: asked in its row and the status line.
+click "#3/remove"
+frames 3
+shot ui/out/zultree-manage-settings-remove.png
+click "#3/remove keep"
+frames 2
+
+# Most slots under the slots in use: refused before it is sent; then a change counted.
+click most
+key a ctrl
+type "2"
+frames 2
+shot ui/out/zultree-manage-settings-most.png
+key a ctrl
+type "6"
+frames 2
+shot ui/out/zultree-manage-settings-changed.png
+key escape
+frames 2
+click zlang
+frames 2
+
+# ---- Archive
+
+# Archive… on an idle thread (its row's menu, a right click on it in Threads): the slot, the
+# branch, where the work goes.
+move 150 270
+frames 1
+down 1
+frames 1
+up 1
+frames 3
+click "archive item"
+frames 4
+shot ui/out/zultree-manage-archive.png
+click go
+frames 3
+shot ui/out/zultree-manage-archive-busy.png
+frames 16
+
+# A running thread: its agent works, Archive is Stop turn.
+move 150 186
+frames 1
+down 1
+frames 1
+up 1
+frames 3
+click "archive item"
+frames 4
+shot ui/out/zultree-manage-archive-running.png
+key escape
+frames 2
+
+# ---- Unarchive
+
+# Thread 2, archived eleven days ago: its transcript, and the box where the composer was.
+move 150 270
+frames 1
+down
+frames 1
+up
+frames 3
+click "heap: platform allocator"
+frames 8
+shot ui/out/zultree-manage-archived.png
+
+# Unarchive: Unarchiving…, then zlang's slots all in use: the box asks.
+click unarchive
+frames 3
+shot ui/out/zultree-manage-unarchiving.png
+frames 16
+shot ui/out/zultree-manage-unarchive-full.png
+
+# Make a slot: back without its saved work (a conflict): the box says where the work stays.
+click "make slot"
+frames 18
+shot ui/out/zultree-manage-unarchive-conflict.png
+click "go on"
+frames 4
+shot ui/out/zultree-manage-unarchived.png
+
+# ---- The least window
+
+resize 760 480
+frames 6
+key digit_4 ctrl
+frames 6
+shot ui/out/zultree-manage-least-roles.png
+click "copy role"
+frames 4
+shot ui/out/zultree-manage-least-copy.png
+key escape
+frames 2
+key digit_1 ctrl
+frames 3
+click zlang
+frames 2
+key menu
+frames 3
+click "project settings item"
+frames 6
+shot ui/out/zultree-manage-least-settings.png
+key escape
+frames 2

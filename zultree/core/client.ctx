@@ -230,9 +230,9 @@ namespace client {
     }
 
     // The role the last ask_read_role asked for: whether it came, the project, the role and the
-    // version, its brief, and every version's details, oldest first. `version` counts its
-    // changes.
-    struct RoleRead { request: u32, have: bool, project: u32, role: u64, version: u64, brief: list::List(u8, heap::Heap), versions: list::List(RoleVersion, heap::Heap), changes: u32 = 0 }
+    // version (`asked` the one asked for, 0 its latest; `version` the one that came), its brief,
+    // and every version's details, oldest first. `changes` counts its changes.
+    struct RoleRead { request: u32, have: bool, project: u32, role: u64, version: u64, asked: u64 = 0, brief: list::List(u8, heap::Heap), versions: list::List(RoleVersion, heap::Heap), changes: u32 = 0 }
 
     // A model an agent offers, as the server lists it (proto::Model): its id, its name, its
     // reasoning efforts (their names one after another, each ending at `ends`), the effort it
@@ -251,6 +251,18 @@ namespace client {
         // A new thread's agent's mode, model, effort and name (null and empty: the request leaves
         // them out), kept through a question as the rest is.
         mode: ?proto::Mode = null, model: [100]u8 = [0; 100], model_len: usize = 0, effort: [100]u8 = [0; 100], effort_len: usize = 0, name: [200]u8 = [0; 200], name_len: usize = 0,
+    }
+
+    // How a request of a kind a view follows by its own number came out (take_result): a stop
+    // that names its turn, an unarchive, a role's save, restore, delete, copy and a read that
+    // failed; done, or refused with why (DROPPED where the connection dropped before its reply),
+    // and the role a role's request saved (`made`, 0: none). Its kind's answer (get_answer) is
+    // only its kind's last, which another request of the kind takes over.
+    struct RequestResult { request: u32, asked: Asked, ok: bool, why: [512]u8 = [0; 512], why_len: usize = 0, made: u64 = 0 }
+
+    // Whether requests of `asked` come out as RequestResults.
+    fn is_followed_kind { asked: Asked } -> bool {
+        return match asked { stop | unarchive | save_role | restore_role | delete_role | copy_role | read_role => true, else => false }
     }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
@@ -377,6 +389,7 @@ namespace client {
         pictures_version: u32,                          // counts the changes to `fetched`
         files: Files,                                   // the files the last ask_list_files asked for
         send_results: list::List(SendResult, heap::Heap),   // how each send came out, until taken
+        results: list::List(RequestResult, heap::Heap),     // how each followed request came out (is_followed_kind), until taken
         todo_results: list::List(TodoResult, heap::Heap),   // how each change_todos came out, until taken
     }
 
@@ -425,6 +438,7 @@ namespace client {
             pictures_version = 0,
             files = Files{ text = list::new(u8){ realloc = heap::alloc, heap }, why = list::new(u8){ realloc = heap::alloc, heap }, .. },
             send_results = list::new(SendResult){ realloc = heap::alloc, heap },
+            results = list::new(RequestResult){ realloc = heap::alloc, heap },
             todo_results = list::new(TodoResult){ realloc = heap::alloc, heap },
         }
     }
@@ -537,6 +551,7 @@ namespace client {
             _ = take_pending{ &client, request = p.request }
             if p.asked == Asked::send { try add_send_result{ &client, request = p.request, ok = false, why = SEND_LOST } }
             if p.asked == Asked::change_todos { try add_todo_result{ &client, request = p.request, ok = false, why = DROPPED } }
+            if is_followed_kind{ asked = p.asked } { try add_result{ &client, request = p.request, asked = p.asked, ok = false, why = DROPPED, made = 0 } }
             // A revert whose reply was lost: the dialog stops waiting, and says why (the
             // transcript says whether it was done).
             if p.asked == Asked::revert and p.request == client.reverting.request and not client.reverting.done {
@@ -570,6 +585,28 @@ namespace client {
         }
         if client.changes.more != 0 and not sync::with{ guarded = &mailbox, run = is_carried{ link = client.link, request = client.changes.more, _ } } { client.changes.more = 0 }
         try ask_diff_pages{ &client, &mailbox, &mem }
+    }
+
+    fn add_result { mut client: Client, request: u32, asked: Asked, ok: bool, why: []u8, made: u64 } -> ! {
+        let mut r = RequestResult{ request, asked, ok, made, .. }
+        let mut n = @min(why.len, r.why.len)
+        while n > 0 and n < why.len and not utf8::is_boundary{ s = utf8::of{ chars = why }, i = n } { n = n - 1 }
+        for c at i in why[..n] { r.why[i] = c }
+        r.why_len = n
+        try list::push{ list = &client.results, item = r }
+    }
+
+    // How request `request` came out, once; null before its reply (and for a request of a kind
+    // that isn't followed so).
+    fn take_result { mut client: Client, request: u32 } -> ?RequestResult {
+        let items = list::items{ list = client.results }
+        for r at i in items {
+            if r.request != request { continue }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &client.results }
+            return r
+        }
+        return null
     }
 
     fn add_send_result { mut client: Client, request: u32, ok: bool, why: []u8 } -> ! {
@@ -937,6 +974,7 @@ namespace client {
                     return
                 }
                 if asked == Asked::send { try add_send_result{ &client, request, ok = error == null, why = error ifnull "" } }
+                if is_followed_kind{ asked } and (asked != Asked::read_role or error != null) { try add_result{ &client, request, asked, ok = error == null, why = error ifnull "", made = made ifnull 0 } }
                 if asked == Asked::change_todos { try add_todo_result{ &client, request, ok = error == null, why = error ifnull "" } }
                 // An answer taken: the card says it was this client's. Refused (answered already,
                 // by another client or the server, or the thread gone): its card stops waiting
@@ -2679,10 +2717,12 @@ namespace client {
     }
 
     // Stops agent `agent`'s turn `turn`, only if it is that turn the agent runs when the server
-    // takes the request (a Stop that names its turn: never the agent's next).
-    fn ask_stop_turn { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, turn: u32 } -> ! {
+    // takes the request (a Stop that names its turn: never the agent's next). The request's
+    // number: its result comes for take_result.
+    fn ask_stop_turn { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, turn: u32 } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::stop, thread, turn, .. } }
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::stop{ request, thread, agent, turn } }
+        return request
     }
 
     // Stops the running turn of each agent of the thread that is working.
@@ -2841,9 +2881,11 @@ namespace client {
     // suggestions (null: none). The request's number; the role's id comes back for
     // take_made_role, and why it was refused in the reply (get_answer). Renaming is saving with
     // another name.
-    fn ask_save_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, mode: ?proto::Mode } -> !u32 {
+    // `base`: the version the save was made from (null: any): the server refuses it once the
+    // role's latest is another.
+    fn ask_save_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?proto::Agent, model: ?[]u8, effort: ?[]u8, mode: ?proto::Mode, base: ?u64 } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::save_role, project, .. } }
-        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::save_role{ request, project, role, name, brief, agent, model, effort, mode } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::save_role{ request, project, role, name, brief, agent, model, effort, mode, base } }
         return request
     }
 
@@ -2861,11 +2903,12 @@ namespace client {
         return request
     }
 
-    // Copies the role's version `version` (null: its latest) to project `to`; the role it made
-    // or added a version to there comes back for take_made_role.
-    fn ask_copy_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: ?u64, to: u32 } -> !u32 {
+    // Copies the role's version `version` (null: its latest) to project `to`, named `name` there
+    // (null: the version's own name); the role it made or added a version to there comes back for
+    // take_made_role.
+    fn ask_copy_role { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, role: u64, version: ?u64, to: u32, name: ?[]u8 } -> !u32 {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::copy_role, project, .. } }
-        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::copy_role{ request, project, role, version, to } }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::copy_role{ request, project, role, version, to, name } }
         return request
     }
 
@@ -2878,6 +2921,7 @@ namespace client {
         r.have = false
         r.project = project
         r.role = role
+        r.asked = version ifnull 0
         r.changes = r.changes +% 1
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::read_role{ request, project, role, version } }
     }

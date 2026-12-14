@@ -6,7 +6,8 @@
 //    and the program gets one `woken` and one tick, and draws nothing for it;
 //  - many wakes from a task before the loop runs cost one turn with one `woken`, with two windows
 //    open; the next wake after that turn is a turn again;
-//  - a tick the program asked for (`ask_tick`) ends a wait that had no end at its time.
+//  - a tick the program asked for (`ask_tick`) ends a wait that had no end at its time;
+//  - a quit is the program's to decide where the desk asks it (`ask_quit`), else the loop's.
 //
 // Where SDL opens no OpenGL window, each test is skipped, with the reason.
 //
@@ -120,6 +121,64 @@ fn a_tick_asked_for_ends_a_wait_with_no_end { mut t: Test, mut io: Io, mut fs: F
     let waited = ui_sdl::get_seconds{ &sdl } - start
     @expect(&t, waited >= 0.09 and waited < 1.0)
     @expect(&t, seen.ticks == 1 and seen.woken == 0 and desk.tick_at == 0.0)
+}
+
+// What the program answers a quit it is asked (desk.ask_quit): whether it saw one, and whether
+// its reply quits.
+struct QuitSeen { asked: u32 = 0, quit: bool = false }
+
+fn answer_quit {
+    mut seen: QuitSeen,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+} -> ui_desk::Reply {
+    if turn is event{ event } { if event is quit { seen.asked = seen.asked + 1 } }
+    return ui_desk::Reply{ quit = seen.quit, .. }
+}
+
+// The system's quit pushed into SDL's queue, as the OS sends it.
+fn push_quit { mut sdl: ui_sdl::Sdl } {
+    let mut raw: ui_sdl::RawEvent
+    raw.padding = [0; 56]
+    raw.kind = ui_sdl::QUIT
+    _ = ui_sdl::push_event{ waking = &sdl, raw, coalesce = false }
+}
+
+// A desk that asks its program (desk.ask_quit): the system's quit comes to it as an event and the
+// loop goes on until a reply quits; one that doesn't ends at the quit by itself.
+#test
+fn a_quit_is_the_programs_to_decide_when_it_asks { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    settle{ &desk, &sdl, &io, &fs, uis = uis[..], &seen }
+    desk.ask_quit = true
+    let mut asked = QuitSeen{ .. }
+    push_quit{ &sdl }
+    _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = answer_quit{ seen = &asked, _ } }
+    // asked, and the loop goes on: the program said no
+    @expect(&t, asked.asked == 1 and not desk.quit)
+    asked.quit = true
+    push_quit{ &sdl }
+    _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = answer_quit{ seen = &asked, _ } }
+    @expect(&t, asked.asked == 2 and desk.quit)
+}
+
+// A desk that doesn't ask (the default): the system's quit ends the loop by itself, the program
+// never asked.
+#test
+fn a_quit_ends_the_loop_when_the_desk_asks_none { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    settle{ &desk, &sdl, &io, &fs, uis = uis[..], &seen }
+    let mut asked = QuitSeen{ .. }
+    push_quit{ &sdl }
+    _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = answer_quit{ seen = &asked, _ } }
+    @expect(&t, asked.asked == 0 and desk.quit)
 }
 
 // A copy longer than the host's clipboard buffer (a Ui's Capacity.copy may be larger than any

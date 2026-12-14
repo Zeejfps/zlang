@@ -255,20 +255,69 @@ namespace role_tests {
         _ = try role::save{ &threads, &value, &fs, &mem, data, project = 2, role = null, c = plain{ name = "Theirs", brief = "t" }, by = proto::By::you, time = TIME }
         _ = try save{ &threads, &value, &fs, &mem, data, role = null, c = role::Content{ name = "Reviewer", brief = "v1", agent = proto::Agent::claude, model = "", effort = "", mode = null } }
         _ = try save{ &threads, &value, &fs, &mem, data, role = 1, c = plain{ name = "Reviewer", brief = "v2" } }
-        let copied = try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, by = proto::By::you, time = TIME }
+        let copied = try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, name = null, by = proto::By::you, time = TIME }
         @expect(&t, copied.id == 2 and copied.n == 1 and copied.made)
         let v = try latest_of{ value, project = 2, id = 2 }
         let brief: []u8 = v.brief
         @expect(&t, brief == "v2" and v.copied == proto::RoleSource{ project = 1, role = 1, version = 2 })
-        @expect(&t, not (try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, by = proto::By::you, time = TIME }).made)
-        let old = try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = 1, to = 2, by = proto::By::you, time = TIME }
+        @expect(&t, not (try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, name = null, by = proto::By::you, time = TIME }).made)
+        let old = try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = 1, to = 2, name = null, by = proto::By::you, time = TIME }
         @expect(&t, old.id == 2 and old.n == 2)
         let w = try latest_of{ value, project = 2, id = 2 }
         let wb: []u8 = w.brief
         @expect(&t, wb == "v1" and w.agent == proto::Agent::claude and w.copied == proto::RoleSource{ project = 1, role = 1, version = 1 })
-        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 1, by = proto::By::you, time = TIME } is role::same_project)
-        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 9, by = proto::By::you, time = TIME } is hub::no_project)
-        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = 7, to = 2, by = proto::By::you, time = TIME } is role::no_version)
+        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 1, name = null, by = proto::By::you, time = TIME } is role::same_project)
+        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 9, name = null, by = proto::By::you, time = TIME } is hub::no_project)
+        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = 7, to = 2, name = null, by = proto::By::you, time = TIME } is role::no_version)
+    }
+
+    // A save that names the version it was made from: taken while that is the latest; refused,
+    // the role as it was, once another version came since; one that names none, taken.
+    #test
+    fn a_save_from_an_old_version_is_refused { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try todo_tests::path_of{ &t, &mem, name = "role_save_from_data" }
+        let mut value = hub::new{ heap = &h }
+        try todo_tests::make_hub{ &threads, &value, &fs, &mem, data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer hub::close_files{ &value, &fs }
+        _ = try save{ &threads, &value, &fs, &mem, data, role = null, c = plain{ name = "R", brief = "v1" } }
+        let two = try role::save_from{ &threads, &value, &fs, &mem, data, project = 1, role = 1, c = plain{ name = "R", brief = "v2" }, base = 1, by = proto::By::you, time = TIME }
+        @expect(&t, two.n == 2 and two.made)
+        @expect(&t, role::save_from{ &threads, &value, &fs, &mem, data, project = 1, role = 1, c = plain{ name = "R", brief = "stale" }, base = 1, by = proto::By::you, time = TIME } is role::moved_on{ role == 1, latest == 2 })
+        let v = try latest_of{ value, project = 1, id = 1 }
+        let brief: []u8 = v.brief
+        @expect(&t, v.n == 2 and brief == "v2")
+        @expect(&t, (try role::save_from{ &threads, &value, &fs, &mem, data, project = 1, role = 1, c = plain{ name = "R", brief = "over" }, base = null, by = proto::By::you, time = TIME }).n == 3)
+    }
+
+    // A copy named there: a new role of that name (the brief and suggestions the version's);
+    // named as a role there is (the case of its letters aside), a version of that role; a name out
+    // of bounds, refused.
+    #test
+    fn a_role_is_copied_under_another_name { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let data = try todo_tests::path_of{ &t, &mem, name = "role_copy_name_data" }
+        let mut value = hub::new{ heap = &h }
+        try todo_tests::make_hub{ &threads, &value, &fs, &mem, data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer hub::close_files{ &value, &fs }
+        _ = try role::save{ &threads, &value, &fs, &mem, data, project = 2, role = null, c = plain{ name = "Theirs", brief = "t" }, by = proto::By::you, time = TIME }
+        _ = try save{ &threads, &value, &fs, &mem, data, role = null, c = role::Content{ name = "Reviewer", brief = "mine", agent = proto::Agent::codex, model = "", effort = "", mode = proto::Mode::plan } }
+        let named = try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, name = "Parser reviewer", by = proto::By::you, time = TIME }
+        @expect(&t, named.id == 2 and named.n == 1 and named.made and named.fresh)
+        let v = try latest_of{ value, project = 2, id = 2 }
+        let vname: []u8 = v.name
+        let vbrief: []u8 = v.brief
+        @expect(&t, vname == "Parser reviewer" and vbrief == "mine" and v.agent == proto::Agent::codex and v.mode == proto::Mode::plan)
+        @expect(&t, v.copied == proto::RoleSource{ project = 1, role = 1, version = 1 })
+        let onto = try role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, name = "THEIRS", by = proto::By::you, time = TIME }
+        @expect(&t, onto.id == 1 and onto.n == 2 and onto.made)
+        let w = try latest_of{ value, project = 2, id = 1 }
+        let wname: []u8 = w.name
+        let wbrief: []u8 = w.brief
+        @expect(&t, wname == "THEIRS" and wbrief == "mine")
+        @expect(&t, role::copy{ &threads, &value, &fs, &mem, data, project = 1, role = 1, version = null, to = 2, name = "", by = proto::By::you, time = TIME } is role::bad_role)
     }
 
     // Every connection is sent each project's roles (deleted ones too) as it starts, and again

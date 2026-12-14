@@ -1,0 +1,370 @@
+// Archive, unarchive and a project's settings as M8 step 7 left them (pool.ctx, PLAN.md §4.8,
+// §6.1): the archive dialog one size in every state, with Stop turn while an agent works; an
+// archived thread's box saying when and what was kept, asking the pool's question itself while its
+// tab shows (the question dialog stays away), and an unarchive's conflict until it is set aside;
+// the settings counted, refused before they are sent, a slot's Remove… asked in its row, and the
+// dialog inside the least window the app allows.
+
+use std::{Mem, Test, Threads, heap, sync}
+
+namespace manage_tests {
+    struct Pane { ui: ui::Ui, d: ui_test::Driver }
+
+    fn make_pane { heap: *mut heap::Heap, width: i32, height: i32 } -> !Pane {
+        let mut pane_ui = try make_transcript_ui{ heap }
+        ui::give_heap{ ui = &pane_ui, heap }
+        return Pane{ ui = pane_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap, width, height, scale = 1.0, dt = 0.125, clipboard = 4096 } }
+    }
+
+    fn make_app { heap: *mut heap::Heap } -> !desk::App {
+        let mut app = try make_test_app{ heap }
+        app.now = 20 * desk::DAY_MS
+        try desk::add_demo_data{ &app, servers = 1, down = false }
+        return app
+    }
+
+    // The dialogs of the pool, and thread `box`'s foot where its composer is (0: none), as a frame
+    // draws them.
+    fn show { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, foot: u64, mut ui: ui::Ui } {
+        if foot != 0 {
+            let thread = desk::ThreadRef{ id = foot, .. }
+            if desk::has_unarchive_conflict{ app, thread } { desk::show_unarchive_conflict{ &ui, &app, thread } } else { desk::show_archived_box{ &ui, &app, &mailbox, &mem, thread } }
+        }
+        desk::show_archive_dialog{ &ui, &app, &mailbox, &mem }
+        desk::show_project_settings{ &ui, &app, &mailbox, &mem }
+        desk::show_question{ &ui, &app, &mailbox, &mem }
+    }
+
+    fn step { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, foot: u64, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &p.d, ui = &p.ui, show = show{ &app, &mailbox, &mem, foot, _ } } }
+    }
+
+    fn click { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, foot: u64, path: []u8 } -> bool {
+        let done = ui_test::click{ d = &p.d, ui = &p.ui, path, show = show{ &app, &mailbox, &mem, foot, _ } }
+        step{ &p, &app, &mailbox, &mem, foot, count = 2 }
+        return done
+    }
+
+    fn take_sent { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ![]mut u8 {
+        return try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+    }
+
+    // The archive dialog: where the work goes; Archive sends it, Archiving… until the reply; a
+    // refusal in the line; one size in each. A thread whose agent works: Stop turn (outlined)
+    // stops its first agent (the demo's thread 12 is listed without its agents), the line saying
+    // so until it is idle.
+    #test
+    fn the_archive_dialog_keeps_its_size_in_every_state { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 1000, height = 700 }
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 3, .. } }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        let size = find_rect{ ui = p.ui, path = "archive" }
+        @expect(&t, count_text_with{ ui = p.ui, part = "refs/agent-stash/3" } == 1)
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 0, path = "go" })
+        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        @expect(&t, sent == "{\"type\":\"archive\",\"request\":1,\"thread\":3}\n")
+        @expect(&t, count_text_with{ ui = p.ui, part = "Archiving" } >= 1 and find_rect{ ui = p.ui, path = "archive" } == size)
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"can't reset the slot: locked\"}" }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "can't reset the slot" } == 1 and find_rect{ ui = p.ui, path = "archive" } == size)
+        // a running thread
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 12, .. } }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "is working" } == 1 and count_text_with{ ui = p.ui, part = "Stop turn" } == 1)
+        @expect(&t, find_rect{ ui = p.ui, path = "archive" } == size)
+        _ = try take_sent{ &mailbox, &mem }
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 0, path = "go" })
+        let stop: []u8 = try take_sent{ &mailbox, &mem }
+        // its turn named (4, its transcript's), never the agent's next
+        @expect(&t, stop == "{\"type\":\"stop\",\"request\":2,\"thread\":12,\"agent\":1,\"turn\":4}\n")
+        @expect(&t, count_text_with{ ui = p.ui, part = "Stopping the turn" } == 1 and has_node_flag{ ui = p.ui, path = "go", flag = ui::NODE_DISABLED })
+        // idle: Archive again
+        for &th in std::list::items{ list = desk::find_client{ &app, server = 0 }.threads } { if th.id == 12 { th.running = false } }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "refs/agent-stash/12" } == 1 and app.archive_stops.len == 0)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // An archived thread's box says when it was archived, its branch, the files kept and where,
+    // and the slot it takes again, from its transcript's archive.
+    #test
+    fn the_archived_box_says_what_was_kept { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 1000, height = 700 }
+        step{ &p, &app, &mailbox, &mem, foot = 2, count = 3 }
+        let said = find_labeled{ ui = p.ui, label = "archived status" } ifnull { return missing_node }
+        _ = said
+        @expect(&t, count_text_with{ ui = p.ui, part = "Archived at" } == 1)
+        @expect(&t, count_text_with{ ui = p.ui, part = "3 uncommitted files are kept in refs/agent-stash/2" } == 1 or count_text_with{ ui = p.ui, part = "3 uncommitted files" } == 1)
+        @expect(&t, ui::find_node{ ui = p.ui, path = "unarchive" } != null)
+        // a thread whose transcript has no archive: the words without them
+        step{ &p, &app, &mailbox, &mem, foot = 4, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "Archived. The branch agent/4" } == 1)
+    }
+
+    // The pool full as a shown thread unarchives: its box asks (Not now, Make a slot), the
+    // question dialog stays away; Make a slot sends it again with `more`.
+    #test
+    fn the_archived_box_asks_the_pools_question_itself { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 1000, height = 700 }
+        let thread = desk::ThreadRef{ id = 2, .. }
+        desk::show_thread{ &app, &mailbox, &mem, thread }
+        _ = try take_sent{ &mailbox, &mem }
+        step{ &p, &app, &mailbox, &mem, foot = 2, count = 2 }
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 2, path = "unarchive" })
+        @expect(&t, count_text_with{ ui = p.ui, part = "Unarchiving" } >= 1)
+        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        @expect(&t, sent == "{\"type\":\"unarchive\",\"request\":1,\"thread\":2,\"more\":false}\n")
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+        step{ &p, &app, &mailbox, &mem, foot = 2, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "All 4 of zlang's slots are in use" } == 1)
+        @expect(&t, ui::find_node{ ui = p.ui, path = "question" } == null and desk::find_question_server{ app } == null)
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 2, path = "make slot" })
+        let again: []u8 = try take_sent{ &mailbox, &mem }
+        @expect(&t, again == "{\"type\":\"unarchive\",\"request\":2,\"thread\":2,\"more\":true}\n")
+        // the tab closed: the question dialog asks it instead
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":5,\"most\":4}}" }
+        let tab = desk::find_thread_tab{ tabs = app.tabs, thread } ifnull { return missing_node }
+        @require(&t, ui::close_dock_tab{ layout = &app.layouts.layout, tab })
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        @expect(&t, ui::find_node{ ui = p.ui, path = "question" } != null)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // An unarchive whose saved work didn't go back: the thread is live, and its foot says why
+    // until Continue without it; Copy ref name copies the hidden ref and says how to use it.
+    #test
+    fn a_conflict_shows_until_it_is_set_aside { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 1000, height = 700 }
+        let thread = desk::ThreadRef{ id = 2, .. }
+        desk::ask_unarchive{ &app, &mailbox, &mem, thread }
+        for &th in std::list::items{ list = desk::find_client{ &app, server = 0 }.threads } { if th.id == 2 { th.archived = false } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"the saved work didn't go back: it conflicts in std/heap.ctx; it stays in refs/agent-stash/2\"}" }
+        desk::follow_unarchives{ &app }
+        // the reply alone isn't the server saying so: its transcript's unarchive is
+        @expect(&t, not desk::has_unarchive_conflict{ app, thread })
+        try add_unarchived{ &app, restored = false }
+        @expect(&t, desk::has_unarchive_conflict{ app, thread })
+        step{ &p, &app, &mailbox, &mem, foot = 2, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "The thread is back without its saved work" } == 1)
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 2, path = "copy ref" })
+        @expect(&t, count_text_with{ ui = p.ui, part = "is copied" } == 1)
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 2, path = "go on" })
+        @expect(&t, not desk::has_unarchive_conflict{ app, thread } and app.composer_focus == thread)
+    }
+
+    // Thread 2's transcript takes an `unarchived` event (its work `restored` or not), as the
+    // server writes it before its reply.
+    fn add_unarchived { mut app: desk::App, restored: bool } -> ! {
+        let c = desk::find_client{ &app, server = 0 }
+        let tr = client::find_transcript{ client = c.*, thread = 2 } ifnull { return missing_node }
+        tr.received = tr.received + 1
+        try client::apply_event{ client = c.*, entries = &tr.entries, n = tr.received, agent = 0, time = app.now, event = proto::Event::unarchived{ slot = "C:/dev/zlang-pool/3", restored } }
+    }
+
+    // The settings changed are counted, a field at a time; most under the slots in use (three of
+    // zlang's) is refused before it is sent; nothing changed, Save is off.
+    #test
+    fn counts_and_checks_the_settings { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 1000, height = 800 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{\"ready\":1,\"most\":5,\"env\":[\"A=1\",\"B=2\"],\"mode\":\"auto_edit\"}}" }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        let s = desk::get_client{ app, server = 0 }.settings
+        @expect(&t, desk::count_settings_changes{ fields = app.fields, s } == 0 and has_node_flag{ ui = p.ui, path = "save", flag = ui::NODE_DISABLED })
+        let size = find_rect{ ui = p.ui, path = "project settings" }
+        // the variables as lines: spaces and empty lines aside, the same
+        try ui::set_edit_text{ edit = &app.fields.env, text = "  A=1\n\nB=2  \n" }
+        @expect(&t, desk::count_settings_changes{ fields = app.fields, s } == 0)
+        try ui::set_edit_text{ edit = &app.fields.env, text = "A=1" }
+        app.fields.mode = proto::Mode::ask
+        @expect(&t, desk::count_settings_changes{ fields = app.fields, s } == 2)
+        // most under the three slots in use
+        _ = desk::set_field{ field = &app.fields.most, text = "2" }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "can't be fewer than the 3 slots in use" } == 1)
+        @expect(&t, has_node_flag{ ui = p.ui, path = "save", flag = ui::NODE_DISABLED } and find_rect{ ui = p.ui, path = "project settings" } == size)
+        _ = desk::set_field{ field = &app.fields.most, text = "6" }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "3 unsaved changes" } == 1 and not has_node_flag{ ui = p.ui, path = "save", flag = ui::NODE_DISABLED })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Remove… on a free slot asks in its row and the line, sending nothing; Keep takes it back;
+    // Remove sends it, Removing slot 3… until the reply.
+    #test
+    fn a_slots_remove_asks_in_its_row { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 1000, height = 900 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{}}" }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        _ = try take_sent{ &mailbox, &mem }
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 0, path = "#3/remove" })
+        @expect(&t, app.fields.confirm == 3 and count_text_with{ ui = p.ui, part = "Remove slot 3?" } == 1)
+        let none: []u8 = try take_sent{ &mailbox, &mem }
+        @expect(&t, none == "")
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 0, path = "#3/remove keep" })
+        @expect(&t, app.fields.confirm == 0)
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 0, path = "#3/remove" })
+        @require(&t, click{ &p, &app, &mailbox, &mem, foot = 0, path = "#3/remove yes" })
+        let sent: []u8 = try take_sent{ &mailbox, &mem }
+        @expect(&t, sent == "{\"type\":\"remove_slot\",\"request\":2,\"project\":1,\"slot\":3,\"discard\":0}\n")
+        @expect(&t, count_text_with{ ui = p.ui, part = "Removing slot 3" } == 1)
+    }
+
+    // The settings, the archive dialog and Rename fit the least window the app allows.
+    #test
+    fn the_dialogs_fit_the_least_window { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_pane{ heap = &h, width = 760, height = 480 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{}}" }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        let r = find_rect{ ui = p.ui, path = "project settings" }
+        @expect(&t, r.w > 0 and r.x >= 0 and r.y >= 0 and r.x + r.w <= 760 and r.y + r.h <= 480)
+        app.configuring_project = false
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 12, .. } }
+        step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        let a = find_rect{ ui = p.ui, path = "archive" }
+        @expect(&t, a.w > 0 and a.x >= 0 and a.y >= 0 and a.x + a.w <= 760 and a.y + a.h <= 480)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+}
+
+// The Codex review of M8 step 7: a test a finding (its number), each failing before its fix.
+namespace manage_review_tests {
+    // #11: Stop waits for the turn the agent runs to be known (the thread followed while the
+    // dialog is open), then names it.
+    #test
+    fn stop_waits_to_name_its_turn { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try manage_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try manage_tests::make_pane{ heap = &h, width = 1000, height = 700 }
+        // thread 3 working, its transcript not read yet
+        for &th in std::list::items{ list = desk::find_client{ &app, server = 0 }.threads } { if th.id == 3 { th.running = true } }
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 3, .. } }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        @expect(&t, has_node_flag{ ui = p.ui, path = "go", flag = ui::NODE_DISABLED } and count_text_with{ ui = p.ui, part = "Reading which turn runs" } == 1)
+        let asked: []u8 = try manage_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, has_part{ text = asked, part = "\"thread\":3" } and not has_part{ text = asked, part = "\"type\":\"stop\"" })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":3,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":7}}]}" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @require(&t, manage_tests::click{ &p, &app, &mailbox, &mem, foot = 0, path = "go" })
+        let stop: []u8 = try manage_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, has_part{ text = stop, part = "\"thread\":3,\"agent\":1,\"turn\":7}" })
+    }
+
+    // #14: a Stop the server refuses: said, and Stop is on again.
+    #test
+    fn a_refused_stop_turns_stop_back_on { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try manage_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try manage_tests::make_pane{ heap = &h, width = 1000, height = 700 }
+        desk::open_archive{ &app, thread = desk::ThreadRef{ id = 12, .. } }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        _ = try manage_tests::take_sent{ &mailbox, &mem }
+        @require(&t, manage_tests::click{ &p, &app, &mailbox, &mem, foot = 0, path = "go" })
+        @expect(&t, has_node_flag{ ui = p.ui, path = "go", flag = ui::NODE_DISABLED })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"agent 1 runs turn 5, not turn 4\"}" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @expect(&t, count_text_with{ ui = p.ui, part = "runs turn 5, not turn 4" } == 1 and not has_node_flag{ ui = p.ui, path = "go", flag = ui::NODE_DISABLED })
+    }
+
+    // #12: another thread's unarchive doesn't take the first's conflict away; each is its own.
+    #test
+    fn another_unarchive_keeps_a_conflict_shown { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try manage_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let a = desk::ThreadRef{ id = 2, .. }
+        desk::ask_unarchive{ &app, &mailbox, &mem, thread = a }
+        for &th in std::list::items{ list = desk::find_client{ &app, server = 0 }.threads } { if th.id == 2 { th.archived = false } }
+        try manage_tests::add_unarchived{ &app, restored = false }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"the saved work didn't go back\"}" }
+        desk::follow_unarchives{ &app }
+        @require(&t, desk::has_unarchive_conflict{ app, thread = a })
+        desk::ask_unarchive{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. } }
+        desk::follow_unarchives{ &app }
+        @expect(&t, desk::has_unarchive_conflict{ app, thread = a } and desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 4, .. } })
+    }
+
+    // #13: Not now on a full pool's question ends that unarchive: unarchived elsewhere later,
+    // the thread shows no conflict.
+    #test
+    fn not_now_leaves_no_false_conflict { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try manage_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try manage_tests::make_pane{ heap = &h, width = 1000, height = 700 }
+        let thread = desk::ThreadRef{ id = 2, .. }
+        desk::show_thread{ &app, &mailbox, &mem, thread }
+        desk::ask_unarchive{ &app, &mailbox, &mem, thread }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 2, count = 2 }
+        @require(&t, manage_tests::click{ &p, &app, &mailbox, &mem, foot = 2, path = "not now" })
+        @expect(&t, desk::find_unarchive{ app, thread } == null)
+        // another client unarchives it, its work back
+        for &th in std::list::items{ list = desk::find_client{ &app, server = 0 }.threads } { if th.id == 2 { th.archived = false } }
+        try manage_tests::add_unarchived{ &app, restored = true }
+        @expect(&t, not desk::has_unarchive_conflict{ app, thread })
+    }
+
+    // #15: a slot whose Remove… asks is removed elsewhere: the question goes, Save comes back.
+    #test
+    fn a_slot_removed_elsewhere_ends_its_question { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try manage_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try manage_tests::make_pane{ heap = &h, width = 1000, height = 900 }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{}}" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        @require(&t, manage_tests::click{ &p, &app, &mailbox, &mem, foot = 0, path = "#3/remove" })
+        _ = desk::set_field{ field = &app.fields.ready, text = "2" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @require(&t, app.fields.confirm == 3 and has_node_flag{ ui = p.ui, path = "save", flag = ui::NODE_DISABLED })
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"C:/dev/zlang\",\"slots\":[{\"n\":1,\"path\":\"C:/dev/zlang-pool/1\",\"state\":\"busy\",\"thread\":9}]},{\"id\":2,\"path\":\"C:/dev/kotor\"}]}" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 2 }
+        @expect(&t, app.fields.confirm == 0 and not has_node_flag{ ui = p.ui, path = "save", flag = ui::NODE_DISABLED })
+    }
+
+    // The review's note: the settings' area is pixels from the window's pixels, never pixels
+    // turned back into units: at scale 1.5 in the least window it is the least's pixels, and the
+    // dialog fits.
+    #test
+    fn the_settings_area_is_whole_pixels_at_any_scale { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try manage_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut pane_ui = try make_transcript_ui{ heap = &h }
+        ui::give_heap{ ui = &pane_ui, heap = &h }
+        let mut p = manage_tests::Pane{ ui = pane_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1140, height = 720, scale = 1.5, dt = 0.125, clipboard = 4096 } }
+        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{}}" }
+        manage_tests::step{ &p, &app, &mailbox, &mem, foot = 0, count = 3 }
+        @expect(&t, desk::get_settings_area{ ui = p.ui } == ui::to_pixels{ ui = p.ui, length = desk::SETTINGS_AREA })
+        let r = find_rect{ ui = p.ui, path = "project settings" }
+        @expect(&t, r.w > 0 and r.y >= 0 and r.y + r.h <= 720)
+    }
+}

@@ -121,7 +121,7 @@ namespace desk {
         // Closed while the server works: it goes on, the dialog no more.
         if not open { app.revert.open = false }
         // Stop names its turn: the server stops it only if it still runs, never the agent's next.
-        if let run = stop { client::ask_stop_turn{ client = find_client{ &app, server = dialog.thread.server }, &mailbox, &mem, thread = dialog.thread.id, agent = run.agent, turn = run.turn } iferr {} }
+        if let run = stop { _ = client::ask_stop_turn{ client = find_client{ &app, server = dialog.thread.server }, &mailbox, &mem, thread = dialog.thread.id, agent = run.agent, turn = run.turn } iferr { 0 } }
         if go {
             client::send_revert{ client = find_client{ &app, server = dialog.thread.server }, &mailbox, &mem, thread = dialog.thread.id, turn = dialog.turn, undo = dialog.undo } iferr { return }
             app.revert.request = get_client{ app, server = dialog.thread.server }.reverting.request

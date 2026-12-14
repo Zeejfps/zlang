@@ -206,6 +206,15 @@ namespace desk {
         return app.todos.project
     }
 
+    // The Todos panel shown on `project` (a project's menu in Threads), focused.
+    fn open_todos { mut app: App, project: ProjectRef } {
+        if app.todos.project != project {
+            app.todos.project = project
+            app.todos.changes = app.todos.changes +% 1
+        }
+        focus_panel{ &app, tab = TAB_TODOS }
+    }
+
     // ---- folds
 
     // Whether group `group` of `project` is folded in this app (settings.ctx).

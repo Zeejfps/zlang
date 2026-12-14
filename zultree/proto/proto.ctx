@@ -33,8 +33,10 @@ namespace proto {
     // revert's progress, a revert undone, and a stop that names its turn. 16: a welcome and a
     // paired name the server's machine (PLAN.md §5.2), so a client names a server it adds. 17: a
     // project has one todo list (§4.4): no lists, an item at the top level or in a group, and a
-    // group deleted with its items or without.
-    const VERSION: u32 = 17
+    // group deleted with its items or without. 18: a role copied to another project may be
+    // named there (copy_role's `name`), and a role's save names the version it was made from
+    // (save_role's `base`).
+    const VERSION: u32 = 18
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -186,16 +188,19 @@ namespace proto {
         change_todos{ request: u32, project: u32, change: TodoChange },
         // Saves a version of the project's role `role` (null: a new role), its name, brief and
         // suggestions (null: none; PLAN.md §4.3): answered with a reply, its `made` the role's id. A version
-        // the same as the role's latest makes none. Renaming is saving with another name.
-        save_role{ request: u32, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?Agent, model: ?[]u8, effort: ?[]u8, mode: ?Mode },
+        // the same as the role's latest makes none. Renaming is saving with another name. `base`:
+        // the version the save was made from (null: any); a role whose latest is another is
+        // refused, so a save never goes over a version its sender didn't see.
+        save_role{ request: u32, project: u32, role: ?u64, name: []u8, brief: []u8, agent: ?Agent, model: ?[]u8, effort: ?[]u8, mode: ?Mode, base: ?u64 },
         // Makes the role's version `version` its latest again, as a new version.
         restore_role{ request: u32, project: u32, role: u64, version: u64 },
         // Deletes the role: a new version that says so. Its versions are kept, and restoring one
         // brings it back.
         delete_role{ request: u32, project: u32, role: u64 },
-        // Copies the role's version `version` (null: its latest) to project `to`: a new version of
-        // that project's role of the same name, or a new role. The reply's `made`: that role's id.
-        copy_role{ request: u32, project: u32, role: u64, version: ?u64, to: u32 },
+        // Copies the role's version `version` (null: its latest) to project `to`, named `name`
+        // there (null: the version's own name): a new version of that project's role of that
+        // name, or a new role. The reply's `made`: that role's id.
+        copy_role{ request: u32, project: u32, role: u64, version: ?u64, to: u32, name: ?[]u8 },
         // Asks for the role's version `version` (null: its latest) with its brief, and every
         // version's details: answered `role`, or a reply with an error.
         read_role{ request: u32, project: u32, role: u64, version: ?u64 },

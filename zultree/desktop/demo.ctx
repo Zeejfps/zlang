@@ -16,7 +16,7 @@
 // approval (end_demo_turn), as the client would hear them from a server: the desktop
 // notifications to try (ui/PLAN.md §12.17). The composer's (PLAN.md §6.3): thread 9's first message
 // has a picture (made here, as fetched), its slot's files are listed for `@`, and zlang has two
-// saved roles for Add agent; thread 13's last message waits for its agent's next turn. The todo
+// saved roles for Add agent (demo_manage.ctx: with their versions, a deleted one, and kotor's); thread 13's last message waits for its agent's next turn. The todo
 // lists (PLAN.md §6.4, add_demo_todos): zlang's has two tasks at its top level and three groups,
 // the first folded, whose tasks are open, done and dropped, with notes and linked threads, changed
 // by you, by Device 2, on the server's computer and by Claude 1 and Codex 2 of thread 9; kotor's
@@ -60,14 +60,6 @@ namespace desk {
         "zultree/proto/proto.ctx", "zultree/server/src/conn.ctx", "zultree/server/src/picture.ctx",
     ]
     const DEMO_PICTURE: []u8 = "a1b2c3d4e5f60718.png"
-
-    // zlang's saved roles: a reviewer that suggests Codex in Plan, a writer that suggests Claude.
-    fn add_demo_roles { mut app: App } -> ! {
-        let reviewer = proto::RoleVersion{ n = 3, time = 1, by = proto::By::you, name = "Reviewer", agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "high", mode = proto::Mode::plan, copied = null, .. }
-        let writer = proto::RoleVersion{ n = 1, time = 1, by = proto::By::you, name = "Doc writer", agent = proto::Agent::claude, model = "sonnet", effort = "", mode = null, copied = null, .. }
-        let roles: [2]proto::Role = [proto::Role{ id = 1, versions = 3, latest = reviewer }, proto::Role{ id = 2, versions = 1, latest = writer }]
-        try client::set_roles{ client = find_client{ &app, server = 0 }, project = 1, roles = roles[..] }
-    }
 
     // Thread 9's slot's files, and its first message's picture as fetched: a blend made here.
     fn add_demo_composer { mut app: App } -> ! {
@@ -140,6 +132,8 @@ namespace desk {
         try add_demo_review{ &app }
         try add_demo_approvals{ &app }
         try add_demo_roles{ &app }
+        try add_demo_archived{ &app }
+        try add_demo_running{ &app }
         try add_demo_composer{ &app }
         try add_demo_todos{ &app }
         try add_demo_layouts{ &app }
@@ -827,7 +821,13 @@ namespace desk {
     // Thread 9's running turn stopped: it ends, interrupted, and the thread is idle.
     fn answer_demo_stop { mut app: App, p: client::Pending } -> ! {
         try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = null, question = null, agent = null, made = null } }
-        let tr = client::find_transcript{ client = get_client{ app, server = 0 }, thread = p.thread } ifnull { return }
+        let tr = client::find_transcript{ client = get_client{ app, server = 0 }, thread = p.thread } ifnull {
+            // A thread whose transcript the demo hasn't (12, 13): idle all the same.
+            for &a in list::items{ list = get_client{ app, server = 0 }.agents } { if a.thread == p.thread { a.running = false } }
+            for &t in list::items{ list = get_client{ app, server = 0 }.threads } { if t.id == p.thread { t.running = false } }
+            find_client{ &app, server = 0 }.listings = get_client{ app, server = 0 }.listings + 1
+            return
+        }
         tr.received = tr.received + 1
         tr.changes = tr.changes +% 1
         let turn = client::find_running_turn{ entries = tr.entries, agent = 1 }

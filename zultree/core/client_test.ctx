@@ -202,6 +202,25 @@ namespace client_tests {
         @expect(&t, client::take_made_thread{ client = &c } == 9)
     }
 
+    // A role copied under a name of its own there: the name goes with the request, and the role it
+    // made there comes back once for take_made_role; one copied under its own name sends none.
+    #test
+    fn a_role_copy_sends_its_name_there { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let named = try client::ask_copy_role{ client = &c, &mailbox, &mem, project = 1, role = 3, version = null, to = 2, name = "Parser reviewer" }
+        let own = try client::ask_copy_role{ client = &c, &mailbox, &mem, project = 1, role = 3, version = 2, to = 2, name = null }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"copy_role\",\"request\":1,\"project\":1,\"role\":3,\"to\":2,\"name\":\"Parser reviewer\"}\n{\"type\":\"copy_role\",\"request\":2,\"project\":1,\"role\":3,\"version\":2,\"to\":2}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"made\":7}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        // the role made there, once
+        @expect(&t, client::take_made_role{ client = &c, request = named } == 7)
+        @expect(&t, client::take_made_role{ client = &c, request = named } == null)
+        @expect(&t, client::take_made_role{ client = &c, request = own } == null)
+    }
+
     // A new thread's agent's mode, model, effort and name go with its request, and again with the
     // yes to a question; one longer than the server takes is refused here and nothing is sent.
     #test
@@ -520,7 +539,7 @@ namespace client_tests {
         @expect(&t, c.reverting.done and list_text{ l = c.reverting.error } == "the connection to the server dropped before it answered: the transcript says whether the files were reverted")
         _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         // A Stop that names its turn.
-        try client::ask_stop_turn{ client = &c, &mailbox, &mem, thread = 4, agent = 1, turn = 10 }
+        _ = try client::ask_stop_turn{ client = &c, &mailbox, &mem, thread = 4, agent = 1, turn = 10 }
         @expect(&t, is_sent{ text = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }, want = "{\"type\":\"stop\",\"request\":4,\"thread\":4,\"agent\":1,\"turn\":10}\n" })
         // Refused: the reply's words.
         try client::send_revert{ client = &c, &mailbox, &mem, thread = 4, turn = 1, undo = 0 }

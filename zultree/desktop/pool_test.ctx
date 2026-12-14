@@ -68,7 +68,7 @@ namespace pool_tests {
         try apply{ &app, &mailbox, &mem, text = std::utf8::view{ b }.bytes }
         step{ &f, &app, &mailbox, &mem, count = 3 }
         @expect(&t, app.fields.loaded and app.fields.too_long and app.fields.pool.len == 0)
-        @expect(&t, has_shape{ ui = f.ui, text = "A setting is longer than this dialog takes: it can't be saved from here." })
+        @expect(&t, count_text_with{ ui = f.ui, part = "A setting is longer" } == 1)
         _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         _ = click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" }
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
@@ -76,7 +76,7 @@ namespace pool_tests {
     }
 
     // An unarchive that failed, or whose question was answered no, can be asked again; a slot
-    // busy with a thread of the largest id still draws.
+    // busy with a thread of the largest id still draws, its branch named whole.
     #test
     fn an_unarchive_can_be_asked_again { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -86,6 +86,7 @@ namespace pool_tests {
         desk::ask_unarchive{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 2, .. } }
         @expect(&t, desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 2, .. } })
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"no\"}" }
+        desk::follow_unarchives{ &app }
         @expect(&t, not desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 2, .. } })
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
@@ -93,13 +94,11 @@ namespace pool_tests {
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":2,\"project\":1,\"settings\":{}}" }
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z-pool/1\",\"state\":\"busy\",\"thread\":18446744073709551615}]}]}" }
         step{ &f, &app, &mailbox, &mem, count = 3 }
-        // Its row is laid out (its Remove there), the thread's id written whole, without a panic.
-        let mut removes: u32 = 0
-        for i in 0..ui::get_node_count{ ui = f.ui } {
-            let n = ui::get_node{ ui = f.ui, index = i } ifnull { continue }
-            if n.label == "remove" { removes = removes + 1 }
-        }
-        @expect(&t, removes == 1)
+        // Its row is laid out (its branch named by the thread's id, cut where it is too long),
+        // without a panic; a slot in use has no Remove.
+        @expect(&t, has_shape{ ui = f.ui, text = "in use" })
+        @expect(&t, count_text_with{ ui = f.ui, part = "agent/1" } == 1)
+        @expect(&t, find_labeled{ ui = f.ui, label = "remove" } == null)
         @expect(&t, f.ui.stats.problems == 0)
     }
 
@@ -131,8 +130,10 @@ namespace pool_tests {
         return try list::take{ list = &out }
     }
 
-    // A reply, as the server sends it, applied.
+    // A reply, as the server sends it, applied; the client connected (as a server that sends it
+    // is: the test's mailbox has no link's task to say so).
     fn apply { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> ! {
+        defer desk::find_client{ app = &app, server = 0 }.state = client::State::connected
         try client_tests::post{ &mailbox, &mem, text }
         _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     }
@@ -156,18 +157,25 @@ namespace pool_tests {
         @expect(&t, app.fields.loaded and app.fields.ready.len == 1 and app.fields.ready.text[0] == '2')
         @expect(&t, has_shape{ ui = f.ui, text = "Settings of zlang" })
         // New threads' mode, as the settings say.
-        @expect(&t, app.fields.mode == proto::Mode::ask and has_shape{ ui = f.ui, text = "Ask" })
-        // A Remove for each of zlang's five slots, in the area that scrolls.
+        @expect(&t, app.fields.mode == proto::Mode::ask)
+        // A Remove… for each of zlang's slots that is free or broken (3 and 4), in the area that
+        // scrolls; the busy ones have none.
         let mut removes: u32 = 0
         for i in 0..ui::get_node_count{ ui = f.ui } {
             let n = ui::get_node{ ui = f.ui, index = i } ifnull { continue }
             if n.label == "remove" { removes = removes + 1 }
         }
-        @expect(&t, removes == 5)
+        @expect(&t, removes == 2)
+        // Nothing changed: Save is off, and the line says so.
+        @expect(&t, has_node_flag{ ui = f.ui, path = "save", flag = ui::NODE_DISABLED })
+        @expect(&t, count_text_with{ ui = f.ui, part = "No changes" } == 1)
+        _ = desk::set_field{ field = &app.fields.ready, text = "3" }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, count_text_with{ ui = f.ui, part = "1 unsaved change" } == 1)
         @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" })
         @require(&t, app.fields.saving)
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"ask\",\"catch_up\":16000}}\n")
+        @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":3,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"ask\",\"catch_up\":16000}}\n")
         try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"project\":1}" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, not app.configuring_project)

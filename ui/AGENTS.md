@@ -690,7 +690,8 @@ ui/
                                    (Options, read_option, get_value, finish_options), desk.ctx (Desk, open,
                                    close, add_window, open_preview, remove_window, owe_frame, set_zoom, follow_theme, add_icons, add_styles,
                                    write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
-                                   Reply: the event-driven loop over a Ui a window, a wake a turn's event,
+                                   Reply: the event-driven loop over a Ui a window, a wake a turn's event; Desk.ask_quit: the main
+                                   window's close and the system's quit the program's to answer,
                                    ask_tick, get_time (the desk's time: SDL's clock, headless its steps'),
                                    scripts, idle), notify.ctx (12.17: notify, Notified,
                                    decide_notice, is_app_focused, take_back_notice, a click's main window brought forward;

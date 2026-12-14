@@ -1319,12 +1319,12 @@ namespace e2e_tests {
         let two = list::items{ list = c.projects }[1].id
 
         // Saved by one, seen by the other; a new version, seen too.
-        let saving = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "Reviewer", brief = "Check it.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan }
+        let saving = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "Reviewer", brief = "Check it.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan, base = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_role{ request = saving, _ } })
         let id = client::take_made_role{ client = &c, request = saving } ifnull { return no_ready_line }
         @expect(&t, id == 1)
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
-        _ = try client::ask_save_role{ client = &c2, mailbox = &mailbox2, &mem, project = one, role = id, name = "Reviewer", brief = "Check it twice.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan }
+        _ = try client::ask_save_role{ client = &c2, mailbox = &mailbox2, &mem, project = one, role = id, name = "Reviewer", brief = "Check it twice.", agent = proto::Agent::codex, model = "gpt-x", effort = null, mode = proto::Mode::plan, base = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_role{ project = one, id, versions = 2, name = "Reviewer", restored = 0, deleted = false, _ } })
 
         // Version 1 read with its brief; restored as version 3.
@@ -1336,7 +1336,7 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = one, id, versions = 3, name = "Reviewer", restored = 1, deleted = false, _ } })
 
         // Copied to the other project.
-        let copying = try client::ask_copy_role{ client = &c, &mailbox, &mem, project = one, role = id, version = null, to = two }
+        let copying = try client::ask_copy_role{ client = &c, &mailbox, &mem, project = one, role = id, version = null, to = two, name = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_role{ request = copying, _ } })
         @expect(&t, client::take_made_role{ client = &c, request = copying } == 1)
         @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_role{ project = two, id = 1, versions = 1, name = "Reviewer", restored = 0, deleted = false, _ } })
@@ -1363,7 +1363,7 @@ namespace e2e_tests {
         let refused: []u8 = list::items{ list = client::get_answer{ client = c2, asked = client::Asked::new_thread }.error }
         @expect(&t, refused == "role 1 is deleted: restore a version of it first")
         // A save with no name: refused, saying why.
-        _ = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "", brief = "x", agent = null, model = null, effort = null, mode = null }
+        _ = try client::ask_save_role{ client = &c, &mailbox, &mem, project = one, role = null, name = "", brief = "x", agent = null, model = null, effort = null, mode = null, base = null }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = save_done })
         let empty: []u8 = list::items{ list = client::get_answer{ client = c, asked = client::Asked::save_role }.error }
         @expect(&t, empty == "a role's name can't be empty")

@@ -1,23 +1,28 @@
-// The desktop's part of the pool (PLAN.md §4.8): archiving and unarchiving threads, the
-// questions a server asks before it goes on, and a project's settings.
+// The desktop's part of the pool (PLAN.md §4.8, §6.1, M8 step 7): archiving and unarchiving
+// threads, the questions a server asks before it goes on, and a project's settings.
 //
 //  - Archive… (a thread's menu in Threads and on its tab) opens a dialog that says what happens:
 //    its slot goes back to the pool, its branch and transcript stay, its uncommitted files go to
-//    refs/agent-stash/<thread>. While its agent works, Archive is Stop turn. Archiving…, then it
-//    closes; a failure is shown in its status line. Unarchive asks at once.
-//  - An archived thread's tab has a box where the composer was: archived, its branch and where its
-//    work is kept, and Unarchive; Unarchiving… while the server works, and a failure, in the box.
+//    refs/agent-stash/<thread>. While an agent of it works, Archive is Stop turn (outlined in the
+//    danger's colour). Archiving…, then it closes; a failure is shown in its status line.
+//  - An archived thread's tab has a foot where the composer was: when it was archived, its branch,
+//    the files kept and where, the slot it takes again, and Unarchive; Unarchiving…, a full pool's
+//    question (while its tab shows: the question dialog leaves it to the foot), and a failure, in
+//    the same foot. Back without its saved work (a conflict), the foot says so until it is set
+//    aside, with Copy ref name.
 //  - A reply's question (the first of those waiting but the New thread dialog's own while it is
-//    open, get_shown_question) is a dialog: make a slot past the project's most,
-//    throw away a slot's changes git won't remove it with, revert a thread's files to a turn, or revoke the device the app
-//    is (devices.ctx). Its answer sends the request again.
-//  - Project settings… (a project's menu) reads the project's settings from the server, shows them
-//    as fields, its pool's slots each with Remove, and Save sends them back.
+//    open and an unarchive's whose thread's tab shows, get_shown_question) is a dialog: make a slot
+//    past the project's most, throw away a slot's changes git won't remove it with, revert a
+//    thread's files to a turn, or revoke the device the app is (devices.ctx). Its answer sends
+//    the request again.
+//  - Project settings… (a project's menu) reads the project's settings from the server and shows
+//    them as fields in sections, labels above them, its pool's slots as a table (Remove… asked in
+//    its row), and Save sends them back.
 //
-// Every dialog keeps its size: a status line of its own height says what is happening, and the
-// project settings' fields scroll inside it.
+// Every dialog keeps its size: a status line of its own height says what is happening (form.ctx),
+// and the project settings' fields scroll inside it.
 
-use std::{Mem, list, sync}
+use std::{Mem, heap, list, sync}
 
 namespace desk {
     // A text field's text: as long as a path the server takes.
@@ -27,6 +32,9 @@ namespace desk {
     // and the slot removal asked (whose replies the status line shows), and each setting.
     struct ProjectFields {
         loaded: bool = false, saving: bool = false, removing: bool = false,
+        removing_slot: u32 = 0,         // the slot whose removal was asked last
+        confirm: u32 = 0,               // the slot whose Remove… asks in its row (0: none)
+        focus: bool = false,            // the first field takes the keys at the next frame
         too_long: bool = false,         // a setting came longer than its field: it isn't saved, cut
         pool: Field = Field{ .. }, ready: Field = Field{ .. }, most: Field = Field{ .. }, branch: Field = Field{ .. }, catch_up: Field = Field{ .. },
         claude: Field = Field{ .. }, codex: Field = Field{ .. }, mode: proto::Mode = proto::Mode::auto_edit,
@@ -53,13 +61,14 @@ namespace desk {
 
     // ---- archive
 
-    // A thread's menu item: Archive… for a live thread, Unarchive for an archived one.
+    // A thread's menu item: Archive… for a live thread, Unarchive for an archived one (its tab
+    // brought forward, where its box says how the unarchive goes).
     fn add_archive_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32, th: client::Thread } {
         let lang = ui.lang
         if th.archived {
-            if ui::add_menu_item{ &ui, label = tr::thread_menu_unarchive{ lang }, opts = ui::Opts{ icon = ui::lucide::archive_restore, enabled = not is_unarchiving{ app, thread = ThreadRef{ server, id = th.id } }, .. } } { ask_unarchive{ &app, &mailbox, &mem, thread = ThreadRef{ server, id = th.id } } }
+            if ui::add_menu_item{ &ui, label = tr::thread_menu_unarchive{ lang }, opts = ui::Opts{ id = "unarchive item", icon = ui::lucide::archive_restore, enabled = not is_unarchiving{ app, thread = ThreadRef{ server, id = th.id } }, .. } } { ask_unarchive_shown{ &app, &mailbox, &mem, thread = ThreadRef{ server, id = th.id } } }
         } else {
-            if ui::add_menu_item{ &ui, label = tr::thread_menu_archive{ lang }, opts = ui::Opts{ icon = ui::lucide::archive, .. } } { open_archive{ &app, thread = ThreadRef{ server, id = th.id } } }
+            if ui::add_menu_item{ &ui, label = tr::thread_menu_archive{ lang }, opts = ui::Opts{ id = "archive item", icon = ui::lucide::archive, .. } } { open_archive{ &app, thread = ThreadRef{ server, id = th.id } } }
         }
     }
 
@@ -67,17 +76,94 @@ namespace desk {
         app.archive_thread = thread
         app.archiving = true
         app.archive_asked = false
+        list::clear{ list = &app.archive_stops }
+        list::clear{ list = &app.archive_stop_why }
     }
 
-    // Unarchives `thread`; its box says how it goes.
+    // An unarchive asked, kept by its thread (its server and id) and its request there until its
+    // result is set aside: asked, refused (its words), or back without its saved work. `copied`:
+    // its hidden ref was copied.
+    enum UnarchiveState: u8 { asked, refused }
+    struct Unarchive { thread: ThreadRef = ThreadRef{ .. }, request: u32 = 0, state: UnarchiveState = UnarchiveState::asked, why: [512]u8 = [0; 512], why_len: usize = 0, copied: bool = false }
+
+    // `thread`'s unarchive, if one is kept.
+    fn find_unarchive { app: App, thread: ThreadRef } -> ?*mut Unarchive from app {
+        for &u in list::items{ list = app.unarchives } { if u.thread == thread { return &u } }
+        return null
+    }
+
+    fn drop_unarchive { mut app: App, thread: ThreadRef } {
+        let items = list::items{ list = app.unarchives }
+        let mut kept: usize = 0
+        for u in items {
+            if u.thread == thread { continue }
+            items[kept] = u
+            kept = kept + 1
+        }
+        app.unarchives.len = kept
+    }
+
+    // Unarchives `thread`; its box says how it goes. Kept by the thread and its request, apart
+    // from any other thread's.
     fn ask_unarchive { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
         client::ask_unarchive{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr { return }
-        app.unarchiving = thread
+        let request = client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::unarchive }.request
+        drop_unarchive{ &app, thread }
+        list::push{ list = &app.unarchives, item = Unarchive{ thread, request, .. } } iferr {}
     }
 
-    // Whether `thread`'s unarchive was asked and its reply hasn't come.
+    // An unarchive's question answered (in its box or the question dialog): yes, the request sent
+    // again is the one followed; no, the unarchive is over, nothing kept of it.
+    fn note_unarchive_answer { mut app: App, server: u32, q: client::Question, yes: bool } {
+        if q.pending.asked != client::Asked::unarchive { return }
+        let thread = ThreadRef{ server, id = q.pending.thread }
+        let u = find_unarchive{ app, thread } ifnull { return }
+        if u.request != q.pending.request { return }
+        if not yes {
+            drop_unarchive{ &app, thread }
+            return
+        }
+        u.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::unarchive }.request
+    }
+
+    // Each unarchive asked, its result taken on its own server by its request: done, it is over;
+    // refused (or back without its saved work, which the server's reply says too), its words
+    // kept. A server removed takes its unarchives with it.
+    fn follow_unarchives { mut app: App } {
+        let mut i: usize = 0
+        while i < app.unarchives.len {
+            let u = list::items{ list = app.unarchives }[i]
+            if not is_server_live{ app, server = u.thread.server } {
+                drop_unarchive{ &app, thread = u.thread }
+                continue
+            }
+            i = i + 1
+            if u.state != UnarchiveState::asked { continue }
+            let result = client::take_result{ client = find_client{ &app, server = u.thread.server }, request = u.request } ifnull { continue }
+            if result.ok {
+                drop_unarchive{ &app, thread = u.thread }
+                i = i - 1
+                continue
+            }
+            let x = &list::items{ list = app.unarchives }[i - 1]
+            x.state = UnarchiveState::refused
+            x.why_len = result.why_len
+            for c at k in result.why[..result.why_len] { x.why[k] = c }
+        }
+    }
+
+    // As ask_unarchive, from Threads (a row's Unarchive, a menu's): the thread's tab is brought
+    // forward too, so its box shows the unarchive's steps and asks its question.
+    fn ask_unarchive_shown { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        ask_unarchive{ &app, &mailbox, &mem, thread }
+        show_thread{ &app, &mailbox, &mem, thread }
+    }
+
+    // Whether `thread`'s unarchive was asked and its result hasn't come (a question it asked
+    // waits as the box's or the dialog's).
     fn is_unarchiving { app: App, thread: ThreadRef } -> bool {
-        return app.unarchiving == thread and not client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::unarchive }.done
+        let u = find_unarchive{ app, thread } ifnull { return false }
+        return u.state == UnarchiveState::asked and find_unarchive_question{ app, thread }.ask == client::Ask::none
     }
 
     // The slot of the thread's project that is busy with it, if one is.
@@ -110,75 +196,385 @@ namespace desk {
         return ui::add_button{ &ui, label, opts = ui::Opts{ id, enabled, box = ui::Box{ width = ui::fix{ size = ui.theme.font_size * 9.0 }, .. }, .. } }
     }
 
-    // The archive dialog (above).
+    // The agents of `thread` that work, and the first of them as the thread's chips name it, in
+    // the frame's text ("" for none listed: an older server's thread).
+    struct Working { count: u32 = 0, first: []u8 = "" }
+
+    fn find_working { mut ui: ui::Ui, app: App, thread: ThreadRef } -> Working {
+        let agents = list::items{ list = get_client{ app, server = thread.server }.agents }
+        let mut w = Working{ .. }
+        for a in agents {
+            if a.thread != thread.id or not a.running or a.removed { continue }
+            if w.count == 0 { w.first = write_agent_label{ &ui, agents, thread = thread.id, number = a.number, kind = a.agent, several = has_several_agents{ agents, thread = thread.id } } }
+            w.count = w.count + 1
+        }
+        return w
+    }
+
+    // The archive dialog (the header's archive part): what happens to the slot, the branch and
+    // the transcript; the status line (where the uncommitted work goes; an agent working, which
+    // Stop turn stops; Archiving…; why it failed); Cancel and Archive (Enter), or Stop turn
+    // (outlined in the danger's colour) while an agent works. One size in every state.
     fn show_archive_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.archiving { return }
         let t = ui.theme
         let lang = ui.lang
-        let th = find_thread{ app, thread = app.archive_thread } ifnull {
+        let thread = app.archive_thread
+        let th = find_thread{ app, thread } ifnull {
             app.archiving = false
             return
         }
-        let answer = client::get_answer{ client = get_client{ app, server = app.archive_thread.server }, asked = client::Asked::archive }
-        if app.archive_asked and answer.done and answer.error.len == 0 {
+        let answer = client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::archive }
+        if app.archive_asked and answer.done and answer.error.len == 0 and answer.request == app.archive_request {
             app.archiving = false
             return
         }
         ui::write_fmt{ &ui, text = tr::archive_title{ lang, title = get_thread_title{ th, lang }, _ } }
         let title = ui::take_text{ &ui }
-        let d = ui::begin_dialog{ &ui, title, open = &app.archiving, opts = ui::Opts{ id = "archive", box = get_dialog_box{ width = 480.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title, open = &app.archiving, opts = ui::Opts{ id = "archive", box = get_dialog_box{ width = 500.0 }, .. } }
         if d.open {
             let branch = write_branch{ &ui, thread = th.id }
-            if let s = find_thread_slot{ c = get_client{ app, server = app.archive_thread.server }, th } {
+            if let s = find_thread_slot{ c = get_client{ app, server = thread.server }, th } {
                 ui::write_fmt{ &ui, text = tr::archive_slot{ lang, slot = list::items{ list = s.path }, branch, _ } }
             } else {
                 ui::write_fmt{ &ui, text = tr::archive_no_slot{ lang, branch, _ } }
             }
             let said = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = said, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            let stash_ref = write_stash{ &ui, thread = th.id }
-            ui::write_fmt{ &ui, text = tr::archive_stash{ lang, stash = stash_ref, _ } }
-            let stash = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = stash, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            let busy = app.archive_asked and not answer.done
-            let failed = app.archive_asked and answer.done
-            if failed { app.archive_asked = false }
-            let status: []u8 = if busy { tr::archive_busy{ lang } } else if failed or (answer.done and answer.error.len > 0 and answer.request == app.archive_request) { list::items{ list = answer.error } } else if th.running { tr::archive_running{ lang } } else { "" }
-            add_status_line{ &ui, text = status, color = if busy { t.text_muted } else if th.running and not failed { t.warning } else { t.danger } }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 3.0 }, .. } }
+            let linked = has_link{ app, server = thread.server }
+            let busy = app.archive_asked and answer.request == app.archive_request and not answer.done
+            let failed = app.archive_asked and answer.request == app.archive_request and answer.done and answer.error.len > 0
+            let working = th.running and not busy
+            // Each agent that works and the turn it runs, from the thread's transcript, which is
+            // followed while the dialog is open (a Stop names its turn: never the agent's next).
+            if working and client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } == null {
+                client::follow{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
+            }
+            follow_archive_stops{ &app }
+            let mut targets: [8]StopTarget = [StopTarget{ .. }; 8]
+            let count = list_stop_targets{ app, thread, th, into = &targets }
+            // A stop whose turn ended (or the thread idle) is over: the next turn's Stop is on.
+            drop_ended_stops{ &app, thread, targets = targets[..count] }
+            let mut known = count > 0
+            let mut stopping = false
+            for k in 0..count {
+                if targets[k].turn == 0 { known = false }
+                if is_stop_asked{ app, thread, target = targets[k] } { stopping = true }
+            }
+            let mut status: []u8 = ""
+            let mut tone = Tone::hint
+            if not linked {
+                ui::write_fmt{ &ui, text = tr::archive_no_link{ lang, server = get_server_name{ app, server = thread.server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if busy {
+                status = tr::archive_busy{ lang }
+                tone = Tone::busy
+            } else if working and stopping {
+                status = tr::archive_stopping{ lang }
+                tone = Tone::busy
+            } else if working and app.archive_stop_why.len > 0 {
+                status = list::items{ list = app.archive_stop_why }
+                tone = Tone::bad
+            } else if working and not known {
+                status = tr::archive_reading_turn{ lang }
+                tone = Tone::busy
+            } else if working {
+                let w = find_working{ &ui, app, thread }
+                if w.count > 1 {
+                    ui::write_fmt{ &ui, text = tr::archive_running_many{ lang, count = @as(i64, w.count), _ } }
+                } else {
+                    let none: [0]client::Agent = []
+                    let agent = if w.first.len > 0 { w.first } else { write_agent_label{ &ui, agents = none[..], thread = th.id, number = 1, kind = th.agent, several = false } }
+                    ui::write_fmt{ &ui, text = tr::archive_running_one{ lang, agent, _ } }
+                }
+                status = ui::take_text{ &ui }
+                tone = Tone::ask
+            } else if failed {
+                status = list::items{ list = answer.error }
+                tone = Tone::bad
+            } else {
+                let stash = write_stash{ &ui, thread = th.id }
+                ui::write_fmt{ &ui, text = tr::archive_stash{ lang, stash, _ } }
+                status = ui::take_text{ &ui }
+            }
+            add_form_status{ &ui, id = "archive status", text = status, tone, lines = 2 }
+            let w = find_working{ &ui, app, thread }
+            let go_labels: [4][]u8 = [tr::archive_button{ lang }, tr::archive_archiving_button{ lang }, tr::archive_stop{ lang }, tr::archive_stop_many{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] } + t.font_size * 1.5
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
             let buttons = begin_buttons{ &ui }
-            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.archiving = false }
-            if th.running {
-                if add_fixed_button{ &ui, label = tr::archive_stop{ lang }, id = "go", enabled = true } { client::ask_stop_all{ client = find_client{ &app, server = app.archive_thread.server }, &mailbox, &mem, thread = th.id } iferr {} }
-            } else if add_fixed_button{ &ui, label = tr::archive_button{ lang }, id = "go", enabled = not busy } {
-                client::ask_archive{ client = find_client{ &app, server = app.archive_thread.server }, &mailbox, &mem, thread = th.id } iferr {}
-                app.archive_asked = true
-                app.archive_request = client::get_answer{ client = get_client{ app, server = app.archive_thread.server }, asked = client::Asked::archive }.request
+            if add_cancel_button{ &ui, width = cancel_width } { app.archiving = false }
+            if working {
+                // Stop is something else than what the dialog is for: outlined, and no Enter.
+                let room = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
+                let label = if w.count > 1 { go_labels[3] } else { go_labels[2] }
+                if add_danger_button{ &ui, label, id = "go", enabled = linked and known and not stopping, icon = ui::lucide::square, filled = false, width = DangerWidth::grow } {
+                    // Each agent that works (a thread listed without its agents: its first), its
+                    // turn named; a request that can't be sent is no stop, so Stop stays on.
+                    list::clear{ list = &app.archive_stop_why }
+                    for k in 0..count {
+                        let c = find_client{ &app, server = thread.server }
+                        let request = client::ask_stop_turn{ client = c, &mailbox, &mem, thread = th.id, agent = targets[k].agent, turn = targets[k].turn } iferr { 0 }
+                        if request != 0 { list::push{ list = &app.archive_stops, item = ArchiveStop{ thread, agent = targets[k].agent, turn = targets[k].turn, request } } iferr {} }
+                    }
+                }
+                ui::end{ &ui, scope = room }
+            } else if add_go_button{ &ui, label = if busy { go_labels[1] } else { go_labels[0] }, id = "go", width, enabled = linked and not busy } {
+                let last = answer.request
+                client::ask_archive{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = th.id } iferr {}
+                let request = client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::archive }.request
+                if request != last {
+                    app.archive_asked = true
+                    app.archive_request = request
+                }
             }
             ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }
     }
 
-    // An archived thread's box, where its composer was (above).
+    // An agent of a thread that works, and the turn it runs (0: not known yet).
+    struct StopTarget { agent: u32 = 0, turn: u32 = 0 }
+
+    // A stop the archive dialog asked: its thread, the agent and the turn it named, its request
+    // on the thread's server. Refused, it goes (its words said), and Stop is on again.
+    struct ArchiveStop { thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0, turn: u32 = 0, request: u32 = 0 }
+
+    // The agents of `thread` that work (a thread listed without its agents: its first, while it
+    // runs) and each one's running turn as its transcript says, into `into`; how many.
+    fn list_stop_targets { app: App, thread: ThreadRef, th: client::Thread, mut into: [8]StopTarget } -> usize {
+        let c = get_client{ app, server = thread.server }
+        let tr = client::find_transcript{ client = c, thread = thread.id }
+        let mut n: usize = 0
+        for a in list::items{ list = c.agents } {
+            if a.thread != thread.id or not a.running or a.removed or n == into.len { continue }
+            into[n] = StopTarget{ agent = a.number, turn = if let x = tr { client::find_running_turn{ entries = x.entries, agent = a.number } } else { 0 } }
+            n = n + 1
+        }
+        if n == 0 and th.running {
+            let agent = client::get_first_agent{ client = c, thread = thread.id }
+            into[0] = StopTarget{ agent, turn = if let x = tr { client::find_running_turn{ entries = x.entries, agent } } else { 0 } }
+            n = 1
+        }
+        return n
+    }
+
+    // Whether a stop of `target`'s turn was asked and not refused.
+    fn is_stop_asked { app: App, thread: ThreadRef, target: StopTarget } -> bool {
+        for s in list::items{ list = app.archive_stops } { if s.thread == thread and s.agent == target.agent and s.turn == target.turn { return true } }
+        return false
+    }
+
+    // The stops asked, each one's result taken on its server by its request: done, kept until
+    // its turn ends (the agent then runs no turn of it); refused, gone and its words said.
+    fn follow_archive_stops { mut app: App } {
+        let mut i: usize = 0
+        while i < app.archive_stops.len {
+            let s = list::items{ list = app.archive_stops }[i]
+            if not is_server_live{ app, server = s.thread.server } {
+                remove_archive_stop{ &app, at = i }
+                continue
+            }
+            if let result = client::take_result{ client = find_client{ &app, server = s.thread.server }, request = s.request } {
+                if not result.ok {
+                    set_text_list{ text = &app.archive_stop_why, bytes = result.why[..result.why_len] }
+                    remove_archive_stop{ &app, at = i }
+                    continue
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // The stops of `thread` whose agent runs that turn no more (not among `targets`), gone.
+    fn drop_ended_stops { mut app: App, thread: ThreadRef, targets: []StopTarget } {
+        let mut i: usize = 0
+        while i < app.archive_stops.len {
+            let s = list::items{ list = app.archive_stops }[i]
+            let mut runs = false
+            for x in targets { if x.agent == s.agent and x.turn == s.turn { runs = true } }
+            if s.thread == thread and not runs {
+                remove_archive_stop{ &app, at = i }
+                continue
+            }
+            i = i + 1
+        }
+    }
+
+    fn remove_archive_stop { mut app: App, at: usize } {
+        let items = list::items{ list = app.archive_stops }
+        for k in at + 1..items.len { items[k - 1] = items[k] }
+        app.archive_stops.len = items.len - 1
+    }
+
+    fn set_text_list { mut text: list::List(u8, heap::Heap), bytes: []u8 } {
+        list::clear{ list = &text }
+        for c in bytes { list::push{ list = &text, item = c } iferr { return } }
+    }
+
+    // The question a reply asked about `thread`'s unarchive (a full pool), wherever it waits
+    // among the server's questions; Ask::none when there is none.
+    fn find_unarchive_question { app: App, thread: ThreadRef } -> client::Question {
+        for q in list::items{ list = get_client{ app, server = thread.server }.questions } {
+            if q.ask != client::Ask::none and q.pending.asked == client::Asked::unarchive and q.pending.thread == thread.id { return q }
+        }
+        return client::Question{ .. }
+    }
+
+    // Whether `thread`'s tab is the one its group shows: its box (or its conflict's) is in view.
+    fn is_thread_shown { app: App, thread: ThreadRef } -> bool {
+        let tab = find_thread_tab{ tabs = app.tabs, thread } ifnull { return false }
+        let g = ui::find_dock_group{ layout = app.layouts.layout, tab } ifnull { return false }
+        return app.layouts.layout.nodes[g].shown == tab
+    }
+
+    // Whether question `q` of `server` is asked in an archived thread's box: an unarchive's, while
+    // its thread's tab is shown (the question dialog leaves it to the box).
+    fn is_boxed_question { app: App, server: u32, q: client::Question } -> bool {
+        if q.ask == client::Ask::none or q.pending.asked != client::Asked::unarchive { return false }
+        let thread = ThreadRef{ server, id = q.pending.thread }
+        let th = find_thread{ app, thread } ifnull { return false }
+        return th.archived and is_thread_shown{ app, thread }
+    }
+
+    // An archived thread's box, where its composer was, one height in every state: a status
+    // line (when it was archived, its branch, the files kept and where, the slot it takes again;
+    // Unarchiving… with its steps; a full pool's question; why it was refused) and its buttons:
+    // Unarchive (the main action), or Not now and Make a slot.
     fn show_archived_box { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
         let t = ui.theme
         let lang = ui.lang
-        let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
+        let th = find_thread{ app, thread } ifnull { return }
+        let linked = has_link{ app, server = thread.server }
+        follow_unarchives{ &app }
+        let kept = find_unarchive{ app, thread }
+        let busy = is_unarchiving{ app, thread }
+        let q = find_unarchive_question{ app, thread }
+        let asking = q.ask == client::Ask::pool_full
+        let refused = if let u = kept { u.state == UnarchiveState::refused and not asking } else { false }
+        let mut status: []u8 = ""
+        let mut tone = Tone::hint
+        if asking {
+            let project = if let p = find_project_of{ app, project = ProjectRef{ server = thread.server, id = th.project } } { get_project_name{ path = list::items{ list = p.path } } } else { "" }
+            ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project, most = @as(i64, q.most), _ } }
+            status = ui::take_text{ &ui }
+            tone = Tone::ask
+        } else if busy {
+            status = tr::unarchive_busy{ lang }
+            tone = Tone::busy
+        } else if refused {
+            if let u = kept { status = u.why[..u.why_len] }
+            tone = Tone::bad
+        } else if not linked {
+            ui::write_fmt{ &ui, text = tr::archived_box_no_link{ lang, server = get_server_name{ app, server = thread.server, lang }, _ } }
+            status = ui::take_text{ &ui }
+        } else {
+            status = write_archived_text{ &ui, app, thread }
+        }
+        let foot = begin_box_foot{ &ui }
+        add_form_status{ &ui, id = "archived status", text = status, tone, lines = 3 }
+        let buttons = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let no_labels: [1][]u8 = [tr::question_not_now{ lang }]
+        let go_labels: [3][]u8 = [tr::unarchive_button{ lang }, tr::unarchive_unarchiving_button{ lang }, tr::question_make_slot{ lang }]
+        let width = measure_form_button{ &ui, labels = go_labels[..] }
+        if asking {
+            if ui::add_button{ &ui, label = no_labels[0], opts = ui::Opts{ id = "not now", box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = no_labels[..] } }, .. }, .. } } {
+                client::answer_request_question{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, request = q.pending.request, yes = false } iferr {}
+                note_unarchive_answer{ &app, server = thread.server, q, yes = false }
+            }
+            if ui::add_primary_button{ &ui, label = go_labels[2], opts = ui::Opts{ id = "make slot", enabled = linked, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } } {
+                client::answer_request_question{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, request = q.pending.request, yes = true } iferr {}
+                note_unarchive_answer{ &app, server = thread.server, q, yes = true }
+            }
+        } else if ui::add_primary_button{ &ui, label = if busy { go_labels[1] } else { go_labels[0] }, opts = ui::Opts{ id = "unarchive", enabled = not busy and linked and is_thread_listed{ app, thread }, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } } {
+            ask_unarchive{ &app, &mailbox, &mem, thread }
+        }
+        ui::end{ &ui, scope = buttons }
+        ui::end{ &ui, scope = foot }
+    }
+
+    // The foot an archived thread's box and an unarchive's conflict share, where the composer
+    // was: one height, a rule along its top.
+    fn begin_box_foot { mut ui: ui::Ui } -> ui::Scope {
+        let t = ui.theme
+        return ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ARCHIVED_BOX }, padding = ui::Insets{ left = 16.0, right = 16.0, top = 12.0, bottom = 12.0 }, gap = 10.0,
             fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 12.0, align_y = ui::Align::center, .. }, .. } }
-        ui::add_icon{ &ui, icon = ui::lucide::archive, size = t.font_size, color = t.text_muted }
+    }
+
+    // The archived box's height (logical units).
+    const ARCHIVED_BOX: f32 = 136.0
+
+    // What an archived thread's box says: when it was archived, its branch, how many files it
+    // kept and where, and the slot it takes again, from its transcript's last archive (else
+    // without them), in the frame's text.
+    fn write_archived_text { mut ui: ui::Ui, app: App, thread: ThreadRef } -> []u8 {
+        let lang = ui.lang
         let branch = write_branch{ &ui, thread = thread.id }
         let stash = write_stash{ &ui, thread = thread.id }
+        let entries: []client::Entry = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { list::items{ list = tr.entries } } else { [] }
+        let mut k = entries.len
+        while k > 0 {
+            k = k - 1
+            let e = entries[k]
+            if e.kind != client::Kind::archived { continue }
+            let when = write_clock_time{ &ui, ms = e.time, when = When{ now = app.now, offset = app.utc_offset, zones = list::items{ list = app.zones } } }
+            ui::write_fmt{ &ui, text = tr::archived_box_text{ lang, files = @as(i64, e.item), when, branch, stash, slot = list::items{ list = e.text }, _ } }
+            return ui::take_text{ &ui }
+        }
         ui::write_fmt{ &ui, text = tr::archived_box{ lang, branch, stash, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // Whether `thread` came back from its unarchive without its saved work, and that wasn't set
+    // aside yet: only where the server said so, its reply to this unarchive refused and its
+    // transcript's last unarchive saying the work didn't go back, the thread live again.
+    fn has_unarchive_conflict { app: App, thread: ThreadRef } -> bool {
+        let u = find_unarchive{ app, thread } ifnull { return false }
+        if u.state != UnarchiveState::refused { return false }
+        let th = find_thread{ app, thread } ifnull { return false }
+        if th.archived { return false }
+        let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } ifnull { return false }
+        let entries = list::items{ list = tr.entries }
+        let mut k = entries.len
+        while k > 0 {
+            k = k - 1
+            if entries[k].kind == client::Kind::unarchived { return entries[k].item == 0 }
+        }
+        return false
+    }
+
+    // An unarchive whose saved work didn't go back, where the composer was: the server's words,
+    // Copy ref name (the hidden ref keeps the work) and Continue without it (the composer).
+    fn show_unarchive_conflict { mut ui: ui::Ui, mut app: App, thread: ThreadRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        let u = find_unarchive{ app, thread } ifnull { return }
+        let stash = write_stash{ &ui, thread = thread.id }
+        if u.copied {
+            ui::write_fmt{ &ui, text = tr::unarchive_copied{ lang, ref = stash, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::unarchive_conflict{ lang, why = u.why[..u.why_len], _ } }
+        }
         let text = ui::take_text{ &ui }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        let answer = client::get_answer{ client = get_client{ app, server = thread.server }, asked = client::Asked::unarchive }
-        let mine = app.unarchiving == thread
-        let busy = is_unarchiving{ app, thread }
-        if add_fixed_button{ &ui, label = tr::unarchive_button{ lang }, id = "unarchive", enabled = not busy and is_thread_listed{ app, thread } } { ask_unarchive{ &app, &mailbox, &mem, thread } }
-        ui::end{ &ui, scope = row }
-        let status: []u8 = if busy { tr::unarchive_busy{ lang } } else if mine and answer.error.len > 0 { list::items{ list = answer.error } } else { "" }
-        ui::add_text{ &ui, text = status, style = ui::TextStyle{ color = if busy { t.text_muted } else { t.danger }, wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
+        let copied = u.copied
+        let foot = begin_box_foot{ &ui }
+        add_form_status{ &ui, id = "conflict status", text, tone = if copied { Tone::hint } else { Tone::bad }, lines = 3 }
+        let buttons = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let copy_labels: [1][]u8 = [tr::unarchive_copy_ref{ lang }]
+        let go_labels: [1][]u8 = [tr::unarchive_go_on{ lang }]
+        if ui::add_button{ &ui, label = copy_labels[0], opts = ui::Opts{ id = "copy ref", icon = ui::lucide::copy, box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = copy_labels[..] } + t.font_size * 1.5 }, .. }, .. } } {
+            ui::copy_text{ &ui, text = stash }
+            if let x = find_unarchive{ app, thread } { x.copied = true }
+        }
+        if ui::add_primary_button{ &ui, label = go_labels[0], opts = ui::Opts{ id = "go on", box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = go_labels[..] } }, .. }, .. } } {
+            drop_unarchive{ &app, thread }
+            app.composer_focus = thread
+        }
+        ui::end{ &ui, scope = buttons }
         ui::end{ &ui, scope = foot }
     }
 
@@ -197,12 +593,18 @@ namespace desk {
     struct QuestionShown { server: u32 = 0, request: u32 = 0 }
 
     // The question of `server` the question dialog asks next: its first, but the New thread
-    // dialog's own while that dialog is open (its status line asks it, new_thread.ctx), whatever
-    // waits before or after it.
+    // dialog's own while that dialog is open (its status line asks it, new_thread.ctx) and an
+    // unarchive's while its thread's tab is shown (its box asks it), whatever waits before or
+    // after them.
     fn get_shown_question { app: App, server: u32 } -> client::Question {
         let d = app.new_thread
         let skip = if d.open and d.request != 0 and d.project.server == server { d.request } else { 0 }
-        return client::get_question_but{ client = get_client{ app, server }, skip }
+        for q in list::items{ list = get_client{ app, server }.questions } {
+            if skip != 0 and q.pending.request == skip { continue }
+            if is_boxed_question{ app, server, q } { continue }
+            return q
+        }
+        return client::Question{ .. }
     }
 
     // The server whose reply asked a question the dialog shows, the first that has one.
@@ -221,7 +623,7 @@ namespace desk {
         // server's (or another of its own) waits its turn, in a dialog of its own.
         let mut server = app.question.server
         let mut q = client::find_question{ client = get_client{ app, server }, request = app.question.request }
-        if not is_server_live{ app, server } or q.ask == client::Ask::none or (app.new_thread.open and is_new_thread_question{ app, server, q }) {
+        if not is_server_live{ app, server } or q.ask == client::Ask::none or (app.new_thread.open and is_new_thread_question{ app, server, q }) or is_boxed_question{ app, server, q } {
             server = find_question_server{ app } ifnull { return }
             q = get_shown_question{ app, server }
             app.question = QuestionShown{ server, request = q.pending.request }
@@ -258,6 +660,7 @@ namespace desk {
             if yes and is_cut_off{ app, server } { return }
             client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes } iferr {}
             note_new_thread_answer{ &app, server, q, yes }
+            note_unarchive_answer{ &app, server, q, yes }
         }
     }
 
@@ -271,6 +674,8 @@ namespace desk {
         app.fields.loaded = false
         app.fields.saving = false
         app.fields.removing = false
+        app.fields.confirm = 0
+        app.fields.focus = true
     }
 
     // The settings the server sent, into the fields.
@@ -358,41 +763,80 @@ namespace desk {
         }
     }
 
-    fn is_digit { c: u32 } -> bool { return c >= 0x30 and c <= 0x39 }
-
-    // A row of the settings: its label, then a field.
-    fn add_field_row { mut ui: ui::Ui, label: []u8, id: []u8, mut field: Field, hint: []u8, count: bool } {
-        let t = ui.theme
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-        ui::add_label{ &ui, text = label, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 9.0 }, .. }, .. } }
-        let mut buf = ui::TextBuf{ bytes = field.text[..], len = field.len }
-        let filter: ?fn{ c: u32 } -> bool = if count { is_digit } else { null }
-        _ = ui::add_text_field{ &ui, label = id, text = &buf, rules = ui::TextRules{ hint, max_chars = if count { 4 } else { 0 }, filter, .. }, opts = ui::Opts{ box = ui::Box{ width = if count { ui::fix{ size = t.font_size * 6.0 } } else { ui::GROW }, .. }, .. } }
-        field.len = buf.len
-        ui::end{ &ui, scope = row }
+    // How many settings the fields change from what the server sent (`s`): each field that reads
+    // otherwise (a count that is no count counts), the variables as their lines.
+    fn count_settings_changes { fields: ProjectFields, s: client::Settings } -> u32 {
+        let mut n: u32 = 0
+        if trim{ text = fields.pool.text[..fields.pool.len] } != list::items{ list = s.pool } { n = n + 1 }
+        if parse_count{ text = fields.ready.text[..fields.ready.len] } != s.ready { n = n + 1 }
+        if parse_count{ text = fields.most.text[..fields.most.len] } != s.most { n = n + 1 }
+        if parse_tokens{ text = fields.catch_up.text[..fields.catch_up.len] } != s.catch_up { n = n + 1 }
+        if trim{ text = fields.branch.text[..fields.branch.len] } != list::items{ list = s.branch } { n = n + 1 }
+        if trim{ text = fields.claude.text[..fields.claude.len] } != list::items{ list = s.claude } { n = n + 1 }
+        if trim{ text = fields.codex.text[..fields.codex.len] } != list::items{ list = s.codex } { n = n + 1 }
+        if fields.mode != s.mode { n = n + 1 }
+        if ui::get_edit_text{ edit = fields.setup } != list::items{ list = s.setup } { n = n + 1 }
+        if ui::get_edit_text{ edit = fields.teardown } != list::items{ list = s.teardown } { n = n + 1 }
+        if ui::get_edit_text{ edit = fields.handout } != list::items{ list = s.handout } { n = n + 1 }
+        if not is_same_vars{ text = ui::get_edit_text{ edit = fields.env }, env = list::items{ list = s.env } } { n = n + 1 }
+        return n
     }
 
-    // The settings' row of the mode a new thread's agent starts in (PLAN.md §4.9): its label,
-    // then a button whose menu picks it.
-    fn add_mode_row { mut ui: ui::Ui, mut fields: ProjectFields } {
-        let t = ui.theme
+    // Whether the variables typed (a line each, trimmed, empty lines left out) are `env`'s lines.
+    fn is_same_vars { text: []u8, env: []u8 } -> bool {
+        let mut a: [VARS_MOST][]u8
+        let mut b: [VARS_MOST][]u8
+        let n = split_vars{ text, into = a[..] } ifnull { return false }
+        let m = split_vars{ text = env, into = b[..] } ifnull { return false }
+        if n != m { return false }
+        for i in 0..n { if a[i] != b[i] { return false } }
+        return true
+    }
+
+    fn is_digit { c: u32 } -> bool { return c >= 0x30 and c <= 0x39 }
+
+    // A field of the settings, its label above it, `width` its part of its row; Enter in it is
+    // the dialog's Save (whether it was pressed). A count takes digits alone, `most` of them.
+    fn add_setting_field { mut ui: ui::Ui, label: []u8, id: []u8, mut field: Field, hint: []u8, most: u32, width: ui::Size, enabled: bool } -> bool {
+        let col = begin_field{ &ui, label, width }
+        let mut buf = ui::TextBuf{ bytes = field.text[..], len = field.len }
+        let filter: ?fn{ c: u32 } -> bool = if most > 0 { is_digit } else { null }
+        let entered = ui::add_text_field{ &ui, label = id, text = &buf, rules = ui::TextRules{ hint, max_chars = most, filter, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+        field.len = buf.len
+        ui::end{ &ui, scope = col }
+        return entered
+    }
+
+    // The mode a new thread's agent starts in (PLAN.md §4.9): its label above a button whose menu
+    // picks it.
+    fn add_mode_field { mut ui: ui::Ui, mut fields: ProjectFields, width: ui::Size, enabled: bool } {
         let lang = ui.lang
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
-        ui::add_label{ &ui, text = tr::project_settings_mode{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 9.0 }, .. }, .. } }
-        let open = ui::add_button{ &ui, label = get_mode_name{ &ui, mode = fields.mode }, opts = ui::Opts{ id = "new mode", icon = ui::lucide::shield, tip = tr::project_settings_mode_tip{ lang }, .. } }
+        let col = begin_field{ &ui, label = tr::project_settings_mode{ lang }, width }
+        let open = ui::add_button{ &ui, label = get_mode_name{ &ui, mode = fields.mode }, opts = ui::Opts{ id = "new mode", icon = ui::lucide::shield, tip = tr::project_settings_mode_tip{ lang }, enabled, box = ui::Box{ width = ui::GROW, .. }, .. } }
         let menu = ui::begin_button_menu{ &ui, id = "new mode menu", anchor = ui::make_id{ ui, name = "new mode" }, open, opts = ui::Opts{ .. } }
         if menu.open { if let m = add_mode_items{ &ui, now = fields.mode } { fields.mode = m } }
         ui::end{ &ui, scope = menu }
-        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = col }
     }
 
-    // A row of the settings: its label, then a multi-line editor.
-    fn add_editor_row { mut ui: ui::Ui, label: []u8, id: []u8, mut edit: ui::TextEdit, hint: []u8 } {
+    // A script or the variables: the label above a multi-line editor.
+    fn add_setting_editor { mut ui: ui::Ui, label: []u8, id: []u8, mut edit: ui::TextEdit, hint: []u8, enabled: bool } {
+        let col = begin_field{ &ui, label, width = ui::GROW }
+        _ = ui::add_text_editor{ &ui, label = id, &edit, rules = ui::EditorRules{ hint, min_lines = 2, max_lines = 6, tab = ui::TabKey::focus, read_only = not enabled, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        ui::end{ &ui, scope = col }
+    }
+
+    // A section's heading in the settings.
+    fn add_setting_heading { mut ui: ui::Ui, text: []u8 } {
         let t = ui.theme
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        ui::add_label{ &ui, text = label, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 9.0 }, .. }, .. } }
-        _ = ui::add_text_editor{ &ui, label = id, &edit, rules = ui::EditorRules{ hint, min_lines = 2, max_lines = 8, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        ui::end{ &ui, scope = row }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font = bold, .. }, box = ui::Box{ padding = ui::Insets{ top = 6.0, .. }, .. } }
+    }
+
+    // A section's note, small and muted.
+    fn add_setting_note { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
     }
 
     // A slot's state in the app's words.
@@ -400,7 +844,31 @@ namespace desk {
         return match state { making => "making", free => "free", busy => "busy", broken => "broken", removing => "removing", unknown => "other" }
     }
 
-    // The project settings dialog (above).
+    // The settings' area's height, what scrolls (logical units): the least, at which the dialog,
+    // with its title, its line and its buttons, fits the least window the app allows (760 by
+    // 480); the most; and what the rest of the dialog takes, which a taller window gives the
+    // area too. One height for a window's size, whatever the dialog says.
+    const SETTINGS_AREA: f32 = 248.0
+    const SETTINGS_AREA_MOST: f32 = 520.0
+    const SETTINGS_CHROME: f32 = 232.0
+
+    // The area's height in pixels: the window's (its surface's pixels) less the rest of the
+    // dialog's, held between the least's and the most's, each converted once to pixels.
+    fn get_settings_area { ui: ui::Ui } -> i32 {
+        let least = ui::to_pixels{ ui, length = SETTINGS_AREA }
+        let most = ui::to_pixels{ ui, length = SETTINGS_AREA_MOST }
+        let room = ui::sub_pixels{ a = ui.draw.height, b = ui::to_pixels{ ui, length = SETTINGS_CHROME } }
+        return @clamp(room, least, most)
+    }
+
+    // The project settings dialog (PLAN.md §4.8, M8 step 7): under the title the project's folder
+    // and server; then, in an area that scrolls, its sections, each field's label above it:
+    // Slots (the folder, the free slots kept ready, the most slots, then the pool's slots as a
+    // table, each its number, state, thread and branch, Remove… for a free or a broken one, which
+    // asks in its row and the status line), New threads (the base branch, the mode, the catch-up
+    // size), Scripts (made, removed, handed out), Agent programs (claude, codex) and Environment
+    // variables (a line each). The status line says how many settings are changed, or what is
+    // wrong; Cancel and Save (Enter, from a field). One size in every state.
     fn show_project_settings { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.configuring_project { return }
         let t = ui.theme
@@ -419,85 +887,254 @@ namespace desk {
         }
         ui::write_fmt{ &ui, text = tr::project_settings_title{ lang, project = get_project_name{ path }, _ } }
         let title = ui::take_text{ &ui }
-        let d = ui::begin_dialog{ &ui, title, open = &app.configuring_project, opts = ui::Opts{ id = "project settings", box = get_dialog_box{ width = 680.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title, open = &app.configuring_project, opts = ui::Opts{ id = "project settings", box = get_dialog_box{ width = 720.0 }, .. } }
         if d.open {
             let loaded = app.fields.loaded
-            let area = ui::begin_scroll{ &ui, id = "settings area", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 460.0 }, gap = t.gap, padding = ui::Insets{ right = 10.0, .. }, .. }, enabled = loaded, .. } }
+            let busy = app.fields.saving and not saved.done
+            let enabled = loaded and not busy
+            let linked = has_link{ app, server = app.setting.server }
+            ui::write_fmt{ &ui, text = tr::project_settings_where{ lang, path, server = get_server_name{ app, server = app.setting.server, lang }, _ } }
+            let where = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = where, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let mut entered = false
+            let area = ui::begin_scroll{ &ui, id = "settings area", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = get_settings_area{ ui } }, gap = 10.0, padding = ui::Insets{ right = 12.0, top = 2.0, bottom = 8.0, .. },
+                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, bottom = t.border_width, .. }, .. }, .. } }
             if loaded {
-                ui::write_fmt{ &ui, text = tr::project_settings_pool_hint{ lang, repo = path, _ } }
-                let pool_hint = ui::take_text{ &ui }
-                add_field_row{ &ui, label = tr::project_settings_pool{ lang }, id = "pool", field = &app.fields.pool, hint = pool_hint, count = false }
-                add_field_row{ &ui, label = tr::project_settings_ready{ lang }, id = "ready", field = &app.fields.ready, hint = "1", count = true }
-                add_field_row{ &ui, label = tr::project_settings_most{ lang }, id = "most", field = &app.fields.most, hint = "4", count = true }
-                add_field_row{ &ui, label = tr::project_settings_branch{ lang }, id = "branch", field = &app.fields.branch, hint = tr::project_settings_branch_hint{ lang }, count = false }
-                add_mode_row{ &ui, &app.fields }
-                add_field_row{ &ui, label = tr::project_settings_catch_up{ lang }, id = "catch up", field = &app.fields.catch_up, hint = "16000", count = true }
-                add_field_row{ &ui, label = tr::project_settings_claude{ lang }, id = "claude", field = &app.fields.claude, hint = tr::project_settings_program_hint{ lang }, count = false }
-                add_field_row{ &ui, label = tr::project_settings_codex{ lang }, id = "codex", field = &app.fields.codex, hint = tr::project_settings_program_hint{ lang }, count = false }
-                add_editor_row{ &ui, label = tr::project_settings_env{ lang }, id = "variables", edit = &app.fields.env, hint = tr::project_settings_env_hint{ lang } }
-                ui::add_text{ &ui, text = tr::project_settings_scripts{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                add_editor_row{ &ui, label = tr::project_settings_setup{ lang }, id = "setup", edit = &app.fields.setup, hint = tr::project_settings_setup_hint{ lang } }
-                add_editor_row{ &ui, label = tr::project_settings_teardown{ lang }, id = "teardown", edit = &app.fields.teardown, hint = tr::project_settings_teardown_hint{ lang } }
-                add_editor_row{ &ui, label = tr::project_settings_handout{ lang }, id = "handout", edit = &app.fields.handout, hint = tr::project_settings_handout_hint{ lang } }
-                show_slot_rows{ &ui, &app, &mailbox, &mem, p }
+                // Slots: the folder, how many kept ready, the most; then the slots.
+                add_setting_heading{ &ui, text = tr::project_settings_slots{ lang } }
+                {
+                    let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+                    ui::write_fmt{ &ui, text = tr::project_settings_pool_hint{ lang, repo = path, _ } }
+                    let pool_hint = ui::take_text{ &ui }
+                    if app.fields.focus {
+                        ui::set_focus{ &ui, id = ui::make_id{ ui, name = "pool" } }
+                        app.fields.focus = false
+                    }
+                    entered = add_setting_field{ &ui, label = tr::project_settings_pool{ lang }, id = "pool", field = &app.fields.pool, hint = pool_hint, most = 0, width = ui::take{ part = 0.5 }, enabled } or entered
+                    entered = add_setting_field{ &ui, label = tr::project_settings_ready{ lang }, id = "ready", field = &app.fields.ready, hint = "1", most = 4, width = ui::take{ part = 0.25 }, enabled } or entered
+                    entered = add_setting_field{ &ui, label = tr::project_settings_most{ lang }, id = "most", field = &app.fields.most, hint = "4", most = 4, width = ui::take{ part = 0.25 }, enabled } or entered
+                    ui::end{ &ui, scope = row }
+                }
+                show_slot_table{ &ui, &app, &mailbox, &mem, p }
+                // New threads: the branch they start from, the mode, the catch-up size.
+                add_setting_heading{ &ui, text = tr::project_settings_new_threads{ lang } }
+                {
+                    let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+                    entered = add_setting_field{ &ui, label = tr::project_settings_branch{ lang }, id = "branch", field = &app.fields.branch, hint = tr::project_settings_branch_hint{ lang }, most = 0, width = ui::take{ part = 0.5 }, enabled } or entered
+                    add_mode_field{ &ui, &app.fields, width = ui::take{ part = 0.25 }, enabled }
+                    entered = add_setting_field{ &ui, label = tr::project_settings_catch_up{ lang }, id = "catch up", field = &app.fields.catch_up, hint = "16000", most = 9, width = ui::take{ part = 0.25 }, enabled } or entered
+                    ui::end{ &ui, scope = row }
+                }
+                // Scripts.
+                add_setting_heading{ &ui, text = tr::project_settings_scripts{ lang } }
+                add_setting_editor{ &ui, label = tr::project_settings_setup{ lang }, id = "setup", edit = &app.fields.setup, hint = tr::project_settings_setup_hint{ lang }, enabled }
+                add_setting_editor{ &ui, label = tr::project_settings_teardown{ lang }, id = "teardown", edit = &app.fields.teardown, hint = tr::project_settings_teardown_hint{ lang }, enabled }
+                add_setting_editor{ &ui, label = tr::project_settings_handout{ lang }, id = "handout", edit = &app.fields.handout, hint = tr::project_settings_handout_hint{ lang }, enabled }
+                add_setting_note{ &ui, text = tr::project_settings_scripts_note{ lang } }
+                // Agent programs.
+                add_setting_heading{ &ui, text = tr::project_settings_programs{ lang } }
+                {
+                    let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+                    entered = add_setting_field{ &ui, label = tr::project_settings_claude{ lang }, id = "claude", field = &app.fields.claude, hint = tr::project_settings_program_hint{ lang }, most = 0, width = ui::take{ part = 0.5 }, enabled } or entered
+                    entered = add_setting_field{ &ui, label = tr::project_settings_codex{ lang }, id = "codex", field = &app.fields.codex, hint = tr::project_settings_program_hint{ lang }, most = 0, width = ui::take{ part = 0.5 }, enabled } or entered
+                    ui::end{ &ui, scope = row }
+                }
+                // Environment variables.
+                add_setting_heading{ &ui, text = tr::project_settings_env{ lang } }
+                add_setting_editor{ &ui, label = tr::project_settings_env_hint{ lang }, id = "variables", edit = &app.fields.env, hint = "CTX_CACHE=G:/Dev/ctx-cache", enabled }
             }
             ui::end{ &ui, scope = area }
             let mut vars: [VARS_MOST][]u8
             let settings = if loaded { read_project_fields{ fields = &app.fields, vars = vars[..] } } else { null }
+            // A Remove… asked of a slot that went (removed elsewhere) or is no longer free or
+            // broken asks no more: nothing is left waiting on it.
+            if app.fields.confirm != 0 and not is_slot_removable{ p, n = app.fields.confirm } { app.fields.confirm = 0 }
             let removed = client::get_answer{ client = get_client{ app, server = app.setting.server }, asked = client::Asked::remove_slot }
-            let busy = app.fields.saving and not saved.done
-            let status: []u8 = if not loaded { tr::project_settings_loading{ lang } }
-                else if busy { tr::project_settings_saving{ lang } }
-                else if app.fields.saving and saved.error.len > 0 { list::items{ list = saved.error } }
-                else if app.fields.removing and removed.done and removed.error.len > 0 and client::get_question{ client = get_client{ app, server = app.setting.server } }.ask == client::Ask::none { list::items{ list = removed.error } }
-                else if app.fields.too_long { tr::project_settings_too_long{ lang } }
-                else if settings == null { tr::project_settings_bad_number{ lang } }
-                else { "" }
-            add_status_line{ &ui, text = status, color = if not loaded or busy { t.text_muted } else { t.danger } }
+            let removing = app.fields.removing and not removed.done
+            let busy_slots = count_busy_slots{ p }
+            let most = parse_count{ text = app.fields.most.text[..app.fields.most.len] }
+            let under_busy = if let m = most { m < busy_slots } else { false }
+            let changes = if loaded { count_settings_changes{ fields = app.fields, s } } else { 0 }
+            let mut status: []u8 = ""
+            let mut tone = Tone::hint
+            if not loaded {
+                status = tr::project_settings_loading{ lang }
+                tone = Tone::busy
+            } else if busy {
+                status = tr::project_settings_saving{ lang }
+                tone = Tone::busy
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server = app.setting.server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if app.fields.confirm != 0 {
+                let slot_path = find_slot_path{ p, n = app.fields.confirm }
+                let ready = parse_count{ text = app.fields.ready.text[..app.fields.ready.len] } ifnull s.ready
+                ui::write_fmt{ &ui, text = tr::slot_remove_ask{ lang, n = @as(i64, app.fields.confirm), path = slot_path, ready = @as(i64, ready), _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::ask
+            } else if removing {
+                ui::write_fmt{ &ui, text = tr::slot_removing{ lang, n = @as(i64, app.fields.removing_slot), _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::busy
+            } else if app.fields.saving and saved.error.len > 0 {
+                status = list::items{ list = saved.error }
+                tone = Tone::bad
+            } else if app.fields.removing and removed.done and removed.error.len > 0 and client::get_question{ client = get_client{ app, server = app.setting.server } }.ask == client::Ask::none {
+                status = list::items{ list = removed.error }
+                tone = Tone::bad
+            } else if app.fields.too_long {
+                status = tr::project_settings_too_long{ lang }
+                tone = Tone::bad
+            } else if settings == null {
+                status = tr::project_settings_bad_number{ lang }
+                tone = Tone::bad
+            } else if under_busy {
+                ui::write_fmt{ &ui, text = tr::project_settings_most_busy{ lang, busy = @as(i64, busy_slots), _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if changes > 0 {
+                ui::write_fmt{ &ui, text = tr::project_settings_changed{ lang, count = @as(i64, changes), _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::ask
+            } else {
+                status = tr::project_settings_unchanged{ lang }
+            }
+            add_form_status{ &ui, id = "settings status", text = status, tone, lines = 2 }
+            let go_labels: [2][]u8 = [tr::button_save{ lang }, tr::project_settings_saving{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let can = settings != null and not busy and not app.fields.too_long and linked and not under_busy and changes > 0 and app.fields.confirm == 0
             let buttons = begin_buttons{ &ui }
-            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = true } { app.configuring_project = false }
-            if add_fixed_button{ &ui, label = tr::button_save{ lang }, id = "save", enabled = settings != null and not busy and not app.fields.too_long } {
+            if add_cancel_button{ &ui, width = cancel_width } { app.configuring_project = false }
+            let save = add_go_button{ &ui, label = if busy { go_labels[1] } else { go_labels[0] }, id = "save", width, enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if (save or entered) and can {
                 if let value = settings {
                     client::ask_set_settings{ client = find_client{ &app, server = app.setting.server }, &mailbox, &mem, project = app.setting.id, settings = value } iferr {}
                     app.fields.saving = true
                 }
             }
-            ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }
     }
 
-    // The project's slots: each its number, folder and state (why, if it is broken), and Remove
-    // for a free or a broken one.
-    fn show_slot_rows { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, p: client::Project } {
+    // How many of the project's slots are busy with a thread.
+    fn count_busy_slots { p: client::Project } -> u32 {
+        let mut n: u32 = 0
+        for s in list::items{ list = p.slots } { if s.state == proto::SlotState::busy { n = n + 1 } }
+        return n
+    }
+
+    // Whether slot `n` is listed, free or broken: one Remove… may ask about.
+    fn is_slot_removable { p: client::Project, n: u32 } -> bool {
+        for s in list::items{ list = p.slots } { if s.n == n { return s.state == proto::SlotState::free or s.state == proto::SlotState::broken } }
+        return false
+    }
+
+    // Slot `n`'s folder ("" for none listed).
+    fn find_slot_path { p: client::Project, n: u32 } -> []u8 from p {
+        for s in list::items{ list = p.slots } { if s.n == n { return list::items{ list = s.path } } }
+        return ""
+    }
+
+    // The pool's slots as a table: each its number, its state (a dot of its colour and its word),
+    // the thread it is busy with, that thread's branch, and Remove… for a free or a broken one
+    // (asked in its row: Remove, in the danger's colour, and Keep); a broken one's why under it.
+    fn show_slot_table { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, p: client::Project } {
         let t = ui.theme
         let lang = ui.lang
-        ui::add_label{ &ui, text = tr::project_settings_slots{ lang }, opts = ui::Opts{ .. } }
         let slots = list::items{ list = p.slots }
-        if slots.len == 0 { ui::add_text{ &ui, text = tr::project_settings_no_slots{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
-        for s in slots {
+        if slots.len == 0 {
+            add_setting_note{ &ui, text = tr::project_settings_no_slots{ lang } }
+            return
+        }
+        let table = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        let cols = measure_slot_columns{ &ui }
+        {
+            let row = begin_version_row{ &ui, head = true }
+            add_slot_cells{ &ui, n = tr::slot_column_slot{ lang }, state = tr::slot_column_state{ lang }, dot = null, thread = tr::slot_column_thread{ lang }, branch = tr::slot_column_branch{ lang }, head = true, none = false, cols }
+            let room = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.actions }, .. }, .. } }
+            ui::end{ &ui, scope = room }
+            ui::end{ &ui, scope = row }
+        }
+        let removing = app.fields.removing and not client::get_answer{ client = get_client{ app, server = app.setting.server }, asked = client::Asked::remove_slot }.done
+        for s at i in slots {
             let key = ui::push_key{ &ui, key = @as(u64, s.n) }
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 10.0, align_y = ui::Align::center, .. }, .. } }
+            let broken = s.state == proto::SlotState::broken
+            let row = begin_version_row{ &ui, head = false }
             ui::write_fmt{ &ui, text = @fmt("{}", s.n) }
             let n = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = n, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ width = ui::fix{ size = t.font_size * 2.0 }, .. } }
-            ui::add_text{ &ui, text = list::items{ list = s.path }, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            if s.state == proto::SlotState::busy {
-                ui::write_fmt{ &ui, text = tr::slot_busy_with{ lang, thread = s.thread, _ } }
-            } else {
-                ui::write_fmt{ &ui, text = tr::slot_state{ lang, state = get_state_name{ state = s.state }, _ } }
-            }
+            ui::write_fmt{ &ui, text = tr::slot_state{ lang, state = get_state_name{ state = s.state }, _ } }
             let state = ui::take_text{ &ui }
-            let broken = s.state == proto::SlotState::broken
-            ui::add_text{ &ui, text = state, style = ui::TextStyle{ color = if broken { t.danger } else { t.text_muted }, .. }, box = ui::Box{ .. } }
-            let can = s.state == proto::SlotState::free or broken
-            if ui::add_button{ &ui, label = tr::slot_remove{ lang }, opts = ui::Opts{ id = "remove", enabled = can, .. } } {
-                client::ask_remove_slot{ client = find_client{ &app, server = app.setting.server }, &mailbox, &mem, project = p.id, n = s.n } iferr {}
-                app.fields.removing = true
+            let busy = s.state == proto::SlotState::busy
+            let thread = if busy { get_link_title{ &ui, app, thread = ThreadRef{ server = app.setting.server, id = s.thread } } } else { tr::slot_none{ lang } }
+            let branch = if busy { write_branch{ &ui, thread = s.thread } } else { tr::slot_none{ lang } }
+            let dot = match s.state { busy => t.info, free => t.success, broken => t.danger, else => t.warning }
+            add_slot_cells{ &ui, n, state, dot, thread, branch, head = false, none = not busy, cols }
+            let actions = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.actions }, gap = 4.0, align_y = ui::Align::center, .. }, .. } }
+            let can = (s.state == proto::SlotState::free or broken) and has_link{ app, server = app.setting.server } and not removing
+            if app.fields.confirm == s.n {
+                if add_danger_button{ &ui, label = tr::slot_remove_yes{ lang }, id = "remove yes", enabled = can, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::fit } {
+                    client::ask_remove_slot{ client = find_client{ &app, server = app.setting.server }, &mailbox, &mem, project = p.id, n = s.n } iferr {}
+                    app.fields.removing = true
+                    app.fields.removing_slot = s.n
+                    app.fields.confirm = 0
+                }
+                if add_text_button{ &ui, name = "remove keep", label = tr::slot_remove_keep{ lang }, enabled = true } { app.fields.confirm = 0 }
+            } else if s.state == proto::SlotState::free or broken {
+                if add_text_button{ &ui, name = "remove", label = tr::slot_remove{ lang }, enabled = can } { app.fields.confirm = s.n }
             }
+            ui::end{ &ui, scope = actions }
             ui::end{ &ui, scope = row }
-            if broken { ui::add_text{ &ui, text = list::items{ list = s.why }, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = t.font_size * 2.0, .. }, .. } } }
+            if broken {
+                let w = t.border_width
+                let why = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 4.0, bottom = 6.0 },
+                    border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ left = w, right = w, bottom = w, top = 0.0 }, .. }, .. } }
+                ui::add_text{ &ui, text = list::items{ list = s.why }, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::end{ &ui, scope = why }
+            }
             ui::end{ &ui, scope = key }
         }
+        ui::end{ &ui, scope = table }
+        add_setting_note{ &ui, text = tr::project_settings_slots_note{ lang } }
+    }
+
+    // The slots' columns that keep their widths, as wide as their words in the language shown
+    // (logical units): the number's, the state's (its dot and its longest word), the actions'
+    // (Remove…, or Remove and Keep). The thread and the branch share the rest, cut with dots.
+    struct SlotColumns { n: f32 = 0.0, state: f32 = 0.0, actions: f32 = 0.0 }
+
+    fn measure_slot_columns { mut ui: ui::Ui } -> SlotColumns {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = t.font_size * 0.85
+        let mut state = measure_words{ &ui, text = tr::slot_column_state{ lang }, size = small }
+        for s in [proto::SlotState::making, proto::SlotState::free, proto::SlotState::busy, proto::SlotState::broken, proto::SlotState::removing] {
+            ui::write_fmt{ &ui, text = tr::slot_state{ lang, state = get_state_name{ state = s }, _ } }
+            let word = ui::take_text{ &ui }
+            state = @max(state, measure_words{ &ui, text = word, size = t.font_size } + 14.0)
+        }
+        let ask = measure_words{ &ui, text = tr::slot_remove{ lang }, size = t.font_size } + 12.0
+        let both = measure_words{ &ui, text = tr::slot_remove_yes{ lang }, size = t.font_size } + t.font_size * 0.85 + 22.0 + measure_words{ &ui, text = tr::slot_remove_keep{ lang }, size = t.font_size } + 16.0
+        let n_head = measure_words{ &ui, text = tr::slot_column_slot{ lang }, size = small }
+        let n = @max(n_head, measure_words{ &ui, text = "99", size = t.font_size }) + 6.0
+        return SlotColumns{ n, state = state + 4.0, actions = @max(ask, both) + 4.0 }
+    }
+
+    // A slot's row's cells (or the head's): its number, its state after a dot, its thread, its
+    // branch (`none`: muted, the slot has neither).
+    fn add_slot_cells { mut ui: ui::Ui, n: []u8, state: []u8, dot: ?ui::Color, thread: []u8, branch: []u8, head: bool, none: bool, cols: SlotColumns } {
+        let t = ui.theme
+        let style = if head { ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. } } else { ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. } }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        ui::add_text{ &ui, text = n, style, box = ui::Box{ width = ui::fix{ size = cols.n }, .. } }
+        let cell = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.state }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+        if let c = dot { add_dot{ &ui, color = c } }
+        ui::add_text{ &ui, text = state, style, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = cell }
+        ui::add_text{ &ui, text = thread, style = if head { style } else { ui::TextStyle{ color = if none { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. } }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = branch, style = if head { style } else { ui::TextStyle{ font = if none { t.font } else { mono }, size = t.font_size * 0.9, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. } }, box = ui::Box{ width = ui::GROW, .. } }
     }
 }

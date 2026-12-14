@@ -440,6 +440,8 @@ fn starts_another_projects_agent_afresh { mut t: Test, mut mem: Mem } -> ! {
     f.model[0] = 'x'
     f.model_len = 1
     f.mode = 3
+    // kotor with no roles (the demo's has some: the Roles panel's copy)
+    try client::set_roles{ client = desk::find_client{ &app, server = 0 }, project = 2, roles = [] }
     desk::set_thread_project{ d = &app.new_thread, app = app, project = desk::ProjectRef{ id = 2, .. } }
     let g = app.new_thread.fields
     // kotor has none: plain, nothing of zlang's kept

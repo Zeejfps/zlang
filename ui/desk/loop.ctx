@@ -11,7 +11,8 @@
 //   event{ window, event }   an SDL event, after the loop pushed what the core takes into the
 //                     window's Ui (the main window's Ui for an event of no window): a change of
 //                     the system's theme, a window's close button (the main window's quits by
-//                     itself), a change of the monitors, a notification clicked (`notice_clicked`,
+//                     itself, unless `desk.ask_quit`: then it comes too, and the system's quit
+//                     with no window, and the program's reply quits), a change of the monitors, a notification clicked (`notice_clicked`,
 //                     no window's: the main window is brought forward first, notify.ctx), a wake
 //                     (`woken`, no window's: another task called ui_sdl::wake; at most one a turn,
 //                     and it owes no frame).
@@ -176,6 +177,13 @@ namespace ui_desk {
             let event = routed.event
             if event is other { continue }
             if event is quit {
+                // Asked of the program where it decides (desk.ask_quit): its reply quits.
+                if desk.ask_quit and uis.len > 0 {
+                    take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::event{ window = null, event } } }
+                    owe_all{ &desk, frames = 2 }
+                    any = true
+                    continue
+                }
                 desk.quit = true
                 break
             }
@@ -190,7 +198,7 @@ namespace ui_desk {
             let mut slot: usize = 0
             if let window = routed.window {
                 slot = find_state{ desk, window } ifnull { continue }
-                if event is close and slot == 0 {
+                if event is close and slot == 0 and not desk.ask_quit {
                     desk.quit = true
                     break
                 }

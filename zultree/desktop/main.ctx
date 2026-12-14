@@ -415,6 +415,9 @@ fn run {
     host_opts.notices = ui_sdl::NoticeApp{ id = notice_id[..id_len], name = tr::window_title{ lang }, .. }
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host_opts, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ desk = &d, &sdl }
+    // The app decides when to quit: the main window's close and the system's quit ask it, so a
+    // role's draft with changes isn't lost without a word (app.ctx's ask_quit).
+    d.ask_quit = true
     if opts.wait > 0.0 { d.pause = 100 }
     d.provider = ui_fonts::get_provider{ lib = &lib }
     // A frame records only what is in view: a transcript is a row list (panels.ctx), whatever its
@@ -536,6 +539,12 @@ fn take_turn {
         }
         event{ window, event } => {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
+            // The system's quit, or the main window's close: quit, unless a draft asks first.
+            let main_closed = if let w = window { event is close and w == ui_sdl::MAIN_WINDOW } else { false }
+            if event is quit or main_closed {
+                desk::ask_quit{ app = &shell.app }
+                return ui_desk::Reply{ changed = true, quit = shell.app.quit }
+            }
             // A notification clicked: its thread's tab (the desk brought the main window forward).
             if event is notice_clicked{ tag } {
                 if desk::take_notice_click{ app = &shell.app, &mailbox, &mem, tag } { return ui_desk::Reply{ changed = true, .. } }

@@ -1,0 +1,404 @@
+// The demo's part of M8 step 7 (PLAN.md §6.1): zlang's and kotor's roles with their versions and
+// briefs, an archived thread's transcript, and what the client asks of a server about roles,
+// archive and unarchive and a project's settings, answered here (answer_demo_manage), each change
+// after DIALOG_DEMO_FRAMES frames so its busy state shows. manage.txt photographs them.
+//
+//  - Roles: zlang has Reviewer (three versions, by an agent, by you and by Codex 2 of thread 9;
+//    what thread 9's Codex 2 has), Doc writer, Test writer (its third version restores its first)
+//    and Net reviewer, deleted; kotor has a Reviewer of five versions, so a copy of zlang's
+//    under its name adds a sixth. A save, a restore, a delete, a copy and a rename make the
+//    version they would (the panel's and the dialogs' own words say what they asked), and every
+//    version's brief is kept here, for read_role.
+//  - Archive: a thread archived saves its files (an `archived` line in its transcript, where it
+//    has one); thread 2, "heap: platform allocator", archived eleven days ago, has a transcript
+//    that ends so.
+//  - Unarchive: the first try asks whether to make a slot (zlang's four are in use); the yes
+//    brings thread 2 back without its saved work (a conflict, as a server says it), any other
+//    thread with it.
+//  - Project settings: zlang's, with scripts, a codex program and variables; a save and a slot's
+//    removal are taken.
+
+use std::{alloc, heap, list, slice}
+
+namespace desk {
+    // A version of a demo role: its project and role, its number, how long before now it was
+    // saved, by whom, its name, brief and suggestions, and whether it deletes the role, restores
+    // a version, or came as a copy.
+    struct DemoRoleVersion {
+        project: u32, role: u64, n: u64, ago: u64 = 0, time: u64 = 0, by: proto::By = proto::By::you, name: []u8, brief: []u8,
+        agent: ?proto::Agent = null, model: []u8 = "", effort: []u8 = "", mode: ?proto::Mode = null,
+        deleted: bool = false, restored: u64 = 0, copied: ?proto::RoleSource = null,
+    }
+
+    const DEMO_REVIEWER_1: []u8 =
+        \\Review a change to the reader for its error paths.
+        \\
+        \\- Read each changed function whole.
+        \\- Run `ctxc test ctxlang/std/tests json`.
+        \\- Report what you find as a list.
+
+    const DEMO_REVIEWER_2: []u8 =
+        \\Check each parser change for error recovery and the paths where input ends early.
+        \\
+        \\- Read the changed functions whole, not only the hunks.
+        \\- For every new `return error`, find the test that reaches it; ask for one if none.
+        \\- Run `ctxc test ctxlang/std/tests json`.
+        \\- Report findings as a list, worst first.
+
+    const DEMO_REVIEWER_3: []u8 =
+        \\Check each parser change for error recovery and the paths where input ends early.
+        \\
+        \\- Read the changed functions whole, not only the hunks.
+        \\- For every new `return error`, find the test that reaches it; ask for one if none.
+        \\- Run `ctxc test ctxlang/std/tests json` and `json_eof`.
+        \\- Report findings as a list, worst first; no style notes.
+        \\
+        \\Work in Plan mode: say what you would change, and change nothing yourself.
+
+    const DEMO_WRITER: []u8 =
+        \\Write the docs a change needs, in the repo's plain style: short sentences, no jargon.
+        \\
+        \\- `PLAN.md` for what was built, the package's `AGENTS.md` for how to work in it.
+
+    const DEMO_TESTER_1: []u8 =
+        \\Write the tests a change needs, beside the code, one case a test, named for what it checks.
+
+    const DEMO_TESTER_2: []u8 =
+        \\Write the tests a change needs, beside the code, one case a test, named for what it checks.
+        \\
+        \\- Every test makes at least one check.
+
+    const DEMO_NET: []u8 =
+        \\Review network code for timeouts, partial reads and a peer that goes away.
+
+    const DEMO_ROLE_VERSIONS: [15]DemoRoleVersion = [
+        DemoRoleVersion{ project = 1, role = 1, n = 1, ago = 9 * DAY_MS, by = proto::By::agent{ thread = 13, agent = 1 }, name = "Reviewer", brief = DEMO_REVIEWER_1, agent = proto::Agent::claude, model = "opus", .. },
+        DemoRoleVersion{ project = 1, role = 1, n = 2, ago = 5 * DAY_MS, name = "Reviewer", brief = DEMO_REVIEWER_2, agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "high", mode = proto::Mode::ask, .. },
+        DemoRoleVersion{ project = 1, role = 1, n = 3, ago = 2 * HOUR_MS, by = proto::By::agent{ thread = 9, agent = 2 }, name = "Reviewer", brief = DEMO_REVIEWER_3, agent = proto::Agent::codex, model = "gpt-5.1-codex", effort = "high", mode = proto::Mode::plan, .. },
+        DemoRoleVersion{ project = 1, role = 2, n = 1, ago = 4 * DAY_MS, name = "Doc writer", brief = DEMO_WRITER, agent = proto::Agent::claude, model = "sonnet", .. },
+        DemoRoleVersion{ project = 1, role = 3, n = 1, ago = 3 * DAY_MS, by = proto::By::agent{ thread = 12, agent = 1 }, name = "Test writer", brief = DEMO_TESTER_1, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::auto_edit, .. },
+        DemoRoleVersion{ project = 1, role = 3, n = 2, ago = 2 * DAY_MS, by = proto::By::device{ device = 2 }, name = "Test writer", brief = DEMO_TESTER_2, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::auto_edit, .. },
+        DemoRoleVersion{ project = 1, role = 3, n = 3, ago = DAY_MS, name = "Test writer", brief = DEMO_TESTER_1, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::auto_edit, restored = 1, .. },
+        DemoRoleVersion{ project = 1, role = 4, n = 1, ago = 6 * DAY_MS, name = "Net reviewer", brief = DEMO_NET, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::ask, .. },
+        DemoRoleVersion{ project = 1, role = 4, n = 2, ago = DAY_MS + 3 * HOUR_MS, name = "Net reviewer", brief = DEMO_NET, agent = proto::Agent::claude, model = "opus", mode = proto::Mode::ask, deleted = true, .. },
+        DemoRoleVersion{ project = 2, role = 1, n = 1, ago = 20 * DAY_MS, name = "Reviewer", brief = DEMO_REVIEWER_1, agent = proto::Agent::claude, .. },
+        DemoRoleVersion{ project = 2, role = 1, n = 2, ago = 19 * DAY_MS, name = "Reviewer", brief = DEMO_REVIEWER_2, agent = proto::Agent::claude, .. },
+        DemoRoleVersion{ project = 2, role = 1, n = 3, ago = 15 * DAY_MS, name = "Reviewer", brief = DEMO_REVIEWER_2, agent = proto::Agent::codex, .. },
+        DemoRoleVersion{ project = 2, role = 1, n = 4, ago = 12 * DAY_MS, name = "Reviewer", brief = DEMO_REVIEWER_3, agent = proto::Agent::codex, .. },
+        DemoRoleVersion{ project = 2, role = 1, n = 5, ago = 10 * DAY_MS, name = "Reviewer", brief = DEMO_REVIEWER_3, agent = proto::Agent::codex, mode = proto::Mode::plan, .. },
+        DemoRoleVersion{ project = 2, role = 2, n = 1, ago = 8 * DAY_MS, name = "Combat checker", brief = DEMO_TESTER_1, .. },
+    ]
+
+    // The demo's roles (above), kept in `app.demo_roles` with their times, and listed to the
+    // client as a server lists them.
+    fn add_demo_roles { mut app: App } -> ! {
+        for v in DEMO_ROLE_VERSIONS {
+            let mut kept = v
+            kept.time = if app.now > v.ago { app.now - v.ago } else { 0 }
+            try list::push{ list = &app.demo_roles, item = kept }
+        }
+        try list_demo_roles{ &app, project = 1 }
+        try list_demo_roles{ &app, project = 2 }
+    }
+
+    // A demo text kept for the run, on the app's heap (the demo's versions hold it).
+    fn keep_demo_text { app: App, text: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = app.heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // A demo version as the protocol has it.
+    fn to_proto_role_version { v: DemoRoleVersion } -> proto::RoleVersion from v {
+        return proto::RoleVersion{ n = v.n, time = v.time, by = v.by, name = v.name, agent = v.agent, model = v.model, effort = v.effort, mode = v.mode, deleted = v.deleted, restored = v.restored, copied = v.copied, size = @as(u64, v.brief.len) }
+    }
+
+    // Role `role` of `project`'s latest demo version.
+    fn find_demo_latest { app: App, project: u32, role: u64 } -> ?DemoRoleVersion {
+        let mut found: ?DemoRoleVersion = null
+        for v in list::items{ list = app.demo_roles } {
+            if v.project != project or v.role != role { continue }
+            if let f = found { if v.n > f.n { found = v } } else { found = v }
+        }
+        return found
+    }
+
+    // Version `n` of role `role` (0: its latest).
+    fn find_demo_version { app: App, project: u32, role: u64, n: u64 } -> ?DemoRoleVersion {
+        if n == 0 { return find_demo_latest{ app, project, role } }
+        for v in list::items{ list = app.demo_roles } { if v.project == project and v.role == role and v.n == n { return v } }
+        return null
+    }
+
+    // `project`'s roles, as a server lists them (its `roles` message), into the client.
+    fn list_demo_roles { mut app: App, project: u32 } -> ! {
+        let mut ids = list::new(u64){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &ids }
+        for v in list::items{ list = app.demo_roles } {
+            if v.project != project { continue }
+            let mut seen = false
+            for id in list::items{ list = ids } { if id == v.role { seen = true } }
+            if not seen { try list::push{ list = &ids, item = v.role } }
+        }
+        let mut roles = list::new(proto::Role){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &roles }
+        for id in list::items{ list = ids } {
+            let latest = find_demo_latest{ app, project, role = id } ifnull { continue }
+            let mut count: u64 = 0
+            for v in list::items{ list = app.demo_roles } { if v.project == project and v.role == id { count = count + 1 } }
+            try list::push{ list = &roles, item = proto::Role{ id, versions = count, latest = to_proto_role_version{ v = latest } } }
+        }
+        try client::set_roles{ client = find_client{ &app, server = 0 }, project, roles = list::items{ list = roles } }
+    }
+
+    // A new demo version of role `role` (0: a new role) of `project`, after its latest: `v`'s
+    // content, saved by you now. Its role's id.
+    fn add_demo_version { mut app: App, project: u32, role: u64, v: DemoRoleVersion } -> !u64 {
+        let mut id = role
+        if id == 0 {
+            for x in list::items{ list = app.demo_roles } { if x.project == project and x.role > id { id = x.role } }
+            id = id + 1
+        }
+        let n = if let latest = find_demo_latest{ app, project, role = id } { latest.n + 1 } else { 1 }
+        let made = DemoRoleVersion{
+            project, role = id, n, time = app.now, by = proto::By::you,
+            name = try keep_demo_text{ app, text = v.name }, brief = try keep_demo_text{ app, text = v.brief },
+            agent = v.agent, model = try keep_demo_text{ app, text = v.model }, effort = try keep_demo_text{ app, text = v.effort }, mode = v.mode,
+            deleted = v.deleted, restored = v.restored, copied = v.copied, ..
+        }
+        try list::push{ list = &app.demo_roles, item = made }
+        try list_demo_roles{ &app, project }
+        return id
+    }
+
+    // The role of `project` not deleted named `name` (the case of ASCII letters aside), else 0.
+    fn find_demo_named { app: App, project: u32, name: []u8 } -> u64 {
+        let mut ids = [@as(u64, 0); 64]
+        for v in list::items{ list = app.demo_roles } {
+            if v.project != project or v.role >= 64 { continue }
+            ids[v.role] = 1
+        }
+        for id in 1..64 {
+            if ids[id] == 0 { continue }
+            let latest = find_demo_latest{ app, project, role = @as(u64, id) } ifnull { continue }
+            if not latest.deleted and is_same_role_name{ a = latest.name, b = name } { return @as(u64, id) }
+        }
+        return 0
+    }
+
+    // ---- an archived thread
+
+    // Thread 2's transcript, "heap: platform allocator": a turn, its checkpoint, then its archive,
+    // its three uncommitted files saved, eleven days ago.
+    fn add_demo_archived { mut app: App } -> ! {
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        let start = if app.now > 11 * DAY_MS + HOUR_MS { app.now - 11 * DAY_MS - HOUR_MS } else { 0 }
+        let mut d = DemoLog{ n = 0, start }
+        let no_files: [0]proto::FileChange = []
+        let events: [_]DemoEvent = [
+            DemoEvent{ at = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null } },
+            DemoEvent{ at = 10, event = proto::Event::user_text{ text = "Build std's heap over the platform's allocator: HeapAlloc on Windows, malloc elsewhere.", by = null, pictures = null } },
+            DemoEvent{ at = 11, event = proto::Event::turn_started{ turn = 1 } },
+            DemoEvent{ at = 600, event = proto::Event::text{ item = 1, text = "The heap is in `std/heap.ctx`, over `HeapAlloc` on Windows and `malloc` elsewhere, with `count_live` for leak checks. Its tests pass; the docs are still to write." } },
+            DemoEvent{ at = 610, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 98000, output_tokens = 4100, cost_usd = 0.61 } } },
+            DemoEvent{ at = 611, event = proto::Event::checkpoint{ turn = 1, base = "a1", commit = "b2", files = no_files[..], count = 6, error = null } },
+            DemoEvent{ at = 3600, event = proto::Event::archived{ slot = "C:/dev/zlang-pool/3", files = 3, head = "agent/2", detached = false } },
+        ]
+        for e in events {
+            d.n = d.n + 1
+            try client::apply_event{ client = get_client{ app, server = 0 }, &entries, n = d.n, agent = 1, time = d.start + e.at * SECOND_MS, event = e.event }
+        }
+        try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 2, received = d.n, entries, .. } }
+    }
+
+    // Thread 12's transcript, "zultree: connections": its Claude 1 runs turn 4 (end_demo_turn's),
+    // so a Stop of it names that turn (the archive dialog's).
+    fn add_demo_running { mut app: App } -> ! {
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+        let start = if app.now > HOUR_MS { app.now - HOUR_MS } else { 0 }
+        let mut d = DemoLog{ n = 0, start }
+        let events: [_]DemoEvent = [
+            DemoEvent{ at = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null } },
+            DemoEvent{ at = 10, event = proto::Event::user_text{ text = "Pair devices with a code, and keep their tokens apart from the settings.", by = null, pictures = null } },
+            DemoEvent{ at = 11, event = proto::Event::turn_started{ turn = 4 } },
+            DemoEvent{ at = 40, event = proto::Event::text_delta{ item = 1, text = "Reading `conn.ctx` and the pairing code first." } },
+        ]
+        for e in events {
+            d.n = d.n + 1
+            try client::apply_event{ client = get_client{ app, server = 0 }, &entries, n = d.n, agent = 1, time = d.start + e.at * SECOND_MS, event = e.event }
+        }
+        try list::push{ list = &find_client{ &app, server = 0 }.transcripts, item = client::Transcript{ thread = 12, received = d.n, entries, .. } }
+    }
+
+    // ---- what the client asks, answered
+
+    // The settings of zlang, as its server would send them.
+    const DEMO_ENV: [2][]u8 = ["CTX_CACHE=G:/Dev/ctx-cache", "SLANG_DIR=G:/Dev/zlang/third_party/slang"]
+
+    fn get_demo_settings {} -> proto::Settings {
+        return proto::Settings{ pool = "", ready = 1, most = 5, setup = "call tools\\pool-setup.cmd", teardown = "call tools\\pool-teardown.cmd", handout = "",
+            env = DEMO_ENV[..], claude = "", codex = "C:/tools/codex-0.170/codex.exe", branch = "", mode = proto::Mode::auto_edit, catch_up = 16000 }
+    }
+
+    // Answers what the client asked about roles, archives and settings (above): a read at once,
+    // a change after DIALOG_DEMO_FRAMES frames.
+    fn answer_demo_manage { mut app: App } -> ! {
+        let c = find_client{ &app, server = 0 }
+        let mut read: ?client::Pending = null
+        let mut change: ?client::Pending = null
+        for p in list::items{ list = c.pending } {
+            if (p.asked == client::Asked::read_role or p.asked == client::Asked::get_settings) and read == null { read = p }
+            let changes = p.asked == client::Asked::archive or p.asked == client::Asked::unarchive or p.asked == client::Asked::set_settings or p.asked == client::Asked::remove_slot
+                or p.asked == client::Asked::save_role or p.asked == client::Asked::restore_role or p.asked == client::Asked::delete_role or p.asked == client::Asked::copy_role
+            if changes and change == null { change = p }
+        }
+        if let p = read {
+            if p.asked == client::Asked::read_role { try answer_demo_read{ &app, p } } else { try client::apply{ client = c, message = proto::ToClient::settings{ request = p.request, project = p.project, settings = get_demo_settings{} } } }
+        }
+        let p = change ifnull {
+            app.demo_manage_waits = 0
+            return
+        }
+        app.demo_manage_waits = app.demo_manage_waits + 1
+        if app.demo_manage_waits < DIALOG_DEMO_FRAMES { return }
+        app.demo_manage_waits = 0
+        match p.asked {
+            archive => { try answer_demo_archive{ &app, p } }
+            unarchive => { try answer_demo_unarchive{ &app, p } }
+            remove_slot => {
+                let projects = list::items{ list = c.projects }
+                for &pr in projects {
+                    if pr.id != p.project { continue }
+                    let slots = list::items{ list = pr.slots }
+                    let mut kept: usize = 0
+                    for s in slots {
+                        if s.n == p.slot { continue }
+                        slots[kept] = s
+                        kept = kept + 1
+                    }
+                    pr.slots.len = kept
+                }
+                try reply_demo{ &app, request = p.request, error = null, made = null }
+            }
+            save_role | restore_role | delete_role | copy_role => { try answer_demo_role_change{ &app, p } }
+            else => { try reply_demo{ &app, request = p.request, error = null, made = null } }
+        }
+    }
+
+    fn reply_demo { mut app: App, request: u32, error: ?[]u8, made: ?u64 } -> ! {
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::reply{ request, error, project = null, thread = null, question = null, agent = null, made } }
+    }
+
+    // A read of a role's version: its brief and every version's details, as the server answers.
+    fn answer_demo_read { mut app: App, p: client::Pending } -> ! {
+        let r = get_client{ app, server = 0 }.role_read
+        if r.request != p.request { return try reply_demo{ &app, request = p.request, error = "no such role", made = null } }
+        let v = find_demo_version{ app, project = r.project, role = r.role, n = r.asked } ifnull { return try reply_demo{ &app, request = p.request, error = "no such version", made = null } }
+        let mut versions = list::new(proto::RoleVersion){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &versions }
+        for x in list::items{ list = app.demo_roles } { if x.project == r.project and x.role == r.role { try list::push{ list = &versions, item = to_proto_role_version{ v = x } } } }
+        try client::apply{ client = find_client{ &app, server = 0 }, message = proto::ToClient::role{ request = p.request, project = r.project, role = r.role, version = v.n, brief = v.brief, versions = list::items{ list = versions } } }
+    }
+
+    // A save (the panel's, or Rename's), a restore, a delete or a copy, made as the server would
+    // make it: what each asked is in the panel's and the dialogs' own state.
+    fn answer_demo_role_change { mut app: App, p: client::Pending } -> ! {
+        let d = app.roles
+        let project = d.project.id
+        match p.asked {
+            save_role => {
+                let renaming = d.dialog == RoleDialog::rename and d.dialog_request == p.request
+                let role = if renaming { d.dialog_role.role } else { d.draft_of.role }
+                let latest = find_demo_latest{ app, project, role } ifnull { return try reply_demo{ &app, request = p.request, error = "no such role", made = null } }
+                let mut v = latest
+                v.deleted = false
+                v.restored = 0
+                v.copied = null
+                if renaming {
+                    v.name = trim{ text = d.name[..d.name_len] }
+                } else {
+                    if d.editing { v.brief = ui::get_edit_text{ edit = d.edit } }
+                    v.agent = get_draft_program{ panel = d }
+                    v.model = trim{ text = d.model[..d.model_len] }
+                    v.effort = d.effort[..d.effort_len]
+                    v.mode = get_draft_mode{ panel = d }
+                }
+                let id = try add_demo_version{ &app, project, role, v }
+                try reply_demo{ &app, request = p.request, error = null, made = id }
+            }
+            restore_role => {
+                let old = find_demo_version{ app, project, role = d.role, n = d.restoring } ifnull { return try reply_demo{ &app, request = p.request, error = "no such version", made = null } }
+                let mut v = old
+                v.deleted = false
+                v.restored = old.n
+                v.copied = null
+                let id = try add_demo_version{ &app, project, role = d.role, v }
+                try reply_demo{ &app, request = p.request, error = null, made = id }
+            }
+            delete_role => {
+                let latest = find_demo_latest{ app, project, role = d.dialog_role.role } ifnull { return try reply_demo{ &app, request = p.request, error = "no such role", made = null } }
+                let mut v = latest
+                v.deleted = true
+                v.restored = 0
+                v.copied = null
+                let id = try add_demo_version{ &app, project, role = d.dialog_role.role, v }
+                try reply_demo{ &app, request = p.request, error = null, made = id }
+            }
+            else => {
+                // A copy: to the project picked among the others, under the name typed.
+                let k = d.dialog_role
+                let mut targets = list::new(client::Project){ realloc = heap::alloc, heap = app.heap }
+                defer list::free{ list = &targets }
+                list_copy_targets{ app, k, into = &targets }
+                let places = list::items{ list = targets }
+                if places.len == 0 { return try reply_demo{ &app, request = p.request, error = "no project to copy to", made = null } }
+                let to = places[@as(usize, @max(d.to, 0)) % places.len].id
+                let latest = find_demo_latest{ app, project = k.project, role = k.role } ifnull { return try reply_demo{ &app, request = p.request, error = "no such role", made = null } }
+                let mut v = latest
+                v.name = trim{ text = d.name[..d.name_len] }
+                v.restored = 0
+                v.copied = proto::RoleSource{ project = k.project, role = k.role, version = latest.n }
+                let onto = find_demo_named{ app, project = to, name = v.name }
+                let id = try add_demo_version{ &app, project = to, role = onto, v }
+                try reply_demo{ &app, request = p.request, error = null, made = id }
+            }
+        }
+    }
+
+    // A thread archived: no longer running, archived, its archive's line in its transcript.
+    fn answer_demo_archive { mut app: App, p: client::Pending } -> ! {
+        let c = find_client{ &app, server = 0 }
+        for &t in list::items{ list = c.threads } {
+            if t.id != p.thread { continue }
+            t.archived = true
+            t.running = false
+        }
+        if let tr = client::find_transcript{ client = c.*, thread = p.thread } {
+            tr.received = tr.received + 1
+            tr.changes = tr.changes +% 1
+            try client::apply_event{ client = c.*, entries = &tr.entries, n = tr.received, agent = 0, time = app.now, event = proto::Event::archived{ slot = "C:/dev/zlang-pool/6", files = 2, head = "agent/3", detached = false } }
+        }
+        c.listings = c.listings + 1
+        try reply_demo{ &app, request = p.request, error = null, made = null }
+    }
+
+    // An unarchive: the first asks whether to make a slot; the yes brings thread 2 back without
+    // its saved work, another thread with it.
+    fn answer_demo_unarchive { mut app: App, p: client::Pending } -> ! {
+        app.demo_unarchives = app.demo_unarchives + 1
+        let c = find_client{ &app, server = 0 }
+        if app.demo_unarchives % 2 == 1 {
+            return try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "all 4 of the project's slots are in use", project = null, thread = null, question = proto::Question::pool_full{ slots = 4, most = 4 }, agent = null, made = null } }
+        }
+        let conflict = p.thread == 2
+        for &t in list::items{ list = c.threads } { if t.id == p.thread { t.archived = false } }
+        if let tr = client::find_transcript{ client = c.*, thread = p.thread } {
+            tr.received = tr.received + 1
+            tr.changes = tr.changes +% 1
+            try client::apply_event{ client = c.*, entries = &tr.entries, n = tr.received, agent = 0, time = app.now, event = proto::Event::unarchived{ slot = "C:/dev/zlang-pool/6", restored = not conflict } }
+        }
+        c.listings = c.listings + 1
+        let why: ?[]u8 = if conflict { "the saved work didn't go back: it conflicts in std/heap.ctx; it stays in refs/agent-stash/2" } else { null }
+        try reply_demo{ &app, request = p.request, error = why, made = null }
+    }
+}

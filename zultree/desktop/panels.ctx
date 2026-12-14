@@ -486,7 +486,8 @@ namespace desk {
     }
 
     // The menu of a row (app.tree_menu): a thread's Archive… or Unarchive (pool.ctx); a server's
-    // own items (servers.ctx); a project's Project settings…; then for a server's or a project's
+    // own items (servers.ctx); a project's New thread…, Todos, Roles (each that project's panel,
+    // brought forward), Project settings… and Copy path; then for a server's or a project's
     // Fold all, Unfold all and Fold others. `opened`: a row opened it this frame.
     fn show_tree_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, opened: bool } {
         let lang = ui.lang
@@ -502,8 +503,18 @@ namespace desk {
                 return
             }
             if r.kind == TreeKind::server and is_server_live{ app, server = r.server } { add_server_items{ &ui, &app, &mailbox, &mem, server = r.server } }
-            if r.kind == TreeKind::project and has_link{ app, server = r.server } {
-                if ui::add_menu_item{ &ui, label = tr::menu_project_settings{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_cog, .. } } { open_project_settings{ &app, &mailbox, &mem, project = ProjectRef{ server = r.server, id = r.project } } }
+            if r.kind == TreeKind::project and is_server_live{ app, server = r.server } {
+                let project = ProjectRef{ server = r.server, id = r.project }
+                let linked = has_link{ app, server = r.server }
+                if ui::add_menu_item{ &ui, label = tr::project_menu_new_thread{ lang }, opts = ui::Opts{ id = "project new thread", icon = ui::lucide::message_square_plus, enabled = linked, .. } } { ask_thread_in{ &app, project, group = ui::DOCK_NONE } }
+                ui::add_menu_separator{ &ui }
+                if ui::add_menu_item{ &ui, label = tr::tab_todos{ lang }, opts = ui::Opts{ id = "project todos", icon = ui::lucide::list_todo, .. } } { open_todos{ &app, project } }
+                if ui::add_menu_item{ &ui, label = tr::tab_roles{ lang }, opts = ui::Opts{ id = "project roles", icon = ui::lucide::contact, .. } } { open_roles{ &app, project } }
+                if ui::add_menu_item{ &ui, label = tr::menu_project_settings{ lang }, opts = ui::Opts{ id = "project settings item", icon = ui::lucide::folder_cog, enabled = linked, .. } } { open_project_settings{ &app, &mailbox, &mem, project } }
+                ui::add_menu_separator{ &ui }
+                if ui::add_menu_item{ &ui, label = tr::project_menu_copy_path{ lang }, opts = ui::Opts{ id = "project copy path", icon = ui::lucide::clipboard_copy, .. } } {
+                    if let p = find_project_of{ app, project } { ui::copy_text{ &ui, text = list::items{ list = p.path } } }
+                }
                 ui::add_menu_separator{ &ui }
             }
             if ui::add_menu_item{ &ui, label = tr::tree_fold_all{ lang }, opts = ui::Opts{ icon = ui::lucide::list_chevrons_down_up, .. } } { fold_all_rows{ &app, r, others = false } }
@@ -729,7 +740,7 @@ namespace desk {
         ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = if th.title.len > 0 and linked { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         let restore_id = ui::make_id{ ui, name = "unarchive" }
         if th.archived and linked and (it.hovered or it.focused or ui::get_hover{ ui } == restore_id) {
-            if add_row_button{ &ui, name = "unarchive", icon = ui::lucide::archive_restore, tip = tr::unarchive_button{ lang }, enabled = not is_unarchiving{ app, thread } } { ask_unarchive{ &app, &mailbox, &mem, thread } }
+            if add_row_button{ &ui, name = "unarchive", icon = ui::lucide::archive_restore, tip = tr::unarchive_button{ lang }, enabled = not is_unarchiving{ app, thread } } { ask_unarchive_shown{ &app, &mailbox, &mem, thread } }
         } else if th.approvals > 0 {
             ui::add_text{ &ui, text = tr::thread_approval{ lang }, style = ui::TextStyle{ color = t.warning, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         } else if th.running {
@@ -862,7 +873,13 @@ namespace desk {
             take_entry_act{ &app, &mailbox, &mem, thread, act, lang }
         }
         let archived = if let x = find_thread{ app, thread } { x.archived } else { false }
-        if archived { show_archived_box{ &ui, &app, &mailbox, &mem, thread } } else { show_composer{ &ui, &app, &mailbox, &mem, thread } }
+        if archived {
+            show_archived_box{ &ui, &app, &mailbox, &mem, thread }
+        } else if has_unarchive_conflict{ app, thread } {
+            show_unarchive_conflict{ &ui, &app, thread }
+        } else {
+            show_composer{ &ui, &app, &mailbox, &mem, thread }
+        }
         ui::end{ &ui, scope = pane }
     }
 

@@ -3,11 +3,11 @@
 // connection, the settings file.
 //
 // Every panel is a tab of a dock (ui/widgets/dock.ctx), whose layout is `app.layouts.layout`
-// (layouts.ctx has the rules): Threads, Changes, Todos, and a tab for each open thread. The main
+// (layouts.ctx has the rules): Threads, Changes, Todos, Roles, and a tab for each open thread. The main
 // window is the menu bar, the dock's root 0 and the status bar; each floating window is a root of
 // the same layout (ui_desk's docks open and close them). panels.ctx draws the panels.
 //
-// Keys: each command's is in COMMAND_KEYS (Ctrl+N a new thread, Ctrl+1 to 3 the panels, Ctrl+,
+// Keys: each command's is in COMMAND_KEYS (Ctrl+N a new thread, Ctrl+1 to 4 the panels, Ctrl+,
 // the settings, Ctrl+Q quit, F1 About): the main window's menu items carry them, and a floating
 // window, which has no menu bar, takes the same strokes itself; the dock takes Ctrl+Tab,
 // Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
@@ -148,16 +148,24 @@ namespace desk {
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
         // The pool (pool.ctx): the thread the archive dialog is of, while it is open, and whether
-        // it asked (and which request); the thread last asked to unarchive; the project whose
-        // settings are open, and their fields.
-        archiving: bool, archive_thread: ThreadRef, archive_asked: bool, archive_request: u32, unarchiving: ThreadRef,
+        // it asked (and which request); the stops it asked (each its turn and request) and the
+        // last refusal's words; each unarchive asked, by its thread (server and id) and request,
+        // until its result is set aside; the project whose settings are open, and their fields.
+        archiving: bool, archive_thread: ThreadRef, archive_asked: bool, archive_request: u32,
+        archive_stops: list::List(ArchiveStop, heap::Heap), archive_stop_why: list::List(u8, heap::Heap),
+        unarchives: list::List(Unarchive, heap::Heap),
+        // Quit asked while a role's draft has changes: the dialog that asks first is open.
+        quit_asked: bool = false,
         configuring_project: bool, setting: ProjectRef, fields: ProjectFields,
+        roles: RolesPanel,                  // the Roles panel and its dialogs (roles.ctx)
         // The Changes panel (changes.ctx), and the revert dialog (revert.ctx).
         changes: ChangesPanel, revert: RevertDialog = RevertDialog{ .. },
         // A demo (main.ctx's --demo): what the client asks of a server the demo answers itself
         // (demo.ctx's answer_demo_asks).
         demo: bool = false, demo_frames: u32 = 0,
         demo_waits: u32 = 0, demo_threads: u32 = 0,     // a dialog's request waiting, and the new threads asked (answer_demo_dialogs)
+        // The demo's roles with every version (demo_manage.ctx), a change waiting, the unarchives asked.
+        demo_roles: list::List(DemoRoleVersion, heap::Heap), demo_manage_waits: u32 = 0, demo_unarchives: u32 = 0,
         entry_act: ?EntryAct,               // what an entry of a transcript was asked to do this frame (panels.ctx)
         deny: DenyDraft,                    // the message of the approval being denied (panels.ctx)
         // A server on this machine (start.ctx): whether the app may start one (it connects to this
@@ -226,14 +234,16 @@ namespace desk {
             noticed = list::new(ThreadRef){ realloc = heap::alloc, heap }, taken_back = list::new(ThreadRef){ realloc = heap::alloc, heap },
             now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
-            archiving = false, archive_thread = ThreadRef{ .. }, archive_asked = false, archive_request = 0, unarchiving = ThreadRef{ .. },
+            archiving = false, archive_thread = ThreadRef{ .. }, archive_asked = false, archive_request = 0,
+            archive_stops = list::new(ArchiveStop){ realloc = heap::alloc, heap }, archive_stop_why = list::new(u8){ realloc = heap::alloc, heap },
+            unarchives = list::new(Unarchive){ realloc = heap::alloc, heap },
             configuring_project = false, setting = ProjectRef{ .. }, fields = make_project_fields{ heap },
             changes = make_changes_panel{ heap }, entry_act = null, deny = DenyDraft{ .. },
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
             adding_agent = make_add_agent{ heap }, new_thread = make_new_thread{ heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
             draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
-            todos = make_todo_panel{ heap },
+            todos = make_todo_panel{ heap }, roles = make_roles_panel{ heap }, demo_roles = list::new(DemoRoleVersion){ realloc = heap::alloc, heap },
             zones = list::new(ZoneOffset){ realloc = heap::alloc, heap }, zones_wanted = list::new(u64){ realloc = heap::alloc, heap },
             applies = list::new(Applies){ realloc = heap::alloc, heap }, ..
         }
@@ -264,6 +274,7 @@ namespace desk {
             +% @as(u64, app.agent_edit.renaming) +% @as(u64, app.agent_edit.removing)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
             +% @as(u64, app.revert.open) +% @as(u64, app.revert.request) +% @as(u64, app.changes.picked)
+            +% @as(u64, app.roles.changes) +% @as(u64, @as(u8, app.roles.dialog)) +% @as(u64, app.unarchives.len) +% @as(u64, app.fields.confirm) +% @as(u64, app.quit_asked) +% @as(u64, app.archive_stops.len)
     }
 
     // ---- opening threads
@@ -433,18 +444,19 @@ namespace desk {
     // ---- commands
 
     // What a menu item or its key does.
-    enum Command: u8 { new_thread, add_project, add_server, devices, quit, settings, threads, changes, todos, about }
+    enum Command: u8 { new_thread, add_project, add_server, devices, quit, settings, threads, changes, todos, roles, about }
 
     struct CommandKey { command: Command, shortcut: ui::Shortcut }
 
     // Each command's key, the one table the menus and the floating windows take them from.
-    const COMMAND_KEYS: [7]CommandKey = [
+    const COMMAND_KEYS: [8]CommandKey = [
         CommandKey{ command = Command::new_thread, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::quit, shortcut = ui::Shortcut{ key = ui::Key::q, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::settings, shortcut = ui::Shortcut{ key = ui::Key::comma, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::threads, shortcut = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::changes, shortcut = ui::Shortcut{ key = ui::Key::digit_2, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::todos, shortcut = ui::Shortcut{ key = ui::Key::digit_3, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::roles, shortcut = ui::Shortcut{ key = ui::Key::digit_4, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::about, shortcut = ui::Shortcut{ key = ui::Key::f1, mods = 0 } },
     ]
 
@@ -460,13 +472,47 @@ namespace desk {
             add_project => { open_add_project{ &app, server = find_followed_thread{ app }.server } }
             add_server => { open_add_server{ &app } }
             devices => { open_devices{ &app, &mailbox, &mem, server = find_devices_server{ app } } }
-            quit => { app.quit = true }
+            quit => { ask_quit{ &app } }
             settings => { app.configuring = true }
             threads => { focus_panel{ &app, tab = TAB_THREADS } }
             changes => { focus_panel{ &app, tab = TAB_CHANGES } }
             todos => { focus_panel{ &app, tab = TAB_TODOS } }
+            roles => { focus_panel{ &app, tab = TAB_ROLES } }
             about => { app.about = true }
         }
+    }
+
+    // Quit (its key, the File menu, the main window's close, the system's quit): at once, unless
+    // a role's draft holds changes, which live in memory alone: then a dialog asks first.
+    fn ask_quit { mut app: App } {
+        if count_role_changes{ app } > 0 {
+            app.quit_asked = true
+            return
+        }
+        app.quit = true
+    }
+
+    // The dialog Quit opens over unsaved changes: what would be lost, Keep editing (the Roles
+    // panel shown, the dialog closed) and Quit anyway (the danger's).
+    fn show_quit_dialog { mut ui: ui::Ui, mut app: App } {
+        if not app.quit_asked { return }
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::quit_title{ lang }, open = &app.quit_asked, opts = ui::Opts{ id = "quit dialog", box = get_dialog_box{ width = 460.0 }, .. } }
+        if d.open {
+            let name: []u8 = if let r = find_draft_role{ app } { list::items{ list = r.latest.name } } else { "" }
+            ui::write_fmt{ &ui, text = tr::quit_text{ lang, role = name, count = @as(i64, count_role_changes{ app }), _ } }
+            let said = ui::take_text{ &ui }
+            add_form_status{ &ui, id = "quit status", text = said, tone = Tone::ask, lines = 3 }
+            let keep_labels: [1][]u8 = [tr::quit_keep{ lang }]
+            let buttons = begin_buttons{ &ui }
+            if ui::add_button{ &ui, label = keep_labels[0], opts = ui::Opts{ id = "keep editing", box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = keep_labels[..] } }, .. }, .. } } {
+                app.quit_asked = false
+                focus_panel{ &app, tab = TAB_ROLES }
+            }
+            if add_danger_button{ &ui, label = tr::quit_anyway{ lang }, id = "quit anyway", enabled = true, icon = ui::lucide::log_out, filled = true, width = DangerWidth::dialog } { app.quit = true }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
     }
 
     // The thread the last new thread made, opened and shown in Threads: at the turn's start.
@@ -540,7 +586,7 @@ namespace desk {
         let name = if let thread = get_tab_thread{ tabs = app.tabs, tab = shown } {
             if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
         } else {
-            match shown { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+            get_panel_name{ tab = shown, lang }
         }
         let tab = cut_title{ &ui, title = name, most = WINDOW_TITLE_MOST }
         ui::write_fmt{ &ui, text = tr::window_title_float{ lang, tab, _ } }
@@ -590,7 +636,11 @@ namespace desk {
         }
         ui::end{ &ui, scope = screen }
         if root == 0 {
-            if app.demo { answer_demo_dialogs{ &app } iferr {} }
+            if app.demo {
+                answer_demo_dialogs{ &app } iferr {}
+                answer_demo_manage{ &app } iferr {}
+            }
+            follow_unarchives{ &app }
             show_add_project{ &ui, &app, &mailbox, &mem }
             show_new_thread{ &ui, &app, &mailbox, &mem }
             show_add_server{ &ui, &app, &mailbox }
@@ -609,6 +659,8 @@ namespace desk {
             show_remove_agent{ &ui, &app, &mailbox, &mem }
             show_model_dialog{ &ui, &app, &mailbox, &mem }
             show_todo_dialog{ &ui, &app, &mailbox, &mem }
+            show_role_dialogs{ &ui, &app, &mailbox, &mem }
+            show_quit_dialog{ &ui, &app }
             show_question{ &ui, &app, &mailbox, &mem }
         }
     }
@@ -661,7 +713,7 @@ namespace desk {
                         }
                         ui::end{ &ui, scope = menu }
                     } else {
-                        let label = match id { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+                        let label = get_panel_name{ tab = id, lang }
                         ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
                         ui::keep_dock_tab_hidden{ &dock }
                     }
@@ -672,7 +724,13 @@ namespace desk {
                     } else if id == TAB_THREADS {
                         show_threads_panel{ &ui, &app, &mailbox, &mem, followed }
                     } else {
-                        if id == TAB_CHANGES { show_changes_panel{ &ui, &app, &mailbox, &mem, followed } } else { show_todos_panel{ &ui, &app, &mailbox, &mem, followed } }
+                        if id == TAB_CHANGES {
+                            show_changes_panel{ &ui, &app, &mailbox, &mem, followed }
+                        } else if id == TAB_ROLES {
+                            show_roles_panel{ &ui, &app, &mailbox, &mem, followed }
+                        } else {
+                            show_todos_panel{ &ui, &app, &mailbox, &mem, followed }
+                        }
                     }
                 }
                 empty{ group } => { show_empty_group{ &ui, &app, &mailbox, &mem, group } }
@@ -746,7 +804,7 @@ namespace desk {
             quit => ui::lucide::log_out,
             settings => ui::lucide::settings,
             about => ui::lucide::info,
-            threads | changes | todos => null,
+            threads | changes | todos | roles => null,
         }
     }
 
@@ -789,14 +847,19 @@ namespace desk {
         ui::end{ &ui, scope = bar }
     }
 
-    // The View menu: the three panels (checked when shown; picking one shows and focuses it, as
+    // A panel's name, its tab's label (Threads, Changes, Todos, Roles).
+    fn get_panel_name { tab: u64, lang: l10n::Lang } -> []u8 {
+        return match tab { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, 4 => tr::tab_roles{ lang }, else => tr::tab_todos{ lang } }
+    }
+
+    // The View menu: the four panels (checked when shown; picking one shows and focuses it, as
     // its key does), the layouts.
     fn show_view_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
-        let commands: [3]Command = [Command::threads, Command::changes, Command::todos]
+        let commands: [4]Command = [Command::threads, Command::changes, Command::todos, Command::roles]
         for tab at k in PANEL_TABS {
             let mut shown = has_panel{ layout = app.layouts.layout, tab }
-            let label = match tab { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+            let label = get_panel_name{ tab, lang }
             if ui::add_menu_check{ &ui, label, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = commands[k] }, .. } } { do_command{ &app, &mailbox, &mem, command = commands[k] } }
         }
         ui::add_menu_separator{ &ui }
@@ -869,7 +932,7 @@ namespace desk {
     // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
     // there.
     fn take_keys { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let mut keys: [7]ui::Shortcut
+        let mut keys: [8]ui::Shortcut
         for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
         while true {
             let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }

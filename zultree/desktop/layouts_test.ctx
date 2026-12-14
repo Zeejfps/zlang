@@ -387,6 +387,29 @@ fn mends_a_layout_read_from_a_file { mut t: Test } {
     @expect(&t, desk::mend_layout{ layout = bare } == desk::make_default_layout{})
 }
 
+// Roles (M8 step 7) starts hidden in the thread group, of the default layout and of Side by side;
+// shown, it is a tab there. A file from before it has none: mended, Roles is there hidden, in the
+// thread group too, the panels it had where they were.
+#test
+fn keeps_roles_hidden_in_the_thread_group { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    @expect(&t, ui::is_dock_tab_hidden{ layout, tab = desk::TAB_ROLES } and not desk::has_panel{ layout, tab = desk::TAB_ROLES })
+    let side = desk::make_side_by_side_layout{}
+    @expect(&t, ui::is_dock_tab_hidden{ layout = side, tab = desk::TAB_ROLES })
+    let group = desk::find_thread_group{ layout }
+    @expect(&t, desk::show_panel{ &layout, tab = desk::TAB_ROLES } == group)
+    // a layout with no Roles
+    let mut old = desk::make_default_layout{}
+    @require(&t, ui::reveal_dock_tab{ layout = &old, tab = desk::TAB_ROLES })
+    @require(&t, ui::close_dock_tab{ layout = &old, tab = desk::TAB_ROLES })
+    @require(&t, ui::find_dock_tab_at{ layout = old, tab = desk::TAB_ROLES } == null)
+    let mended = desk::mend_layout{ layout = old }
+    @expect(&t, ui::is_dock_tab_hidden{ layout = mended, tab = desk::TAB_ROLES } and ui::find_dock_fault{ layout = mended } == ui::DockFault::none)
+    let mut shown = mended
+    @expect(&t, desk::show_panel{ layout = &shown, tab = desk::TAB_ROLES } == desk::find_thread_group{ layout = mended })
+    @expect(&t, get_group_of{ layout = mended, tab = desk::TAB_CHANGES } == get_group_of{ layout = old, tab = desk::TAB_CHANGES })
+}
+
 // A file whose only kept group fills its table with thread tabs (none are written, so none are
 // read) and lacks every panel: the threads go, the panels come.
 #test
@@ -398,7 +421,8 @@ fn mends_a_layout_full_of_thread_tabs { mut t: Test } {
     for k in 1..ui::DOCK_TABS { _ = ui::add_dock_tab{ &layout, tab = 1000 + @as(u64, k), to = ui::DockPlace::in_group{ group = g, index = 999 } } }
     @require(&t, layout.tab_count == @as(u32, ui::DOCK_TABS))
     let mended = desk::mend_layout{ layout }
-    for tab in desk::PANEL_TABS { @expect(&t, desk::has_panel{ layout = mended, tab }) }
+    // Roles is there hidden, in the thread group, as a layout from before it has it.
+    for tab in desk::PANEL_TABS { @expect(&t, desk::has_panel{ layout = mended, tab } or (tab == desk::TAB_ROLES and ui::is_dock_tab_hidden{ layout = mended, tab })) }
     @expect(&t, ui::find_dock_tab_at{ layout = mended, tab = 1000 } == null and ui::find_dock_fault{ layout = mended } == ui::DockFault::none)
 }
 

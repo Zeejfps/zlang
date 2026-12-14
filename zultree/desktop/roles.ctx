@@ -1,0 +1,1635 @@
+// The Roles panel (PLAN.md §4.3, §6.1, M8 step 7): a project's roles, their briefs and their
+// versions. A panel like Todos, once in the app (Ctrl+4, the View menu, a project's menu in
+// Threads), hidden at first in the thread group, where a brief has the room; it shows the project
+// of the thread tab focused last unless another is picked (a combo, where there are several).
+//
+//  - The list: the project's roles, each its name and its version and suggestions ("v3 · Codex ·
+//    gpt-5.5 · Ask"); then its deleted ones under a Deleted fold, muted. A note under them says how
+//    a role is made (an agent added with a new role researches it). Picked, a role's details show
+//    beside the list (under it, in a narrow panel).
+//  - A role's details: its name, its version now and who saved it when; Rename…, Copy to project…
+//    and Delete…; its suggestions as fields (agent, model, effort, mode); its brief as markdown,
+//    Edit making it a multi-line editor; its versions as a table, newest first, each who saved it
+//    and when, with Compare (its brief against the current one's, as a diff in the Changes tab's
+//    colours) and Restore. A deleted role shows read-only, its versions with Restore.
+//  - The bar at the panel's foot, one height whatever it says: what is unsaved and the version it
+//    saves as, Saving…, Restoring v2…, or why the server refused; Revert and Save (the main
+//    action). A change is kept until Save or Revert: another role isn't picked meanwhile (the bar
+//    says so), and the panel stays on its project.
+//  - Rename…, Copy to project… and Delete… are dialogs of a fixed size (form.ctx), each with its
+//    status line, Cancel and its action: a name taken (the case of ASCII letters aside, as the
+//    server's) says so; a copy under a name the other project has adds a version to that role, the
+//    button saying which ("Add as v6"). A copy goes to a project of the same server: the server
+//    records where it came from.
+//
+// What the panel shows of a brief comes from read_role, the client's one reply slot: the panel asks
+// for the role picked (its latest version, then the one compared) and keeps its own copies, so a
+// read of another version never takes the current brief away.
+
+use std::{Mem, heap, list, slice, sync}
+
+namespace desk {
+    // The dialog the Roles panel has open.
+    enum RoleDialog: u8 { none, rename, copy, delete }
+
+    // What the panel waits for the server to answer: a save, a restore.
+    enum RoleWait: u8 { none, save, restore }
+
+    // A role's version on a server: its project, its id, the version (0: none).
+    struct RoleKey { server: u32 = 0, project: u32 = 0, role: u64 = 0, version: u64 = 0 }
+
+    // The rows of the list: a role (its place among the client's roles), the Deleted fold.
+    enum RoleRowKind: u8 { role, deleted }
+    struct RoleRow { kind: RoleRowKind = RoleRowKind::role, at: usize = 0 }
+
+    // The panel's state, kept while the app runs.
+    struct RolesPanel {
+        project: ProjectRef = ProjectRef{ .. }, followed: ThreadRef = ThreadRef{ .. },
+        role: u64 = 0, deleted_open: bool = false,
+        // The latest brief and the compared one as the panel copied them from read_role, each with
+        // the role's version it is; the read the panel asked last (its request and what), whether it
+        // failed and why; the role whose versions read_role holds.
+        brief: list::List(u8, heap::Heap), brief_of: RoleKey = RoleKey{ .. },
+        old: list::List(u8, heap::Heap), old_of: RoleKey = RoleKey{ .. },
+        asked: u32 = 0, asked_of: RoleKey = RoleKey{ .. }, failed: bool = false, why: list::List(u8, heap::Heap),
+        versions_of: RoleKey = RoleKey{ .. },
+        doc: ui_md::Doc, doc_version: u32 = 1,
+        // The draft: the role and version it began from (its server, project, role and version),
+        // its suggestions (program 0 none, 1 Claude, 2 Codex; mode 0 none, else MODES' place + 1),
+        // whether the brief is being edited and its editor; what that version was (`base_*`, its
+        // brief as Edit found it), which the changes are counted against, whatever versions came
+        // since; a pick of another role refused while it holds changes.
+        draft_of: RoleKey = RoleKey{ .. }, program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0,
+        effort: [100]u8 = [0; 100], effort_len: usize = 0, mode: i32 = 0, editing: bool = false, edit: ui::TextEdit, edit_focus: bool = false,
+        base_program: i32 = 0, base_model: [100]u8 = [0; 100], base_model_len: usize = 0, base_effort: [100]u8 = [0; 100], base_effort_len: usize = 0,
+        base_mode: i32 = 0, base_brief: list::List(u8, heap::Heap),
+        held: bool = false,
+        // What waits for the server (a save, a restore of `restoring`), its request and what it
+        // was asked of (`wait_of`: its server, project, role and version), and the last refusal's
+        // words.
+        wait: RoleWait = RoleWait::none, request: u32 = 0, wait_of: RoleKey = RoleKey{ .. }, restoring: u64 = 0, refused: list::List(u8, heap::Heap),
+        // The details as a row list (the suggestions, the brief, the versions' head, a row a
+        // version, the note): only the rows in view are recorded, whatever versions a role has.
+        detail_rows: ui::RowCache, detail_keys: list::List(u64, heap::Heap),
+        // Compare: the version compared (0: none), its diff and what it was made of.
+        compare: u64 = 0, diff: DiffDoc, diff_of: RoleKey = RoleKey{ .. }, diff_old: RoleKey = RoleKey{ .. }, diff_text: list::List(u8, heap::Heap),
+        // The dialog open: its role, its name field, the project a copy goes to (its place among
+        // the others), the request it waits for (0: none) and the last refused, whether its field
+        // takes the keys next frame.
+        dialog: RoleDialog = RoleDialog::none, dialog_role: RoleKey = RoleKey{ .. },
+        name: [128]u8 = [0; 128], name_len: usize = 0, to: i32 = 0, dialog_request: u32 = 0, dialog_refused: u32 = 0, dialog_focus: bool = false,
+        dialog_why: list::List(u8, heap::Heap),
+        rows: list::List(RoleRow, heap::Heap),
+        changes: u32 = 0,
+    }
+
+    fn make_roles_panel { heap: *mut heap::Heap } -> RolesPanel {
+        return RolesPanel{
+            brief = list::new(u8){ realloc = heap::alloc, heap }, old = list::new(u8){ realloc = heap::alloc, heap }, why = list::new(u8){ realloc = heap::alloc, heap },
+            doc = ui_md::make_doc{ heap }, edit = ui::make_text_edit{ heap }, refused = list::new(u8){ realloc = heap::alloc, heap },
+            diff = make_diff_doc{ heap, request = 0, file = 0, path = "brief.md" }, diff_text = list::new(u8){ realloc = heap::alloc, heap },
+            rows = list::new(RoleRow){ realloc = heap::alloc, heap }, base_brief = list::new(u8){ realloc = heap::alloc, heap },
+            detail_rows = ui::make_row_cache{ heap, guess = 40.0, follow = false }, detail_keys = list::new(u64){ realloc = heap::alloc, heap },
+            dialog_why = list::new(u8){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    // The list's rows, the details' width at least beside it, and a version's actions' room
+    // (logical units).
+    const ROLE_LIST_ROW: f32 = 44.0
+    const ROLE_LIST_WIDTH: f32 = 240.0
+    const ROLE_DETAIL_LEAST: f32 = 420.0
+    // The bar at the panel's foot.
+    const ROLE_BAR: f32 = 52.0
+
+    // ---- which project and role
+
+    // The project shown: the one of the thread followed when that changes, else the one picked;
+    // one the server no longer lists, the first. Kept while the draft has changes.
+    fn pick_roles_project { mut app: App, followed: ThreadRef } -> ProjectRef {
+        let dirty = count_role_changes{ app } > 0
+        if followed != app.roles.followed and not dirty {
+            app.roles.followed = followed
+            if let th = find_thread{ app, thread = followed } { set_roles_project{ &app, project = ProjectRef{ server = followed.server, id = th.project } } }
+        }
+        if find_project_of{ app, project = app.roles.project } != null { return app.roles.project }
+        let server = app.roles.project.server
+        let own = list::items{ list = get_client{ app, server }.projects }
+        if is_server_live{ app, server } and own.len > 0 {
+            set_roles_project{ &app, project = ProjectRef{ server, id = own[0].id } }
+            return app.roles.project
+        }
+        for s at k in list::items{ list = app.servers } {
+            if s.gone or s.client.projects.len == 0 { continue }
+            set_roles_project{ &app, project = ProjectRef{ server = @as(u32, k), id = list::items{ list = s.client.projects }[0].id } }
+            return app.roles.project
+        }
+        app.roles.project = ProjectRef{ server, id = 0 }
+        return app.roles.project
+    }
+
+    // The panel on `project`: no role picked there yet but its first.
+    fn set_roles_project { mut app: App, project: ProjectRef } {
+        if app.roles.project == project { return }
+        app.roles.project = project
+        app.roles.role = 0
+        app.roles.compare = 0
+        app.roles.editing = false
+        app.roles.changes = app.roles.changes +% 1
+    }
+
+    // The Roles panel shown on `project` (a project's menu in Threads), focused. The thread
+    // followed now is taken as followed already, so the panel stays on `project` until another
+    // thread is focused.
+    fn open_roles { mut app: App, project: ProjectRef } {
+        if count_role_changes{ app } == 0 {
+            set_roles_project{ &app, project }
+            app.roles.followed = find_followed_thread{ app }
+        }
+        focus_panel{ &app, tab = TAB_ROLES }
+    }
+
+    // The role `id` of the panel's project, as the client lists it.
+    fn find_panel_role { app: App, id: u64 } -> ?client::Role {
+        let p = app.roles.project
+        for r in list::items{ list = get_client{ app, server = p.server }.roles } { if r.project == p.id and r.id == id { return r } }
+        return null
+    }
+
+    // The role picked: the one picked while it is listed, else the project's first not deleted
+    // (else its first); null where the project has none.
+    fn pick_panel_role { mut app: App } -> ?client::Role {
+        if app.roles.role != 0 { if let r = find_panel_role{ app, id = app.roles.role } { return r } }
+        let p = app.roles.project
+        let mut first: ?client::Role = null
+        for r in list::items{ list = get_client{ app, server = p.server }.roles } {
+            if r.project != p.id { continue }
+            if not r.latest.deleted {
+                first = r
+                break
+            }
+            if first == null { first = r }
+        }
+        let r = first ifnull {
+            app.roles.role = 0
+            return null
+        }
+        app.roles.role = r.id
+        return r
+    }
+
+    fn get_role_key { p: ProjectRef, r: client::Role } -> RoleKey {
+        return RoleKey{ server = p.server, project = p.id, role = r.id, version = r.latest.n }
+    }
+
+    // ---- the brief, read
+
+    // read_role followed: what came copied (the latest brief, the compared one), and the next
+    // read asked: the role's latest version while the panel hasn't its brief, then the version
+    // compared. A read that failed is asked again only for another role or version.
+    fn follow_role_read { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+        let p = app.roles.project
+        let key = get_role_key{ p, r }
+        take_role_read{ &app, r }
+        if app.roles.asked != 0 or not has_link{ app, server = p.server } { return }
+        let mut want: ?RoleKey = null
+        if app.roles.brief_of != key { want = key }
+        else if app.roles.compare != 0 and app.roles.old_of != RoleKey{ server = p.server, project = p.id, role = r.id, version = app.roles.compare } {
+            want = RoleKey{ server = p.server, project = p.id, role = r.id, version = app.roles.compare }
+        }
+        let w = want ifnull { return }
+        if app.roles.failed and app.roles.asked_of.server == w.server and app.roles.asked_of.project == w.project and app.roles.asked_of.role == w.role { return }
+        let version: ?u64 = if w.version == r.latest.n { null } else { w.version }
+        client::ask_read_role{ client = find_client{ &app, server = p.server }, &mailbox, &mem, project = p.id, role = r.id, version } iferr { return }
+        app.roles.asked = get_client{ app, server = p.server }.role_read.request
+        // The latest asked for by none: any version the reply says is the latest then.
+        app.roles.asked_of = RoleKey{ server = w.server, project = w.project, role = w.role, version = version ifnull 0 }
+        app.roles.failed = false
+    }
+
+    // The read the panel asked last, followed on the server it was asked of, whatever the panel
+    // shows now: its answer matched by its request and by the project, role and version it asked
+    // for (`asked_of`; version 0 the latest then); kept only where it is the role shown's, the
+    // latest brief only while it is that role's latest. Done, refused (its words kept), or
+    // overtaken by another read of the client's (none comes), the panel may ask its next.
+    fn take_role_read { mut app: App, r: client::Role } {
+        if app.roles.asked == 0 { return }
+        let k = app.roles.asked_of
+        if not is_server_live{ app, server = k.server } {
+            app.roles.asked = 0
+            return
+        }
+        if let failed = client::take_result{ client = find_client{ &app, server = k.server }, request = app.roles.asked } {
+            set_role_text{ text = &app.roles.why, bytes = failed.why[..failed.why_len] }
+            app.roles.failed = true
+            app.roles.asked = 0
+            return
+        }
+        let read = get_client{ app, server = k.server }.role_read
+        if read.request != app.roles.asked {
+            app.roles.asked = 0
+            return
+        }
+        if not read.have { return }
+        app.roles.asked = 0
+        app.roles.failed = false
+        if read.project != k.project or read.role != k.role or (k.version != 0 and read.version != k.version) { return }
+        let p = app.roles.project
+        if k.server != p.server or k.project != p.id or k.role != r.id { return }
+        app.roles.versions_of = RoleKey{ server = k.server, project = k.project, role = k.role, version = 0 }
+        let got = RoleKey{ server = k.server, project = k.project, role = k.role, version = read.version }
+        if read.version == r.latest.n and app.roles.brief_of != got {
+            set_role_text{ text = &app.roles.brief, bytes = list::items{ list = read.brief } }
+            app.roles.brief_of = got
+            app.roles.doc_version = app.roles.doc_version +% 1
+        }
+        if app.roles.compare != 0 and read.version == app.roles.compare and app.roles.old_of != got {
+            set_role_text{ text = &app.roles.old, bytes = list::items{ list = read.brief } }
+            app.roles.old_of = got
+        }
+    }
+
+    fn set_role_text { mut text: list::List(u8, heap::Heap), bytes: []u8 } {
+        list::clear{ list = &text }
+        list::reserve{ list = &text, extra = bytes.len } iferr { return }
+        for c in bytes { list::push{ list = &text, item = c } iferr { return } }
+    }
+
+    // Whether the panel has role `r`'s latest brief.
+    fn has_latest_brief { app: App, r: client::Role } -> bool {
+        return app.roles.brief_of == get_role_key{ p = app.roles.project, r }
+    }
+
+    // ---- the draft
+
+    // The draft as role `r`'s latest version is: its suggestions, the brief not being edited; and
+    // that version as its base.
+    fn load_role_draft { mut app: App, r: client::Role } {
+        let d = &app.roles
+        let v = r.latest
+        d.draft_of = get_role_key{ p = d.project, r }
+        d.program = if let a = v.agent { if a == proto::Agent::codex { 2 } else { 1 } } else { 0 }
+        let model: []u8 = list::items{ list = v.model }
+        d.model_len = @min(model.len, d.model.len)
+        slice::copy(u8){ dst = d.model[..d.model_len], src = model[..d.model_len] }
+        let effort: []u8 = list::items{ list = v.effort }
+        d.effort_len = @min(effort.len, d.effort.len)
+        slice::copy(u8){ dst = d.effort[..d.effort_len], src = effort[..d.effort_len] }
+        d.mode = if let m = v.mode { get_mode_place{ mode = m } } else { 0 }
+        d.base_program = d.program
+        d.base_model_len = d.model_len
+        slice::copy(u8){ dst = d.base_model[..d.model_len], src = d.model[..d.model_len] }
+        d.base_effort_len = d.effort_len
+        slice::copy(u8){ dst = d.base_effort[..d.effort_len], src = d.effort[..d.effort_len] }
+        d.base_mode = d.mode
+        list::clear{ list = &d.base_brief }
+        d.editing = false
+        d.held = false
+    }
+
+    // The role the draft is of, as its server lists it now (its project and role, whichever
+    // project the panel shows); null once it isn't listed.
+    fn find_draft_role { app: App } -> ?client::Role {
+        let k = app.roles.draft_of
+        if k.role == 0 { return null }
+        for r in list::items{ list = get_client{ app, server = k.server }.roles } { if r.project == k.project and r.id == k.role { return r } }
+        return null
+    }
+
+    // Whether the draft has changes and its role moved on since the version they began from: a
+    // version saved, restored or deleted elsewhere, or the role gone. Its changes are kept, and
+    // Save says it goes over that version.
+    fn is_role_moved { app: App } -> bool {
+        if count_role_changes{ app } == 0 { return false }
+        let r = find_draft_role{ app } ifnull { return true }
+        return r.latest.n != app.roles.draft_of.version
+    }
+
+    // The draft's program, as a role suggests it.
+    fn get_draft_program { panel: RolesPanel } -> ?proto::Agent {
+        return match panel.program { 1 => proto::Agent::claude, 2 => proto::Agent::codex, else => null }
+    }
+
+    fn get_draft_mode { panel: RolesPanel } -> ?proto::Mode {
+        return if panel.mode > 0 and @as(usize, panel.mode) <= MODES.len { MODES[@as(usize, panel.mode - 1)] } else { null }
+    }
+
+    // How many of the draft's settings differ from the version it began from (its base, kept with
+    // it: never the role's latest, which may have moved on, been deleted, or gone): each
+    // suggestion, and the brief while it is edited.
+    fn count_role_changes { app: App } -> u32 {
+        let d = app.roles
+        if d.draft_of.role == 0 { return 0 }
+        let mut n: u32 = 0
+        if d.program != d.base_program { n = n + 1 }
+        if trim{ text = d.model[..d.model_len] } != trim{ text = d.base_model[..d.base_model_len] } { n = n + 1 }
+        if d.effort[..d.effort_len] != d.base_effort[..d.base_effort_len] { n = n + 1 }
+        if d.mode != d.base_mode { n = n + 1 }
+        if d.editing {
+            let brief: []u8 = list::items{ list = d.base_brief }
+            if ui::get_edit_text{ edit = d.edit } != brief { n = n + 1 }
+        }
+        return n
+    }
+
+    // The draft follows the role picked: another role, or a new latest version while the draft
+    // has no change, loads it. A draft with changes is never loaded over: its role moving on
+    // (is_role_moved) leaves it as it is, for Save over, Copy brief or Revert.
+    fn follow_role_draft { mut app: App, r: client::Role } {
+        let key = get_role_key{ p = app.roles.project, r }
+        if app.roles.draft_of == key { return }
+        if count_role_changes{ app } > 0 { return }
+        load_role_draft{ &app, r }
+    }
+
+    // ---- the panel
+
+    fn show_roles_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        // Beside the list where the panel is wide enough, a combo over the details where it
+        // isn't (as the last frame laid the panel out).
+        let panel_id = ui::make_id{ ui, name = "roles panel" }
+        let wide = if let rect = ui::get_rect{ ui, id = panel_id } { rect.w >= ui::to_pixels{ ui, length = ROLE_LIST_WIDTH + ROLE_DETAIL_LEAST } } else { true }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "roles panel", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        follow_role_wait{ &app }
+        let project = pick_roles_project{ &app, followed }
+        show_roles_bar{ &ui, &app, &mem, project }
+        if project.id == 0 {
+            show_todo_note{ &ui, text = tr::roles_no_project{ lang } }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        let c = get_client{ app, server = project.server }
+        let mut count: usize = 0
+        for r in list::items{ list = c.roles } { if r.project == project.id { count = count + 1 } }
+        if count == 0 {
+            let name = if let p = find_project_of{ app, project } { get_project_name{ path = list::items{ list = p.path } } } else { "" }
+            if is_cut_off{ app, server = project.server } {
+                show_todo_note{ &ui, text = tr::roles_offline{ lang } }
+            } else {
+                ui::write_fmt{ &ui, text = tr::roles_empty{ lang, project = name, _ } }
+                let said = ui::take_text{ &ui }
+                show_todo_note{ &ui, text = said }
+            }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        let picked = pick_panel_role{ &app }
+        if let r = picked {
+            follow_role_draft{ &app, r }
+            follow_role_read{ &app, &mailbox, &mem, r }
+        }
+        let body = ui::begin_element{ &ui, id = ui::NO_ID, axis = if wide { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        if wide { show_role_list{ &ui, &app, project } } else { show_role_picker{ &ui, &app, &mem, project } }
+        if let r = picked {
+            show_role_detail{ &ui, &app, &mailbox, &mem, r, wide }
+        }
+        ui::end{ &ui, scope = body }
+        if let r = picked { show_role_foot{ &ui, &app, &mailbox, &mem, r } }
+        ui::end{ &ui, scope = col }
+        _ = t
+    }
+
+    // The top: the project, where the app has several (every server's, a server's name before
+    // each when the app has several servers).
+    fn show_roles_bar { mut ui: ui::Ui, mut app: App, mut mem: Mem, project: ProjectRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut picks = list::new(ProjectRef){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &picks }
+        // The names (the frame's text among them) on a heap of their own: nothing of the frame is
+        // kept in the app's.
+        let mut names_heap = heap::new{ &mem }
+        let mut names = list::new([]u8){ realloc = heap::alloc, heap = &names_heap }
+        defer list::free{ list = &names }
+        let several = count_servers{ app } > 1
+        let mut value: i32 = 0
+        for sv at k in list::items{ list = app.servers } {
+            if sv.gone { continue }
+            for pr in list::items{ list = sv.client.projects } {
+                let here = ProjectRef{ server = @as(u32, k), id = pr.id }
+                let name = get_project_name{ path = list::items{ list = pr.path } }
+                let label = if several {
+                    ui::write_fmt{ &ui, text = tr::todos_project_of{ lang, server = get_server_name{ app, server = @as(u32, k), lang }, project = name, _ } }
+                    ui::take_text{ &ui }
+                } else { name }
+                if here == project { value = @as(i32, picks.len) }
+                list::push{ list = &names, item = label } iferr {}
+                list::push{ list = &picks, item = here } iferr {}
+            }
+        }
+        if picks.len < 2 { return }
+        let bar = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 6.0, bottom = 6.0 }, gap = 6.0, align_y = ui::Align::center,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.marks[2].color }
+        let before = value
+        // Kept while the draft has changes (Save or Revert first).
+        let dirty = count_role_changes{ app } > 0
+        _ = ui::add_combo{ &ui, label = "roles project", value = &value, items = list::items{ list = names }, opts = ui::Opts{ tip = tr::roles_project_tip{ lang }, enabled = not dirty, box = ui::Box{ width = ui::fix{ size = 280.0 }, .. }, .. } }
+        if value != before and value >= 0 and @as(usize, value) < picks.len { set_roles_project{ &app, project = list::items{ list = picks }[value] } }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // The rows of the list: the roles not deleted, then the Deleted fold, and under it, open, the
+    // deleted ones.
+    fn list_role_rows { mut app: App, project: ProjectRef } {
+        list::clear{ list = &app.roles.rows }
+        let roles = list::items{ list = get_client{ app, server = project.server }.roles }
+        let mut deleted: u32 = 0
+        for r at i in roles {
+            if r.project != project.id { continue }
+            if r.latest.deleted {
+                deleted = deleted + 1
+                continue
+            }
+            list::push{ list = &app.roles.rows, item = RoleRow{ kind = RoleRowKind::role, at = i } } iferr { return }
+        }
+        if deleted == 0 { return }
+        list::push{ list = &app.roles.rows, item = RoleRow{ kind = RoleRowKind::deleted, at = @as(usize, deleted) } } iferr { return }
+        // The one picked shows whether its fold is open or not.
+        for r at i in roles {
+            if r.project != project.id or not r.latest.deleted { continue }
+            if app.roles.deleted_open or r.id == app.roles.role { list::push{ list = &app.roles.rows, item = RoleRow{ kind = RoleRowKind::role, at = i } } iferr { return } }
+        }
+    }
+
+    // The list (above), a column beside the details.
+    fn show_role_list { mut ui: ui::Ui, mut app: App, project: ProjectRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        list_role_rows{ &app, project }
+        let roles = list::items{ list = get_client{ app, server = project.server }.roles }
+        let rows = list::items{ list = app.roles.rows }
+        let side = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::fix{ size = ROLE_LIST_WIDTH }, height = ui::GROW, padding = ui::inset{ by = 6.0 }, gap = 6.0,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ right = t.border_width, .. }, ..
+        }, .. } }
+        let l = ui::begin_list{ &ui, id = "roles", count = @as(u32, rows.len), row_height = ROLE_LIST_ROW, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.surface, border_width = ui::inset{ by = 0.0 }, .. }, .. } }
+        for i in l.first..l.last {
+            let row = rows[i]
+            if row.kind == RoleRowKind::deleted {
+                let lr = ui::begin_list_row{ &ui, list = l, index = i, selected = false }
+                if lr.clicked or lr.activated {
+                    app.roles.deleted_open = not app.roles.deleted_open
+                    app.roles.changes = app.roles.changes +% 1
+                }
+                add_chevron{ &ui, folded = not app.roles.deleted_open }
+                ui::add_icon{ &ui, icon = ui::lucide::trash_2, size = t.font_size * 0.9, color = t.text_muted }
+                ui::add_text{ &ui, text = tr::roles_deleted{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+                ui::write_fmt{ &ui, text = @fmt("{}", row.at) }
+                let n = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = n, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = lr.scope }
+                continue
+            }
+            let r = roles[row.at]
+            let picked = r.id == app.roles.role
+            let lr = ui::begin_list_row{ &ui, list = l, index = i, selected = picked }
+            if (lr.clicked or lr.activated) and not picked { pick_role{ &app, id = r.id } }
+            let words = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            let dead = r.latest.deleted
+            ui::add_text{ &ui, text = list::items{ list = r.latest.name }, style = ui::TextStyle{ font = if picked and not dead { bold } else { t.font }, color = if dead { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let line = write_role_line{ &ui, r }
+            ui::add_text{ &ui, text = line, style = ui::TextStyle{ color = if picked { t.text } else { t.text_muted }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = words }
+            ui::end{ &ui, scope = lr.scope }
+        }
+        ui::end{ &ui, scope = l.scope }
+        ui::add_text{ &ui, text = tr::roles_new_note{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 4.0 }, .. } }
+        ui::end{ &ui, scope = side }
+    }
+
+    // The list in a narrow panel: a combo of the project's roles over the details, each its name
+    // and version (a deleted one says so), the one picked chosen.
+    fn show_role_picker { mut ui: ui::Ui, mut app: App, mut mem: Mem, project: ProjectRef } {
+        let t = ui.theme
+        let lang = ui.lang
+        let roles = list::items{ list = get_client{ app, server = project.server }.roles }
+        // The labels (the frame's text) on a heap of their own: nothing of the frame is kept in
+        // the app's.
+        let mut names_heap = heap::new{ &mem }
+        let mut names = list::new([]u8){ realloc = heap::alloc, heap = &names_heap }
+        defer list::free{ list = &names }
+        let mut ids = list::new(u64){ realloc = heap::alloc, heap = &names_heap }
+        defer list::free{ list = &ids }
+        let mut value: i32 = 0
+        for r in roles {
+            if r.project != project.id { continue }
+            let name: []u8 = list::items{ list = r.latest.name }
+            ui::write_fmt{ &ui, text = tr::roles_version{ lang, version = @as(i64, r.latest.n), _ } }
+            let version = ui::take_text{ &ui }
+            if r.latest.deleted { ui::write_fmt{ &ui, text = @fmt("{} · {} · {}", name, version, tr::roles_deleted{ lang }) } } else { ui::write_fmt{ &ui, text = @fmt("{} · {}", name, version) } }
+            let label = ui::take_text{ &ui }
+            if r.id == app.roles.role { value = @as(i32, names.len) }
+            list::push{ list = &names, item = label } iferr {}
+            list::push{ list = &ids, item = r.id } iferr {}
+        }
+        let bar = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 8.0 },
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
+        let before = value
+        _ = ui::add_combo{ &ui, label = "role picker", value = &value, items = list::items{ list = names }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        if value != before and value >= 0 and @as(usize, value) < ids.len { pick_role{ &app, id = list::items{ list = ids }[value] } }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // Role `id` picked in the list: refused while the draft has changes (the bar says so).
+    fn pick_role { mut app: App, id: u64 } {
+        if count_role_changes{ app } > 0 {
+            app.roles.held = true
+            return
+        }
+        app.roles.role = id
+        app.roles.compare = 0
+        app.roles.editing = false
+        list::clear{ list = &app.roles.refused }
+        app.roles.changes = app.roles.changes +% 1
+    }
+
+    // A role's line in the list: its version, then what it suggests ("v3 · Codex · gpt-5.5 ·
+    // Ask"), in the frame's text.
+    fn write_role_line { mut ui: ui::Ui, r: client::Role } -> []u8 {
+        let lang = ui.lang
+        let says = write_role_suggestion{ &ui, r }
+        ui::write_fmt{ &ui, text = tr::roles_version{ lang, version = @as(i64, r.latest.n), _ } }
+        let version = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = @fmt("{} · {}", version, says) }
+        return ui::take_text{ &ui }
+    }
+
+    // ---- a role's details
+
+    fn show_role_detail { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, wide: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = app.roles.project
+        let detail = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        show_role_head{ &ui, &app, r }
+        if app.roles.compare != 0 {
+            show_role_compare{ &ui, &app, r }
+            ui::end{ &ui, scope = detail }
+            return
+        }
+        show_role_rows{ &ui, &app, &mailbox, &mem, r, wide }
+        ui::end{ &ui, scope = detail }
+        _ = t
+        _ = lang
+        _ = p
+    }
+
+    // The details' rows' keys: the suggestions, the brief, the versions' head, the note while
+    // they are read, then a version's (ROLE_ROW_VERSION + its number), then the note under them.
+    const ROLE_ROW_SUGGESTIONS: u64 = 1
+    const ROLE_ROW_BRIEF: u64 = 2
+    const ROLE_ROW_HEAD: u64 = 3
+    const ROLE_ROW_READING: u64 = 4
+    const ROLE_ROW_NOTE: u64 = 5
+    const ROLE_ROW_VERSION: u64 = 16
+
+    // The details as a row list: only the rows in view are recorded (a role may have 10,000
+    // versions), each row's height kept by the panel's cache, made again when its version moves.
+    fn show_role_rows { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, wide: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = app.roles.project
+        let read = get_client{ app, server = p.server }.role_read
+        let known = app.roles.versions_of == RoleKey{ server = p.server, project = p.id, role = r.id, version = 0 } and read.project == p.id and read.role == r.id
+        let none: [0]client::RoleVersion = []
+        let versions: []client::RoleVersion = if known { list::items{ list = read.versions } } else { none[..] }
+        list::clear{ list = &app.roles.detail_keys }
+        let fixed: [3]u64 = [ROLE_ROW_SUGGESTIONS, ROLE_ROW_BRIEF, ROLE_ROW_HEAD]
+        for k in fixed { list::push{ list = &app.roles.detail_keys, item = k } iferr { return } }
+        if not known { list::push{ list = &app.roles.detail_keys, item = ROLE_ROW_READING } iferr { return } }
+        let mut k = versions.len
+        while k > 0 {
+            k = k - 1
+            list::push{ list = &app.roles.detail_keys, item = ROLE_ROW_VERSION + versions[k].n } iferr { return }
+        }
+        list::push{ list = &app.roles.detail_keys, item = ROLE_ROW_NOTE } iferr { return }
+        ui::sync_rows{ rows = &app.roles.detail_rows, keys = list::items{ list = app.roles.detail_keys } } iferr {}
+        let count = @as(u32, app.roles.detail_keys.len)
+        let cols = measure_version_columns{ &ui }
+        let free = has_link{ app, server = p.server } and app.roles.wait == RoleWait::none and count_role_changes{ app } == 0
+        let rows = ui::begin_row_list{ &ui, id = "role detail", rows = &app.roles.detail_rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 20.0, right = 20.0, top = 4.0, bottom = 16.0 }, .. }, .. } }
+        for i in rows.first..@min(rows.last, count) {
+            let key = list::items{ list = app.roles.detail_keys }[i]
+            let version: u32 = match key {
+                1 => if wide { 1 } else { 2 },
+                2 => app.roles.doc_version *% 8 +% (if app.roles.editing { app.roles.edit.version *% 2 +% 1 } else { 0 }) +% (if has_latest_brief{ app, r } { 2 } else { 0 }) +% (if app.roles.failed { 4 } else { 0 }),
+                5 => @trunc(u32, r.latest.n),
+                else => 1,
+            }
+            let gap: f32 = if key == ROLE_ROW_SUGGESTIONS or key == ROLE_ROW_BRIEF { 18.0 } else if key == ROLE_ROW_NOTE { 0.0 } else if key == ROLE_ROW_HEAD { 0.0 } else { 0.0 }
+            let item = ui::begin_list_item{ &ui, rows = app.roles.detail_rows, index = i, version, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ bottom = gap, .. }, .. } }
+            if key == ROLE_ROW_SUGGESTIONS {
+                show_role_suggestions{ &ui, &app, r, wide }
+            } else if key == ROLE_ROW_BRIEF {
+                show_role_brief{ &ui, &app, r }
+            } else if key == ROLE_ROW_HEAD {
+                let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+                ui::add_text{ &ui, text = tr::roles_versions{ lang }, style = ui::TextStyle{ font = bold, .. }, box = ui::Box{ padding = ui::Insets{ bottom = 6.0, .. }, .. } }
+                add_version_row{ &ui, head = true, version = tr::roles_column_version{ lang }, who = tr::roles_column_by{ lang }, when = tr::roles_column_when{ lang }, cols }
+            } else if key == ROLE_ROW_READING {
+                let note = begin_version_row{ &ui, head = false }
+                ui::add_text{ &ui, text = if app.roles.failed { list::items{ list = app.roles.why } } else { tr::roles_reading{ lang } }, style = ui::TextStyle{ color = if app.roles.failed { t.danger } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::end{ &ui, scope = note }
+            } else if key == ROLE_ROW_NOTE {
+                ui::write_fmt{ &ui, text = tr::roles_versions_note{ lang, next = @as(i64, r.latest.n + 1), _ } }
+                let note = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = 6.0, .. }, .. } }
+            } else {
+                let n = key - ROLE_ROW_VERSION
+                let mut found: ?client::RoleVersion = null
+                for v in versions { if v.n == n { found = v } }
+                if let v = found { show_version_row{ &ui, &app, &mailbox, &mem, r, v, cols, free } }
+            }
+            ui::end{ &ui, scope = item.scope }
+        }
+        ui::end{ &ui, scope = rows.scope }
+    }
+
+    // A version's row: its number, who saved it and what it did, when, and Compare and Restore
+    // (the current one says so).
+    fn show_version_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, v: client::RoleVersion, cols: VersionColumns, free: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = app.roles.project
+        let key_scope = ui::push_key{ &ui, key = v.n }
+        ui::write_fmt{ &ui, text = tr::roles_version{ lang, version = @as(i64, v.n), _ } }
+        let number = ui::take_text{ &ui }
+        let who = write_version_by{ &ui, app, server = p.server, v }
+        let when = write_role_when{ &ui, app, time = v.time }
+        let row = begin_version_row{ &ui, head = false }
+        add_version_cells{ &ui, version = number, who, when, head = false, cols }
+        let actions = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.actions }, gap = 2.0, align_y = ui::Align::center, .. }, .. } }
+        // Compare and Restore as icons, each named in its tooltip: they keep one width in every
+        // language, so the table fits a narrow panel.
+        if v.n == r.latest.n {
+            ui::add_text{ &ui, text = tr::roles_current{ lang }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, .. }, .. } }
+        } else {
+            if add_table_icon{ &ui, name = "compare", icon = ui::lucide::git_compare, tip = tr::roles_compare{ lang }, enabled = not r.latest.deleted and has_latest_brief{ app, r } } {
+                app.roles.compare = v.n
+                app.roles.changes = app.roles.changes +% 1
+            }
+            if add_table_icon{ &ui, name = "restore", icon = ui::lucide::history, tip = tr::roles_restore{ lang }, enabled = free } {
+                restore_role_version{ &app, &mailbox, &mem, r, version = v.n }
+            }
+        }
+        ui::end{ &ui, scope = actions }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = key_scope }
+    }
+
+    // The head: the name, the version now and who saved it when (or that it is deleted), and the
+    // role's actions.
+    fn show_role_head { mut ui: ui::Ui, mut app: App, r: client::Role } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = app.roles.project
+        let v = r.latest
+        let head = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 20.0, right = 20.0, top = 16.0, bottom = 12.0 }, gap = 8.0, .. }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 10.0, align_y = ui::Align::center, .. }, .. } }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = list::items{ list = v.name }, style = ui::TextStyle{ font = bold, size = t.font_size * 1.25, color = if v.deleted { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let linked = has_link{ app, server = p.server }
+            let free = linked and app.roles.wait == RoleWait::none
+            // Rename and Delete make a version of their own: off while the draft holds changes
+            // (Save or Revert first), so no change is lost under them. Copy copies the version
+            // saved and leaves the draft as it is.
+            let clean = count_role_changes{ app } == 0
+            // The role's actions as icons, each named in its tooltip: the name keeps the room.
+            if not v.deleted {
+                if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "rename role", icon = ui::lucide::pencil, tip = tr::roles_rename{ lang }, enabled = free and clean and has_latest_brief{ app, r }, .. } } { open_role_dialog{ &app, kind = RoleDialog::rename, r } }
+                if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "copy role", icon = ui::lucide::copy, tip = tr::roles_copy{ lang }, enabled = free, .. } } { open_role_dialog{ &app, kind = RoleDialog::copy, r } }
+                if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "delete role", icon = ui::lucide::trash_2, tip = tr::roles_delete{ lang }, enabled = free and clean, .. } } { open_role_dialog{ &app, kind = RoleDialog::delete, r } }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        let who = write_role_by{ &ui, app, server = p.server, v }
+        let when = write_role_when{ &ui, app, time = v.time }
+        if v.deleted {
+            ui::write_fmt{ &ui, text = tr::roles_deleted_line{ lang, version = @as(i64, v.n), who, when, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::roles_saved_line{ lang, version = @as(i64, v.n), who, when, _ } }
+        }
+        let line = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = line, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = head }
+    }
+
+    // The suggestions as fields, labels above them: the agent, the model, the effort, the mode,
+    // in a row (`wide`), else two rows of two. A deleted role's are shown and not changed.
+    fn show_role_suggestions { mut ui: ui::Ui, mut app: App, r: client::Role, wide: bool } {
+        let lang = ui.lang
+        let p = app.roles.project
+        let enabled = (not r.latest.deleted or count_role_changes{ app } > 0) and app.roles.wait == RoleWait::none
+        let d = &app.roles
+        let grid = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = ui.theme.gap, .. }, .. } }
+        let mut row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+        let quarter = ui::take{ part = if wide { 0.25 } else { 0.5 } }
+        {
+            let field = begin_field{ &ui, label = tr::roles_suggested_agent{ lang }, width = quarter }
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "claude", _ } }
+            let claude = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "codex", _ } }
+            let codex = ui::take_text{ &ui }
+            let programs: [3][]u8 = [tr::roles_none{ lang }, claude, codex]
+            let before = d.program
+            _ = ui::add_combo{ &ui, label = "role agent", value = &d.program, items = programs[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            // Another program: its own efforts.
+            if d.program != before { d.effort_len = 0 }
+            ui::end{ &ui, scope = field }
+        }
+        {
+            let field = begin_field{ &ui, label = tr::roles_model{ lang }, width = quarter }
+            let mut model = ui::TextBuf{ bytes = d.model[..], len = d.model_len }
+            _ = ui::add_text_field{ &ui, label = "role model", text = &model, rules = ui::TextRules{ hint = tr::roles_model_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            d.model_len = model.len
+            ui::end{ &ui, scope = field }
+        }
+        if not wide {
+            ui::end{ &ui, scope = row }
+            row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+        }
+        {
+            let field = begin_field{ &ui, label = tr::roles_effort{ lang }, width = quarter }
+            let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &efforts }
+            list::push{ list = &efforts, item = tr::roles_none{ lang } } iferr {}
+            let program = get_draft_program{ panel = d.* } ifnull proto::Agent::claude
+            if d.program != 0 { list_efforts{ app = app, server = p.server, program, model = trim{ text = d.model[..d.model_len] }, into = &efforts } iferr {} }
+            // The draft's effort, where the program's list hasn't it (a role saved by an agent).
+            let now: []u8 = d.effort[..d.effort_len]
+            let mut value: i32 = 0
+            for e at i in list::items{ list = efforts } { if i > 0 and e == now { value = @as(i32, i) } }
+            if now.len > 0 and value == 0 {
+                list::push{ list = &efforts, item = now } iferr {}
+                value = @as(i32, efforts.len - 1)
+            }
+            let before = value
+            _ = ui::add_combo{ &ui, label = "role effort", value = &value, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = enabled and d.program != 0, .. } }
+            if value != before {
+                let picked: []u8 = if value <= 0 { "" } else { list::items{ list = efforts }[value] }
+                let mut buf: [100]u8
+                let n = @min(picked.len, buf.len)
+                slice::copy(u8){ dst = buf[..n], src = picked[..n] }
+                slice::copy(u8){ dst = d.effort[..n], src = buf[..n] }
+                d.effort_len = n
+            }
+            ui::end{ &ui, scope = field }
+        }
+        {
+            let field = begin_field{ &ui, label = tr::roles_mode{ lang }, width = quarter }
+            let mut modes: [5][]u8
+            modes[0] = tr::roles_none{ lang }
+            for m at i in MODES { modes[i + 1] = get_mode_name{ &ui, mode = m } }
+            _ = ui::add_combo{ &ui, label = "role mode", value = &d.mode, items = modes[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            ui::end{ &ui, scope = field }
+        }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = grid }
+    }
+
+    // The brief: its heading and Edit, then the brief as markdown in a framed box, or its editor.
+    fn show_role_brief { mut ui: ui::Ui, mut app: App, r: client::Role } {
+        let t = ui.theme
+        let lang = ui.lang
+        let section = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, .. }, .. } }
+        let have = has_latest_brief{ app, r }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = tr::roles_brief{ lang }, style = ui::TextStyle{ font = bold, .. }, box = ui::Box{ .. } }
+            if app.roles.editing { ui::add_text{ &ui, text = tr::roles_editing{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } } else { ui::add_spacer{ &ui } }
+            if not app.roles.editing and not r.latest.deleted {
+                if ui::add_button{ &ui, label = tr::roles_edit{ lang }, opts = ui::Opts{ id = "edit brief", icon = ui::lucide::square_pen, enabled = have and app.roles.wait == RoleWait::none and not is_role_moved{ app }, .. } } {
+                    // The brief edited from the version the draft began from (its base).
+                    ui::set_edit_text{ edit = &app.roles.edit, text = list::items{ list = app.roles.brief } } iferr {}
+                    set_role_text{ text = &app.roles.base_brief, bytes = list::items{ list = app.roles.brief } }
+                    ui::clear_edit_history{ edit = &app.roles.edit }
+                    app.roles.editing = true
+                    app.roles.edit_focus = true
+                }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        if app.roles.editing {
+            let id = ui::make_id{ ui, name = "brief editor" }
+            if app.roles.edit_focus {
+                ui::set_focus{ &ui, id }
+                app.roles.edit_focus = false
+            }
+            _ = ui::add_text_editor{ &ui, label = "brief editor", edit = &app.roles.edit, rules = ui::EditorRules{ min_lines = 10, max_lines = 30, tab = ui::TabKey::focus, read_only = app.roles.wait != RoleWait::none, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        } else {
+            let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 14.0, right = 14.0, top = 10.0, bottom = 10.0 },
+                fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. }, .. } }
+            if have {
+                _ = ui_md::add_markdown{ &ui, id = "role brief", text = list::items{ list = app.roles.brief }, version = app.roles.doc_version, doc = &app.roles.doc, box = ui::Box{ width = ui::GROW, .. } }
+            } else if app.roles.failed {
+                ui::write_fmt{ &ui, text = tr::roles_read_failed{ lang, why = list::items{ list = app.roles.why }, _ } }
+                let said = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            } else {
+                ui::add_text{ &ui, text = tr::roles_reading{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = frame }
+        }
+        ui::end{ &ui, scope = section }
+    }
+
+    // A row of the versions' table (each a row of the list, so each its own frame's sides): the
+    // head on the chrome, small and muted, framed along its top too; a version on the surface;
+    // the table's sides and a rule under each.
+    fn begin_version_row { mut ui: ui::Ui, head: bool } -> ui::Scope {
+        let t = ui.theme
+        let w = t.border_width
+        return ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = if head { 30.0 } else { 34.0 } }, padding = ui::Insets{ left = 10.0, right = 6.0, .. }, gap = 8.0, align_y = ui::Align::center,
+            fill = if head { ui::get_chrome{ theme = t } } else { null },
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ left = w, right = w, top = if head { w } else { 0.0 }, bottom = w }, ..
+        }, .. } }
+    }
+
+    // The versions' columns that keep their widths, as wide as their words in the language shown
+    // (logical units): the number's, when it was saved (a time on another day: the longest), and
+    // the actions' (Compare and Restore as icons, or "current", cut with dots past 72 units). Who
+    // saved it takes the rest, cut with dots, as the heads are where they are wider than their
+    // columns.
+    struct VersionColumns { version: f32 = 0.0, when: f32 = 0.0, actions: f32 = 0.0 }
+
+    fn measure_version_columns { mut ui: ui::Ui } -> VersionColumns {
+        let t = ui.theme
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::roles_version{ lang, version = 9999, _ } }
+        let number = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::turn_date{ lang, month = "dec", day = 30, time = "23:59", _ } }
+        let date = ui::take_text{ &ui }
+        // Two icon buttons (24 units each), or "current", held to their room.
+        let current = measure_words{ &ui, text = tr::roles_current{ lang }, size = t.font_size }
+        // The heads' words are cut with dots where they are wider than what they head.
+        let version = measure_words{ &ui, text = number, size = t.font_size } + 4.0
+        let when = measure_words{ &ui, text = date, size = t.font_size } + 4.0
+        return VersionColumns{ version, when, actions = @clamp(current + 8.0, 54.0, 72.0) }
+    }
+
+    // The head row's cells, or a version's first three: its number, who, when.
+    fn add_version_cells { mut ui: ui::Ui, version: []u8, who: []u8, when: []u8, head: bool, cols: VersionColumns } {
+        let t = ui.theme
+        let style = if head { ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. } } else { ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. } }
+        ui::add_text{ &ui, text = version, style, box = ui::Box{ width = ui::fix{ size = cols.version }, .. } }
+        ui::add_text{ &ui, text = who, style, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = when, style = if head { style } else { ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. } }, box = ui::Box{ width = ui::fix{ size = cols.when }, .. } }
+        if head {
+            let room = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = cols.actions }, .. }, .. } }
+            ui::end{ &ui, scope = room }
+        }
+    }
+
+    fn add_version_row { mut ui: ui::Ui, head: bool, version: []u8, who: []u8, when: []u8, cols: VersionColumns } {
+        let row = begin_version_row{ &ui, head }
+        add_version_cells{ &ui, version, who, when, head, cols }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A square icon button, 24 units, flat until hovered (Threads' row buttons' look), `name` its
+    // id and its node's label, `tip` its tooltip. Whether it was clicked (or Enter and Space).
+    fn add_table_icon { mut ui: ui::Ui, name: []u8, icon: ui::Icon, tip: []u8, enabled: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let fill: ?ui::Color = if enabled and it.held and it.hovered { ui::get_control_pressed{ theme = t } } else if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 24.0 }, height = ui::fix{ size = 24.0 }, align_x = ui::Align::center, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.info } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // A flat button whose label is in the info colour (a slot's Remove… and Keep), `name` its
+    // id; under the pointer the surface hovered. Whether it was clicked (or Enter and Space).
+    fn add_text_button { mut ui: ui::Ui, name: []u8, label: []u8, enabled: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let fill: ?ui::Color = if enabled and it.held and it.hovered { ui::get_control_pressed{ theme = t } } else if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 6.0, right = 6.0, .. }, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = if enabled { t.info } else { t.text_disabled }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // Who saved version `v` and what it did (restored one, deleted the role, came as a copy), in
+    // the frame's text.
+    fn write_version_by { mut ui: ui::Ui, app: App, server: u32, v: client::RoleVersion } -> []u8 {
+        let lang = ui.lang
+        let who = write_role_by{ &ui, app, server, v }
+        if v.deleted {
+            ui::write_fmt{ &ui, text = tr::roles_by_deleted{ lang, who, _ } }
+        } else if v.restored != 0 {
+            ui::write_fmt{ &ui, text = tr::roles_by_restored{ lang, who, version = @as(i64, v.restored), _ } }
+        } else if let src = v.copied {
+            let name = if let pr = find_project{ client = get_client{ app, server }, id = src.project } { get_project_name{ path = list::items{ list = pr.path } } } else { "" }
+            ui::write_fmt{ &ui, text = tr::roles_by_copied{ lang, who, project = name, version = @as(i64, src.version), _ } }
+        } else {
+            return who
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // Who saved a version, in the frame's text: you (this device, or the server's own computer
+    // where that's this app's), another device, the server's computer, or an agent as the
+    // transcript names it and its thread.
+    fn write_role_by { mut ui: ui::Ui, app: App, server: u32, v: client::RoleVersion } -> []u8 {
+        let lang = ui.lang
+        let by = v.by
+        if is_by_you{ app, server, by } { return tr::roles_by_you{ lang } }
+        match by {
+            you => { return tr::roles_by_server{ lang } }
+            device{ device } => { ui::write_fmt{ &ui, text = tr::roles_by_device{ lang, device = @as(i64, device), _ } } }
+            agent{ thread, agent } => {
+                let agents = list::items{ list = get_client{ app, server }.agents }
+                let who = if let a = find_agent{ agents, thread, number = agent } {
+                    write_agent_label{ &ui, agents, thread, number = agent, kind = a.agent, several = has_several_agents{ agents, thread } }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::roles_by_agent_number{ lang, agent = @as(i64, agent), _ } }
+                    ui::take_text{ &ui }
+                }
+                let title = get_link_title{ &ui, app, thread = ThreadRef{ server, id = thread } }
+                ui::write_fmt{ &ui, text = tr::roles_by_agent{ lang, who, thread = title, _ } }
+            }
+            unknown => { return tr::roles_by_unknown{ lang } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // When a version was saved, as the transcript writes a time: "10:51" today, "Dec 9, 10:51"
+    // another day.
+    fn write_role_when { mut ui: ui::Ui, app: App, time: u64 } -> []u8 {
+        return write_clock_time{ &ui, ms = time, when = When{ now = app.now, offset = app.utc_offset, zones = list::items{ list = app.zones } } }
+    }
+
+    // ---- the foot
+
+    // The bar at the panel's foot (above): its words, Revert and Save.
+    fn show_role_foot { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = app.roles.project
+        let changes = count_role_changes{ app }
+        let moved = is_role_moved{ app }
+        let next = @as(i64, r.latest.n + 1)
+        let empty = app.roles.editing and trim{ text = ui::get_edit_text{ edit = app.roles.edit } }.len == 0
+        let mut text: []u8 = ""
+        let mut color = t.text_muted
+        if app.roles.wait == RoleWait::save {
+            text = tr::roles_saving{ lang }
+        } else if app.roles.wait == RoleWait::restore {
+            ui::write_fmt{ &ui, text = tr::roles_restoring{ lang, version = @as(i64, app.roles.restoring), _ } }
+            text = ui::take_text{ &ui }
+        } else if moved {
+            // The role moved on under the draft: said, the draft kept for Save over, Copy brief
+            // or Revert.
+            let latest = find_draft_role{ app }
+            let by = if let x = latest { write_role_by{ &ui, app, server = app.roles.draft_of.server, v = x.latest } } else { "" }
+            let gone = if let x = latest { x.latest.deleted } else { true }
+            if gone {
+                ui::write_fmt{ &ui, text = tr::roles_moved_deleted{ lang, base = @as(i64, app.roles.draft_of.version), _ } }
+            } else {
+                ui::write_fmt{ &ui, text = tr::roles_moved{ lang, base = @as(i64, app.roles.draft_of.version), latest = @as(i64, r.latest.n), who = by, _ } }
+            }
+            text = ui::take_text{ &ui }
+            color = t.warning
+        } else if app.roles.refused.len > 0 {
+            text = list::items{ list = app.roles.refused }
+            color = t.danger
+        } else if r.latest.deleted {
+            text = tr::roles_deleted_bar{ lang }
+        } else if empty {
+            text = tr::roles_brief_empty{ lang }
+            color = t.danger
+        } else if not has_link{ app, server = p.server } {
+            ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server = p.server, lang }, _ } }
+            text = ui::take_text{ &ui }
+            color = t.danger
+        } else if changes > 0 and app.roles.held {
+            ui::write_fmt{ &ui, text = tr::roles_held{ lang, count = @as(i64, changes), next, _ } }
+            text = ui::take_text{ &ui }
+            color = t.warning
+        } else if changes > 0 {
+            ui::write_fmt{ &ui, text = tr::roles_changed{ lang, count = @as(i64, changes), next, _ } }
+            text = ui::take_text{ &ui }
+            color = t.warning
+        } else {
+            ui::write_fmt{ &ui, text = tr::roles_unchanged{ lang, next, _ } }
+            text = ui::take_text{ &ui }
+        }
+        let bar_id = ui::make_id{ ui, name = "roles bar" }
+        let bar = ui::begin_element{ &ui, id = bar_id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = ROLE_BAR }, padding = ui::Insets{ left = 20.0, right = 12.0, .. }, gap = 8.0, align_y = ui::Align::center,
+            fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
+        } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::describe{ &ui, id = bar_id, role = ui::Role::label, label = "roles bar", value = 0.0, flags = 0 }
+        if text.len > 0 { ui::add_tooltip{ &ui, anchor = bar_id, text } }
+        let revert_labels: [1][]u8 = [tr::roles_revert{ lang }]
+        let copy_labels: [1][]u8 = [tr::roles_copy_brief{ lang }]
+        let save_labels: [3][]u8 = [tr::button_save{ lang }, tr::roles_saving{ lang }, tr::roles_save_over{ lang }]
+        let free = app.roles.wait == RoleWait::none
+        let dirty = changes > 0 or app.roles.editing
+        // Moved on while the brief is edited: the text to keep by hand, whatever is done next.
+        if moved and app.roles.editing {
+            if ui::add_button{ &ui, label = copy_labels[0], opts = ui::Opts{ id = "copy brief", icon = ui::lucide::copy, box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = copy_labels[..] } + t.font_size * 1.5 }, .. }, .. } } {
+                ui::copy_text{ &ui, text = ui::get_edit_text{ edit = app.roles.edit } }
+            }
+        }
+        if ui::add_button{ &ui, label = tr::roles_revert{ lang }, opts = ui::Opts{ id = "revert role", enabled = free and dirty and (not r.latest.deleted or changes > 0), box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = revert_labels[..] } }, .. }, .. } } {
+            load_role_draft{ &app, r }
+            list::clear{ list = &app.roles.refused }
+        }
+        // The brief saved is the one edited, else the version the draft began from's (the latest
+        // the panel has, while the draft hasn't moved).
+        let has_brief = app.roles.editing or has_latest_brief{ app, r }
+        let can = free and changes > 0 and not empty and has_link{ app, server = p.server } and has_brief
+        let label = if app.roles.wait == RoleWait::save { save_labels[1] } else if moved { save_labels[2] } else { save_labels[0] }
+        if ui::add_primary_button{ &ui, label, opts = ui::Opts{ id = "save role", enabled = can, box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = save_labels[..] } }, .. }, .. } } {
+            save_role_draft{ &app, &mailbox, &mem, r, over = moved }
+        }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // The draft saved as a new version of its role: its name, its brief (edited, else the
+    // latest's), its suggestions, naming the version it was made from (the server refuses it
+    // once the role's latest is another); with `over`, the latest the panel sees, which the bar
+    // said it goes over.
+    fn save_role_draft { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, over: bool } {
+        let k = app.roles.draft_of
+        let d = app.roles
+        let brief: []u8 = if d.editing { ui::get_edit_text{ edit = d.edit } } else { list::items{ list = d.brief } }
+        let model = trim{ text = d.model[..d.model_len] }
+        let effort: []u8 = d.effort[..d.effort_len]
+        let base = if over { r.latest.n } else { k.version }
+        let request = client::ask_save_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = k.role, name = list::items{ list = r.latest.name }, brief,
+            agent = get_draft_program{ panel = d }, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null }, mode = get_draft_mode{ panel = d }, base } iferr { return }
+        app.roles.wait = RoleWait::save
+        app.roles.request = request
+        app.roles.wait_of = RoleKey{ server = k.server, project = k.project, role = k.role, version = base }
+        list::clear{ list = &app.roles.refused }
+    }
+
+    // Version `version` of `r` restored, as a new version.
+    fn restore_role_version { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role, version: u64 } {
+        let p = app.roles.project
+        let request = client::ask_restore_role{ client = find_client{ &app, server = p.server }, &mailbox, &mem, project = p.id, role = r.id, version } iferr { return }
+        app.roles.wait = RoleWait::restore
+        app.roles.request = request
+        app.roles.wait_of = RoleKey{ server = p.server, project = p.id, role = r.id, version }
+        app.roles.restoring = version
+        list::clear{ list = &app.roles.refused }
+    }
+
+    // The save or restore waited for, answered, on the server it was asked of (wait_of), whatever
+    // the panel shows now, matched by its request there: refused, the bar says why and the draft
+    // stays; done, the draft is the role's latest again (the new version comes with the roles).
+    fn follow_role_wait { mut app: App } {
+        if app.roles.wait == RoleWait::none { return }
+        let server = app.roles.wait_of.server
+        if not is_server_live{ app, server } {
+            app.roles.wait = RoleWait::none
+            return
+        }
+        let result = client::take_result{ client = find_client{ &app, server }, request = app.roles.request } ifnull { return }
+        if not result.ok {
+            set_role_text{ text = &app.roles.refused, bytes = result.why[..result.why_len] }
+        } else if app.roles.wait == RoleWait::save {
+            app.roles.editing = false
+            app.roles.draft_of = RoleKey{ .. }
+        }
+        app.roles.wait = RoleWait::none
+        app.roles.changes = app.roles.changes +% 1
+    }
+
+    // ---- compare
+
+    // An old version's brief against the current one's, as a diff, in place of the details' body.
+    fn show_role_compare { mut ui: ui::Ui, mut app: App, r: client::Role } {
+        let t = ui.theme
+        let lang = ui.lang
+        let p = app.roles.project
+        let old_key = RoleKey{ server = p.server, project = p.id, role = r.id, version = app.roles.compare }
+        let new_key = get_role_key{ p, r }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 20.0, right = 20.0, bottom = 8.0, .. }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::git_compare, size = t.font_size, color = t.text_muted }
+            ui::write_fmt{ &ui, text = tr::roles_comparing{ lang, old = @as(i64, app.roles.compare), new = @as(i64, r.latest.n), _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if ui::add_button{ &ui, label = tr::roles_compare_close{ lang }, opts = ui::Opts{ id = "close compare", icon = ui::lucide::x, shortcut = ui::Shortcut{ key = ui::Key::escape, mods = 0 }, .. } } {
+                app.roles.compare = 0
+                app.roles.changes = app.roles.changes +% 1
+            }
+            ui::end{ &ui, scope = row }
+        }
+        if app.roles.old_of != old_key or app.roles.brief_of != new_key {
+            ui::write_fmt{ &ui, text = tr::roles_compare_reading{ lang, version = @as(i64, app.roles.compare), _ } }
+            let said = ui::take_text{ &ui }
+            show_todo_note{ &ui, text = if app.roles.failed { list::items{ list = app.roles.why } } else { said } }
+            return
+        }
+        if app.roles.diff_old != old_key or app.roles.diff_of != new_key {
+            make_brief_diff{ &app } iferr {}
+            app.roles.diff_old = old_key
+            app.roles.diff_of = new_key
+        }
+        let old_text: []u8 = list::items{ list = app.roles.old }
+        let new_text: []u8 = list::items{ list = app.roles.brief }
+        if old_text == new_text {
+            show_todo_note{ &ui, text = tr::roles_compare_same{ lang } }
+            return
+        }
+        let doc = &app.roles.diff
+        let keys: [1]u64 = [DIFF_TEXT]
+        ui::sync_rows{ rows = &doc.rows, keys = keys[..] } iferr {}
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let size = t.font_size * CODE_SIZE
+        let rows = ui::begin_row_list{ &ui, id = "brief diff", rows = &doc.rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.field, .. }, tab_stop = true, .. } }
+        let selecting = ui::begin_selection{ &ui, id = "brief diff selection", select = &doc.select, rows = keys[..], opts = ui::SelectOpts{ focus = rows.id, .. } }
+        _ = selecting
+        for i in rows.first..@min(rows.last, 1) {
+            let item = ui::begin_list_item{ &ui, rows = doc.rows, index = i, version = doc.version, box = ui::Box{ width = ui::GROW, .. } }
+            let digits = count_digits{ n = doc.most }
+            let gutter = 2.0 * (@as(f32, digits) * size * DIGIT_ROOM + GUTTER_PAD)
+            let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, gap = GUTTER_GAP, gutter_fill = ui::get_chrome{ theme = t },
+                hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 }, wrap = true, keys = rows.id, ground = t.field }
+            ui::add_selectable_diff_view{ &ui, key = DIFF_TEXT, part = 0, text = list::items{ list = doc.code }, style = ui::TextStyle{ font = mono, size, .. },
+                box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 12.0, top = 4.0, bottom = 12.0, .. }, .. }, lines = &doc.lines, version = doc.version, look }
+            ui::end{ &ui, scope = item.scope }
+        }
+        let asked = ui::end_selection{ &ui, select = &doc.select }
+        ui::end{ &ui, scope = rows.scope }
+        let menu = ui::add_selection_menu{ &ui, select = &doc.select, rows = keys[..], selecting, target = rows.id }
+        if asked or menu { ui::copy_selection{ &ui, select = &doc.select, rows = keys[..], text_of = get_diff_text{ path = "brief.md", code = list::items{ list = doc.code }, _ } } }
+    }
+
+    // The diff of the compared brief (`old`) against the current one (`brief`), made again: a line
+    // diff as git's unified diff of one hunk, every line in it, read into the panel's DiffDoc.
+    fn make_brief_diff { mut app: App } -> ! {
+        let heap = app.heap
+        free_diff_doc{ doc = &app.roles.diff }
+        app.roles.diff = make_diff_doc{ heap, request = 0, file = 0, path = "brief.md" }
+        list::clear{ list = &app.roles.diff_text }
+        try write_line_diff{ text = &app.roles.diff_text, old = list::items{ list = app.roles.old }, new = list::items{ list = app.roles.brief }, heap }
+        _ = read_diff_doc{ doc = &app.roles.diff, text = list::items{ list = app.roles.diff_text }, whole = true }
+    }
+
+    // The most cells the line diff's table takes (lines of the old by lines of the new); past it
+    // the old lines are all taken out and the new ones all put in.
+    const LINE_DIFF_MOST: usize = 16777216
+
+    // `old` against `new` as git's unified diff of one hunk holding every line, into `text`: the
+    // lines both have in order kept (a longest common subsequence of lines, after the lines both
+    // start and end with), the old's others taken out and the new's put in, each run of changes
+    // its taken-out lines first.
+    fn write_line_diff { mut text: list::List(u8, heap::Heap), old: []u8, new: []u8, heap: *mut heap::Heap } -> ! {
+        let mut a = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &a }
+        let mut b = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &b }
+        try split_lines{ text = old, into = &a }
+        try split_lines{ text = new, into = &b }
+        let x = list::items{ list = a }
+        let y = list::items{ list = b }
+        // The hunk's head as git writes it: each side's first line (0 for a side with none) and
+        // its count.
+        try push_diff_text{ &text, bytes = if x.len == 0 { "@@ -0," } else { "@@ -1," } }
+        try push_diff_count{ &text, n = x.len }
+        try push_diff_text{ &text, bytes = if y.len == 0 { " +0," } else { " +1," } }
+        try push_diff_count{ &text, n = y.len }
+        try push_diff_text{ &text, bytes = " @@\n" }
+        // The lines both start and end with.
+        let mut head: usize = 0
+        while head < x.len and head < y.len and x[head] == y[head] { head = head + 1 }
+        let mut tail: usize = 0
+        while tail < x.len - head and tail < y.len - head and x[x.len - 1 - tail] == y[y.len - 1 - tail] { tail = tail + 1 }
+        for k in 0..head { try push_diff_line{ &text, sign = ' ', line = x[k] } }
+        let xs = x[head..x.len - tail]
+        let ys = y[head..y.len - tail]
+        let n = xs.len
+        let m = ys.len
+        if n == 0 or m == 0 or n * m > LINE_DIFF_MOST {
+            for l in xs { try push_diff_line{ &text, sign = '-', line = l } }
+            for l in ys { try push_diff_line{ &text, sign = '+', line = l } }
+        } else {
+            // The longest common subsequence's lengths from each pair of places to the ends.
+            let w = m + 1
+            let table = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = (n + 1) * w }
+            defer _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = table, count = 0 }
+            let mut i = n
+            while i > 0 {
+                i = i - 1
+                let mut j = m
+                while j > 0 {
+                    j = j - 1
+                    table[i * w + j] = if xs[i] == ys[j] { table[(i + 1) * w + j + 1] + 1 } else { @max(table[(i + 1) * w + j], table[i * w + j + 1]) }
+                }
+            }
+            let mut i2: usize = 0
+            let mut j2: usize = 0
+            while i2 < n or j2 < m {
+                if i2 < n and j2 < m and xs[i2] == ys[j2] {
+                    try push_diff_line{ &text, sign = ' ', line = xs[i2] }
+                    i2 = i2 + 1
+                    j2 = j2 + 1
+                } else if j2 >= m or (i2 < n and table[(i2 + 1) * w + j2] >= table[i2 * w + j2 + 1]) {
+                    try push_diff_line{ &text, sign = '-', line = xs[i2] }
+                    i2 = i2 + 1
+                } else {
+                    try push_diff_line{ &text, sign = '+', line = ys[j2] }
+                    j2 = j2 + 1
+                }
+            }
+        }
+        for k in x.len - tail..x.len { try push_diff_line{ &text, sign = ' ', line = x[k] } }
+    }
+
+    // `text`'s lines, each with its line feed (and a carriage return before one), so two lines
+    // that differ only there differ: a last line without a line feed is a line too, an empty text
+    // none.
+    fn split_lines { text: []u8 into into, mut into: list::List([]u8, heap::Heap) } -> ! {
+        let mut from: usize = 0
+        for i in 0..text.len {
+            if text[i] != '\n' { continue }
+            try list::push{ list = &into, item = text[from..i + 1] }
+            from = i + 1
+        }
+        if from < text.len { try list::push{ list = &into, item = text[from..] } }
+    }
+
+    // A line of the diff: its sign, its words without their line feed; one without a line feed
+    // (a text's last) is followed by git's note that says so.
+    fn push_diff_line { mut text: list::List(u8, heap::Heap), sign: u8, line: []u8 } -> ! {
+        let ends = line.len > 0 and line[line.len - 1] == '\n'
+        let mut words = if ends { line[..line.len - 1] } else { line }
+        if words.len > 0 and words[words.len - 1] == '\r' { words = words[..words.len - 1] }
+        try list::push{ list = &text, item = sign }
+        try push_diff_text{ &text, bytes = words }
+        try list::push{ list = &text, item = '\n' }
+        if not ends { try push_diff_text{ &text, bytes = "\\ No newline at end of file\n" } }
+    }
+
+    fn push_diff_text { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ list = &text, extra = bytes.len }
+        for c in bytes { try list::push{ list = &text, item = c } }
+    }
+
+    fn push_diff_count { mut text: list::List(u8, heap::Heap), n: usize } -> ! {
+        let mut buf: [24]u8
+        let s = std::utf8::fmt_u64{ n = @as(u64, n), into = buf[..] }
+        try push_diff_text{ &text, bytes = s.bytes }
+    }
+
+    // ---- the dialogs
+
+    // Dialog `kind` opened on role `r` of the panel's project: Rename's and Copy's name the
+    // role's, Copy's project the first other one.
+    fn open_role_dialog { mut app: App, kind: RoleDialog, r: client::Role } {
+        let d = &app.roles
+        d.dialog = kind
+        d.dialog_role = get_role_key{ p = d.project, r }
+        let name: []u8 = list::items{ list = r.latest.name }
+        d.name_len = @min(name.len, d.name.len)
+        slice::copy(u8){ dst = d.name[..d.name_len], src = name[..d.name_len] }
+        d.to = 0
+        d.dialog_request = 0
+        d.dialog_refused = 0
+        list::clear{ list = &d.dialog_why }
+        d.dialog_focus = true
+    }
+
+    // The role a dialog is of, while the client lists it.
+    fn find_dialog_role { app: App } -> ?client::Role {
+        let k = app.roles.dialog_role
+        for r in list::items{ list = get_client{ app, server = k.server }.roles } { if r.project == k.project and r.id == k.role { return r } }
+        return null
+    }
+
+    // The role of `project` (of `server`) not deleted named `name`, the case of ASCII letters
+    // aside (as the server tells names apart), but role `but`; null for none.
+    fn find_named_role { app: App, server: u32, project: u32, name: []u8, but: u64 } -> ?client::Role {
+        for r in list::items{ list = get_client{ app, server }.roles } {
+            if r.project != project or r.id == but or r.latest.deleted { continue }
+            if is_same_role_name{ a = list::items{ list = r.latest.name }, b = name } { return r }
+        }
+        return null
+    }
+
+    fn is_same_role_name { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a { if std::ascii::to_lower{ c } != std::ascii::to_lower{ c = b[i] } { return false } }
+        return true
+    }
+
+    // The projects a copy may go to: the server's others, in its order.
+    fn list_copy_targets { app: App, k: RoleKey, mut into: list::List(client::Project, heap::Heap) } {
+        for p in list::items{ list = get_client{ app, server = k.server }.projects } {
+            if p.id != k.project { list::push{ list = &into, item = p } iferr { return } }
+        }
+    }
+
+    // The dialog open's request answered: done, it closes; refused, its line says why.
+    fn follow_role_dialog { mut app: App } {
+        let d = &app.roles
+        if d.dialog_request == 0 { return }
+        if not is_server_live{ app = app, server = d.dialog_role.server } {
+            d.dialog_request = 0
+            return
+        }
+        // Matched by its request on the server it was asked of; the draft untouched either way.
+        let result = client::take_result{ client = find_client{ &app, server = d.dialog_role.server }, request = d.dialog_request } ifnull { return }
+        if result.ok {
+            d.dialog = RoleDialog::none
+        } else {
+            set_role_text{ text = &d.dialog_why, bytes = result.why[..result.why_len] }
+            d.dialog_refused = d.dialog_request
+            d.dialog_focus = true
+        }
+        d.dialog_request = 0
+        d.changes = d.changes +% 1
+    }
+
+    // Whichever of the panel's dialogs is open (in the main window).
+    fn show_role_dialogs { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        if app.roles.dialog == RoleDialog::none { return }
+        follow_role_dialog{ &app }
+        let r = find_dialog_role{ app } ifnull {
+            app.roles.dialog = RoleDialog::none
+            return
+        }
+        match app.roles.dialog {
+            rename => { show_rename_role{ &ui, &app, &mailbox, &mem, r } }
+            copy => { show_copy_role{ &ui, &app, &mailbox, &mem, r } }
+            delete => { show_delete_role{ &ui, &app, &mailbox, &mem, r } }
+            none => {}
+        }
+    }
+
+    // The dialog's open flag, as begin_dialog closes it (Escape, its cross).
+    fn begin_role_dialog { mut ui: ui::Ui, mut app: App, title: []u8, id: []u8 } -> ui::Scope {
+        let mut open = app.roles.dialog != RoleDialog::none
+        let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id, box = get_dialog_box{ width = 480.0 }, .. } }
+        if not open { app.roles.dialog = RoleDialog::none }
+        return d
+    }
+
+    // The name field of Rename and Copy, which has the keys as the dialog opens: whether Enter
+    // was pressed in it.
+    fn add_role_name_field { mut ui: ui::Ui, mut app: App, label: []u8, enabled: bool } -> bool {
+        let lang = ui.lang
+        let field = begin_field{ &ui, label, width = ui::GROW }
+        let id = ui::make_id{ ui, name = "role name" }
+        if app.roles.dialog_focus {
+            ui::set_focus{ &ui, id }
+            app.roles.dialog_focus = false
+        }
+        let before = app.roles.name_len
+        let mut buf = ui::TextBuf{ bytes = app.roles.name[..], len = app.roles.name_len }
+        let entered = ui::add_text_field{ &ui, label = "role name", text = &buf, rules = ui::TextRules{ hint = tr::roles_name{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+        app.roles.name_len = buf.len
+        if app.roles.name_len != before { app.roles.dialog_refused = 0 }
+        ui::end{ &ui, scope = field }
+        return entered
+    }
+
+    // What is wrong with the name typed: empty, too long, or with a control character (the
+    // server's limits); empty when nothing is.
+    fn find_name_problem { name: []u8, lang: l10n::Lang } -> []u8 {
+        if name.len == 0 { return tr::roles_name_empty{ lang } }
+        if name.len > 100 { return tr::roles_name_long{ lang } }
+        return ""
+    }
+
+    // Rename: the name, the line, Cancel and Rename (Enter). Saved as a new version with the
+    // role's brief and suggestions as they are.
+    fn show_rename_role { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+        let lang = ui.lang
+        let k = app.roles.dialog_role
+        ui::write_fmt{ &ui, text = tr::roles_rename_title{ lang, role = list::items{ list = r.latest.name }, _ } }
+        let title = ui::take_text{ &ui }
+        let d = begin_role_dialog{ &ui, &app, title, id = "rename role dialog" }
+        if app.roles.dialog != RoleDialog::none {
+            let waiting = app.roles.dialog_request != 0
+            let entered = add_role_name_field{ &ui, &app, label = tr::roles_name{ lang }, enabled = not waiting }
+            let name = trim{ text = app.roles.name[..app.roles.name_len] }
+            let same = name == list::items{ list = r.latest.name }
+            let taken = find_named_role{ app, server = k.server, project = k.project, name, but = r.id }
+            let problem = find_name_problem{ name, lang }
+            let have = has_latest_brief{ app, r }
+            let linked = has_link{ app, server = k.server }
+            let mut status: []u8 = ""
+            let mut tone = Tone::hint
+            if waiting {
+                status = tr::roles_renaming{ lang }
+                tone = Tone::busy
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server = k.server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if problem.len > 0 {
+                status = problem
+                tone = Tone::bad
+            } else if let other = taken {
+                let project = if let p = find_project_of{ app, project = ProjectRef{ server = k.server, id = k.project } } { get_project_name{ path = list::items{ list = p.path } } } else { "" }
+                ui::write_fmt{ &ui, text = tr::roles_name_taken{ lang, project, name = list::items{ list = other.latest.name }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if app.roles.dialog_refused != 0 {
+                status = list::items{ list = app.roles.dialog_why }
+                tone = Tone::bad
+            } else {
+                ui::write_fmt{ &ui, text = tr::roles_rename_hint{ lang, next = @as(i64, r.latest.n + 1), _ } }
+                status = ui::take_text{ &ui }
+            }
+            add_form_status{ &ui, id = "rename role status", text = status, tone, lines = 2 }
+            let go_labels: [2][]u8 = [tr::roles_rename_button{ lang }, tr::roles_renaming{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let can = not waiting and linked and have and problem.len == 0 and taken == null and not same
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, width = cancel_width } { app.roles.dialog = RoleDialog::none }
+            let go = add_go_button{ &ui, label = if waiting { go_labels[1] } else { go_labels[0] }, id = "rename role go", width, enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if (go or entered) and can {
+                let v = r.latest
+                let model: []u8 = list::items{ list = v.model }
+                let effort: []u8 = list::items{ list = v.effort }
+                let request = client::ask_save_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = r.id, name, brief = list::items{ list = app.roles.brief },
+                    agent = v.agent, model = if model.len > 0 { model } else { null }, effort = if effort.len > 0 { effort } else { null }, mode = v.mode, base = k.version } iferr { 0 }
+                if request != 0 {
+                    app.roles.dialog_request = request
+                    app.roles.dialog_refused = 0
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Delete: what it does, the line, Cancel and Delete (the danger's).
+    fn show_delete_role { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+        let t = ui.theme
+        let lang = ui.lang
+        let k = app.roles.dialog_role
+        ui::write_fmt{ &ui, text = tr::roles_delete_title{ lang, role = list::items{ list = r.latest.name }, _ } }
+        let title = ui::take_text{ &ui }
+        let d = begin_role_dialog{ &ui, &app, title, id = "delete role dialog" }
+        if app.roles.dialog != RoleDialog::none {
+            let waiting = app.roles.dialog_request != 0
+            ui::add_text{ &ui, text = tr::roles_delete_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let linked = has_link{ app, server = k.server }
+            ui::write_fmt{ &ui, text = tr::roles_delete_hint{ lang, next = @as(i64, r.latest.n + 1), _ } }
+            let mut status: []u8 = ui::take_text{ &ui }
+            let mut tone = Tone::hint
+            if waiting {
+                status = tr::roles_deleting{ lang }
+                tone = Tone::busy
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server = k.server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if app.roles.dialog_refused != 0 {
+                status = list::items{ list = app.roles.dialog_why }
+                tone = Tone::bad
+            }
+            add_form_status{ &ui, id = "delete role status", text = status, tone, lines = 2 }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, width = cancel_width } { app.roles.dialog = RoleDialog::none }
+            let go = add_danger_button{ &ui, label = if waiting { tr::roles_deleting{ lang } } else { tr::button_delete{ lang } }, id = "delete role go", enabled = not waiting and linked, icon = ui::lucide::trash_2, filled = true, width = DangerWidth::dialog }
+            ui::end{ &ui, scope = buttons }
+            if go {
+                let request = client::ask_delete_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = r.id } iferr { 0 }
+                if request != 0 {
+                    app.roles.dialog_request = request
+                    app.roles.dialog_refused = 0
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Copy to project: the project it goes to (the server's others), the name there, what it
+    // does; the line (a role there of that name, which the copy adds a version to, or what is
+    // wrong); Cancel and Copy, or Add as vN.
+    fn show_copy_role { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: client::Role } {
+        let t = ui.theme
+        let lang = ui.lang
+        let k = app.roles.dialog_role
+        ui::write_fmt{ &ui, text = tr::roles_copy_title{ lang, role = list::items{ list = r.latest.name }, _ } }
+        let title = ui::take_text{ &ui }
+        let d = begin_role_dialog{ &ui, &app, title, id = "copy role dialog" }
+        if app.roles.dialog != RoleDialog::none {
+            let waiting = app.roles.dialog_request != 0
+            let mut targets = list::new(client::Project){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &targets }
+            list_copy_targets{ app, k, into = &targets }
+            let places = list::items{ list = targets }
+            if app.roles.to < 0 or @as(usize, app.roles.to) >= places.len { app.roles.to = 0 }
+            let mut names = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &names }
+            for p in places { list::push{ list = &names, item = get_project_name{ path = list::items{ list = p.path } } } iferr {} }
+            let mut entered = false
+            {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
+                let half = ui::take{ part = 0.5 }
+                let field = begin_field{ &ui, label = tr::roles_copy_to{ lang }, width = half }
+                let before = app.roles.to
+                _ = ui::add_combo{ &ui, label = "copy to", value = &app.roles.to, items = list::items{ list = names }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = not waiting and places.len > 0, .. } }
+                if app.roles.to != before { app.roles.dialog_refused = 0 }
+                ui::end{ &ui, scope = field }
+                let name_field = begin_field{ &ui, label = tr::roles_copy_name{ lang }, width = half }
+                let id = ui::make_id{ ui, name = "role name" }
+                if app.roles.dialog_focus {
+                    ui::set_focus{ &ui, id }
+                    app.roles.dialog_focus = false
+                }
+                let before_len = app.roles.name_len
+                let mut buf = ui::TextBuf{ bytes = app.roles.name[..], len = app.roles.name_len }
+                entered = ui::add_text_field{ &ui, label = "role name", text = &buf, rules = ui::TextRules{ hint = tr::roles_name{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = not waiting, .. } }
+                app.roles.name_len = buf.len
+                if app.roles.name_len != before_len { app.roles.dialog_refused = 0 }
+                ui::end{ &ui, scope = name_field }
+                ui::end{ &ui, scope = row }
+            }
+            // The version confirmed is the one sent, whatever comes meanwhile.
+            ui::write_fmt{ &ui, text = tr::roles_copy_text{ lang, version = @as(i64, k.version), _ } }
+            let says = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = says, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let name = trim{ text = app.roles.name[..app.roles.name_len] }
+            let problem = find_name_problem{ name, lang }
+            let target: ?client::Project = if places.len > 0 { places[@as(usize, app.roles.to)] } else { null }
+            let there = if let p = target { find_named_role{ app, server = k.server, project = p.id, name, but = 0 } } else { null }
+            let linked = has_link{ app, server = k.server }
+            let mut status: []u8 = tr::roles_copy_hint{ lang }
+            let mut tone = Tone::hint
+            if waiting {
+                status = tr::roles_copying{ lang }
+                tone = Tone::busy
+            } else if places.len == 0 {
+                ui::write_fmt{ &ui, text = tr::roles_copy_none{ lang, server = get_server_name{ app, server = k.server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if not linked {
+                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server = k.server, lang }, _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::bad
+            } else if problem.len > 0 {
+                status = problem
+                tone = Tone::bad
+            } else if app.roles.dialog_refused != 0 {
+                status = list::items{ list = app.roles.dialog_why }
+                tone = Tone::bad
+            } else if let other = there {
+                let project = if let p = target { get_project_name{ path = list::items{ list = p.path } } } else { "" }
+                ui::write_fmt{ &ui, text = tr::roles_copy_taken{ lang, project, name = list::items{ list = other.latest.name }, version = @as(i64, other.latest.n), next = @as(i64, other.latest.n + 1), _ } }
+                status = ui::take_text{ &ui }
+                tone = Tone::ask
+            }
+            add_form_status{ &ui, id = "copy role status", text = status, tone, lines = 2 }
+            let onto: []u8 = if let other = there {
+                ui::write_fmt{ &ui, text = tr::roles_copy_onto{ lang, next = @as(i64, other.latest.n + 1), _ } }
+                ui::take_text{ &ui }
+            } else { "" }
+            let go_labels: [3][]u8 = [tr::roles_copy_button{ lang }, tr::roles_copying{ lang }, onto]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let can = not waiting and linked and target != null and problem.len == 0
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, width = cancel_width } { app.roles.dialog = RoleDialog::none }
+            let label = if waiting { go_labels[1] } else if there != null { go_labels[2] } else { go_labels[0] }
+            let go = add_go_button{ &ui, label, id = "copy role go", width, enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if (go or entered) and can {
+                if let p = target {
+                    let own = name == list::items{ list = r.latest.name }
+                    let request = client::ask_copy_role{ client = find_client{ &app, server = k.server }, &mailbox, &mem, project = k.project, role = r.id, version = k.version, to = p.id, name = if own { null } else { name } } iferr { 0 }
+                    if request != 0 {
+                        app.roles.dialog_request = request
+                        app.roles.dialog_refused = 0
+                    }
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+}

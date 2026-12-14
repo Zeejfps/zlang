@@ -566,10 +566,10 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = todo::write_failure{ error, into = why[..] } } }
                 }
             }
-            save_role{ request, project, role, name, brief, agent, model, effort, mode } => {
+            save_role{ request, project, role, name, brief, agent, model, effort, mode, base } => {
                 let time = agent::read_time{ &clock }
                 let c = role::Content{ name, brief, agent, model = model ifnull "", effort = effort ifnull "", mode }
-                let saved = sync::with{ guarded = &hub, run = role::save{ &threads, &fs, &mem, data = server.data, project, role, c, by = by_of{ device }, time, _ } }
+                let saved = sync::with{ guarded = &hub, run = role::save_from{ &threads, &fs, &mem, data = server.data, project, role, c, base, by = by_of{ device }, time, _ } }
                 try reply_role{ &net, &threads, &mem, &sender, request, project, saved }
             }
             restore_role{ request, project, role, version } => {
@@ -582,9 +582,9 @@ namespace conn {
                 let saved = sync::with{ guarded = &hub, run = role::delete{ &threads, &fs, &mem, data = server.data, project, role, by = by_of{ device }, time, _ } }
                 try reply_role{ &net, &threads, &mem, &sender, request, project, saved }
             }
-            copy_role{ request, project, role, version, to } => {
+            copy_role{ request, project, role, version, to, name } => {
                 let time = agent::read_time{ &clock }
-                let saved = sync::with{ guarded = &hub, run = role::copy{ &threads, &fs, &mem, data = server.data, project, role, version, to, by = by_of{ device }, time, _ } }
+                let saved = sync::with{ guarded = &hub, run = role::copy{ &threads, &fs, &mem, data = server.data, project, role, version, to, name, by = by_of{ device }, time, _ } }
                 try reply_role{ &net, &threads, &mem, &sender, request, project = to, saved }
             }
             read_role{ request, project, role, version } => {

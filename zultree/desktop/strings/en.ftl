@@ -32,6 +32,7 @@ menu-about = About zultree
 tab-threads = Threads
 tab-changes = Changes
 tab-todos = Todos
+tab-roles = Roles
 # A thread tab's menu: shows the thread in Threads.
 tab-show-in-threads = Show in Threads
 
@@ -1032,14 +1033,40 @@ archive-title = Archive { $title }?
 archive-slot = Its slot { $slot } goes back to the pool. The branch { $branch } and the transcript stay.
 archive-no-slot = It holds no slot. The branch { $branch } and the transcript stay.
 archive-stash = Uncommitted files are saved to { $stash } and come back when you unarchive.
-archive-running = Its agent is working. Stop its turn first, or wait for it to end.
+# While an agent of the thread works ($agent: its name, as the thread's chips say).
+archive-running-one = { $agent } is working. Stop it first, or wait for its turn to end; an approval waiting counts as working.
+# @arg count: i64
+archive-running-many = { $count } agents are working. Stop them first, or wait for their turns to end; an approval waiting counts as working.
+archive-stopping = Stopping the turn…
+# The turn an agent runs not read yet: Stop names it, so it waits for the thread's transcript.
+archive-reading-turn = Reading which turn runs, so that Stop stops that turn and never the next…
 archive-busy = Archiving: saving the work, resetting the slot, giving it back…
+archive-no-link = { $server } can't be reached: the thread is archived once it is connected again.
 archive-button = Archive
+archive-archiving-button = Archiving…
 archive-stop = Stop turn
-# An archived thread's tab, where the composer was.
+archive-stop-many = Stop them
+# An archived thread's tab, where the composer was: when it was archived ($when: "10:42", or
+# "Dec 2, 10:42" on another day), its branch, how many uncommitted files it saved and where, and
+# the slot it had.
+# @arg files: i64
+archived-box-text = { $files ->
+    [0] Archived at { $when }. The branch { $branch } and the transcript stay; it had no uncommitted files. Unarchive to send messages: it takes { $slot } again if that slot is free.
+    [one] Archived at { $when }. The branch { $branch } and the transcript stay; { $files } uncommitted file is kept in { $stash }. Unarchive to send messages: it takes { $slot } again if that slot is free.
+   *[other] Archived at { $when }. The branch { $branch } and the transcript stay; { $files } uncommitted files are kept in { $stash }. Unarchive to send messages: it takes { $slot } again if that slot is free.
+}
+# The same, where the archive's own line hasn't been read (an older transcript).
 archived-box = Archived. The branch { $branch } and the transcript stay; uncommitted files are kept in { $stash }. Unarchive to send messages.
+archived-box-no-link = Archived. { $server } can't be reached: the thread can be unarchived once it is connected again.
 unarchive-button = Unarchive
+unarchive-unarchiving-button = Unarchiving…
 unarchive-busy = Unarchiving: taking a slot, switching to the branch, putting the saved work back…
+# An unarchive whose saved work didn't go back ($why: the server's words): the thread is live
+# again without it.
+unarchive-conflict = The thread is back without its saved work: { $why }
+unarchive-copy-ref = Copy ref name
+unarchive-go-on = Continue without it
+unarchive-copied = { $ref } is copied: `git stash apply { $ref }` in the slot puts the work back by hand.
 # The transcript's lines of an archive and an unarchive.
 # @arg files: i64
 entry-archived-text = { $files ->
@@ -1079,45 +1106,75 @@ question-revoke-yes = Revoke
 ## A project's settings.
 menu-project-settings = Project settings…
 project-settings-title = Settings of { $project }
+# Under the title: the project's folder and its server.
+project-settings-where = { $path } · { $server }
 project-settings-loading = Reading the settings…
-project-settings-pool = Pool folder
+# The dialog's sections.
+project-settings-slots = Slots
+project-settings-new-threads = New threads
+project-settings-scripts = Scripts
+project-settings-programs = Agent programs
+project-settings-env = Environment variables
+project-settings-pool = Slot folder
 project-settings-pool-hint = { $repo }-pool
-project-settings-ready = Slots kept ready
+project-settings-ready = Free slots kept ready
 project-settings-most = Most slots
 project-settings-branch = Base branch
 project-settings-branch-hint = The branch the project's folder has checked out
-project-settings-mode = New threads' mode
+project-settings-mode = Mode
 project-settings-mode-tip = The mode a new thread's agent starts in: what it asks before
 project-settings-catch-up = Catch-up size, in tokens
-project-settings-claude = Claude program
-project-settings-codex = Codex program
-project-settings-program-hint = The server's
-project-settings-env = Variables
+project-settings-claude = claude
+project-settings-codex = codex
+project-settings-program-hint = The server's, from PATH
 project-settings-env-hint = NAME=VALUE, one a line
-project-settings-setup = Setup script
-project-settings-setup-hint = Runs once when a slot is made
-project-settings-teardown = Teardown script
-project-settings-teardown-hint = Runs before a slot is removed
-project-settings-handout = Handout script
-project-settings-handout-hint = Runs each time a slot is handed to a thread
-project-settings-scripts = Scripts run in the slot: a batch file run by cmd on Windows, a script run by sh elsewhere, with the variables above and ZULTREE_REPO, ZULTREE_SLOT and ZULTREE_THREAD.
-project-settings-slots = Slots
-project-settings-no-slots = No slots yet.
-project-settings-bad-number = Slots kept ready, most slots and the catch-up size are whole numbers, at least 1, and most is no fewer than ready.
+project-settings-setup = When a slot is made
+project-settings-setup-hint = Runs once in a new slot
+project-settings-teardown = Before a slot is removed
+project-settings-teardown-hint = Runs in the slot before it goes
+project-settings-handout = Each time a thread gets a slot (optional)
+project-settings-handout-hint = None
+project-settings-scripts-note = Run in the slot by the server: a batch file run by cmd on Windows, a script run by sh elsewhere, with the variables below and ZULTREE_REPO, ZULTREE_SLOT and ZULTREE_THREAD. A failed setup leaves the slot out of the pool.
+project-settings-no-slots = No slots yet: the pool makes them as threads need them.
+project-settings-slots-note = A slot in use can't be removed: archive its thread first.
+project-settings-bad-number = Free slots kept ready, most slots and the catch-up size are whole numbers, at least 1, and most is no fewer than ready.
+# @arg busy: i64
+project-settings-most-busy = Most slots can't be fewer than the { $busy } slots in use: archive a thread first.
 project-settings-saving = Saving…
 project-settings-too-long = A setting is longer than this dialog takes: it can't be saved from here.
+project-settings-unchanged = No changes. Changes apply to slots made and agents started after saving.
+# @arg count: i64
+project-settings-changed = { $count ->
+    [one] 1 unsaved change: it applies to slots made and agents started after saving.
+   *[other] { $count } unsaved changes: they apply to slots made and agents started after saving.
+}
+# The slots' table.
+slot-column-slot = Slot
+slot-column-state = State
+slot-column-thread = Thread
+slot-column-branch = Branch
 # A slot's state in Project settings.
 slot-state = { $state ->
-    [making] being made
-    [free] free
-    [busy] busy
+    [making] setting up
+    [free] ready
+    [busy] in use
     [broken] broken
     [removing] being removed
    *[other] unknown
 }
-# @arg thread: u64
-slot-busy-with = busy with thread { $thread }
-slot-remove = Remove
+slot-none = none
+slot-remove = Remove…
+slot-remove-yes = Remove
+slot-remove-keep = Keep
+# @arg n: i64
+# @arg ready: i64
+slot-remove-ask = Remove slot { $n }? Its teardown script runs, then { $path } leaves git's worktrees and its folder is deleted. The pool makes a new slot later if fewer than { $ready } are ready.
+# @arg n: i64
+slot-removing = Removing slot { $n }…
+
+## A project's menu in Threads.
+project-menu-new-thread = New thread…
+project-menu-copy-path = Copy path
 
 ## Modes (PLAN.md §4.9): what an agent asks before it does something.
 # A mode's name ($mode: ask, auto_edit, full, plan).
@@ -1295,3 +1352,141 @@ approval-plan-approved = Approved; the agent goes on in { $name }
 approval-plan-kept = Kept planning
 # @arg message: []u8
 approval-plan-kept-with = Kept planning: { $message }
+
+## The Roles panel (PLAN.md §4.3, §6.1): a project's roles, their briefs and versions.
+roles-project-tip = The project whose roles show
+roles-no-project = No project yet: add one in Threads.
+roles-loading = Reading the roles…
+roles-offline = Its server can't be reached: its roles come once it is back.
+roles-empty = No saved roles in { $project } yet. An agent added with a new role researches the job and saves one; it is listed here from then on.
+roles-new-note = New roles are made by adding an agent with a new role, so each starts with its research.
+# A project's deleted roles, under the others: a fold.
+roles-deleted = Deleted
+# A role's version, and what it suggests, in the list.
+# @arg version: i64
+roles-version = v{ $version }
+roles-no-suggestion = no suggestion
+roles-pick = Pick a role to read its brief and versions.
+roles-reading = Reading the brief…
+roles-read-failed = The brief couldn't be read: { $why }
+# Under a role's name: its version now, who saved it and when.
+# @arg version: i64
+roles-saved-line = v{ $version }, saved by { $who } · { $when }
+# @arg version: i64
+roles-deleted-line = Deleted in v{ $version } by { $who } · { $when }. Restore any version to bring it back.
+roles-rename = Rename…
+roles-copy = Copy to project…
+roles-delete = Delete…
+roles-suggested-agent = Suggested agent
+roles-model = Model
+roles-effort = Effort
+roles-mode = Mode
+roles-none = None
+roles-model-hint = The program's own
+roles-brief = Brief
+roles-edit = Edit
+roles-editing = Editing: Save keeps it as a new version
+roles-versions = Versions
+roles-column-version = Version
+roles-column-by = Saved by
+roles-column-when = When
+roles-current = current
+roles-compare = Compare
+roles-restore = Restore
+# @arg next: i64
+roles-versions-note = Restore saves an old version as v{ $next }, so nothing is lost. Compare shows its brief against the current one, in the Changes tab's colours. Agents already using the role keep their brief until their next session starts.
+# Who saved a version.
+roles-by-you = You
+roles-by-server = The server's computer
+roles-by-unknown = Someone unknown
+# @arg device: i64
+roles-by-device = Device { $device }
+roles-by-agent = { $who }, in “{ $thread }”
+# An agent the thread list no longer names: its number.
+# @arg agent: i64
+roles-by-agent-number = Agent { $agent }
+# What a version did, after who saved it.
+# @arg version: i64
+roles-by-restored = { $who }, restoring v{ $version }
+roles-by-deleted = { $who }, deleting it
+# @arg version: i64
+roles-by-copied = { $who }, copying { $project }'s v{ $version }
+# The bar at the panel's foot.
+# @arg next: i64
+roles-unchanged = Saved. A change to the suggestions or the brief saves as v{ $next }.
+# @arg count: i64
+# @arg next: i64
+roles-changed = { $count ->
+    [one] 1 unsaved change: Save makes it v{ $next }.
+   *[other] { $count } unsaved changes: Save makes them v{ $next }.
+}
+# Another role picked while changes wait: they stay, and the pick waits for them.
+# @arg count: i64
+# @arg next: i64
+roles-held = { $count ->
+    [one] 1 unsaved change: Save it as v{ $next }, or Revert it, before picking another role.
+   *[other] { $count } unsaved changes: Save them as v{ $next }, or Revert them, before picking another role.
+}
+# The role moved on under a draft with changes ($who: who saved its latest).
+# @arg base: i64
+# @arg latest: i64
+roles-moved = Your changes began from v{ $base }; { $who } saved v{ $latest } since. Save over it, copy your brief, or Revert to its v{ $latest }.
+# @arg base: i64
+roles-moved-deleted = Your changes began from v{ $base }; the role was deleted since. Save over brings it back with them, or Revert.
+roles-save-over = Save over
+roles-copy-brief = Copy brief
+roles-deleted-bar = Deleted: restore a version to bring it back.
+roles-saving = Saving…
+# @arg version: i64
+roles-restoring = Restoring v{ $version }…
+roles-brief-empty = A brief can't be empty.
+roles-revert = Revert
+# Compare: an old version's brief against the current one's.
+# @arg old: i64
+# @arg new: i64
+roles-comparing = v{ $old } against v{ $new }, the current one
+# @arg version: i64
+roles-compare-reading = Reading v{ $version }…
+roles-compare-same = The two briefs are the same; their names or suggestions differ.
+roles-compare-close = Close
+# Rename.
+roles-rename-title = Rename { $role }
+roles-name = Name
+# @arg next: i64
+roles-rename-hint = The new name is saved as v{ $next }; the versions before keep the old one.
+roles-name-taken = { $project } has a role named { $name } already.
+roles-name-empty = A role's name can't be empty.
+roles-name-long = A role's name is at most 100 bytes.
+roles-rename-button = Rename
+roles-renaming = Renaming…
+# Delete.
+roles-delete-title = Delete { $role }?
+roles-delete-text = It leaves this project's list of roles, and its name is free again. Every version is kept: restoring any brings it back. Agents already using it keep their brief.
+roles-deleting = Deleting…
+# @arg next: i64
+roles-delete-hint = Delete saves v{ $next }, which says the role is deleted; Restore on any version brings it back.
+# Copy to another project of the same server.
+roles-copy-title = Copy { $role }
+roles-copy-to = To
+roles-copy-name = Name there
+# @arg version: i64
+roles-copy-text = Copies v{ $version }, the current version, to that project. The history stays here; the copy says where it came from.
+roles-copy-hint = A project of the same server takes it.
+roles-copy-none = { $server } has no other project to copy it to.
+# @arg version: i64
+# @arg next: i64
+roles-copy-taken = { $project } has a { $name } (v{ $version }). Pick another name, or add this as v{ $next } of that one.
+roles-copy-button = Copy
+# @arg next: i64
+roles-copy-onto = Add as v{ $next }
+roles-copying = Copying…
+
+## Quit while a role's draft holds changes.
+quit-title = Quit with unsaved changes?
+# @arg count: i64
+quit-text = { $count ->
+    [one] The Roles panel has 1 unsaved change to { $role }. It is kept nowhere but here: quitting loses it.
+   *[other] The Roles panel has { $count } unsaved changes to { $role }. They are kept nowhere but here: quitting loses them.
+}
+quit-keep = Keep editing
+quit-anyway = Quit anyway

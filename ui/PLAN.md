@@ -3856,6 +3856,12 @@ zultree's loop looked at the mailbox every 50 ms while it waited, and every desk
   and after; a message sent to the thread by another client, and the agent's reply, shown with no
   input to the window, in 9 frames for the whole run. Not run here: Linux and macOS (SDL's
   wake of the wait is its own on each).
+- **A quit the program decides** (added for zultree's M8 step 7, 2026-12-14: a role's draft is
+  kept in memory alone, and quitting with one unsaved asks first). `Desk.ask_quit` (default off):
+  the main window's close button and the system's quit (`Event::quit`, of no window) come to the
+  program as `Turn::event`, and only a reply's `quit` ends the loop; off, either ends it at once,
+  as before. `ui/tests/desk` (`a_quit_is_the_programs_to_decide_when_it_asks`: asked, the loop goes
+  on until a reply quits; `a_quit_ends_the_loop_when_the_desk_asks_none`).
 
 ### 12.11 The row list: rows of any height, only those in view
 
