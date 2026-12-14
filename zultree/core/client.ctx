@@ -17,7 +17,8 @@
 //
 // Every project's todo lists (PLAN.md §4.4) are kept live: the client follows each project the
 // server lists, gets its lists whole, then each change as it is made (todos.ctx makes it), and
-// on a new connection follows them again from the version it has.
+// on a new connection follows them again from the version it has. Each change asked for says how
+// it came out, by its request (`take_todo_result`): made, or refused with the server's words.
 //
 // Every project's roles (PLAN.md §4.3) are kept live too: the server sends each project's roles
 // whole on connecting and whenever one changes, the latest version of each; `ask_read_role`
@@ -281,6 +282,11 @@ namespace client {
     // id.
     struct Made { request: u32, id: u64 }
 
+    // How a change_todos request came out (take_todo_result): made, or refused with why (the
+    // server's words, as "item 7 was deleted"; DROPPED where the connection dropped before its
+    // reply came).
+    struct TodoResult { request: u32, ok: bool, why: [512]u8 = [0; 512], why_len: usize = 0 }
+
     struct Settings {
         project: u32, have: bool,
         pool: list::List(u8, heap::Heap), ready: u32, most: u32,
@@ -323,6 +329,7 @@ namespace client {
         pictures_version: u32,                          // counts the changes to `fetched`
         files: Files,                                   // the files the last ask_list_files asked for
         send_results: list::List(SendResult, heap::Heap),   // how each send came out, until taken
+        todo_results: list::List(TodoResult, heap::Heap),   // how each change_todos came out, until taken
     }
 
     fn new_client { heap: *mut heap::Heap } -> Client {
@@ -367,6 +374,7 @@ namespace client {
             pictures_version = 0,
             files = Files{ text = list::new(u8){ realloc = heap::alloc, heap }, why = list::new(u8){ realloc = heap::alloc, heap }, .. },
             send_results = list::new(SendResult){ realloc = heap::alloc, heap },
+            todo_results = list::new(TodoResult){ realloc = heap::alloc, heap },
         }
     }
 
@@ -402,9 +410,11 @@ namespace client {
             try set_text{ text = &client.why, bytes = why }
             changed = true
         }
-        if link.connections != client.connections {
+        let reconnected = link.connections != client.connections
+        if reconnected {
             // A new connection: follow again every thread followed, from where it was. An answer
-            // sent on the old one may not have gone: its approval can be answered again.
+            // sent on the old one may not have gone: its approval can be answered again. What it
+            // left unanswered is settled after the inbox is taken (ask_again_after_drop).
             client.connections = link.connections
             client.device = link.device
             for tr in list::items{ list = client.transcripts } {
@@ -417,10 +427,10 @@ namespace client {
                 if not p.ready { p.lost = false }
                 try queue{ &mailbox, &mem, message = proto::ToServer::subscribe_todos{ project = p.project, after } }
             }
-            try ask_again_after_drop{ &client, &mailbox, &mem }
         }
         let items = list::items{ list = taken }
         if items.len == 0 {
+            if reconnected { try ask_again_after_drop{ &client, &mailbox, &mem } }
             try follow_todos{ &client, &mailbox, &mem }
             return changed
         }
@@ -440,6 +450,9 @@ namespace client {
             }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
         }
+        // What the old connection left unanswered, once its replies that came are taken: a reply
+        // that came before the drop wins over it.
+        if reconnected { try ask_again_after_drop{ &client, &mailbox, &mem } }
         try follow_todos{ &client, &mailbox, &mem }
         return true
     }
@@ -458,6 +471,7 @@ namespace client {
             }
             _ = take_pending{ &client, request = p.request }
             if p.asked == Asked::send { try add_send_result{ &client, request = p.request, ok = false, why = SEND_LOST } }
+            if p.asked == Asked::change_todos { try add_todo_result{ &client, request = p.request, ok = false, why = DROPPED } }
             let answer = &client.answers[@as(u8, p.asked)]
             if answer.request == p.request and not answer.done {
                 answer.done = true
@@ -483,6 +497,27 @@ namespace client {
         for c at i in why[..n] { r.why[i] = c }
         r.why_len = n
         try list::push{ list = &client.send_results, item = r }
+    }
+
+    fn add_todo_result { mut client: Client, request: u32, ok: bool, why: []u8 } -> ! {
+        let mut r = TodoResult{ request, ok, .. }
+        let mut n = @min(why.len, r.why.len)
+        while n > 0 and n < why.len and not utf8::is_boundary{ s = utf8::of{ chars = why }, i = n } { n = n - 1 }
+        for c at i in why[..n] { r.why[i] = c }
+        r.why_len = n
+        try list::push{ list = &client.todo_results, item = r }
+    }
+
+    // How change_todos request `request` came out, once; null while its reply hasn't come.
+    fn take_todo_result { mut client: Client, request: u32 } -> ?TodoResult {
+        let items = list::items{ list = client.todo_results }
+        for r at i in items {
+            if r.request != request { continue }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &client.todo_results }
+            return r
+        }
+        return null
     }
 
     // How send `request` came out, once; null while its reply hasn't come.
@@ -795,6 +830,7 @@ namespace client {
                     return
                 }
                 if asked == Asked::send { try add_send_result{ &client, request, ok = error == null, why = error ifnull "" } }
+                if asked == Asked::change_todos { try add_todo_result{ &client, request, ok = error == null, why = error ifnull "" } }
                 // An answer taken: the card says it was this client's. Refused (answered already,
                 // by another client or the server, or the thread gone): its card stops waiting
                 // for it, and says another answer came first.

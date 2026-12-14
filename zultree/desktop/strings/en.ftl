@@ -432,7 +432,133 @@ changes-binary = A binary file: there are no lines to show.
 # @arg shown: u64
 # @arg size: u64
 changes-cut = Only the first { $shown } of its { $size } bytes are shown.
-todos-empty = This project's todo lists will show here.
+## Todos (PLAN.md §6.4): a project's todo lists, their groups and items.
+todos-loading = Reading the todo lists…
+todos-no-project = No project yet: add one in Threads.
+# @arg project: []u8
+todos-no-lists = { $project } has no todo lists yet.
+todos-new-list = New list
+todos-new-list-tip = Make a new todo list in this project
+todos-project-tip = The project whose lists show
+todos-list-tip = The list shown
+todos-list-menu-tip = The list's actions
+todos-rename-list = Rename list…
+todos-delete-list = Delete list…
+todos-add-group = Add group
+todos-add-group-hint = The new group's name: Enter adds it, Escape closes
+todos-no-groups = This list has no groups yet: add one to put items in.
+todos-add-item = Add item
+todos-add-item-tip = Add an item to this group (Insert)
+todos-add-item-hint = A new item: Enter adds it, Escape closes
+todos-edit-hint = Enter saves, Escape leaves it as it was
+# A group's count: its items done, of those not dropped.
+# @arg done: i64
+# @arg count: i64
+todos-group-count = { $done }/{ $count }
+todos-group-menu-tip = The group's actions
+todos-item-menu-tip = The item's actions
+todos-rename = Rename
+todos-edit-text = Edit text
+todos-move-up = Move up
+todos-move-down = Move down
+# The keys that move an item or a group, in the menu item's tooltip.
+todos-move-up-tip = Alt+Up
+todos-move-down-tip = Alt+Down
+todos-move-to = Move to group
+# Another list's groups, in Move to group.
+# @arg list: []u8
+todos-move-to-list = In { $list }
+todos-delete-group = Delete group…
+todos-delete-item = Delete
+todos-notes = Notes
+todos-notes-tip = Show or hide the notes (Right, Left)
+todos-notes-hint = Notes, as long as you like, on several lines. Ctrl+Enter saves.
+todos-notes-save = Save notes
+todos-notes-revert = Revert
+todos-notes-changed = These notes changed elsewhere since you began: Save puts yours in their place, Revert takes theirs.
+# An item's state: the menu's items and the tick box's tooltip.
+todos-state-open = Open
+todos-state-done = Done
+todos-state-dropped = Dropped
+todos-mark-tip = Done or not (Space); Shift+click or Shift+Space: dropped
+todos-dropped = dropped
+# Linking the item to the thread followed ($thread: its title), and the threads linked to it.
+# @arg thread: []u8
+todos-link = Link to “{ $thread }”
+todos-link-none = Link to the thread followed
+todos-link-none-tip = Focus a thread tab of this project first
+# @arg thread: []u8
+todos-unlink = Unlink “{ $thread }”
+# @arg thread: []u8
+todos-open-thread = Open “{ $thread }”
+# A linked thread the server no longer lists.
+# @arg thread: u64
+todos-thread-unlisted = Thread { $thread }
+# @arg title: []u8
+todos-thread-archived = { $title } (archived)
+todos-thread-tip = Open the thread
+# Who changed an item last ($who), and how long ago ($age, as Threads says it).
+todos-by-you = you
+todos-by-server = the server's computer
+# @arg device: i64
+todos-by-device = Device { $device }
+# @arg who: []u8
+# @arg thread: []u8
+todos-by-agent = { $who } in “{ $thread }”
+todos-by-unknown = someone unknown
+# An agent the app doesn't list, by its number in its thread.
+# @arg agent: i64
+todos-agent-number = agent { $agent }
+# @arg who: []u8
+# @arg age: []u8
+todos-changed = Last changed by { $who }, { $age } ago
+# @arg who: []u8
+todos-changed-now = Last changed by { $who }, just now
+# A change that didn't go through ($what: what it was), why, and what you typed, kept.
+# @arg why: []u8
+todos-refused = { $what ->
+    [new_list] A new list
+    [rename_list] Renaming the list
+    [delete_list] Deleting the list
+    [new_group] A new group
+    [rename_group] Renaming a group
+    [delete_group] Deleting a group
+    [new_item] A new item
+    [edit_text] An item's new text
+    [edit_notes] An item's notes
+   *[other] A change
+} didn't go through: { $why }
+todos-gone = it was deleted while you were writing
+# @arg text: []u8
+todos-kept = What you wrote: { $text }
+todos-copy = Copy
+todos-copy-tip = Copy what you wrote
+todos-dismiss-tip = Dismiss
+# The dialogs: a new list, a list renamed, a list or a group deleted.
+todos-new-list-title = New todo list
+todos-rename-list-title = Rename the todo list
+todos-list-name-hint = The list's name
+todos-name-long = A name is at most 1,000 bytes.
+todos-waiting = Waiting for the server…
+todos-delete-list-title = Delete the todo list?
+# The list's name is on a line of its own above these.
+# @arg groups: i64
+# @arg items: i64
+todos-delete-list-text = The list goes, with its { $groups ->
+    [one] { $groups } group
+   *[other] { $groups } groups
+} and { $items ->
+    [one] { $items } item
+   *[other] { $items } items
+}. Its threads stay.
+todos-delete-group-title = Delete the group?
+# The group's name is on a line of its own above this.
+# @arg items: i64
+todos-delete-group-text = The group goes, with its { $items ->
+    [one] { $items } item
+   *[other] { $items } items
+}.
+button-delete = Delete
 
 ## The thread group with no tab open. $keys is the shortcut, as Ctrl+N.
 group-no-thread = No thread open

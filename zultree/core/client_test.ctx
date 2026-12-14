@@ -753,6 +753,58 @@ namespace client_tests {
         @expect(&t, client::take_made_todo{ client = &c, request = third } == 2)
     }
 
+    // How each change came out, by its own request: made, or refused with the server's words (an
+    // edit of an item deleted meanwhile); one whose connection dropped before its reply, refused
+    // so; each taken once.
+    #test
+    fn each_todo_change_says_how_it_came_out { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let edit = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::edit_item{ item = 7, text = "kept", notes = null } }
+        let done = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::set_state{ item = 3, state = proto::TodoState::done } }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"item 7 was deleted\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let refused = client::take_todo_result{ client = &c, request = edit } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, not refused.ok and refused.why[..refused.why_len] == "item 7 was deleted")
+        let made = client::take_todo_result{ client = &c, request = done } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, made.ok and made.why_len == 0)
+        @expect(&t, client::take_todo_result{ client = &c, request = edit } == null)
+        // Sent, then the connection dropped before the reply.
+        let lost = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::delete_item{ item = 3 } }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, client::take_todo_result{ client = &c, request = lost } == null)
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let dropped = client::take_todo_result{ client = &c, request = lost } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, not dropped.ok and dropped.why[..dropped.why_len] == client::DROPPED)
+        // Its reply came on the old connection, which dropped before the window took it: the
+        // reply wins, with what it made.
+        let made_late = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_list{ name = "late", id = null } }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"project\":1,\"made\":9}" }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let late = client::take_todo_result{ client = &c, request = made_late } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, late.ok and client::take_made_todo{ client = &c, request = made_late } == 9)
+    }
+
     // A project's roles, as the server sends them, in place of those the client had; those of a
     // project the server no longer lists go with it.
     #test

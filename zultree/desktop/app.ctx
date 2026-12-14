@@ -146,6 +146,7 @@ namespace desk {
         files_at: u64,                      // when the slot's files were last asked for (the `@` list)
         revoke_on: u64,                     // the connection (the client's count) its last Revoke was sent on
         next_asking: bool,                  // the status bar's approvals asked for the next thread waiting
+        todos: TodoPanel,                   // the Todos panel (todo_panel.ctx)
         dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
@@ -178,6 +179,7 @@ namespace desk {
             adding_agent = make_add_agent{ heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
             draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
+            todos = make_todo_panel{ heap },
         }
     }
 
@@ -198,6 +200,7 @@ namespace desk {
             +% @as(u64, app.archiving) +% app.archive_thread +% @as(u64, app.configuring_project) +% @as(u64, @as(u8, client::get_question{ client = app.client }.ask)) +% @as(u64, app.client.questions.len)
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
             +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open)
+            +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
     }
 
     // ---- opening threads
@@ -448,6 +451,7 @@ namespace desk {
             show_devices_dialog{ &ui, &app, &mailbox, &mem }
             show_add_agent{ &ui, &app, &mailbox, &mem }
             show_model_dialog{ &ui, &app, &mailbox, &mem }
+            show_todo_dialog{ &ui, &app, &mailbox, &mem }
             show_question{ &ui, &app, &mailbox, &mem }
         }
     }
@@ -491,7 +495,7 @@ namespace desk {
                     } else if id == TAB_THREADS {
                         show_threads_panel{ &ui, &app, &mailbox, &mem, followed }
                     } else {
-                        if id == TAB_CHANGES { show_changes_panel{ &ui, &app, &mailbox, &mem, followed } } else { show_todos_panel{ &ui, &app, followed } }
+                        if id == TAB_CHANGES { show_changes_panel{ &ui, &app, &mailbox, &mem, followed } } else { show_todos_panel{ &ui, &app, &mailbox, &mem, followed } }
                     }
                 }
                 empty => { show_empty_group{ &ui, &app, &mailbox, &mem } }

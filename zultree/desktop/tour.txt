@@ -3,7 +3,8 @@
 # their tool blocks opened, a catch-up, the turns' lines of the files they changed), the composer
 # (PLAN.md §6.3: the agent picker, the agent's model, Add agent with a saved role, the @ list, a
 # message's picture, what waits), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
-# card is out of view), and a thread's tab torn off into a window of its own by its menu. It drives the main window at its
+# card is out of view), the Todos panel (PLAN.md §6.4: notes, the menu, a drag), and a thread's
+# tab torn off into a window of its own by its menu. It drives the main window at its
 # default size (1440 by 900 units) at scale 1, headless (the right click on the tab is at a
 # pixel), with the thread given by --thread open; the torn-off window is in --shots' pictures
 # (zultree-dock-float1.png).
@@ -166,6 +167,57 @@ resize 1440 900
 frames 4
 click "std: json reader"
 frames 4
+
+# The Todos panel (PLAN.md §6.4), made taller by its splitter: zlang's first list, its groups and
+# items open, done and dropped, who changed each last (a dot: Codex 2's teal, Claude 1's orange,
+# another device's muted, yours a ring), the threads linked; an item's notes folded out by Right,
+# its menu by the Menu key, and an item dragged over another group (its ghost, and the line where it
+# would land).
+move 1215 537
+frames 1
+down
+frames 1
+move 1215 200
+frames 1
+move 1215 120
+frames 1
+up
+frames 4
+expect "row/Approval cards: every kind, why, who answered"
+expect "tick/Agents told apart, by name and colour" checked
+expect "Last changed by Codex 2 in “std: json reader”, 3h ago"
+shot ui/out/zultree-todos.png
+click "row/Approval cards: every kind, why, who answered"
+frames 2
+key right
+frames 4
+expect "notes edit" focused
+shot ui/out/zultree-todos-notes.png
+click "row/Approval cards: every kind, why, who answered"
+frames 2
+key left
+frames 3
+click "row/Drag items between groups, with the dock's ghost"
+frames 2
+key menu
+frames 3
+expect "move to"
+shot ui/out/zultree-todos-menu.png
+key escape
+frames 2
+move 1150 700
+frames 1
+down
+frames 1
+move 1150 680
+frames 1
+move 1150 330
+frames 3
+shot ui/out/zultree-todos-drag.png
+key escape
+frames 1
+up
+frames 3
 
 # The thread's tab (the first tab of the middle group) torn off: its menu's Open in a new window.
 move 300 46

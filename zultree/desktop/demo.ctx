@@ -12,8 +12,11 @@
 // approval (end_demo_turn), as the client would hear them from a server: the desktop
 // notifications to try (ui/PLAN.md §12.17). The composer's (PLAN.md §6.3): thread 9's first message
 // has a picture (made here, as fetched), its slot's files are listed for `@`, and zlang has two
-// saved roles for Add agent; thread 13's last message waits for its agent's next turn. No message
-// goes anywhere: the data is the client's alone.
+// saved roles for Add agent; thread 13's last message waits for its agent's next turn. The todo
+// lists (PLAN.md §6.4, add_demo_todos): zlang has two, the first of three groups whose items are
+// open, done and dropped, with notes and linked threads, changed by you, by Device 2, on the
+// server's computer and by Claude 1 and Codex 2 of thread 9; kotor has one. With --demo-notice an
+// agent of thread 12 ticks one too. No message goes anywhere: the data is the client's alone.
 
 use std::{heap, json, list}
 
@@ -100,6 +103,7 @@ namespace desk {
         try add_demo_approvals{ &app }
         try add_demo_roles{ &app }
         try add_demo_composer{ &app }
+        try add_demo_todos{ &app }
         app.client.state = client::State::connected
         app.client.listings = 1
         let sh = hash_server{ address = app.server }
@@ -264,9 +268,13 @@ namespace desk {
         \\    assert json.loads(" \t[1, 2]\n") == [1, 2]  # tabs too
         \\```
 
-    // Thread 12's turn ends (the turn-done event, as a followed thread's would come) and thread 3's
-    // agent asks for an approval (a new thread list with it): what --demo-notice does.
+    // Thread 12's turn ends (the turn-done event, as a followed thread's would come), thread 3's
+    // agent asks for an approval (a new thread list with it), and thread 12's agent ticks a todo
+    // item (a record, as the server would send it): what --demo-notice does.
     fn end_demo_turn { mut app: App } -> ! {
+        if let p = client::find_todos{ client = app.client, project = 1 } {
+            try todos::apply{ model = &p.model, record = proto::TodoRecord{ n = p.model.version + 1, time = app.now, by = proto::By::agent{ thread = 12, agent = 1 }, change = proto::TodoChange::set_state{ item = 6, state = proto::TodoState::done } } }
+        }
         let usage = proto::Usage{ input_tokens = 18234, output_tokens = 2210, cost_usd = 0.0612 }
         try list::push{ list = &app.client.finished, item = client::Finished{ thread = 12, ended = client::to_turn_ended{ turn = 4, end = proto::TurnEnd::done, usage } } }
         for &t in list::items{ list = app.client.threads } {
@@ -305,5 +313,55 @@ namespace desk {
             id = d.id, project = d.project, agent = proto::Agent::claude, title, running = d.running, last_event = 1, last_time, approvals = d.approvals, parent = d.parent, host = 0, archived = d.archived, mode = d.mode,
             process = d.running or d.approvals > 0, first = 1, asked = d.approvals,
         } }
+    }
+}
+
+namespace desk {
+    // A made-up todo item: its id, group, text, state, notes, linked threads (0: none), who
+    // changed it last and how long ago (milliseconds).
+    struct DemoItem { id: u64, group: u64, text: []u8, state: proto::TodoState = proto::TodoState::open, notes: []u8 = "", links: [3]u64 = [0; 3], by: proto::By = proto::By::you, ago: u64 = 0 }
+
+    const DEMO_ITEMS: [11]DemoItem = [
+        DemoItem{ id = 1, group = 1, text = "Agents told apart, by name and colour", state = proto::TodoState::done, ago = 2 * DAY_MS, .. },
+        DemoItem{ id = 2, group = 1, text = "Tool calls as blocks that open", state = proto::TodoState::done, by = proto::By::agent{ thread = 9, agent = 1 }, ago = DAY_MS, .. },
+        DemoItem{ id = 3, group = 1, text = "Approval cards: every kind, why, who answered", notes = DEMO_NOTES, links = [13, 0, 0], by = proto::By::agent{ thread = 9, agent = 2 }, ago = 3 * HOUR_MS, .. },
+        DemoItem{ id = 4, group = 1, text = "A built-in terminal", state = proto::TodoState::dropped, notes = "Out: PLAN.md §2 leaves it out.", by = proto::By::device{ device = 2 }, ago = 5 * DAY_MS, .. },
+        DemoItem{ id = 5, group = 2, text = "Drag items between groups, with the dock's ghost", links = [9, 12, 2], by = proto::By::agent{ thread = 9, agent = 2 }, ago = 20 * MINUTE_MS, .. },
+        DemoItem{ id = 6, group = 2, text = "Alt+Up and Alt+Down move an item, and a Move to group menu", notes = "Past a group's end into the next group.", ago = 40 * MINUTE_MS, .. },
+        DemoItem{ id = 7, group = 2, text = "Changes by agents marked with the agent's colour", state = proto::TodoState::done, links = [9, 0, 0], by = proto::By::agent{ thread = 9, agent = 1 }, ago = 10 * SECOND_MS, .. },
+        DemoItem{ id = 8, group = 3, text = "Long diffs without slowing down", ago = 6 * HOUR_MS, .. },
+        DemoItem{ id = 9, group = 3, text = "Revert to this turn from the diff", by = proto::By::you, ago = 7 * HOUR_MS, .. },
+        DemoItem{ id = 10, group = 4, text = "std can't flush a file to the disk (no fsync)", notes = "PLAN.md §4.7: a power cut can lose what the system hadn't written out yet.", ago = 3 * DAY_MS, .. },
+        DemoItem{ id = 11, group = 5, text = "Saving throws round down", ago = 4 * DAY_MS, .. },
+    ]
+
+    const DEMO_NOTES: []u8 =
+        \\Each kind says what it asks with what's needed to decide:
+        \\- a command and its folder
+        \\- an edit's files and what it would write
+        \\- a plan, as markdown
+
+    // zlang's todo lists, M7 (Transcript, Todos, Diff view) and Friction (std), and kotor's,
+    // Parity (Combat), as the server would send them whole.
+    fn add_demo_todos { mut app: App } -> ! {
+        let lists: [3]proto::TodoList = [proto::TodoList{ id = 1, name = "M7: the desktop app" }, proto::TodoList{ id = 2, name = "Friction" }, proto::TodoList{ id = 3, name = "Parity" }]
+        let groups: [5]proto::TodoGroup = [
+            proto::TodoGroup{ id = 1, list = 1, name = "Transcript" }, proto::TodoGroup{ id = 2, list = 1, name = "Todos" }, proto::TodoGroup{ id = 3, list = 1, name = "Diff view" },
+            proto::TodoGroup{ id = 4, list = 2, name = "std" }, proto::TodoGroup{ id = 5, list = 3, name = "Combat" },
+        ]
+        for project in [@as(u32, 1), @as(u32, 2)] {
+            let mut p = client::ProjectTodos{ project, model = todos::new_model{ heap = app.heap }, ready = true, .. }
+            for l in lists { if (l.id == 3) == (project == 2) { try todos::push_list{ model = &p.model, from = l } } }
+            for g in groups { if (g.list == 3) == (project == 2) { try todos::push_group{ model = &p.model, from = g } } }
+            for d in DEMO_ITEMS {
+                if (d.group == 5) != (project == 2) { continue }
+                let time = if app.now > d.ago { app.now - d.ago } else { 0 }
+                let mut n: usize = 0
+                while n < d.links.len and d.links[n] != 0 { n = n + 1 }
+                try todos::push_item{ model = &p.model, from = proto::TodoItem{ id = d.id, group = d.group, text = d.text, state = d.state, notes = d.notes, threads = d.links[..n], by = d.by, time } }
+            }
+            p.model.version = 40
+            try list::push{ list = &app.client.todos, item = p }
+        }
     }
 }

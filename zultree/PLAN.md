@@ -383,7 +383,9 @@ M5 step 2 built this (`server/src/todo.ctx`, `core/todos.ctx`).
   making each record as the server made it. On a new connection it follows them again from the
   version it has; a record that doesn't follow on from that version, it asks for them whole again.
   `ask_change_todos` makes a change and gives its request's number; `take_made_todo` of that
-  number is what an add made.
+  number is what an add made, and `take_todo_result` how it came out: made, or refused with the
+  server's words (or that the connection dropped before the answer; an answer that came before
+  the drop, still in the inbox, wins).
 - **Stored** in `projects/<id>/todos.json`: the lists whole, their version and each kind's next
   number, written to a new file and renamed over the old after each change, before any client is
   sent it. Everything else a change needs is made first (the lists as they will be, as a copy,
@@ -834,7 +836,7 @@ Every agent has a mode, and the mode can change between turns:
     closes it at once. Its first message is read into a small buffer, and the buffers for a
     client's messages are made only once its hello is taken.
 - For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption
-  inside zultree (TLS) is milestone M8.
+  inside zultree (TLS) is milestone M9.
 
 ### 5.2 Pairing a device
 
@@ -956,8 +958,8 @@ Every agent has a mode, and the mode can change between turns:
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
-  6), and what M7 builds: the diff view and the todo lists (Changes and Todos only say which thread
-  they follow). M7 step 1 built the transcript (§6.2), M7 step 2 the composer (§6.3).
+  6), and what M7 builds: the diff view (Changes only says which thread it follows). M7 step 1
+  built the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4 the todo lists (§6.4).
 - The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
   `Thread`'s `parent`, which the thread list carries since M5 step 3), and is built for what the
   client does not know yet: other
@@ -967,7 +969,7 @@ Every agent has a mode, and the mode can change between turns:
   thread tabs keyed by server. `--demo N` shows made-up data on N servers (`desktop/demo.ctx`,
   which the tests use too). Folds are `folds` in `settings.json` (version 2; version 1 still
   reads): a server by the FNV hash of its address, a project by that and its id, at most 256.
-- The Android app is a separate app with its own design, built in M9. Both share `proto/` and
+- The Android app is a separate app with its own design, built in M10. Both share `proto/` and
   `core/`.
 
 ### 6.2 Transcript
@@ -1181,9 +1183,80 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18).
 
 ### 6.4 Todo lists
 
-- Groups and items, with checkboxes. Add, edit, reorder, and drag items between groups.
-- Each item shows the threads linked to it; clicking one opens it.
-- Changes made by agents appear live, marked with the agent that made them.
+M7 step 4 built this (`desktop/todo_panel.ctx`; `core/client.ctx`'s `take_todo_result`).
+
+- **Which lists.** The Todos panel shows the lists of the project of the thread tab focused last,
+  and says which thread that is. A bar under it: the project (a menu, when the server has
+  several), the list (a menu of the project's lists), New list, and the list's menu: Rename list…,
+  Add group, Delete list…. A thread of another project focused shows that project; the list picked
+  is kept for each project while the app runs. Until the lists are whole (they come in pieces, the
+  first time and when they are sent whole again) it says they are being read; a project with none
+  says so.
+- **Groups and items.** Each group is a heading: its name, how many of its items are done of those
+  not dropped ("2/3"), Add item, and its menu (Rename, Add item, Move up, Move down, Delete
+  group…). Under it its items, then a row that adds an item; after the last group, a row that
+  adds a group. The rows are a list that draws only those in view (ui's row list), so a list of
+  any length shows.
+- **An item** is a row: a tick box, its text, the threads linked to it, a notes button, a dot of
+  who changed it last, and its menu. The tick box is empty while open, ticked while done, a cross
+  while dropped; a click makes it done or open again, Shift+click dropped or open again. A done
+  item's text is muted, a dropped one's in the disabled colour with "dropped" under it.
+- **Editing in place.** A double click, Enter or F2 opens an item's text (or a group's name) in a
+  field, all of it selected: Enter saves, Escape leaves it as it was, and leaving the field saves
+  it. Add item and Add group open a field at their row: Enter adds what was typed at the end; an
+  item's field stays for the next, and a group, once the server made it, gets the field of its
+  first item. Opening another field, of any project, saves the one open first, to its own
+  project. A field shows only in its own project. Nothing is sent for an empty text, nor for a
+  field left untouched or with its text as it was when it opened, so a change made elsewhere
+  meanwhile stays. A field whose row isn't drawn (scrolled away, the lists being read again)
+  isn't left by losing the focus.
+- **Notes** fold out under the item (its notes button, Right; Left folds them in): a multi-line
+  editor, Save notes (Ctrl+Enter) while they differ from the server's and no save of them waits
+  for its answer, and Revert. Notes changed
+  elsewhere come in while yours are as they were; once you wrote in them, a line says they changed
+  elsewhere and Save puts yours in their place. Folded in unsaved, they are kept to fold out again.
+- **Deleting.** An item's menu, or Delete on its row, deletes it. Deleting a group or a list asks
+  first, saying how many groups and items go.
+- **Moving.** An item is dragged by its row (a grip shows while the row is hovered): its ghost is
+  the dock's card, its row is dimmed, and a line in the accent colour shows where it would land:
+  above an item in the item's upper half, below it in its lower half, first in a group over its
+  heading, last over its Add item row. The list scrolls while the pointer is near its top or
+  bottom. A drop is sent only for an item still in the list, next to a target still there, and
+  not in a frame whose rows changed. Alt+Up and Alt+Down move the focused item one place, and past its group's first or last
+  place into the end of the group before or the start of the group after. The menu has Move up,
+  Move down and Move to group: the list's other groups, and each other list's groups in a menu of
+  its own. A group moves by Alt+Up and Alt+Down on its heading, or its menu.
+- **Links.** Each linked thread shows by its title ("… (archived)" for an archived one, "Thread 7"
+  for one the server no longer lists, which can't be opened); a click opens its tab. Links past
+  the row's width are cut off; the menu opens and unlinks each ("Open “…”", "Unlink “…”"), and has
+  Link to “…”, the thread followed, enabled where it is of this project and not linked yet.
+- **Who changed it.** The dot is the agent's colour (as in the transcript) for an agent's change,
+  muted for another device's or the server's computer's, a ring for yours. Its tooltip says who
+  and when: "Last changed by Codex 2 in “std: json reader”, 3h ago", "… by Device 2, …", "… by
+  you, just now"; an agent the app doesn't list by its number ("agent 2 in “Thread 41”").
+  Every change, an agent's too, shows as the server sends it.
+- **Races.** The panel keeps every project, list, group, item and thread by its id, never by a
+  row's place: a menu, a press on a link and a drag act on the ids they began on. A place a change
+  sends (a move, a drop) is found as it sends, in the rows made from the lists as they are, its
+  item and target checked to be there. A change the server refuses (an item deleted meanwhile)
+  shows under the bar: what it was, the server's words ("An item's new text didn't go through:
+  item 8 was deleted"), what you wrote with Copy, and Dismiss. A field or notes whose project,
+  list, group or item goes while you write in them (the project's last list too) close, and what
+  you wrote shows the same way; this is judged only once the project's lists are whole.
+- **Dialogs**, of a fixed size: New list and Rename list (a name of at most 1,000 bytes; Enter
+  sends it), Delete list and Delete group (the name on a line of its own, cut short with dots, then
+  what goes with it, counted once a version of the lists). A line under them says the dialog waits for
+  the server, or why it refused; done, the dialog closes, and a new list is picked.
+- **Keys.** The rows are one tab stop, the row focused last, or the first in view where that one
+  isn't drawn. A focused row that goes gives the focus to the row now in its place. Up and Down
+  go from row to row, Space ticks, Shift+Space drops, Enter and F2 edit, Insert adds an item to
+  the row's group, Delete deletes, Right and Left fold the notes out and in, Alt+Up and Alt+Down
+  move, and the Menu key or a right click opens the row's menu.
+- Everything shows in the dark and light palettes and in `en-XA`. `--demo 1` has zlang's two lists
+  (the first of three groups with items open, done and dropped, notes, links, and changes by you,
+  Device 2, the server's computer, Claude 1 and Codex 2) and kotor's one; with `--demo-notice` an
+  agent of thread 12 ticks an item. The tour (`desktop/tour.txt`) folds an item's notes out, opens
+  its menu, and drags an item over another group.
 
 ### 6.5 Diff view
 
@@ -1279,8 +1352,9 @@ steps are.
 - [x] M5: Building blocks
 - [x] M6: `ui/` pieces
 - [ ] M7: Full desktop app
-- [ ] M8: Encryption (TLS)
-- [ ] M9: Android app
+- [ ] M8: UI pass
+- [ ] M9: Encryption (TLS)
+- [ ] M10: Android app
 
 ### M0: Find out how the agents behave
 
@@ -1382,9 +1456,11 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 1. The real transcript (section 6.2).
 - [x] 2. The composer (section 6.3).
 - [x] 3. Approval cards (section 6.2).
-- [ ] 4. Todo lists (section 6.4).
+- [x] 4. Todo lists (section 6.4).
 - [ ] 5. The diff view (section 6.5).
 - [ ] 6. Several servers at once.
+- [ ] 7. A UI pass over the transcript and composer, with the wireframes' Transcript frame as the
+  guide (M8 does the other frames). Done before step 5.
 
 **Done when:** you use it for daily work on zlang.
 
@@ -1398,14 +1474,34 @@ before a file edit and a command, each allowed once through core's client:
 `note.txt` and `git add note.txt` each asked, were allowed once, `by` you and this client's own,
 and both ran. (Claude asks nothing before a read-only command such as `git status`, §4.9.)
 
-### M8: Encryption (TLS)
+### M8: UI pass
+
+A pass over how the desktop app looks and feels, frame by frame, with the wireframes artifact
+("zultree desktop wireframes", https://claude.ai/artifact/LrScqoFRdGfZPtqH7QeRUp) as the guide,
+not a spec: where a better look or layout is found, the app takes it and the frame is updated to
+match. The transcript and composer had their pass during M7. Each step compares one frame with the
+app, lists what differs, and changes the app (and `ui/` where it needs to).
+
+- [ ] 1. The main window: title area, Threads panel, tabs, status bar (Main).
+- [ ] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
+- [ ] 3. The diff view and its states (MainDiff, DiffStates).
+- [ ] 4. Approvals (Approvals).
+- [ ] 5. Todo lists (Todos).
+- [ ] 6. New thread, add project, add agent (NewThread, AddProject, AddAgent).
+- [ ] 7. Archive, roles, project settings (Archive, Roles, ProjectSettings).
+- [ ] 8. Servers and devices (Servers, Devices).
+
+**Done when:** every frame and the app agree, in dark and light, and the owner is happy with how
+it looks.
+
+### M9: Encryption (TLS)
 
 - [ ] 1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS.
 - [ ] 2. zultree over `wss://`, with the server's certificate pinned by each device when it pairs.
 
 **Done when:** a device connects without a tunnel, and a wrong certificate is refused.
 
-### M9: Android app
+### M10: Android app
 
 - [ ] 1. ctxlang builds for Android (NDK).
 - [ ] 2. std's system layer for Android.

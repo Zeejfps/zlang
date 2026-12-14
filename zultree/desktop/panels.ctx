@@ -29,8 +29,8 @@
 //    entries scrolled out of view too, an agent's as the markdown it wrote.
 //  - Changes: which thread it follows, and the changes asked for last, file by file
 //    (changes.ctx); a turn's end in a transcript says how many files the turn changed once its
-//    checkpoint is in, a link to them in Changes, with Revert to this turn… (asked about first). Todos:
-//    which thread it follows; the todo lists are M7 (§6.4), as the full diff view is (§6.5).
+//    checkpoint is in, a link to them in Changes, with Revert to this turn… (asked about first).
+//  - Todos: the todo lists of the followed thread's project (todo_panel.ctx, PLAN.md §6.4).
 //  - The thread group with no tab: "No thread open" and New thread.
 //
 // A transcript is a row list (ui/PLAN.md §12.11): an entry a row, only the rows in view recorded,
@@ -1464,21 +1464,6 @@ namespace desk {
     }
 
     // ---- Changes and Todos
-
-    // Todos: which thread it follows, and an empty body: the todo lists are M7.
-    fn show_todos_panel { mut ui: ui::Ui, mut app: App, followed: u64 } {
-        let t = ui.theme
-        let lang = ui.lang
-        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
-        show_follow_head{ &ui, app, followed }
-        {
-            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
-            let empty = if followed == 0 { "" } else { tr::todos_empty{ lang } }
-            ui::add_text{ &ui, text = empty, style = ui::TextStyle{ color = t.text_disabled, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = body }
-        }
-        ui::end{ &ui, scope = col }
-    }
 
     // A follow panel's head (Changes, Todos): the thread it follows, or that it follows none.
     fn show_follow_head { mut ui: ui::Ui, app: App, followed: u64 } {
