@@ -25,16 +25,17 @@ shot ui/out/zultree-view-menu.png
 key escape
 frames 2
 
-# The layouts are radio items: the demo's Review (Threads and Todos hidden, Changes wide), then
-# Default again, the open thread tab carried each way.
+# The layouts are radio items, each picked by its id (a saved one's "NAME/layout", Default's
+# "default layout"): the demo's Review (Threads and Todos hidden, Changes wide), then Default
+# again, the open thread tab carried each way.
 click View
 frames 3
-click "Layout: Review"
+click "Review/layout"
 frames 6
 shot ui/out/zultree-layout-review.png
 click View
 frames 3
-click "Layout: Default"
+click "default layout"
 frames 6
 
 # The paired devices, from the File menu (a demo has no server to list them: it asks).

@@ -31,10 +31,12 @@ namespace desk {
     const TAB_CHANGES: u64 = 2
     const TAB_TODOS: u64 = 3
     const PANEL_TABS: [3]u64 = [1, 2, 3]
-    // The first thread tab; the tabs below it are the panels' and SEED_TAB.
+    // The first thread tab; the tabs below it are the panels', SEED_TAB and SIDE_SEED_TAB.
     const THREAD_TAB_FIRST: u64 = 256
     // A tab the default layout makes its thread group with, then closes.
     const SEED_TAB: u64 = 255
+    // A tab the side-by-side layout makes its second thread group with, then closes.
+    const SIDE_SEED_TAB: u64 = 254
 
     // The default layout's sizes, in logical units: the wireframes' (board Main).
     const THREADS_WIDTH: f32 = 272.0
@@ -118,6 +120,33 @@ namespace desk {
         _ = ui::set_dock_size{ &layout, node = todos, size = ui::SplitSize::keep{ size = TODOS_HEIGHT } }
         _ = ui::add_dock_tab{ &layout, tab = TAB_THREADS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = THREADS_WIDTH } }
         _ = ui::close_dock_tab{ &layout, tab = SEED_TAB }
+        return layout
+    }
+
+    // The wireframes' other layout (board MainDiff), for reviewing: two thread groups side by side,
+    // the thread group on the left and a group kept for threads on the right (a placeholder:
+    // "No thread open" until a thread's tab is put in it), with Changes and Todos in one group
+    // across the bottom under both (Changes shown, TODOS_HEIGHT high), so a diff has the width of
+    // both; Threads on the left, as in the default layout.
+    fn make_side_by_side_layout {} -> ui::DockLayout {
+        let mut layout = ui::make_dock_layout{}
+        _ = ui::add_dock_tab{ &layout, tab = SEED_TAB, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        let left = ui::find_dock_group{ layout, tab = SEED_TAB } ifnull 0
+        _ = ui::set_keep_when_empty{ &layout, group = left, keep = true }
+        _ = ui::set_dock_mark{ &layout, group = left, mark = THREAD_MARK }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_CHANGES, to = ui::DockPlace::beside{ group = left, side = ui::DockSide::bottom } }
+        let bottom = ui::find_dock_group{ layout, tab = TAB_CHANGES } ifnull 0
+        _ = ui::add_dock_tab{ &layout, tab = TAB_TODOS, to = ui::DockPlace::in_group{ group = bottom, index = @as(u32, ui::DOCK_TABS) } }
+        _ = ui::show_dock_tab{ &layout, tab = TAB_CHANGES }
+        _ = ui::set_dock_size{ &layout, node = bottom, size = ui::SplitSize::keep{ size = TODOS_HEIGHT } }
+        _ = ui::add_dock_tab{ &layout, tab = SIDE_SEED_TAB, to = ui::DockPlace::beside{ group = left, side = ui::DockSide::right } }
+        let right = ui::find_dock_group{ layout, tab = SIDE_SEED_TAB } ifnull 0
+        _ = ui::set_keep_when_empty{ &layout, group = right, keep = true }
+        _ = ui::set_dock_size{ &layout, node = left, size = ui::SplitSize::share{ fraction = 1.0 } }
+        _ = ui::set_dock_size{ &layout, node = right, size = ui::SplitSize::share{ fraction = 1.0 } }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_THREADS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = THREADS_WIDTH } }
+        _ = ui::close_dock_tab{ &layout, tab = SEED_TAB }
+        _ = ui::close_dock_tab{ &layout, tab = SIDE_SEED_TAB }
         return layout
     }
 

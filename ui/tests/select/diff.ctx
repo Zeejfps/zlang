@@ -426,3 +426,179 @@ fn scrolls_an_unwrapped_diff_across_and_draws_only_what_shows { mut t: Test, mut
     @expect(&t, find_drawn{ ui = w.ui, text = "1" }.x == number.x)
     @expect(&t, is_clean{ ui = w.ui })
 }
+
+// A diff view's gutter fill and gap (DiffLook.gutter_fill, gap), wrapped and unwrapped: the
+// gutter's own fill from the box's padding across the gutter's width, under the numbers of a
+// line the same on both sides and of a note, never under an added, a removed or a hunk's line
+// (whose fill runs across it); the gap after the gutter on the text's ground; the text past both,
+// the numbers where they were against the gutter's end. Unwrapped and scrolled across, the same.
+const GUTTER: ui::Color = ui::Color{ r = 30, g = 33, b = 39, a = 255 }
+
+fn show_gutter { mut ui: ui::Ui, mut d: Diff, wrap: bool } {
+    let region_id = ui::make_id{ ui, name = "region" }
+    let region = ui::begin_scroll{ &ui, id = "region", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 300.0 }, height = ui::fix{ size = 200.0 }, .. }, .. } }
+    let look = ui::DiffLook{ paras = VIEW_PARAS[..], spans = VIEW_SPANS[..], gutter = 60.0, gap = 8.0, gutter_fill = GUTTER, hunk = HUNK, wrap, keys = region_id, .. }
+    ui::add_selectable_diff_view{ &ui, key = 0, part = 0, text = VIEW, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, .. }, .. }, lines = &d.lines, version = 1, look }
+    ui::end{ &ui, scope = region }
+}
+
+// The last frame's rectangles filled with `color` whose top is `y`.
+fn count_fills_at { ui: ui::Ui, color: ui::Color, y: i32 } -> u32 {
+    let mut n: u32 = 0
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is rect{ rect, style } { if style.fill == color and rect.y == y { n = n + 1 } }
+    }
+    return n
+}
+
+fn check_gutter { mut t: Test, mut mem: Mem, scale: f32, wrap: bool } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale }
+    let mut h = heap::new{ &mem }
+    let mut d = Diff{ select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap = &h } }
+    let show = show_gutter{ &d, wrap, _ }
+    for _ in 0..4 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show } }
+    let region = ui::get_rect{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "region" } } ifnull ui::Rect{ .. }
+    let pad = ui::scale_length{ length = 4.0, scale }
+    let gutter = ui::scale_length{ length = 60.0, scale }
+    // The gutter's fill: the context line's and the note's, from the padding, the gutter wide.
+    let fills = find_fills{ ui = w.ui, color = GUTTER }
+    let same = find_shown{ ui = w.ui, text = "same" }
+    let note = find_shown{ ui = w.ui, text = "\\ No newline at end of file" }
+    @expect(&t, fills.count == 2)
+    @expect(&t, fills.first.x == region.x + pad and fills.first.w == gutter and fills.first.y == same.y)
+    @expect(&t, count_fills_at{ ui = w.ui, color = GUTTER, y = note.y } == 1)
+    // None under the removed line, whose fill runs across.
+    let keyword = find_shown{ ui = w.ui, text = "let" }
+    @expect(&t, count_fills_at{ ui = w.ui, color = GUTTER, y = keyword.y } == 0)
+    // The text past the padding, the gutter and the gap.
+    @expect(&t, keyword.x == region.x + ui::scale_length{ length = 72.0, scale })
+    // The numbers inside the gutter, the new column's right of the old one's.
+    let eights = find_shown{ ui = w.ui, text = "8" }
+    @expect(&t, eights.count == 2 and eights.x > region.x + pad and eights.x < region.x + pad + gutter)
+    if not wrap {
+        // Scrolled across a notch: the gutter's fill and the numbers stay; the text moves.
+        _ = ui_test::move_pointer{ ui = &w.ui, x = keyword.x + 20, y = keyword.y + 4 }
+        ui_test::step_frame{ d = &w.d, ui = &w.ui, show }
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 1.0, dy = 0.0 }
+        for _ in 0..2 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show } }
+        let moved = find_fills{ ui = w.ui, color = GUTTER }
+        @expect(&t, moved.count == 2 and moved.first == fills.first)
+        @expect(&t, find_shown{ ui = w.ui, text = "8" }.x == eights.x)
+        @expect(&t, find_shown{ ui = w.ui, text = "same" }.x < same.x)
+    }
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn fills_a_diff_views_gutter_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_gutter{ &t, &mem, scale = 1.0, wrap = true }
+}
+
+#test
+fn fills_a_diff_views_gutter_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_gutter{ &t, &mem, scale = 1.5, wrap = true }
+}
+
+#test
+fn fills_an_unwrapped_diff_views_gutter_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_gutter{ &t, &mem, scale = 1.0, wrap = false }
+}
+
+#test
+fn fills_an_unwrapped_diff_views_gutter_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_gutter{ &t, &mem, scale = 1.5, wrap = false }
+}
+
+// (Review of M8 step 3, finding 2) Unwrapped and scrolled across, a press left of the text (on the
+// gutter or the gap after it, which are the text's element's padding) picks the view's left edge,
+// never the bytes scrolled under the gutter: scrolled 80 pixels, a press 30 pixels left of the
+// text puts the caret at the place nearest 80 pixels into the line (before the fix, nearest 50).
+const ACROSS: []u8 = "@@ -1,2 +1,2 @@\nkeep this line and the words after it, past the view, and further on still\nlast"
+const ACROSS_PARAS: [3]ui::DiffPara = [
+    ui::DiffPara{ start = 0, kind = ui::DiffLine::hunk, .. },
+    ui::DiffPara{ start = 16, kind = ui::DiffLine::context, old = 1, new = 1 },
+    ui::DiffPara{ start = 91, kind = ui::DiffLine::context, old = 2, new = 2 },
+]
+
+fn show_across { mut ui: ui::Ui, mut d: Diff } {
+    let region_id = ui::make_id{ ui, name = "region" }
+    _ = ui::begin_selection{ &ui, id = "across", select = &d.select, rows = null, opts = ui::SelectOpts{ focus = region_id, .. } }
+    let region = ui::begin_scroll{ &ui, id = "region", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 300.0 }, height = ui::fix{ size = 200.0 }, .. }, .. } }
+    let look = ui::DiffLook{ paras = ACROSS_PARAS[..], gutter = 60.0, gap = 8.0, gutter_fill = GUTTER, hunk = HUNK, wrap = false, keys = region_id, .. }
+    ui::add_selectable_diff_view{ &ui, key = 0, part = 0, text = ACROSS, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, .. }, .. }, lines = &d.lines, version = 1, look }
+    ui::end{ &ui, scope = region }
+    _ = ui::end_selection{ &ui, select = &d.select }
+}
+
+#test
+fn picks_the_view_edge_for_a_press_left_of_a_scrolled_text { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0 }
+    let mut h = heap::new{ &mem }
+    let mut d = Diff{ select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap = &h } }
+    let show = show_across{ &d, _ }
+    for _ in 0..4 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show } }
+    let start = find_drawn{ ui = w.ui, text = "keep" }
+    @require(&t, start.x > 0)
+    // Two notches across: 80 pixels.
+    _ = ui_test::move_pointer{ ui = &w.ui, x = start.x + 20, y = start.y + 4 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 2.0, dy = 0.0 }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show } }
+    let line: []u8 = ACROSS[16..90]
+    let origin = find_origin{ ui = &w.ui, line } ifnull -100000
+    @require(&t, origin == start.x - 80)
+    // A press 30 pixels left of where the text starts (the code's column), on the gutter.
+    _ = ui_test::move_pointer{ ui = &w.ui, x = start.x - 30, y = start.y + 4 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    for _ in 0..2 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show } }
+    @expect(&t, d.select.placed)
+    // The caret at the view's left edge: the place nearest 80 pixels into the line.
+    let size = ui::to_font_size{ ui = w.ui, size = w.ui.theme.font_size }
+    let mut best: usize = 0
+    let mut gap: i32 = 1000000
+    for k in 0..line.len + 1 {
+        let x = ui::measure_text{ ui = &w.ui, font = w.ui.theme.font, size, text = line[..k] }
+        let off = if x > 80 { x - 80 } else { 80 - x }
+        if off < gap {
+            gap = off
+            best = k
+        }
+    }
+    @expect(&t, best > 5 and d.select.caret.at == 16 + best)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// (Review of M8 step 3, finding 3) At a fractional scale the gutter's left edge is the element's
+// own, never a pixel left of it: at 1.5 with no padding of its own, a gutter of 61 units and a
+// gap of 1 (93 pixels together, 92 the gutter alone), the gutter's fill starts at the region's
+// left and is the gutter's 92 pixels wide, its numbers inside it.
+fn show_odd_gutter { mut ui: ui::Ui, mut d: Diff } {
+    let region = ui::begin_scroll{ &ui, id = "region", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 300.0 }, height = ui::fix{ size = 200.0 }, .. }, .. } }
+    let look = ui::DiffLook{ paras = VIEW_PARAS[..], spans = VIEW_SPANS[..], gutter = 61.0, gap = 1.0, gutter_fill = GUTTER, hunk = HUNK, wrap = false, .. }
+    ui::add_selectable_diff_view{ &ui, key = 0, part = 0, text = VIEW, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, lines = &d.lines, version = 1, look }
+    ui::end{ &ui, scope = region }
+}
+
+#test
+fn keeps_the_gutter_inside_the_element_at_a_fractional_scale { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.5 }
+    let mut h = heap::new{ &mem }
+    let mut d = Diff{ select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap = &h } }
+    for _ in 0..4 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_odd_gutter{ &d, _ } } }
+    let region = ui::get_rect{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "region" } } ifnull ui::Rect{ .. }
+    let fills = find_fills{ ui = w.ui, color = GUTTER }
+    @expect(&t, fills.count == 2)
+    @expect(&t, fills.first.x == region.x and fills.first.w == ui::to_pixels{ ui = w.ui, length = 61.0 })
+    let eights = find_shown{ ui = w.ui, text = "8" }
+    @expect(&t, eights.count == 2 and eights.x >= region.x and eights.x < region.x + fills.first.w)
+    // the text past the gutter and the gap together
+    let same = find_shown{ ui = w.ui, text = "same" }
+    @expect(&t, same.x == region.x + ui::to_pixels{ ui = w.ui, length = 62.0 })
+    @expect(&t, is_clean{ ui = w.ui })
+}

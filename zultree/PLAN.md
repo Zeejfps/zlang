@@ -1118,7 +1118,8 @@ Every agent has a mode, and the mode can change between turns:
   the group as a whole (ui's `float_dock_group`, `return_dock_group`). The View menu: Threads,
   Changes and Todos as checks with Ctrl+1 to 3, then the layouts as radio items ("Layout:
   Default", "Layout: Review", ui's `add_menu_radio`), Save layout as… and Reset this layout; the
-  demo has a saved Review (Threads and Todos hidden, Changes 640 wide). The thread group closes
+  demo has a saved Review (Threads and Todos hidden, Changes 640 wide) and, since M8 step 3, Side
+  by side (the board MainDiff's layout, §6.5). The thread group closes
   only while another group of the main window holds a thread tab, which is the thread group from
   then on (`settle_thread_groups`, after a dock's change and after the host's: a window docked by
   its title bar, closed or moved): the last group there that can hold threads never closes, and
@@ -1535,7 +1536,9 @@ M7 step 4 built this (`desktop/todo_panel.ctx`; `core/client.ctx`'s `take_todo_r
 ### 6.5 Diff view
 
 M7 step 5 built this (`desktop/changes.ctx`, `diff.ctx`, `revert.ctx`; `core/client.ctx`; the
-server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
+server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view). M8 step 3 went over it against the boards
+MainDiff and DiffStates; what it changed is said below, and where it departs from them is listed
+at the end.
 
 - **The Changes tab** follows the thread tab focused last. A thread it hasn't shown asks for all
   its changes once.
@@ -1548,10 +1551,19 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
   - For a turn: Revert…. All changes have none: a revert goes to the end of one turn.
   - A line under it, of one height: for all changes, "Against main at 3f2a1c0, where the thread
     began · 6 files" (the branch the thread's branch was made from, without it where none is
-    known); for a turn, who ran it, your message that started it and the file count.
+    known); for a turn, who ran it, your message that started it and the file count. Where the
+    line is too long it is cut before "· 6 files", which stays whole.
+  - "Changed since" is cut first where the row is short, so Refresh and Revert… keep their room.
 - **The files**, on the left, a row list: each its status's icon, its name, its folder muted,
-  and +N −M in the diff colours (a binary file's icon instead). The picked one is filled. A list
-  longer than a page (1000 files) asks for the next page as it nears its end.
+  and +N −M in the diff colours, a count of none left out (a deleted file shows only −M, a mode
+  change alone neither; a binary file's icon instead). The picked one is on the selection's fill,
+  rounded, as a thread's row in Threads. A list longer than a page (1000 files) asks for the next
+  page as it nears its end.
+- **Narrow, stacked.** A panel under 640 units wide (where the default layout docks Changes, 440
+  wide) has the files above the diff (150 units high at first, its splitter dragged as the side
+  one is), so the diff has the panel's whole width; wider, the files are beside it (300 at
+  first). Both are one split by its id, so a resize across 640 keeps the diff's focus, its
+  offset across and its selection.
 - **The diff**, on the right, a row list of the file's head and its text:
   - The head: the file's path and +N −M; under it what is to say of it: a new file, deleted,
     renamed (from where; "its lines unchanged" when they are), its mode changed ("from 100644 to
@@ -1560,7 +1572,10 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
     why.
   - The text: each line on its fill (taken out red, put in green, the same on none), a hunk's
     header (`@@ -140,6 +140,9 @@ fn send`) on a dim inset, a note (`\ No newline at end of
-    file`) muted; old and new line numbers in a gutter on each line's first row; coloured by the
+    file`) muted; old and new line numbers in a gutter on each line's first row, the gutter on a
+    fill of its own (the chrome's, a step darker than the code's ground) where a line is the
+    same on both sides, 8 units before the code (a changed line's fill runs across it, so a
+    change reads from edge to edge; ui's `DiffLook.gutter_fill` and `gap`); coloured by the
     file's language (`syntax/`, by its extension), each side read from its own state (a line both
     have by both), afresh at each hunk; in the monospace face; tabs as spaces to the next stop of
     four. Lines never wrap (M8 step 1): a long one scrolls across, by Shift and the wheel, the
@@ -1580,16 +1595,23 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
   of one fixed size: "Revert to the end of turn 7?"
   - "The slot zlang-pool/1 goes back to how it was when turn 7 ended. Turns 8 and 9 stay in the
     transcript."
-  - A status area. At first what the server does first: "What is there now is saved first, at
+  - A status area of a fixed height, tinted by what it says. At first, on an inset of the
+    background, what the server does first: "What is there now is saved first, at
     refs/agent-ckpt/9/before-revert-…, so this can be undone. Ignored files stay as they are, the
     branch stays where it is, and nothing is staged."
-  - While an agent's turn runs in the slot, in amber: "Builder is running turn 10 in this slot.
-    Stop it first, or wait for it to end.", and in Revert's place "Stop turn 10", a button of its
-    own (a press on it that ends over Revert, the turn having ended, presses neither). Its Stop
-    names turn 10: the server stops it only if that turn still runs.
-  - While the server works, its steps ("2 of 2 · restoring the checkpoint"), the buttons
-    disabled. A refusal: the server's words, in red.
-  - Cancel and Revert (red). A reply lost with the connection ends the wait, and says the
+  - While an agent's turn runs in the slot, in amber on the warning's surface: "Builder is running
+    turn 10 in this slot. Stop it first, or wait for it to end.", and in Revert's place "Stop turn
+    10", a button of its own, outlined in red (a press on it that ends over Revert, the turn
+    having ended, presses neither). Its Stop names turn 10: the server stops it only if that turn
+    still runs.
+  - While the server works, on the info's surface, its steps ("2 of 2 · restoring the
+    checkpoint") over a bar of the steps done (the step under way counted half), the buttons
+    disabled. A refusal: the server's words, in red on the danger's surface.
+  - Cancel and Revert, filled red (ui's `danger_fill`: the wireframes' `#b9443d` in the dark
+    palette, white on it; the danger colour itself is a light red for text there; darker hovered
+    and held, so white keeps a text's contrast). Revert and
+    Stop turn N are 15 text heights wide, room for Stop turn 10 in en-XA, so neither moves
+    Cancel. A reply lost with the connection ends the wait, and says the
     transcript tells whether the files were reverted. Done: the dialog closes, Changes shows all
     the changes, and the
     transcript has "Reverted to the end of turn 7. What was there is kept at
@@ -1599,13 +1621,32 @@ server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
   the revert to the end of turn 7". The server checks again as it takes the undo that the revert
   is still the thread's last move.
 - Everything shows in the dark and light palettes and in `en-XA`.
+- **Side by side**, the board MainDiff's layout, is a layout of its own (`make_side_by_side_layout`,
+  layouts.ctx), saved in the demo beside Default and Review (each added unless a layout of its
+  name is there, whatever else the settings have saved: a saved layout's name is its id, and the
+  layouts' menu items are named by it, "Side by side/layout", Default's "default layout", which is
+  how the scripts pick them): Threads on the left, the thread group
+  and a group kept for threads side by side (the second shows "No thread open" until a thread's tab
+  is put in it, or one is opened while it is focused), and Changes and Todos in one group across
+  the bottom under both, Changes shown, 330 units high, so a diff has the width of both.
+- **Where it departs from the boards**, for the better or by the owner's word: the native title bar
+  and no tinted frame round the focused group (the owner's, M8 steps 1 and 2); the head says
+  "Follows the focused thread tab: thread title" as Todos' does, not "Changes · thread title", and
+  the strip says nothing of the changes on its right (the head says it, and a strip is the dock's,
+  shared by every tab); the pick's chosen segment is filled as a control, not outlined in the
+  accent; a hunk's header keeps its `@@` in the code's column on a blue-tinted inset, not in the
+  gutter; the working dialog shows no spinner (ui's transforms have no rotation) but an hourglass
+  and a bar of the steps; Side by side keeps Todos with Changes at the bottom and Threads alone on
+  the left (the board has Todos in both groups, and a panel exists once); and the stacked files
+  of a narrow panel, the gutter's own fill and the file count kept whole are not on the boards.
 - `--demo 1` answers Changes itself (`desk::answer_demo_asks`): thread 9's changes (json.ctx in
   three hunks, its new test, a JSON file of 50,000 lines, a PNG, a rename, a mode change, a file
   deleted, a minified script of one line of a megabyte), each diff in pages; turns 1 and 2's; a
   stop of its running turn; and a revert, a step at a time. The tour (`desktop/tour.txt`) opens
   Changes from a turn's divider, the revert dialog, All changes and the long diff;
   `desktop/diffview.txt` makes the step's pictures with Changes docked at the bottom
-  (`ui/out/zultree-diff-*.png`).
+  (`ui/out/zultree-diff-*.png`), and since M8 step 3 Changes where the default layout has it
+  (`zultree-diff-narrow.png`) and the layout Side by side (`zultree-diff-side-by-side.png`).
 
 ### 6.6 Inside the app
 
@@ -1834,7 +1875,7 @@ app, lists what differs, and changes the app (and `ui/` where it needs to).
 
 - [x] 1. The main window: title area, Threads panel, tabs, status bar (Main).
 - [x] 2. Docking: panels, tabs, drag and drop, floating windows (Docking).
-- [ ] 3. The diff view and its states (MainDiff, DiffStates).
+- [x] 3. The diff view and its states (MainDiff, DiffStates).
 - [ ] 4. Approvals (Approvals).
 - [ ] 5. Todo lists (Todos).
 - [ ] 6. New thread, add project, add agent (NewThread, AddProject, AddAgent).

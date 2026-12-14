@@ -134,7 +134,7 @@ fn the_panel_shows_all_changes_and_a_files_diff { mut t: Test, mut threads: Thre
     @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.thread == 9 and desk::get_client{ app = s.app, server = 0 }.changes.turn == 0 and desk::get_client{ app = s.app, server = 0 }.changes.have)
     @expect(&t, has_drawn{ ui = s.ui, text = "Follows the focused thread tab:" } and has_drawn{ ui = s.ui, text = "std: json reader" })
     @expect(&t, has_drawn{ ui = s.ui, text = "All changes" } and has_drawn{ ui = s.ui, text = "Turn" })
-    @expect(&t, has_drawn{ ui = s.ui, text = "Against main at 3f2a1c0, where the thread began · 8 files" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Against main at 3f2a1c0, where the thread began" } and has_drawn{ ui = s.ui, text = "· 8 files" })
     @expect(&t, has_drawn{ ui = s.ui, text = "json.ctx" } and has_drawn{ ui = s.ui, text = "ctxlang/std" } and has_drawn{ ui = s.ui, text = "+9" } and has_drawn{ ui = s.ui, text = "−4" })
     @expect(&t, has_drawn{ ui = s.ui, text = "app.min.js" })
     // The first file picked, its diff read whole.
@@ -486,10 +486,10 @@ fn the_base_branch_is_said_by_its_whole_name { mut t: Test, mut threads: Threads
     step_changes{ &s, &mailbox, &mem, frames = 6 }
     try client::set_text{ text = &desk::find_client{ app = &s.app, server = 0 }.changes.branch, bytes = "3f2a1c0-feature" }
     step_changes{ &s, &mailbox, &mem, frames = 2 }
-    @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0-feature at 3f2a1c0, where the thread began · 8 files" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0-feature at 3f2a1c0, where the thread began" } and has_drawn{ ui = s.ui, text = "· 8 files" })
     try client::set_text{ text = &desk::find_client{ app = &s.app, server = 0 }.changes.branch, bytes = "3f2a1c0e9b8d7a6f5e4d3c2b1a0f9e8d7c6b5a49" }
     step_changes{ &s, &mailbox, &mem, frames = 2 }
-    @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0, where the thread began · 8 files" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0, where the thread began" } and has_drawn{ ui = s.ui, text = "· 8 files" })
 }
 
 // n on a file with no lines (a binary one) asks for nothing more: no frame after frame.
@@ -503,4 +503,185 @@ fn a_hunk_key_on_a_file_with_no_lines_ends { mut t: Test, mut threads: Threads, 
     press_key{ &s, &mailbox, &mem, key = ui::Key::n, mods = 0 }
     step_changes{ &s, &mailbox, &mem, frames = 3 }
     @expect(&t, s.app.changes.jump == 0 and not s.d.requests.animating)
+}
+
+// Whether a rectangle of the last frame is filled with `color`.
+fn has_fill { ui: ui::Ui, color: ui::Color } -> bool {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is rect{ style } { if style.fill == color { return true } }
+    }
+    return false
+}
+
+// M8 step 3: the files' rows leave a count of none out (a deleted file shows −6 alone, a mode
+// change neither), the picked one is on the selection's fill as a thread's row is, and the diff's
+// gutter is on its own fill (the chrome's).
+#test
+fn the_files_leave_out_counts_of_none { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "−6" } and has_drawn{ ui = s.ui, text = "+14" })
+    @expect(&t, not has_drawn{ ui = s.ui, text = "+0" } and not has_drawn{ ui = s.ui, text = "−0" })
+    // the picked row (json.ctx) on the selection's fill, under its name
+    let name = find_drawn{ ui = s.ui, text = "json.ctx" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let mut picked = false
+    for c in s.ui.draw.cmds[..@as(usize, s.ui.draw.count)] {
+        if c is rect{ rect, style } { if style.fill == s.ui.theme.selection and rect.y <= name.y and rect.y + rect.h > name.y and rect.x < name.x { picked = true } }
+    }
+    @expect(&t, picked)
+    // the gutter's own fill
+    @expect(&t, has_fill{ ui = s.ui, color = ui::get_chrome{ theme = s.ui.theme } })
+    @expect(&t, s.d.unclean == 0)
+}
+
+// M8 step 3: a panel narrower than STACK_BELOW (docked at the side, 440 wide) has the files above
+// the diff, the diff the panel's width; wide, beside it. Cut short, the line under the pick keeps
+// its file count whole.
+#test
+fn a_narrow_panel_puts_the_files_above_the_diff { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 440, height = 800 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    let file = find_drawn{ ui = s.ui, text = "json.ctx" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let head = find_drawn{ ui = s.ui, text = "ctxlang/std/json.ctx" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    // the diff's head below the files, from the panel's left
+    @expect(&t, head.y > file.y + 26 * 5 and head.x < 60)
+    // a turn's line cut, its count whole
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "Turn" })
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "Turn 1 · 2 files" })
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "· 2 files" })
+    @expect(&t, not has_drawn{ ui = s.ui, text = "Claude 1: “How does the reader skip whitespace? Show me, and the test.”" })
+    @expect(&t, s.d.unclean == 0)
+    // wide: the diff beside the files
+    let mut w = try make_scene{ heap = &h, width = 1200, height = 600 }
+    step_changes{ s = &w, &mailbox, &mem, frames = 6 }
+    let wide_file = find_drawn{ ui = w.ui, text = "json.ctx" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let wide_head = find_drawn{ ui = w.ui, text = "ctxlang/std/json.ctx" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, wide_head.x > wide_file.x + 200 and wide_head.y < wide_file.y + 26)
+}
+
+// M8 step 3: the revert dialog's status is tinted by what it says, and its buttons tell a revert
+// from a stop: while a turn runs, on the warning's surface, Stop turn 5 outlined (nothing on the
+// danger fill); stopped, on the background, Revert on the danger fill; working, on the info's
+// surface with a bar of the steps done; a refusal on the danger's surface.
+#test
+fn the_revert_dialog_tints_its_status_and_tells_its_buttons_apart { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1000, height = 700 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let theme = s.ui.theme
+    let danger_fill = ui::get_danger_fill{ theme }
+    desk::open_revert{ app = &s.app, thread = desk::ThreadRef{ id = 9, .. }, turn = 1, undo = 0 }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, has_fill{ ui = s.ui, color = ui::get_warning_surface{ theme } } and not has_fill{ ui = s.ui, color = danger_fill })
+    let stop = find_drawn{ ui = s.ui, text = "Stop turn 5" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, stop.color == theme.danger)
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "stop turn", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
+    // (the pointer off Revert, which is where Stop was: not hovered)
+    _ = ui_test::move_pointer{ ui = &s.ui, x = 2, y = 2 }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, has_fill{ ui = s.ui, color = theme.background } and has_fill{ ui = s.ui, color = danger_fill })
+    let go = find_drawn{ ui = s.ui, text = "Revert" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, go.color == theme.on_accent)
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "go", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
+    step_revert{ &s, &mailbox, &mem, frames = 25 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "1 of 2 · saving what is there now" })
+    @expect(&t, has_fill{ ui = s.ui, color = ui::get_info_surface{ theme } } and ui::find_node{ ui = s.ui, path = "revert progress" } != null)
+    // step 1 of 2: a quarter of the bar
+    let bar = ui::find_node{ ui = s.ui, path = "revert progress" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let mut done = 0
+    for c in s.ui.draw.cmds[..@as(usize, s.ui.draw.count)] {
+        if c is rect{ rect, style } { if style.fill == theme.accent and rect.y >= bar.rect.y and rect.y < bar.rect.y + bar.rect.h and rect.x == bar.rect.x { done = rect.w } }
+    }
+    @expect(&t, done == bar.rect.w / 4)
+    step_revert{ &s, &mailbox, &mem, frames = 50 }
+    @expect(&t, not s.app.revert.open)
+    // a refusal: the danger's surface
+    desk::open_revert{ app = &s.app, thread = desk::ThreadRef{ id = 9, .. }, turn = 1, undo = 0 }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "go", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
+    try client::apply{ client = desk::find_client{ app = &s.app, server = 0 }, message = proto::ToClient::reply{ request = desk::get_client{ app = s.app, server = 0 }.reverting.request, error = "the thread's slot is busy: try again in a moment", project = null, thread = null, question = null, agent = null, made = null } }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, has_fill{ ui = s.ui, color = ui::get_danger_surface{ theme } })
+    @expect(&t, s.d.unclean == 0)
+}
+
+// (Review of M8 step 3, finding 1) A resize across STACK_BELOW keeps the diff's focus and its
+// offset across: the split's id is the same stacked or beside, so the ids under it are. Scrolled a
+// notch across with the diff focused, at 700 units; at 600, stacked: its code stands as far left
+// of the gutter's numbers as before, and Right still moves it (the keys are its).
+#test
+fn a_resize_across_the_stacking_width_keeps_the_diff_as_it_was { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 700, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "json.ctx" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let unmoved = get_code_offset{ ui = s.ui } ifnull {
+        @expect(&t, false)
+        return
+    }
+    press_key{ &s, &mailbox, &mem, key = ui::Key::right, mods = 0 }
+    let before = get_code_offset{ ui = s.ui } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @require(&t, before > unmoved)
+    s.d.info.width = 600
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    // stacked now: the diff's head under the files
+    let file = find_drawn{ ui = s.ui, text = "json.ctx" } ifnull { return }
+    let head = find_drawn{ ui = s.ui, text = "ctxlang/std/json.ctx" } ifnull { return }
+    @require(&t, head.y > file.y + 26)
+    // the offset across kept
+    @expect(&t, get_code_offset{ ui = s.ui } == before)
+    // the keys still the diff's: Right moves it a notch more
+    press_key{ &s, &mailbox, &mem, key = ui::Key::right, mods = 0 }
+    let after = get_code_offset{ ui = s.ui } ifnull 0
+    @expect(&t, after > before)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// How far left of the gutter's "78" (the hunk's first line, both sides) "// ---- the reader" is
+// drawn: more by as much as the code is moved across.
+fn get_code_offset { ui: ui::Ui } -> ?i32 {
+    let number = find_drawn{ ui, text = "78" } ifnull { return null }
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ x, y, text = span } {
+            let b = ui::get_text{ ui, span }
+            if y != number.y or b.len < 15 { continue }
+            for i in 0..b.len - 14 { if b[i..i + 15] == "---- the reader" { return number.x - x } }
+        }
+    }
+    return null
 }

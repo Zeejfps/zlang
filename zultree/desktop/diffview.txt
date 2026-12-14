@@ -4,9 +4,10 @@
 # the turn menu and turn 1's changes, the diff of 50,000 lines at its top and its middle, the
 # minified line of a megabyte, a binary file, a rename and a mode change, the hunk keys, and the
 # revert dialog: Claude 1 running turn 5 in the slot (Stop turn 5), stopped (what is saved
-# first), working (its steps), and done (the transcript's line with Undo). It names no node by its
-# words, so it runs in every language and palette; run it once each, renaming the pictures after
-# each run:
+# first), working (its steps), and done (the transcript's line with Undo); M8 step 3 added the
+# panel where the default layout has it (narrow: the files above the diff) and the layout Side by
+# side (two thread groups over Changes and Todos). It names no node by its words, so it runs in
+# every language and palette; run it once each, renaming the pictures after each run:
 #
 #   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --app-data DIR --script zultree/desktop/diffview.txt
 #   (then again with --theme light, and with --lang en-XA)
@@ -14,6 +15,16 @@
 # The pictures go to ui/out/zultree-diff-*.png.
 
 frames 10
+
+# M8 step 3: Changes where the default layout has it, 440 units wide at the right: too narrow for
+# the files beside the diff, so they are above it; turn 1's line cut, its file count whole.
+click "turn changes"
+frames 4
+click "#1/turn"
+frames 6
+shot ui/out/zultree-diff-narrow.png
+click "all changes"
+frames 6
 
 # Changes, from the right, to the window's bottom edge; its splitter up.
 move 1022 46
@@ -118,3 +129,29 @@ frames 1
 key end
 frames 6
 shot ui/out/zultree-diff-reverted.png
+
+# M8 step 3: the layout Side by side (the wireframes' MainDiff), from the View menu opened by the
+# keys and picked by its id ("Side by side/layout", whatever else is saved): two thread groups over
+# Changes and Todos. The right group focused by a press in it, a thread
+# opened there; thread 9's tab focused again, so Changes, across the bottom, follows it.
+key alt
+frames 2
+key right
+frames 1
+key right
+frames 1
+key down
+frames 4
+click "Side by side/layout"
+frames 8
+move 1150 300
+frames 1
+down
+frames 1
+up
+frames 3
+click "review: conn.ctx"
+frames 8
+click "std: json reader"
+frames 12
+shot ui/out/zultree-diff-side-by-side.png

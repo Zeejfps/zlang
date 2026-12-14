@@ -297,12 +297,12 @@ namespace ui {
 
     // A diff view's text (zultree's Changes, plan section 12.11) as add_selectable_long_text
     // records a text, as `look` says: each paragraph's lines on its fill, its line numbers in a
-    // gutter of `look.gutter` units added to the box's left padding, its bytes in their code
-    // spans' colours. Only the lines in view are drawn; the paragraph and the span of the first
-    // are found by halving.
+    // gutter of `look.gutter` units and the gap after it (`look.gap`) added to the box's left
+    // padding, its bytes in their code spans' colours. Only the lines in view are drawn; the
+    // paragraph and the span of the first are found by halving.
     fn add_selectable_diff_view { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, look: DiffLook } {
         let mut padding = box.padding ifnull Insets{ .. }
-        padding.left = padding.left + look.gutter
+        padding.left = padding.left + look.gutter + look.gap
         let mut b = box
         b.padding = padding
         select::record_long{ &ui, key, part, text, style, box = b, &lines, version, diff = false, view = look }
@@ -928,7 +928,10 @@ namespace ui {
             let want = @as(i64, p.y) / long.lh
             if want >= @as(i64, all.len) { return Picked{ at = text.len, under = text.len } }
             let line = all[@as(usize, want)]
-            let x = sub_pixels{ a = p.x, b = sub_pixels{ a = text_lines::get_line_x{ long, line }, b = long.place.pad.left } }
+            // Unwrapped, a point left of the text (over the gutter or the gap after it) is the
+            // view's left edge, never the bytes scrolled under the gutter.
+            let px = if long.across { pick_max_i32{ a = 0, b = p.x } } else { p.x }
+            let x = sub_pixels{ a = px, b = sub_pixels{ a = text_lines::get_line_x{ long, line }, b = long.place.pad.left } }
             return pick_line{ &ui, font = long.font, size = long.size, text, start = @as(usize, line.start), end = @as(usize, line.end), x }
         }
 

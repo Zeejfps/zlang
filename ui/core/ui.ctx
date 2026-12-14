@@ -78,7 +78,9 @@ namespace ui {
     // palette; these defaults are only what a Ui starts with.
     //
     // `success`, `warning` and `info` are text and marks of their kind, each `_surface` the tinted
-    // fill of a card or a row of that kind; `diff_added` and `diff_removed` a changed line's fill,
+    // fill of a card or a row of that kind; `danger_fill` a button filled in the danger colour
+    // (`on_accent` on it: a destructive action's, as a revert's), where `danger` itself is text;
+    // `diff_added` and `diff_removed` a changed line's fill,
     // `diff_added_text` and `diff_removed_text` a count's colour; `marks` are distinct colours a
     // program gives to things it tells apart (zultree's agents); `code` the colours of code's
     // tokens by their role (plan section 12.15), drawn on `field`.
@@ -110,6 +112,7 @@ namespace ui {
         warning_surface: ?Color = null,
         info_surface: ?Color = null,
         danger_surface: ?Color = null,
+        danger_fill: ?Color = null,     // a destructive button's fill, on_accent on it
         diff_added: ?Color = null,
         diff_removed: ?Color = null,
         diff_added_text: ?Color = null,

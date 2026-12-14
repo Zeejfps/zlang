@@ -10,7 +10,8 @@
 //    ships no program's palette.
 //  - A role that is `?Color` and null is unset, and is derived from its base role: a control steps
 //    towards the text colour when hovered and further when pressed, the accent towards the colour
-//    drawn on it, a kind's surface and a diff line's fill are the kind's colour far towards the
+//    drawn on it, a destructive button's fill is the danger colour dark enough for the colour drawn
+//    on it, a kind's surface and a diff line's fill are the kind's colour far towards the
 //    background, a diff count is the kind's colour, and a mark's fill, border and text come from its
 //    colour. A role set to any colour, a transparent one too, is kept. Each derived role has its
 //    `get_*` fn, which is the one rule for it: `derive_theme` fills the nulls through them, and a
@@ -76,6 +77,7 @@ namespace ui {
         t.warning_surface = get_warning_surface{ theme }
         t.info_surface = get_info_surface{ theme }
         t.danger_surface = get_danger_surface{ theme }
+        t.danger_fill = get_danger_fill{ theme }
         t.diff_added = get_diff_added{ theme }
         t.diff_removed = get_diff_removed{ theme }
         t.diff_added_text = get_diff_added_text{ theme }
@@ -215,6 +217,19 @@ namespace ui {
 
     fn get_danger_surface { theme: Theme } -> Color {
         return theme.danger_surface ifnull mix_color{ a = theme.danger, b = theme.background, amount = SURFACE_TOWARDS_BACKGROUND }
+    }
+
+    // A destructive button's fill, `on_accent` drawn on it: the danger colour where that is dark
+    // enough for it (a light palette's), else the danger colour moved towards the background a
+    // twentieth at a time until `on_accent` has a text's contrast on it (a dark palette's danger is
+    // light, for text); the danger colour when nothing short of the background gives it.
+    fn get_danger_fill { theme: Theme } -> Color {
+        if let set = theme.danger_fill { return set }
+        for k in 0..20 {
+            let c = mix_color{ a = theme.danger, b = theme.background, amount = @as(f32, k) * 0.05 }
+            if get_contrast{ a = theme.on_accent, b = c } >= TEXT_CONTRAST { return c }
+        }
+        return theme.danger
     }
 
     fn get_diff_added { theme: Theme } -> Color {
@@ -390,6 +405,26 @@ namespace ui {
         return mix_color{ a = theme.accent, b = theme.background, amount = 0.15 }
     }
 
+    // A destructive button hovered and held down: its fill (get_danger_fill) moved away from
+    // `on_accent` (towards black under a light label, white under a dark one), a tenth and a fifth
+    // of the way. Away, not towards, so the label never loses contrast in either state: a state
+    // has at least the resting fill's, which has a text's.
+    fn get_danger_hovered { theme: Theme } -> Color {
+        return mix_color{ a = get_danger_fill{ theme }, b = get_away_from{ color = theme.on_accent }, amount = 0.1 }
+    }
+
+    fn get_danger_pressed { theme: Theme } -> Color {
+        return mix_color{ a = get_danger_fill{ theme }, b = get_away_from{ color = theme.on_accent }, amount = 0.2 }
+    }
+
+    // Black for a light colour, white for a dark one: what a colour moves towards to stand out
+    // from it more.
+    fn get_away_from { color: Color } -> Color {
+        let black = Color{ r = 0, g = 0, b = 0, a = 255 }
+        let white = Color{ r = 255, g = 255, b = 255, a = 255 }
+        return if get_contrast{ a = color, b = black } >= get_contrast{ a = color, b = white } { black } else { white }
+    }
+
     // An outline that answers the pointer (a hovered checkbox): the border a good way towards the
     // text colour, as ZGF's `BorderStrong`.
     fn get_border_strong { theme: Theme } -> Color {
@@ -465,6 +500,9 @@ namespace ui {
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on background", front = t.danger, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on surface", front = t.danger, back = t.surface, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "danger on danger_surface", front = t.danger, back = get_danger_surface{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on danger_fill", front = t.on_accent, back = get_danger_fill{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on danger_fill hovered", front = t.on_accent, back = get_danger_hovered{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on danger_fill pressed", front = t.on_accent, back = get_danger_pressed{ theme = t }, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "success on background", front = t.success, back = t.background, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "success on surface", front = t.success, back = t.surface, least = TEXT_CONTRAST, .. } }
         n = put_pair{ out, n, pair = ContrastPair{ what = "success on success_surface", front = t.success, back = get_success_surface{ theme = t }, least = TEXT_CONTRAST, .. } }

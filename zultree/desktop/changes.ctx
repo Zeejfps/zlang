@@ -7,18 +7,21 @@
 //    changed files, newest first, each with its file count); after it, while the changes are
 //    stale, "Changed since" and Refresh; for a turn, Revert… (all changes have none: a revert goes
 //    to the end of one turn). Under it a line of one height: for all changes the branch and the
-//    commit the thread began from and the file count, for a turn who ran it, your message that
-//    started it and the file count.
+//    commit the thread began from, for a turn who ran it and your message that started it, then
+//    the file count, which stays whole where the line is cut.
 //  - The files, a row list on the left (each its status's icon, its name and folder, +N −M in
-//    the diff colours; the picked one highlighted), their pages asked for as the list nears its
-//    end; the picked file's diff on the right, a row list of its head (the path, a rename, a mode
+//    the diff colours, a count of none left out; the picked one on the selection's fill, as a
+//    thread's row in Threads), their pages asked for as the list nears its end; the picked
+//    file's diff on the right, a row list of its head (the path, a rename, a mode
 //    change, a binary or added or deleted file, its pages coming, a diff too large to show whole,
 //    one that failed) and its text (diff.ctx's, drawn by ui::add_selectable_diff_view: the lines
-//    in view only, on their fills, their numbers in a gutter, coloured by the file's language).
+//    in view only, on their fills, their numbers in a gutter of its own fill, coloured by the
+//    file's language).
 //    Lines never wrap: a long one scrolls across (Shift and the wheel, the wheel across, Left and
 //    Right while the diff has the focus, a bar along the bottom of the view), the gutter staying,
 //    and only the columns in view of a line are drawn, so a minified file costs what shows.
-//    The diff is selectable and copyable.
+//    The diff is selectable and copyable. A panel narrower than STACK_BELOW (docked at the side)
+//    has the files above the diff instead, the diff the panel's whole width.
 //  - Keys: the file list is one tab stop (the picked row, or the first drawn): Up and Down pick
 //    the file before or after, Enter gives the diff the focus; with either focused, n and p, or
 //    Alt+Down and Alt+Up, bring the next or the previous hunk to the view's top. The diff takes
@@ -35,8 +38,13 @@ namespace desk {
     const FILES_ROWS: []u8 = "change files"
     const DIFF_ROWS: []u8 = "diff rows"
     const TURN_MENU: []u8 = "changes turn menu"
-    // The file list's width at first, and each side's least.
+    // The file list's width at first beside the diff, and its height at first above it; below
+    // STACK_BELOW units wide the panel stacks them.
     const FILES_WIDTH: f32 = 300.0
+    const FILES_HEIGHT: f32 = 150.0
+    const STACK_BELOW: f32 = 640.0
+    // The room between the diff's gutter and its code.
+    const GUTTER_GAP: f32 = 8.0
     // A diff's text: the monospace face at this share of the theme's size, a digit of its gutter
     // this share of that size wide (and a column's padding), the most turns the pick's menu lists.
     const CODE_SIZE: f32 = 0.9
@@ -52,13 +60,15 @@ namespace desk {
     // list's rows and their keys; what the next frame does (the picked file's row takes the focus
     // and comes into view, the diff takes the focus, a hunk to bring to the view's top: 1 the
     // next, -1 the one before); the thread whose all changes the panel asked for by itself; the
-    // server whose client's changes it shows (its followed thread's); and the split's sizes.
+    // server whose client's changes it shows (its followed thread's); and the split's sizes, beside
+    // and stacked.
     struct ChangesPanel {
         request: u32 = 0, docs: list::List(DiffDoc, heap::Heap), picked: u32 = NO_FILE,
         files: ui::RowCache, keys: list::List(u64, heap::Heap),
         focus_file: bool = false, reveal_file: bool = false, focus_diff: bool = false, jump: i32 = 0,
         asked_for: ThreadRef = ThreadRef{ .. }, server: u32 = 0,
         sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = FILES_WIDTH }, ui::SplitSize::share{ fraction = 1.0 }],
+        stacked: [2]ui::SplitSize = [ui::SplitSize::keep{ size = FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }],
     }
 
     fn make_changes_panel { heap: *mut heap::Heap } -> ChangesPanel {
@@ -67,7 +77,9 @@ namespace desk {
 
     fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
         let lang = ui.lang
-        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        // Narrower than STACK_BELOW in the last frame: the files above the diff.
+        let stack = is_stacked{ ui, id = ui::make_id{ ui, name = "changes" } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "changes", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         // The thread it follows; with none, the note below says so alone.
         if followed.id != 0 { show_follow_head{ &ui, app, followed } }
         if followed.id == 0 {
@@ -104,10 +116,18 @@ namespace desk {
             add_changes_note{ &ui, text = tr::changes_none{ lang }, danger = false }
         } else {
             let t = ui.theme
-            let mut split = ui::begin_split{ &ui, id = "changes split", axis = ui::Axis::row, sizes = app.changes.sizes[..], opts = ui::SplitOpts{
-                least = [160.0, 240.0], reset = [ui::SplitSize::keep{ size = FILES_WIDTH }, ui::SplitSize::share{ fraction = 1.0 }],
-                box = ui::Box{ border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, ..
-            } }
+            let border = ui::Box{ border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }
+            // One id across or stacked: the split's id scopes its parts' (the rows, the diff's
+            // selection, its offset across, the focus), which a resize across STACK_BELOW keeps.
+            let mut split = if stack {
+                ui::begin_split{ &ui, id = "changes split", axis = ui::Axis::column, sizes = app.changes.stacked[..], opts = ui::SplitOpts{
+                    least = [60.0, 120.0], reset = [ui::SplitSize::keep{ size = FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }], box = border, ..
+                } }
+            } else {
+                ui::begin_split{ &ui, id = "changes split", axis = ui::Axis::row, sizes = app.changes.sizes[..], opts = ui::SplitOpts{
+                    least = [160.0, 240.0], reset = [ui::SplitSize::keep{ size = FILES_WIDTH }, ui::SplitSize::share{ fraction = 1.0 }], box = border, ..
+                } }
+            }
             while ui::next_split_part{ &ui, split = &split } {
                 if split.part == 0 { show_change_files{ &ui, &app, &mailbox, &mem } } else { show_file_diff{ &ui, &app } }
             }
@@ -115,6 +135,13 @@ namespace desk {
         }
         ui::end{ &ui, scope = col }
         if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
+    }
+
+    // Whether the panel (its column `id`) was narrower than STACK_BELOW in the last frame: the
+    // files go above the diff then. Not before it was laid out once.
+    fn is_stacked { ui: ui::Ui, id: ui::Id } -> bool {
+        let r = ui::get_rect{ ui, id } ifnull { return false }
+        return r.w > 0 and r.w < ui::to_pixels{ ui, length = STACK_BELOW }
     }
 
     // A note in the body's place: what is coming, that there is nothing, or why it failed.
@@ -196,7 +223,8 @@ namespace desk {
             ui::add_spacer{ &ui }
             if mine and c.stale {
                 ui::add_icon{ &ui, icon = ui::lucide::triangle_alert, size = t.font_size * 0.85, color = t.warning }
-                ui::add_text{ &ui, text = tr::changes_stale{ lang }, style = ui::TextStyle{ color = t.warning, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+                // Cut first where the row is short: Refresh and Revert… keep their room.
+                ui::add_text{ &ui, text = tr::changes_stale{ lang }, style = ui::TextStyle{ color = t.warning, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
                 if ui::add_button{ &ui, label = tr::changes_refresh{ lang }, opts = ui::Opts{ id = "refresh", icon = ui::lucide::refresh_cw, tip = tr::changes_refresh_tip{ lang }, .. } } { ask = turn }
             }
             if turn > 0 {
@@ -207,9 +235,23 @@ namespace desk {
             }
             ui::end{ &ui, scope = row }
         }
-        // The line under it, of one height.
-        let line = write_changes_line{ &ui, app, followed, mine }
-        ui::add_text{ &ui, text = line, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.3 }, .. } }
+        // The line under it, of one height: what the changes are against or whose turn they are,
+        // cut where it is short, then the file count, whole.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.3 }, gap = 4.0, align_y = ui::Align::center, .. }, .. } }
+            let line = write_changes_line{ &ui, app, followed, mine }
+            let small = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }
+            let mut cut = small
+            cut.overflow = ui::Overflow::ellipsis
+            ui::add_text{ &ui, text = line, style = cut, box = ui::Box{ .. } }
+            let c = get_client{ app, server = app.changes.server }.changes
+            if mine and c.have {
+                ui::write_fmt{ &ui, text = tr::changes_count{ lang, count = @as(i64, c.count), _ } }
+                let count = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = count, style = small, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = row }
+        }
         ui::end{ &ui, scope = bar }
         if let n = ask {
             client::ask_changes{ client = find_client{ &app, server = followed.server }, &mailbox, &mem, thread = followed.id, turn = n } iferr {}
@@ -266,14 +308,13 @@ namespace desk {
         return picked
     }
 
-    // The line under the pick, in the frame's text: for all changes, the branch and the commit
-    // the thread began from and the file count; for a turn, who ran it, your message that started
-    // it (its first line) and the file count; nothing until the changes come.
+    // The line under the pick, in the frame's text, without its file count (changes-count, after
+    // it): for all changes, the branch and the commit the thread began from; for a turn, who ran
+    // it and your message that started it (its first line); nothing until the changes come.
     fn write_changes_line { mut ui: ui::Ui, app: App, followed: ThreadRef, mine: bool } -> []u8 {
         let lang = ui.lang
         let c = get_client{ app, server = app.changes.server }.changes
         if not mine or not c.have { return "" }
-        let count = @as(i64, c.count)
         if c.turn == 0 {
             let from: []u8 = list::items{ list = c.from }
             let commit = from[..@min(from.len, 7)]
@@ -281,9 +322,9 @@ namespace desk {
             // A branch that is the commit itself (a thread made from a detached HEAD, which the
             // server names by its whole id) is said once.
             if branch.len > 0 and branch != from {
-                ui::write_fmt{ &ui, text = tr::changes_against{ lang, branch, commit, count, _ } }
+                ui::write_fmt{ &ui, text = tr::changes_against{ lang, branch, commit, _ } }
             } else {
-                ui::write_fmt{ &ui, text = tr::changes_against_commit{ lang, commit, count, _ } }
+                ui::write_fmt{ &ui, text = tr::changes_against_commit{ lang, commit, _ } }
             }
             return ui::take_text{ &ui }
         }
@@ -299,11 +340,8 @@ namespace desk {
         if s.message != 0 {
             for e in entries { if e.kind == client::Kind::you and e.message == s.message { message = get_message_line{ text = list::items{ list = e.text } } } }
         }
-        if message.len > 0 {
-            ui::write_fmt{ &ui, text = tr::changes_turn_line{ lang, who, message, count, _ } }
-        } else {
-            ui::write_fmt{ &ui, text = tr::changes_turn_line_plain{ lang, who, count, _ } }
-        }
+        if message.len == 0 { return who }
+        ui::write_fmt{ &ui, text = tr::changes_turn_line{ lang, who, message, _ } }
         return ui::take_text{ &ui }
     }
 
@@ -334,7 +372,7 @@ namespace desk {
             ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.files, index = app.changes.picked }
             app.changes.reveal_file = false
         }
-        let rows = ui::begin_row_list{ &ui, id = FILES_ROWS, rows = &app.changes.files, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ top = 4.0, bottom = 4.0, .. }, .. }, tab_stop = false, .. } }
+        let rows = ui::begin_row_list{ &ui, id = FILES_ROWS, rows = &app.changes.files, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 6.0, bottom = 6.0 }, .. }, tab_stop = false, .. } }
         let last = @min(rows.last, @as(u32, rows_count))
         // The list's one tab stop: the picked file's row where it is drawn, else the first drawn.
         let picked = app.changes.picked
@@ -373,8 +411,9 @@ namespace desk {
     // What a file's row was asked: a click, a move (-1 Up, 1 Down), Enter, a hunk (-1, 1).
     struct FileTouch { clicked: bool = false, key: i32 = 0, enter: bool = false, hunk: i32 = 0 }
 
-    // A file's row: its status's icon, its name and its folder, its lines added and removed (or
-    // that it is binary); filled while picked. Focused, its keys.
+    // A file's row: its status's icon, its name and its folder, its lines added and removed (a
+    // count of none left out; that it is binary instead); on the selection's fill while picked,
+    // rounded, as a thread's row. Focused, its keys.
     fn show_file_row { mut ui: ui::Ui, mut app: App, f: client::File, index: u32, picked: bool, tab: bool } -> FileTouch {
         let t = ui.theme
         let lang = ui.lang
@@ -390,11 +429,12 @@ namespace desk {
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ tab_stop = tab, .. } }
         let mut touch = FileTouch{ clicked = it.clicked, .. }
         if it.focused { touch = take_file_keys{ &ui, touch } }
-        let fill: ?ui::Color = if picked { t.control } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let fill: ?ui::Color = if picked { t.selection } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
         let path: []u8 = list::items{ list = f.path }
         let old: []u8 = list::items{ list = f.old }
         let cut = find_name_start{ path }
-        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 6.0, align_y = ui::Align::center, fill, .. } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = 5.0 }, .. } }
         let look = get_status_look{ theme = t, f }
         ui::add_icon{ &ui, icon = look.icon, size = t.font_size * 0.9, color = look.color }
         // The name keeps its width; the folder gives up its room first.
@@ -404,15 +444,9 @@ namespace desk {
         if f.binary {
             ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.85, color = t.text_muted }
         } else {
-            let small = t.font_size * 0.8
-            ui::write_fmt{ &ui, text = @fmt("+{}", f.added) }
-            let added = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = added, style = ui::TextStyle{ color = t.success, size = small, .. }, box = ui::Box{ .. } }
-            ui::write_fmt{ &ui, text = @fmt("−{}", f.removed) }
-            let removed = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = removed, style = ui::TextStyle{ color = t.danger, size = small, .. }, box = ui::Box{ .. } }
+            add_line_counts{ &ui, f, size = t.font_size * 0.8 }
         }
-        if it.focused { ui::add_focus_ring{ &ui, radius = 0.0 } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
         ui::describe{ &ui, id, role = ui::Role::button, label = path, value = 0.0, flags = if picked { ui::NODE_CHECKED } else { 0 } }
         if f.status == proto::FileStatus::renamed and old.len > 0 {
@@ -425,6 +459,22 @@ namespace desk {
         ui::end{ &ui, scope = named }
         ui::end{ &ui, scope = key }
         return touch
+    }
+
+    // A file's lines added and removed, +N in the added colour and −M in the removed one, at
+    // `size`; a count of none left out (a mode change or a rename alone shows neither).
+    fn add_line_counts { mut ui: ui::Ui, f: client::File, size: f32 } {
+        let t = ui.theme
+        if f.added > 0 {
+            ui::write_fmt{ &ui, text = @fmt("+{}", f.added) }
+            let added = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = added, style = ui::TextStyle{ color = ui::get_diff_added_text{ theme = t }, size, .. }, box = ui::Box{ .. } }
+        }
+        if f.removed > 0 {
+            ui::write_fmt{ &ui, text = @fmt("−{}", f.removed) }
+            let removed = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = removed, style = ui::TextStyle{ color = ui::get_diff_removed_text{ theme = t }, size, .. }, box = ui::Box{ .. } }
+        }
     }
 
     // A focused file row's keys: Up and Down, Enter, and the hunk keys.
@@ -524,8 +574,10 @@ namespace desk {
                 let gutter = 2.0 * (@as(f32, digits) * size * DIGIT_ROOM + GUTTER_PAD)
                 // Unwrapped: long lines scroll across (Shift and the wheel, the wheel across, Left
                 // and Right while the diff has the focus, the bar), the gutter staying.
-                let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 },
-                    wrap = false, keys = rows.id, ground = t.field }
+                // The gutter on the chrome's fill (a step darker than the code's ground in both
+                // palettes), GUTTER_GAP before the code.
+                let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, gap = GUTTER_GAP, gutter_fill = ui::get_chrome{ theme = t },
+                    hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 }, wrap = false, keys = rows.id, ground = t.field }
                 ui::add_selectable_diff_view{ &ui, key = DIFF_TEXT, part = 0, text = list::items{ list = doc.code }, style = ui::TextStyle{ font = mono, size, .. },
                     box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 12.0, top = 4.0, bottom = 12.0, .. }, .. }, lines = &doc.lines, version = doc.version, look }
             }
@@ -562,14 +614,7 @@ namespace desk {
             let look = get_status_look{ theme = t, f }
             ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
             ui::add_selectable_text{ &ui, key = DIFF_HEAD, part = 0, text = path, style = ui::TextStyle{ font = mono, size = t.font_size * CODE_SIZE, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            if not f.binary {
-                ui::write_fmt{ &ui, text = @fmt("+{}", f.added) }
-                let added = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = added, style = ui::TextStyle{ color = t.success, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-                ui::write_fmt{ &ui, text = @fmt("−{}", f.removed) }
-                let removed = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = removed, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-            }
+            if not f.binary { add_line_counts{ &ui, f, size = t.font_size * 0.85 } }
             ui::end{ &ui, scope = row }
         }
         let muted = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }

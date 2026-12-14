@@ -2891,7 +2891,19 @@ units rule of section 2.0 and the conventions of section 7.
   `border_focused` (the focused dock group's frame, the border 40% of the way to the focus ring)
   was taken out again in its M8 step 2 (2026-12-14), at the owner's word: a tinted frame round the
   main areas looked odd, and the focused group's tab shown has its accent line, which tells it
-  apart already; nothing else used the role.
+  apart already; nothing else used the role. Added for zultree's revert dialog (its M8 step 3,
+  2026-12-14): `danger_fill`, a destructive button's fill with `on_accent` on it, where `danger`
+  is text and marks (a dark palette's danger is a light red, which white does not read on: 2.1 on
+  zultree's `#f2938d`). Derived (`get_danger_fill`) as the danger colour where `on_accent` has a
+  text's contrast on it (a light palette's), else the danger colour moved towards the background
+  a twentieth at a time until it has; zultree's dark palette sets the wireframes' `#b9443d`.
+  Hovered and held, `get_danger_hovered` and `get_danger_pressed`: the fill a tenth and a fifth of
+  the way away from `on_accent` (towards black under a light label), so a state never has less
+  contrast than the rest (the review of that step found a hover a tenth towards white at 4.45 on
+  `#b9443d`). Its pairs `on_accent on danger_fill`, `... hovered` and `... pressed` are in
+  `list_contrast_pairs`; `ui/tests/widgets` (`theme.ctx`,
+  `darkens_the_danger_fill_until_its_label_reads`,
+  `keeps_the_danger_fills_contrast_hovered_and_pressed`).
 - **Unset is `?Color`, not alpha 0.** Every role that `derive_theme` may fill in is `?Color`, null
   when unset; a role set to transparent stays transparent. The widgets read the derived theme, so
   `ui.theme` after `derive_theme` has no nulls; `derive_theme` runs when a theme is assigned
@@ -3998,6 +4010,25 @@ held every element and line drawn and the app showed only its last 200 KB.
   (`diff.ctx`): `scrolls_an_unwrapped_diff_across_and_draws_only_what_shows` (100,000 bytes on a
   line: four lines, a few hundred bytes drawn at its start and at its end; Shift and the wheel, the
   wheel across and Right each a notch, the numbers where they were; the bar under the last line).
+- **The gutter's own fill and the gap after it** (zultree's M8 step 3, 2026-12-14: the gutter
+  read as part of the code). `DiffLook.gutter_fill` (null: none) fills the gutter's width, from the
+  box's own left padding, under the numbers of a line the same on both sides and of a note; an
+  added, a removed and a hunk's line keep their fill across it, so a change reads from edge to
+  edge. `DiffLook.gap` (units) is room between the gutter and the text, on the text's ground,
+  added to the left padding with the gutter; the numbers keep their place against the gutter's
+  end. Unwrapped, the gutter's fill is painted with the rest of the gutter over what scrolled
+  under it. Both default to none, so a look that sets neither draws as before. The gutter's left
+  edge is the padding's pixels less those of the gutter and the gap taken as one length, as they
+  were added, never each rounded and taken off apart (at 1.5, gutter 61 and gap 1 are 93 pixels
+  together and 92 and 2 apart, which put the edge a pixel left of the element). Unwrapped and
+  scrolled across, a press left of the text (on the gutter or the gap, the element's padding)
+  picks the view's left edge, not the bytes scrolled under the gutter. `ui/tests/select`
+  (`diff.ctx`): `fills_a_diff_views_gutter_at_scale_1` and `_1_5`,
+  `fills_an_unwrapped_diff_views_gutter_at_scale_1` and `_1_5` (the fill on the context line and
+  the note only, at the padding and the gutter's width; the text past the padding, the gutter
+  and the gap; the numbers inside the gutter; scrolled across, the fill and the numbers stay);
+  from the review of that step, `keeps_the_gutter_inside_the_element_at_a_fractional_scale` and
+  `picks_the_view_edge_for_a_press_left_of_a_scrolled_text`.
 - **Behind a modal** (found by M7 step 5, 2026-12-13). A scroll region behind a modal takes no
   pointer (its hit area is empty), and a long text in it foresaw its view from that area, so it
   drew none of its lines while a dialog was up. A hit now also says where it shows (`Hit.drawn`,

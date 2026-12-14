@@ -533,7 +533,8 @@ ui/
                 draws a view at a time (12.14, what the long text draws through): LongPlace, LongView,
                 find_long_place, begin_long_view, end_long_view; a diff view unwrapped (DiffLook.wrap false:
                 its lines scroll across, take_shift; only the columns in view drawn from a line's marks,
-                LineColumn and mark_columns; its gutter painted over the code; its bar, add_across_bar)
+                LineColumn and mark_columns; its gutter painted over the code; its bar, add_across_bar);
+                a diff view's gutter fill and the gap after it (DiffLook.gutter_fill, gap; fill_gutter, draw_numbers)
     select.ctx  selectable text (12.12): TextSpot (END_PART, END_AT), TextSelection (the program's: make_text_selection,
                 has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
                 end_selection (true: Ctrl+C asked for a copy),
@@ -554,7 +555,8 @@ ui/
     opts.ctx    Range, get_widget_name, merge_box, make_press_opts, take_activation, finish_widget,
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
     theme.ctx   make_dark_theme, make_light_theme, set_theme (the one place derive_theme runs), derive_theme,
-                the derived roles' get_* (get_control_hovered, get_success_surface, get_diff_added, get_mark_fill,
+                the derived roles' get_* (get_control_hovered, get_success_surface, get_danger_fill: a destructive
+                button's, with get_danger_hovered and get_danger_pressed, get_diff_added, get_mark_fill,
                 get_chrome: a strip's or a bar's fill, ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
                 find_low_contrast (PLAN.md section 12.1); code's colours (12.15): DARK_CODE, LIGHT_CODE, CODE_ROLES,
@@ -795,7 +797,8 @@ ui/
                                    Shift, Ctrl+A, copying, the menu, the pointer's look, kept through scrolling,
                                    rows added and text changed), keys.ctx (a scope by keys, a copy cut at its buffer),
                                    golden.ctx (goldens golden/select-1x, select-1.5x, select-en-XA), diff.ctx
-                                   (a diff's lines on their fills, add_selectable_diff_text), review.ctx
+                                   (a diff's lines on their fills, add_selectable_diff_text; a diff view's
+                                   lines, numbers, unwrapped scrolling, gutter fill and gap), review.ctx
                                    (a test a finding of the review), fonts.ctx
                                    (UTF-8 and CJK in real fonts, skipped without them; the package adds ui/fonts)
   tests/edit/                      the multi-line editor (12.13): main.ctx (the scene: an editor in a column, the

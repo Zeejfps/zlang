@@ -126,9 +126,13 @@ namespace ui {
     // What a diff view draws besides its text: its paragraphs, in order of their starts, the first
     // at byte 0 (`paras`); its code spans, bytes of the whole text in order, none overlapping
     // (`spans`: the rest is the theme's text); its gutter's width, two columns of line numbers
-    // left of the text inside its padding (`gutter`, logical units); and the fill of a hunk's
-    // header (`hunk`; added and removed lines are on the theme's diff fills). A note's paragraph
-    // and the gutter's numbers are the theme's muted text.
+    // left of the text inside its padding (`gutter`, logical units), and the room between the
+    // gutter and the text (`gap`, logical units, the text's ground); the gutter's own fill under
+    // the numbers on a line the same on both sides and a note's (`gutter_fill`, null: none, the
+    // text's ground; an added, a removed and a hunk's line keep their fill across it, so a change
+    // reads from edge to edge); and the fill of a hunk's header (`hunk`; added and removed lines
+    // are on the theme's diff fills). A note's paragraph and the gutter's numbers are the theme's
+    // muted text.
     // `wrap` false: its lines never wrap and scroll sideways instead (the wheel turned across, or
     // with Shift; Left and Right while the widget `keys` names has the focus; a bar along the
     // bottom of what shows of it, its thumb dragged or its track clicked), its gutter and padding
@@ -136,7 +140,7 @@ namespace ui {
     // and only the lines and the columns in view drawn.
     struct DiffLook {
         paras: []DiffPara = slice::empty(DiffPara){}, spans: []CodeSpan = slice::empty(CodeSpan){},
-        gutter: f32 = 0.0, hunk: Color = Color{ r = 0, g = 0, b = 0, a = 0 },
+        gutter: f32 = 0.0, gap: f32 = 0.0, gutter_fill: ?Color = null, hunk: Color = Color{ r = 0, g = 0, b = 0, a = 0 },
         wrap: bool = true, keys: Id = NO_ID, ground: ?Color = null,
     }
 
@@ -472,6 +476,12 @@ namespace ui {
             let mut para: usize = 0
             let mut span: usize = 0
             let gutter_px = to_pixels{ ui, length = look.gutter }
+            // The gutter's left edge: the box's own padding, before the gutter and the gap. The
+            // gutter and the gap are taken off as one length, as they were added to the padding,
+            // so rounding at a fractional scale never puts the edge left of the element: the
+            // padding's pixels are those of (its own + gutter + gap), and those of (gutter + gap)
+            // are no more, nor are the gutter's alone.
+            let gutter_x = pick_max_i32{ a = 0, b = sub_pixels{ a = pad.left, b = to_pixels{ ui, length = look.gutter + look.gap } } }
             if paras.len > 0 and first < @as(i64, shown) {
                 let at = all[@as(usize, first)].start
                 para = find_para{ paras, at }
@@ -513,12 +523,11 @@ namespace ui {
                     if let f = fill {
                         let w = add_pixels{ a = add_pixels{ a = long.place.width, b = pad.left }, b = pad.right }
                         paint_rect{ &ui, rect = Rect{ x = 0, y, w, h = @as(i32, lh) }, style = RectStyle{ fill = f, .. } }
+                    } else if not long.across {
+                        fill_gutter{ &ui, look, x = gutter_x, y, w = gutter_px, h = @as(i32, lh) }
                     }
                     if p.start == line.start and gutter_px > 0 and not long.across {
-                        let left = sub_pixels{ a = pad.left, b = gutter_px }
-                        let half = gutter_px / 2
-                        draw_number{ &ui, font, size, n = p.old, right = add_pixels{ a = left, b = half - @as(i32, lh / 3) }, y }
-                        draw_number{ &ui, font, size, n = p.new, right = add_pixels{ a = left, b = gutter_px - @as(i32, lh / 3) }, y }
+                        draw_numbers{ &ui, font, size, p, left = gutter_x, gutter_px, lh, y }
                     }
                 }
                 i = i + 1
@@ -526,7 +535,7 @@ namespace ui {
                 // painted over what scrolled under them, and its numbers.
                 if long.across {
                     draw_across{ &ui, long, text, line, y, lo, hi, paras, spans, kind, all = lines }
-                    cover_gutter{ &ui, long, y, kind, look, gutter_px, first_line = paras.len > 0 and paras[para].start == line.start, p = if paras.len > 0 { paras[para] } else { DiffPara{ .. } } }
+                    cover_gutter{ &ui, long, y, kind, look, gutter_x, gutter_px, first_line = paras.len > 0 and paras[para].start == line.start, p = if paras.len > 0 { paras[para] } else { DiffPara{ .. } } }
                     continue
                 }
                 if line.end <= line.start { continue }
@@ -627,21 +636,31 @@ namespace ui {
         }
 
         // An unwrapped diff line's gutter and left padding at `y`, painted over the code that
-        // scrolled under them: the ground, the line's fill, and on a paragraph's first line its
-        // numbers (`p`).
-        fn cover_gutter { mut ui: Ui, long: Long, y: i32, kind: DiffLine, look: DiffLook, gutter_px: i32, first_line: bool, p: DiffPara } {
+        // scrolled under them: the ground, the line's fill (else the gutter's own), and on a
+        // paragraph's first line its numbers (`p`). The gutter starts at `gutter_x`.
+        fn cover_gutter { mut ui: Ui, long: Long, y: i32, kind: DiffLine, look: DiffLook, gutter_x: i32, gutter_px: i32, first_line: bool, p: DiffPara } {
             let pad = long.place.pad
             if pad.left <= 0 { return }
             let h = @as(i32, long.lh)
             paint_rect{ &ui, rect = Rect{ x = 0, y, w = pad.left, h }, style = RectStyle{ fill = look.ground ifnull ui.theme.surface, .. } }
             let fill: ?Color = match kind { added => ui.theme.diff_added, removed => ui.theme.diff_removed, hunk => look.hunk, else => null }
-            if let f = fill { paint_rect{ &ui, rect = Rect{ x = 0, y, w = pad.left, h }, style = RectStyle{ fill = f, .. } } }
-            if first_line and gutter_px > 0 {
-                let left = sub_pixels{ a = pad.left, b = gutter_px }
-                let half = gutter_px / 2
-                draw_number{ &ui, font = long.font, size = long.size, n = p.old, right = add_pixels{ a = left, b = half - @as(i32, long.lh / 3) }, y }
-                draw_number{ &ui, font = long.font, size = long.size, n = p.new, right = add_pixels{ a = left, b = gutter_px - @as(i32, long.lh / 3) }, y }
-            }
+            if let f = fill { paint_rect{ &ui, rect = Rect{ x = 0, y, w = pad.left, h }, style = RectStyle{ fill = f, .. } } } else { fill_gutter{ &ui, look, x = gutter_x, y, w = gutter_px, h } }
+            if first_line and gutter_px > 0 { draw_numbers{ &ui, font = long.font, size = long.size, p, left = gutter_x, gutter_px, lh = long.lh, y } }
+        }
+
+        // The gutter's own fill (DiffLook.gutter_fill) at `x`, `y`, `w` by `h`, if it has one.
+        fn fill_gutter { mut ui: Ui, look: DiffLook, x: i32, y: i32, w: i32, h: i32 } {
+            let f = look.gutter_fill ifnull { return }
+            if w <= 0 { return }
+            paint_rect{ &ui, rect = Rect{ x, y, w, h }, style = RectStyle{ fill = f, .. } }
+        }
+
+        // A paragraph's old and new numbers at `y`, each right-aligned in its half of the gutter
+        // that starts at `left`, a third of a line short of the half's end.
+        fn draw_numbers { mut ui: Ui, font: Font, size: i32, p: DiffPara, left: i32, gutter_px: i32, lh: i64, y: i32 } {
+            let half = gutter_px / 2
+            draw_number{ &ui, font, size, n = p.old, right = add_pixels{ a = left, b = half - @as(i32, lh / 3) }, y }
+            draw_number{ &ui, font, size, n = p.new, right = add_pixels{ a = left, b = gutter_px - @as(i32, lh / 3) }, y }
         }
 
         // An unwrapped text's bar across, `bar_h` high, along the bottom of what shows of it

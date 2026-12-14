@@ -27,17 +27,27 @@
 use std::{Mem, alloc, heap, json, list, sync}
 
 namespace desk {
-    // A layout saved besides Default (the View menu's layouts, PLAN.md §6.1): Review, Threads and
-    // Todos hidden, Changes 640 units wide beside the thread group, for reading a thread's changes.
-    // Default stays the current one.
+    // The layouts saved besides Default (the View menu's layouts, PLAN.md §6.1): Review, Threads
+    // and Todos hidden, Changes 640 units wide beside the thread group, for reading a thread's
+    // changes; and Side by side (layouts.ctx), two thread groups over Changes and Todos. Each is
+    // added unless a layout of its name is there already (a layout's name is its id: no two share
+    // one), whatever else the settings read had saved; the current one stays as it was.
     fn add_demo_layouts { mut app: App } -> ! {
-        if app.layouts.named.len > 1 { return }
         let mut review = make_default_layout{}
         _ = ui::hide_dock_tab{ layout = &review, tab = TAB_THREADS }
         _ = ui::hide_dock_tab{ layout = &review, tab = TAB_TODOS }
         if let g = ui::find_dock_group{ layout = review, tab = TAB_CHANGES } { _ = ui::set_dock_size{ layout = &review, node = g, size = ui::SplitSize::keep{ size = 640.0 } } }
-        let mut item = NamedLayout{ saved = review, live = review, .. }
-        let name: []u8 = "Review"
+        try add_demo_layout{ &app, name = DEMO_REVIEW, layout = review }
+        try add_demo_layout{ &app, name = DEMO_SIDE_BY_SIDE, layout = make_side_by_side_layout{} }
+    }
+
+    const DEMO_REVIEW: []u8 = "Review"
+    const DEMO_SIDE_BY_SIDE: []u8 = "Side by side"
+
+    // `layout` saved as `name`, unless a layout of that name is there or there is no room.
+    fn add_demo_layout { mut app: App, name: []u8, layout: ui::DockLayout } -> ! {
+        if find_layout{ layouts = app.layouts, name } != null or app.layouts.named.len >= LAYOUTS_MOST { return }
+        let mut item = NamedLayout{ saved = layout, live = layout, .. }
         for c at i in name { item.name[i] = c }
         item.name_len = name.len
         try list::push{ list = &app.layouts.named, item }

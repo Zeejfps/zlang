@@ -772,8 +772,11 @@ namespace desk {
             ui::write_fmt{ &ui, text = tr::menu_layout{ lang, name, _ } }
             let label = ui::take_text{ &ui }
             let mut chosen = @as(i32, app.layouts.current)
-            let key_scope = ui::push_key{ &ui, key = @as(u64, at) }
-            if ui::add_menu_radio{ &ui, label, value = &chosen, choice = @as(i32, at), opts = ui::Opts{ .. } } {
+            // Its node is the layout's id, whatever the language and wherever it is in the list (a
+            // script picks it so): Default's "default layout", a saved one's "NAME/layout" (a
+            // name is a saved layout's id, no two alike).
+            let key_scope = if at == 0 { ui::push_id{ &ui, name = "default" } } else { ui::push_id{ &ui, name = get_layout_name{ layouts = app.layouts, at, lang } } }
+            if ui::add_menu_radio{ &ui, label, value = &chosen, choice = @as(i32, at), opts = ui::Opts{ id = if at == 0 { "default layout" } else { "layout" }, .. } } {
                 if switch_layout{ layouts = &app.layouts, at } {
                     app.focus = move_focus{ focus = app.focus }
                     app.dirty = true

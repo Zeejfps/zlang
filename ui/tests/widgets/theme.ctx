@@ -58,11 +58,63 @@ fn fills_every_null_and_keeps_every_set_role { mut t: Test } {
 fn has_every_role { theme: ui::Theme } -> bool {
     let t = theme
     if t.control_hovered == null or t.control_pressed == null or t.accent_hovered == null { return false }
-    if t.success_surface == null or t.warning_surface == null or t.info_surface == null or t.danger_surface == null { return false }
+    if t.success_surface == null or t.warning_surface == null or t.info_surface == null or t.danger_surface == null or t.danger_fill == null { return false }
     if t.diff_added == null or t.diff_removed == null or t.diff_added_text == null or t.diff_removed_text == null { return false }
     if t.chrome == null { return false }
     for m in t.marks { if m.fill == null or m.border == null or m.text == null { return false } }
     return true
+}
+
+// A destructive button's fill: the light palette's danger colour as it is (white reads on it);
+// the dark palette's, a light red for text, moved towards the background until white reads on it,
+// no further; one a palette sets, kept.
+#test
+fn darkens_the_danger_fill_until_its_label_reads { mut t: Test } {
+    let light = ui::make_light_theme{}
+    // themes: a danger colour dark enough for on_accent is its own fill
+    @expect(&t, ui::get_danger_fill{ theme = light } == light.danger)
+    let dark = ui::make_dark_theme{}
+    let fill = ui::get_danger_fill{ theme = dark }
+    // themes: a light danger colour is moved towards the background, to a text's contrast
+    @expect(&t, fill != dark.danger and ui::get_contrast{ a = dark.on_accent, b = fill } >= 4.5)
+    // themes: by the first twentieth that gives it, not further
+    let mut k: u32 = 0
+    while k < 20 and ui::mix_color{ a = dark.danger, b = dark.background, amount = @as(f32, k) * 0.05 } != fill { k = k + 1 }
+    @require(&t, k > 0 and k < 20)
+    @expect(&t, ui::get_contrast{ a = dark.on_accent, b = ui::mix_color{ a = dark.danger, b = dark.background, amount = @as(f32, k - 1) * 0.05 } } < 4.5)
+    // themes: derive_theme fills it so, and keeps one that is set
+    @expect(&t, ui::derive_theme{ theme = dark }.danger_fill == fill)
+    let mut set = dark
+    set.danger_fill = ui::Color{ r = 185, g = 68, b = 61, .. }
+    @expect(&t, ui::derive_theme{ theme = set }.danger_fill == ui::Color{ r = 185, g = 68, b = 61, .. })
+}
+
+// (Review of M8 step 3, finding 5) A destructive button hovered and held keeps its label's
+// contrast: never less than at rest, and a text's (4.5) at least, in both palettes, in zultree's
+// dark one's #b9443d (whose hover a tenth towards white was 4.45), and with a dark label.
+#test
+fn keeps_the_danger_fills_contrast_hovered_and_pressed { mut t: Test } {
+    let mut set = ui::make_dark_theme{}
+    set.danger_fill = ui::Color{ r = 185, g = 68, b = 61, .. }
+    let mut dark_label = ui::make_light_theme{}
+    dark_label.on_accent = ui::Color{ r = 20, g = 20, b = 20, .. }
+    dark_label.danger_fill = ui::Color{ r = 255, g = 170, b = 160, .. }
+    for k in 0..4 {
+        let theme = match k { 0 => ui::make_dark_theme{}, 1 => ui::make_light_theme{}, 2 => set, else => dark_label }
+        let rest = ui::get_contrast{ a = theme.on_accent, b = ui::get_danger_fill{ theme } }
+        let hovered = ui::get_contrast{ a = theme.on_accent, b = ui::get_danger_hovered{ theme } }
+        let pressed = ui::get_contrast{ a = theme.on_accent, b = ui::get_danger_pressed{ theme } }
+        @expect(&t, rest >= 4.5)
+        @expect(&t, hovered >= rest and pressed >= hovered and hovered >= 4.5 and pressed >= 4.5)
+        // each state looks other than the rest
+        @expect(&t, ui::get_danger_hovered{ theme } != ui::get_danger_fill{ theme } and ui::get_danger_pressed{ theme } != ui::get_danger_hovered{ theme })
+    }
+    // their pairs are listed, so a program's palette test checks them
+    let mut pairs: [ui::CONTRAST_PAIRS]ui::ContrastPair
+    let n = ui::list_contrast_pairs{ theme = set, out = pairs[..] }
+    let mut listed: u32 = 0
+    for p in pairs[..n] { if p.what == "on_accent on danger_fill hovered" or p.what == "on_accent on danger_fill pressed" { listed = listed + 1 } }
+    @expect(&t, listed == 2)
 }
 
 // set_theme assigns the derived theme and keeps the font the program set.

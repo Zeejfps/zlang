@@ -5,14 +5,17 @@
 //
 //  - What happens: the slot goes back to how it was when the turn ended, and the turns after it
 //    stay in the transcript (an undo: back to how it was just before the revert).
-//  - A status area of a fixed height. At first what the server does first: what is there now is
-//    saved at a hidden ref, so this can be undone (ckpt.ctx: the files now, and any ignored file
-//    the revert writes over, at refs/agent-ckpt/<thread>/before-revert-<k>; ignored files left
-//    alone; the branch kept; nothing staged). While an agent's turn runs in the slot, in the
-//    warning colour, who runs which turn, and Revert is Stop turn N. While the server works, the
-//    step it said ("2 of 2 · restoring the checkpoint"), the buttons disabled. A refusal, the
-//    server's words in the danger colour.
-//  - Cancel, and Revert (filled in the danger colour).
+//  - A status area of a fixed height, tinted by what it says. At first, on the background (an
+//    inset in the dialog's surface), what the server does first: what is there now is saved at
+//    a hidden ref, so this can be undone (ckpt.ctx: the files now, and any ignored file the
+//    revert writes over, at refs/agent-ckpt/<thread>/before-revert-<k>; ignored files left
+//    alone; the branch kept; nothing staged). While an agent's turn runs in the slot, on the
+//    warning's surface, who runs which turn, and Revert is Stop turn N, outlined in the danger
+//    colour (a button of its own, not the revert). While the server works, on the info's
+//    surface, the step it said ("2 of 2 · restoring the checkpoint") over a bar of the steps
+//    done, the buttons disabled. A refusal, the server's words on the danger's surface.
+//  - Cancel, and Revert (filled in the theme's danger_fill, its label on_accent; darker hovered
+//    and held, so the label keeps its contrast).
 //
 // Once the server has reverted, the dialog closes, Changes shows all the thread's changes again,
 // and the transcript has the revert's line, with Undo (panels.ctx).
@@ -29,9 +32,11 @@ namespace desk {
         app.revert = RevertDialog{ open = true, thread, turn, undo, request = 0 }
     }
 
-    // The dialog's width and its status area's height, in lines.
+    // The dialog's width and its status area's height, in lines; a danger button's width, in
+    // text heights (room for Stop turn 10 in en-XA).
     const REVERT_WIDTH: f32 = 500.0
     const REVERT_STATUS_LINES: f32 = 4.0
+    const DANGER_BUTTON_WIDTH: f32 = 15.0
 
     fn show_revert_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.revert.open { return }
@@ -73,17 +78,15 @@ namespace desk {
             // The status area: what the server does, what runs, how it goes, or why it failed.
             let running = find_running_turn_of{ app, thread = dialog.thread }
             let failed = mine and r.done and r.error.len > 0
-            let mut color = t.text_muted
-            let mut icon = ui::lucide::history
+            let mut look = RevertLook{ icon = ui::lucide::history, color = t.text_muted, fill = t.background, .. }
             let status: []u8 = if working {
+                look = RevertLook{ icon = ui::lucide::hourglass, color = t.info, fill = ui::get_info_surface{ theme = t }, progress = get_revert_progress{ r } }
                 write_revert_step{ &ui, r, undo }
             } else if failed {
-                color = t.danger
-                icon = ui::lucide::triangle_alert
+                look = RevertLook{ icon = ui::lucide::circle_x, color = t.danger, fill = ui::get_danger_surface{ theme = t }, .. }
                 list::items{ list = r.error }
             } else if let run = running {
-                color = t.warning
-                icon = ui::lucide::triangle_alert
+                look = RevertLook{ icon = ui::lucide::triangle_alert, color = t.warning, fill = ui::get_warning_surface{ theme = t }, .. }
                 if run.turn > 0 {
                     let agents = list::items{ list = c.agents }
                     let who = write_agent_label{ &ui, agents, thread = dialog.thread.id, number = run.agent, kind = th.agent, several = has_several_agents{ agents, thread = dialog.thread.id } }
@@ -96,7 +99,7 @@ namespace desk {
                 ui::write_fmt{ &ui, text = tr::revert_saved{ lang, ref = rb[..n], _ } }
                 ui::take_text{ &ui }
             }
-            add_revert_status{ &ui, text = status, color, icon }
+            add_revert_status{ &ui, text = status, look }
             let buttons = begin_buttons{ &ui }
             if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = not working } { open = false }
             if let run = running {
@@ -105,11 +108,11 @@ namespace desk {
                     let label = ui::take_text{ &ui }
                     // A widget of its own: a press on Stop that ends over Revert (the turn having
                     // ended meanwhile) is no click on Revert.
-                    if add_danger_button{ &ui, label, id = "stop turn", enabled = true, icon = ui::lucide::square } { stop = run }
+                    if add_danger_button{ &ui, label, id = "stop turn", enabled = true, icon = ui::lucide::square, filled = false } { stop = run }
                 } else {
-                    _ = add_danger_button{ &ui, label = if undo { tr::undo_yes{ lang } } else { tr::revert_yes{ lang } }, id = "go", enabled = false, icon = ui::lucide::undo_2 }
+                    _ = add_danger_button{ &ui, label = if undo { tr::undo_yes{ lang } } else { tr::revert_yes{ lang } }, id = "go", enabled = false, icon = ui::lucide::undo_2, filled = true }
                 }
-            } else if add_danger_button{ &ui, label = if undo { tr::undo_yes{ lang } } else { tr::revert_yes{ lang } }, id = "go", enabled = not working, icon = ui::lucide::undo_2 } {
+            } else if add_danger_button{ &ui, label = if undo { tr::undo_yes{ lang } } else { tr::revert_yes{ lang } }, id = "go", enabled = not working, icon = ui::lucide::undo_2, filled = true } {
                 go = true
             }
             ui::end{ &ui, scope = buttons }
@@ -125,27 +128,58 @@ namespace desk {
         }
     }
 
-    // The status area: an icon and its words, of a fixed height.
-    fn add_revert_status { mut ui: ui::Ui, text: []u8, color: ui::Color, icon: ui::Icon } {
+    // How the status area shows what it says: its icon, its words' colour, its fill, and the
+    // share of the steps done (null: no bar).
+    struct RevertLook { icon: ui::Icon, color: ui::Color, fill: ui::Color, progress: ?f32 = null }
+
+    // The status area: an icon and its words on its fill, of a fixed height; while the server
+    // works, a bar of its steps under them.
+    fn add_revert_status { mut ui: ui::Ui, text: []u8, look: RevertLook } {
         let t = ui.theme
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * REVERT_STATUS_LINES * 1.3 }, gap = 8.0, align_y = ui::Align::start,
-            padding = ui::inset{ by = 8.0 }, fill = t.field, radius = ui::round{ radius = t.radius }, .. }, .. } }
-        ui::add_icon{ &ui, icon, size = t.font_size, color }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, overflow = ui::Overflow::ellipsis, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        ui::end{ &ui, scope = row }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * REVERT_STATUS_LINES * 1.3 }, gap = 8.0,
+            padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, fill = look.fill, radius = ui::round{ radius = t.radius + 2.0 }, .. }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::start, .. }, .. } }
+            ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ color = look.color, wrap = true, overflow = ui::Overflow::ellipsis, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = row }
+        }
+        if let part = look.progress {
+            // Under the words, as wide as they are (past the icon).
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = t.font_size + 8.0, .. }, .. }, .. } }
+            ui::add_progress{ &ui, value = part, opts = ui::Opts{ id = "revert progress", box = ui::Box{ width = ui::GROW, .. }, .. } }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = col }
     }
 
-    // A dialog's button filled in the danger colour, of a fixed width, an icon before its label.
+    // The share of a revert's steps done for its bar: the step under way counted half done
+    // ("2 of 2" is three quarters), none before the first.
+    fn get_revert_progress { r: client::Reverting } -> f32 {
+        if r.step == 0 or r.steps == 0 { return 0.0 }
+        return (@as(f32, @min(r.step, r.steps)) - 0.5) / @as(f32, r.steps)
+    }
+
+    // A dialog's button of the danger colour, of a fixed width, an icon before its label: filled
+    // in the theme's danger_fill, its label on_accent (a revert, a removal; hovered and held,
+    // ui's get_danger_hovered and get_danger_pressed, which keep the label's contrast), or
+    // outlined in the danger colour, its label in it (a stop: something else than what the
+    // dialog is for).
     // Whether it was clicked (or Enter and Space).
-    fn add_danger_button { mut ui: ui::Ui, label: []u8, id: []u8, enabled: bool, icon: ui::Icon } -> bool {
+    fn add_danger_button { mut ui: ui::Ui, label: []u8, id: []u8, enabled: bool, icon: ui::Icon, filled: bool } -> bool {
         let t = ui.theme
         let key = ui::make_id{ ui, name = id }
         let it = ui::press{ &ui, id = key, opts = ui::PressOpts{ enabled, .. } }
-        let fill = if not enabled { ui::mix_color{ a = t.danger, b = t.background, amount = 0.6 } } else if it.hovered { ui::mix_color{ a = t.danger, b = t.text, amount = 0.15 } } else { t.danger }
-        let text = if enabled { t.on_accent } else { ui::mix_color{ a = t.on_accent, b = t.background, amount = 0.4 } }
+        let base = ui::get_danger_fill{ theme = t }
+        let fill: ?ui::Color = if filled {
+            if not enabled { ui::mix_color{ a = base, b = t.background, amount = 0.6 } } else if it.held { ui::get_danger_pressed{ theme = t } } else if it.hovered { ui::get_danger_hovered{ theme = t } } else { base }
+        } else if enabled and it.hovered { ui::get_danger_surface{ theme = t } } else { null }
+        let ink = if filled { t.on_accent } else { t.danger }
+        let text = if enabled { ink } else { ui::mix_color{ a = ink, b = t.background, amount = 0.4 } }
+        let edge = if filled { 0.0 } else { t.border_width }
         let b = ui::begin_element{ &ui, id = key, axis = ui::Axis::row, box = ui::Box{
-            width = ui::fix{ size = t.font_size * 9.0 }, height = ui::fix{ size = t.control_height }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center,
-            fill, radius = ui::round{ radius = t.radius }, ..
+            width = ui::fix{ size = t.font_size * DANGER_BUTTON_WIDTH }, height = ui::fix{ size = t.control_height }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center,
+            padding = ui::Insets{ left = 8.0, right = 8.0, .. }, fill, border = ui::color_sides{ color = text }, border_width = ui::inset{ by = edge }, radius = ui::round{ radius = t.radius }, ..
         } }
         ui::add_icon{ &ui, icon, size = t.font_size * 0.85, color = text }
         ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }

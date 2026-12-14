@@ -673,26 +673,16 @@ changes-turn-item = Turn { $turn } · { $count ->
    *[other] { $count } files
 }
 changes-no-turns = No turn has changed files yet
-# The line under the pick for all changes: the branch the thread began from (or none known),
-# the commit, and how many files changed.
+# The line under the pick for all changes: the branch the thread began from (or none known)
+# and the commit; changes-count follows it, kept whole where the line is cut.
+changes-against = Against { $branch } at { $commit }, where the thread began
+changes-against-commit = Against { $commit }, where the thread began
+# The line under the pick for a turn: who ran it and your message that started it (with no
+# message, who ran it alone); changes-count follows it.
+changes-turn-line = { $who }: “{ $message }”
+# How many files changed, after the line under the pick.
 # @arg count: i64
-changes-against = Against { $branch } at { $commit }, where the thread began · { $count ->
-    [one] { $count } file
-   *[other] { $count } files
-}
-# @arg count: i64
-changes-against-commit = Against { $commit }, where the thread began · { $count ->
-    [one] { $count } file
-   *[other] { $count } files
-}
-# The line under the pick for a turn: who ran it, your message that started it, how many files.
-# @arg count: i64
-changes-turn-line = { $who }: “{ $message }” · { $count ->
-    [one] { $count } file
-   *[other] { $count } files
-}
-# @arg count: i64
-changes-turn-line-plain = { $who } · { $count ->
+changes-count = · { $count ->
     [one] { $count } file
    *[other] { $count } files
 }

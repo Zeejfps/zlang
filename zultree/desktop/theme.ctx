@@ -28,6 +28,7 @@ namespace desk {
         t.warning_surface = ui::Color{ r = 43, g = 38, b = 24, .. }     // #2b2618
         t.info_surface = ui::Color{ r = 30, g = 44, b = 72, .. }        // #1e2c48, your message
         t.danger_surface = ui::Color{ r = 58, g = 32, b = 35, .. }      // #3a2023, an error
+        t.danger_fill = ui::Color{ r = 185, g = 68, b = 61, .. }        // #b9443d, Revert
         t.diff_added = ui::Color{ r = 29, g = 51, b = 37, .. }          // #1d3325
         t.diff_removed = ui::Color{ r = 58, g = 32, b = 35, .. }        // #3a2023
         t.control_hovered = null

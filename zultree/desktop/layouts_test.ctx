@@ -72,6 +72,57 @@ fn makes_the_wireframes_layout { mut t: Test } {
     @expect(&t, r[changes].y == 0 and r[todos].h == 330 and r[todos].y + 330 == 860 and r[changes].y + r[changes].h < r[todos].y)
 }
 
+// The wireframes' MainDiff layout: Threads on the left; the thread group and a group kept for
+// threads side by side, of one width; Changes and Todos in one group under both, as wide as both,
+// Changes shown, 330 high. Switched to, the open threads go into the thread group, the other kept
+// empty ("No thread open"); a thread opened while it is focused goes there, and it is a group as
+// any other then; the thread group stays the left one.
+#test
+fn makes_the_side_by_side_layout { mut t: Test, mut mem: Mem } -> ! {
+    let layout = desk::make_side_by_side_layout{}
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    let threads = get_group_of{ layout, tab = desk::TAB_THREADS }
+    let bottom = get_group_of{ layout, tab = desk::TAB_CHANGES }
+    let left = desk::find_thread_group{ layout }
+    @require(&t, threads != ui::DOCK_NONE and bottom != ui::DOCK_NONE and left != ui::DOCK_NONE)
+    // Changes and Todos share the bottom group, Changes shown
+    @expect(&t, get_group_of{ layout, tab = desk::TAB_TODOS } == bottom and layout.nodes[bottom].shown == desk::TAB_CHANGES)
+    // the other group kept for threads: empty, kept, not the thread group
+    let mut right = ui::DOCK_NONE
+    for n at i in layout.nodes {
+        let g = @as(u8, i)
+        if n.kind == ui::DockKind::group and n.keep_when_empty and g != left { right = g }
+    }
+    @require(&t, right != ui::DOCK_NONE)
+    @expect(&t, ui::count_dock_tabs{ layout, group = left } == 0 and ui::count_dock_tabs{ layout, group = right } == 0)
+    let r = place_default{ layout }
+    // Threads 272 wide on the left, the whole height
+    @expect(&t, r[threads].x == 0 and r[threads].w == 272 and r[threads].h == 860)
+    // the two thread groups side by side at the top, of one width (a pixel apart at most)
+    @expect(&t, r[left].y == 0 and r[right].y == 0 and r[left].x + r[left].w < r[right].x and r[left].x > r[threads].x + r[threads].w)
+    @expect(&t, r[left].w - r[right].w <= 1 and r[right].w - r[left].w <= 1)
+    // the bottom group under both, from the left one's left to the right one's right, 330 high
+    @expect(&t, r[bottom].x == r[left].x and r[bottom].x + r[bottom].w == r[right].x + r[right].w and r[bottom].x + r[bottom].w == 1432)
+    @expect(&t, r[bottom].h == 330 and r[bottom].y + 330 == 860 and r[left].y + r[left].h < r[bottom].y)
+    // switched to: the threads in the thread group, the other kept empty
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    let focus = desk::Focus{ .. }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = A }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = B }
+    try list::push{ list = &layouts.named, item = desk::NamedLayout{ saved = layout, live = layout, .. } }
+    @require(&t, desk::switch_layout{ &layouts, at = 1 })
+    let now = desk::find_thread_group{ layout = layouts.layout }
+    @expect(&t, now == left and ui::count_dock_tabs{ layout = layouts.layout, group = left } == 2)
+    @expect(&t, ui::count_dock_tabs{ layout = layouts.layout, group = right } == 0 and layouts.layout.nodes[right].keep_when_empty)
+    // the right group focused, a thread opened there: an ordinary group then
+    let mut focused = desk::Focus{ .. }
+    _ = desk::note_focus{ focus = &focused, layout = layouts.layout, root = 0, focused = right }
+    @expect(&t, desk::open_tab{ layout = &layouts.layout, focus = focused, tab = C } == right)
+    @expect(&t, not layouts.layout.nodes[right].keep_when_empty and desk::find_thread_group{ layout = layouts.layout } == left)
+    @expect(&t, ui::find_dock_fault{ layout = layouts.layout } == ui::DockFault::none)
+}
+
 // Thread ids are any u64: two that differ only in a high bit have tabs of their own.
 #test
 fn gives_every_thread_a_tab_of_its_own { mut t: Test, mut mem: Mem } -> ! {
@@ -447,14 +498,17 @@ fn writes_a_turns_end_in_the_apps_words { mut t: Test } -> ! {
     @expect(&t, pseudo.len > 3 and pseudo[..3] == "⟦")
 }
 
-// The demo's saved layout, Review: well formed, Threads and Todos hidden, Changes 640 units wide
-// beside the thread group; Default stays the current one.
+// The demo's saved layouts, Review and Side by side: Review well formed, Threads and Todos
+// hidden, Changes 640 units wide beside the thread group; Side by side the wireframes' MainDiff
+// (below); Default stays the current one.
 #test
 fn makes_the_demos_review_layout { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_test_app{ heap = &h }
     try desk::add_demo_data{ &app, servers = 1, down = false }
-    @require(&t, app.layouts.named.len == 2)
+    @require(&t, app.layouts.named.len == 3)
+    let side = list::items{ list = app.layouts.named }[2]
+    @expect(&t, side.name[..side.name_len] == "Side by side" and side.saved == desk::make_side_by_side_layout{})
     let review = list::items{ list = app.layouts.named }[1]
     @expect(&t, review.name[..review.name_len] == "Review" and app.layouts.current == 0)
     let layout = review.saved
@@ -521,4 +575,28 @@ fn settles_the_thread_groups_after_a_windows_dock { mut t: Test, mut mem: Mem } 
     @expect(&t, desk::find_thread_group{ layout = app.layouts.layout } == back and app.dirty)
     @expect(&t, not ui::is_dock_group{ layout = app.layouts.layout, node = middle } or middle == back)
     @expect(&t, ui::find_dock_fault{ layout = app.layouts.layout } == ui::DockFault::none)
+}
+
+// (Review of M8 step 3, finding 4) The demo's layouts are each added by their own name (a
+// layout's id), whatever the settings read had saved: with Default and a user's Work, Review and
+// Side by side both come; again, nothing doubles; with one named Side by side already, that one
+// stays alone.
+#test
+fn adds_each_demo_layout_by_its_own_name { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    @require(&t, try desk::save_layout_as{ layouts = &app.layouts, name = "Work" })
+    try desk::add_demo_layouts{ &app }
+    @expect(&t, app.layouts.named.len == 4)
+    @expect(&t, desk::find_layout{ layouts = app.layouts, name = "Work" } == 1)
+    @expect(&t, desk::find_layout{ layouts = app.layouts, name = "Review" } != null and desk::find_layout{ layouts = app.layouts, name = "Side by side" } != null)
+    try desk::add_demo_layouts{ &app }
+    @expect(&t, app.layouts.named.len == 4)
+    let mut other = try make_test_app{ heap = &h }
+    @require(&t, try desk::save_layout_as{ layouts = &other.layouts, name = "Side by side" })
+    let mine = list::items{ list = other.layouts.named }[1].saved
+    try desk::add_demo_layouts{ app = &other }
+    @expect(&t, other.layouts.named.len == 3)
+    let at = desk::find_layout{ layouts = other.layouts, name = "Side by side" } ifnull 0
+    @expect(&t, at == 1 and list::items{ list = other.layouts.named }[1].saved == mine)
 }
