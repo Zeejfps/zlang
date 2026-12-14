@@ -28,8 +28,10 @@ namespace proto {
     // command's input are kinds of their own, an approval says why the agent asks and whether a
     // sub-agent asks, and a folder allowing it would let the agent write under; its answer says
     // who gave it, or why it was cancelled; a welcome says which
-    // device the connection is; a thread says the number of its latest approval.
-    const VERSION: u32 = 14
+    // device the connection is; a thread says the number of its latest approval. 15: the diff view
+    // (PLAN.md §6.5): a file's diff in pages, a file's modes, the branch a thread began from, a
+    // revert's progress, a revert undone, and a stop that names its turn.
+    const VERSION: u32 = 15
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -63,10 +65,12 @@ namespace proto {
         return null
     }
 
-    // The most files a `checkpoint` event or a `changes` answer lists, and the most bytes of a
-    // file's diff a `file_diff` answer holds.
+    // The most files a `checkpoint` event or a `changes` answer lists; the most bytes of a file's
+    // diff a `file_diff` answer holds (a page); and the most bytes of a file's diff the server
+    // pages out (a longer one is too large to show).
     const FILES_MOST: u32 = 1000
-    const DIFF_MOST: u32 = 262144
+    const DIFF_MOST: u32 = 1048576
+    const DIFF_SHOWN_MOST: u64 = 67108864
 
     // ---- client to server
 
@@ -129,8 +133,9 @@ namespace proto {
         change_agent{ request: u32, thread: u64, agent: u32, kind: ?Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
         // Follows a thread: every event after number `after`, then each new one.
         subscribe{ thread: u64, after: u64 },
-        // Stops agent `agent`'s running turn (PLAN.md §4.1). Messages waiting for it stay.
-        stop{ request: u32, thread: u64, agent: u32 },
+        // Stops agent `agent`'s running turn (PLAN.md §4.1). Messages waiting for it stay. `turn`:
+        // only if the turn it runs is that one (null: whichever runs).
+        stop{ request: u32, thread: u64, agent: u32, turn: ?u32 },
         // Takes your message `message` (its `user_text` event's number) out of those waiting for
         // the thread's agent, before the agent has it: its `message_removed` event says so. One
         // the agent has taken, or that ran, stays.
@@ -142,12 +147,15 @@ namespace proto {
         changes{ request: u32, thread: u64, turn: u32, first: u32 },
         // Asks for one file's diff between two states of the thread, `from` and `to` as a
         // `changes` answer or a `checkpoint` event gave them: the file at `path`, and `old` its
-        // path in `from` when it was renamed ("" otherwise). Answered `file_diff`.
-        file_diff{ request: u32, thread: u64, from: []u8, to: []u8, path: []u8, old: []u8 },
+        // path in `from` when it was renamed ("" otherwise); its page from byte `at` of the
+        // whole diff (null: 0). Answered `file_diff`.
+        file_diff{ request: u32, thread: u64, from: []u8, to: []u8, path: []u8, old: []u8, at: ?u64 },
         // Reverts the thread's files to how its checkpoint of turn `turn` has them (0: as the
-        // thread started). `sure`: the answer yes to the reply's revert question; without it the
-        // server only checks that it can, and asks.
-        revert{ request: u32, thread: u64, turn: u32, sure: bool },
+        // thread started), or, with `undo`, puts back the files the `reverted` event numbered
+        // `undo` saved before it (its `saved`; `turn` is then that event's). `sure`: the answer
+        // yes to the reply's revert question; without it the server only checks that it can, and
+        // asks. Sure, the server sends `progress` as it goes, then the reply.
+        revert{ request: u32, thread: u64, turn: u32, sure: bool, undo: ?u64 },
         // Changes the mode of the thread's agent `agent` (PLAN.md §4.9), from its next turn on.
         set_mode{ request: u32, thread: u64, agent: u32, mode: Mode },
         // Answers the thread's waiting approval `approval` (an `approval` event's): allow once,
@@ -236,12 +244,18 @@ namespace proto {
         models{ agent: Agent, models: []Model },
         // The answer to `changes`: what the thread changed between the states `from` and `to`
         // (commit or tree ids, for file_diff), the files from the `first` on (at most FILES_MOST),
-        // and how many in all.
-        changes{ request: u32, thread: u64, turn: u32, from: []u8, to: []u8, files: []FileChange, first: u32, count: u32 },
-        // The answer to `file_diff`: the file's unified diff (git's), at most DIFF_MOST bytes of
-        // it, cut where a line ends; `size`: how long it is whole; `binary`: git shows no lines
-        // of it.
-        file_diff{ request: u32, thread: u64, path: []u8, text: []u8, size: u64, binary: bool },
+        // and how many in all; for all of them (turn 0), the branch the thread's branch was made
+        // from, or its commit where it was made from no branch (`branch`; null: not known, a
+        // thread from before protocol 15).
+        changes{ request: u32, thread: u64, turn: u32, from: []u8, to: []u8, files: []FileChange, first: u32, count: u32, branch: ?[]u8 },
+        // The answer to `file_diff`: a page of the file's unified diff (git's), from byte `at`
+        // (null: 0) to byte `next` (null: the end) of the whole, at most DIFF_MOST bytes, cut
+        // where a line ends, or inside a line longer than a page where a character starts;
+        // `size`: how long it is whole; `binary`: git shows no lines of it. A diff longer than
+        // DIFF_SHOWN_MOST has no pages past it.
+        file_diff{ request: u32, thread: u64, path: []u8, text: []u8, size: u64, binary: bool, at: ?u64, next: ?u64 },
+        // How a sure revert (or its undo) goes: step `step` of `steps` has begun, doing `doing`.
+        progress{ request: u32, step: u32, steps: u32, doing: RevertStep },
         // The answer to `devices`: the paired devices, in the order they paired.
         devices{ request: u32, devices: []Device },
         // A project's todo lists whole, as they are at `version`, in pieces of at most about
@@ -422,9 +436,16 @@ namespace proto {
     struct Device { id: u32, name: []u8, added: u64, seen: u64 = 0, you: bool = false }
 
     // A file a turn or a thread changed: its path (after a rename, its new one), its path before
-    // a rename (`old`), how, and how many lines were added and removed (none for a binary file).
+    // a rename (`old`), how, how many lines were added and removed (none for a binary file), and
+    // its mode before and after as git writes them (0o100644 a file, 0o100755 one that runs,
+    // 0o120000 a link; 0: none, a file added or deleted, or a checkpoint from before protocol 15).
     #json_gen::codec
-    struct FileChange { path: []u8, old: []u8 = "", status: FileStatus, added: u32 = 0, removed: u32 = 0, binary: bool = false }
+    struct FileChange { path: []u8, old: []u8 = "", status: FileStatus, added: u32 = 0, removed: u32 = 0, binary: bool = false, old_mode: u32 = 0, new_mode: u32 = 0 }
+
+    // What a revert is doing (a `progress`'s): the agents' processes closing, the files as they
+    // are saved, the checkpoint's (or the saved) files written.
+    #json_gen::codec
+    enum RevertStep: u8 { closing, saving, restoring, unknown }
 
     #json_gen::codec
     enum FileStatus: u8 { added, modified, deleted, renamed, unknown }
@@ -590,8 +611,9 @@ namespace proto {
         checkpoint{ turn: u32, base: []u8, commit: []u8, files: []FileChange, count: u32, error: ?[]u8 },
         // The thread's files were reverted to its checkpoint of turn `turn` (0: as the thread
         // started), the commit `commit`; what they were before is the commit `saved`, kept at the
-        // hidden ref `ref`.
-        reverted{ turn: u32, commit: []u8, saved: []u8, ref: []u8 },
+        // hidden ref `ref`. `undo`: the `reverted` event this one undid (null: none), its files put
+        // back as that one saved them (`commit` its `saved`; `turn` its turn).
+        reverted{ turn: u32, commit: []u8, saved: []u8, ref: []u8, undo: ?u64 },
         // The agent's mode (PLAN.md §4.9), from its next turn on: as the thread starts, and each
         // time it changes.
         mode{ mode: Mode },

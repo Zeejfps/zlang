@@ -291,7 +291,7 @@ namespace agent_tests {
         try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = utf8::view{ b = tb }.bytes
         try client::make_dirs{ &fs, dir }
-        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0 }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0, branch = "" }
 
         {
             let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }

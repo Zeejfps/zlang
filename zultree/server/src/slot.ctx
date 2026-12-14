@@ -44,8 +44,10 @@ namespace slot {
 
     // What git or a script said: its exit code, its output (git's standard output, then its
     // error) as much of it as fits, how much of that is standard output, how many lines its
-    // standard output had, all of it, a hash of all of it (FNV-1a), and its size.
-    struct Said { code: i32, out: [4096]u8, len: usize, stdout_len: usize = 0, lines: u32 = 0, hash: u64 = 0, size: u64 = 0 }
+    // standard output had, all of it, a hash of all of it (FNV-1a), and its size. `capped`: its
+    // standard output is read only until `whole` holds `most` bytes, and git is then ended
+    // (read_capped); `cut`: it was (`size` is then what was read).
+    struct Said { code: i32, out: [4096]u8, len: usize, stdout_len: usize = 0, lines: u32 = 0, hash: u64 = 0, size: u64 = 0, capped: bool = false, cut: bool = false }
 
     // A git command that failed: which step, and `said` holds what git said.
     error git_failed{ step: []u8 }
@@ -135,6 +137,17 @@ namespace slot {
         if said.code != 0 { return git_failed{ step = name } }
     }
 
+    // read_step, git's output read only until `whole` holds `most` bytes: git is then ended, its
+    // output past them never read (`said.cut`, `said.size` the bytes read).
+    fn read_capped { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut whole: list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        said.capped = true
+        said.cut = false
+        let read = read_git{ &proc, &fs, dir, args, &whole, most, &said }
+        said.capped = false
+        if read is err{ error } { return error }
+        if said.code != 0 and not said.cut { return git_failed{ step = name } }
+    }
+
     // git as run_git says, its standard input `input` where there is one (else none).
     fn spawn_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, env: [][]u8, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
         let mut argv: [27][]u8
@@ -173,6 +186,12 @@ namespace slot {
         said.size = 0
         if let out = child.stdout { read_stdout{ &proc, pipe = out, whole, most, &said } iferr err{ error } { return kill_child{ &proc, &child, error } } }
         said.stdout_len = said.len
+        if said.cut {
+            // Read as far as asked: git ended, what it would write past it never read.
+            _ = end_child{ &proc, &child }
+            said.code = 0
+            return
+        }
         said.code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, &child, error } }
         // git wrote through a copy of the handle, which shares its position: back to the start.
         try fs::seek{ &fs, file = err, offset = 0 }
@@ -257,6 +276,11 @@ namespace slot {
                 let k = @min(n, room)
                 try list::reserve{ list = w, extra = k }
                 for c in chunk[..k] { try list::push{ list = w, item = c } }
+                if said.capped and w.len >= most {
+                    said.cut = true
+                    said.size = @as(u64, w.len)
+                    return
+                }
             }
             for c in chunk[..n] {
                 if c == '\n' { add_line{ &said } }

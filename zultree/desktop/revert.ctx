@@ -1,0 +1,235 @@
+// The revert dialog (PLAN.md §6.5): "Revert to the end of turn 7?", or "Undo the revert to the
+// end of turn 7?", opened by a turn's Revert to the end of this turn… in the transcript, by
+// Changes' Revert… while it shows a turn, and by a revert's Undo in the transcript. Of one fixed
+// size whatever it says:
+//
+//  - What happens: the slot goes back to how it was when the turn ended, and the turns after it
+//    stay in the transcript (an undo: back to how it was just before the revert).
+//  - A status area of a fixed height. At first what the server does first: what is there now is
+//    saved at a hidden ref, so this can be undone (ckpt.ctx: the files now, and any ignored file
+//    the revert writes over, at refs/agent-ckpt/<thread>/before-revert-<k>; ignored files left
+//    alone; the branch kept; nothing staged). While an agent's turn runs in the slot, in the
+//    warning colour, who runs which turn, and Revert is Stop turn N. While the server works, the
+//    step it said ("2 of 2 · restoring the checkpoint"), the buttons disabled. A refusal, the
+//    server's words in the danger colour.
+//  - Cancel, and Revert (filled in the danger colour).
+//
+// Once the server has reverted, the dialog closes, Changes shows all the thread's changes again,
+// and the transcript has the revert's line, with Undo (panels.ctx).
+
+use std::{Mem, list, sync}
+
+namespace desk {
+    // The dialog: whether it is open, the thread, the turn, the revert it undoes (its `reverted`
+    // event's number; 0: none), and the request the dialog sent (0: none yet), whose progress and
+    // reply it shows.
+    struct RevertDialog { open: bool = false, thread: u64 = 0, turn: u32 = 0, undo: u64 = 0, request: u32 = 0 }
+
+    fn open_revert { mut app: App, thread: u64, turn: u32, undo: u64 } {
+        app.revert = RevertDialog{ open = true, thread, turn, undo, request = 0 }
+    }
+
+    // The dialog's width and its status area's height, in lines.
+    const REVERT_WIDTH: f32 = 500.0
+    const REVERT_STATUS_LINES: f32 = 4.0
+
+    fn show_revert_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        if not app.revert.open { return }
+        if app.demo {
+            step_demo_revert{ &app } iferr {}
+            answer_demo_asks{ &app, &mailbox, &mem } iferr {}
+            if app.client.reverting.request != 0 and not app.client.reverting.done { ui::set_animating{ &ui } }
+        }
+        let t = ui.theme
+        let lang = ui.lang
+        let dialog = app.revert
+        let th = find_thread{ client = app.client, id = dialog.thread } ifnull {
+            app.revert.open = false
+            return
+        }
+        let r = app.client.reverting
+        let mine = dialog.request != 0 and r.request == dialog.request
+        // Done: closed, and Changes shows all the thread's changes again.
+        if mine and r.done and r.error.len == 0 {
+            app.revert.open = false
+            client::ask_changes{ client = &app.client, &mailbox, &mem, thread = dialog.thread, turn = 0 } iferr {}
+            app.changes.asked_for = dialog.thread
+            return
+        }
+        let undo = dialog.undo > 0
+        if undo { ui::write_fmt{ &ui, text = tr::undo_title{ lang, turn = @as(i64, dialog.turn), _ } } } else { ui::write_fmt{ &ui, text = tr::revert_title{ lang, turn = @as(i64, dialog.turn), _ } } }
+        let title = ui::take_text{ &ui }
+        let mut open = true
+        let working = mine and not r.done
+        let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id = "revert", box = get_dialog_box{ width = REVERT_WIDTH }, .. } }
+        let mut go = false
+        let mut stop: ?Running = null
+        if d.open {
+            let slot = get_slot_name{ path = if let s = find_thread_slot{ c = app.client, th } { list::items{ list = s.path } } else { "" } }
+            let text = write_revert_text{ &ui, app, thread = dialog.thread, turn = dialog.turn, slot, undo }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 3.0 }, .. } }
+            // The status area: what the server does, what runs, how it goes, or why it failed.
+            let running = find_running_turn_of{ app, thread = dialog.thread }
+            let failed = mine and r.done and r.error.len > 0
+            let mut color = t.text_muted
+            let mut icon = ui::lucide::history
+            let status: []u8 = if working {
+                write_revert_step{ &ui, r, undo }
+            } else if failed {
+                color = t.danger
+                icon = ui::lucide::triangle_alert
+                list::items{ list = r.error }
+            } else if let run = running {
+                color = t.warning
+                icon = ui::lucide::triangle_alert
+                if run.turn > 0 {
+                    let agents = list::items{ list = app.client.agents }
+                    let who = write_agent_label{ &ui, agents, thread = dialog.thread, number = run.agent, kind = th.agent, several = has_several_agents{ agents, thread = dialog.thread } }
+                    ui::write_fmt{ &ui, text = tr::revert_running{ lang, who, turn = @as(i64, run.turn), _ } }
+                    ui::take_text{ &ui }
+                } else { tr::revert_busy{ lang } }
+            } else {
+                let mut rb: [64]u8
+                let n = write_saved_ref{ thread = dialog.thread, into = rb[..] }
+                ui::write_fmt{ &ui, text = tr::revert_saved{ lang, ref = rb[..n], _ } }
+                ui::take_text{ &ui }
+            }
+            add_revert_status{ &ui, text = status, color, icon }
+            let buttons = begin_buttons{ &ui }
+            if add_fixed_button{ &ui, label = tr::button_cancel{ lang }, id = "cancel", enabled = not working } { open = false }
+            if let run = running {
+                if run.turn > 0 and not working {
+                    ui::write_fmt{ &ui, text = tr::revert_stop{ lang, turn = @as(i64, run.turn), _ } }
+                    let label = ui::take_text{ &ui }
+                    // A widget of its own: a press on Stop that ends over Revert (the turn having
+                    // ended meanwhile) is no click on Revert.
+                    if add_danger_button{ &ui, label, id = "stop turn", enabled = true, icon = ui::lucide::square } { stop = run }
+                } else {
+                    _ = add_danger_button{ &ui, label = if undo { tr::undo_yes{ lang } } else { tr::revert_yes{ lang } }, id = "go", enabled = false, icon = ui::lucide::undo_2 }
+                }
+            } else if add_danger_button{ &ui, label = if undo { tr::undo_yes{ lang } } else { tr::revert_yes{ lang } }, id = "go", enabled = not working, icon = ui::lucide::undo_2 } {
+                go = true
+            }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+        // Closed while the server works: it goes on, the dialog no more.
+        if not open { app.revert.open = false }
+        // Stop names its turn: the server stops it only if it still runs, never the agent's next.
+        if let run = stop { client::ask_stop_turn{ client = &app.client, &mailbox, &mem, thread = dialog.thread, agent = run.agent, turn = run.turn } iferr {} }
+        if go {
+            client::send_revert{ client = &app.client, &mailbox, &mem, thread = dialog.thread, turn = dialog.turn, undo = dialog.undo } iferr { return }
+            app.revert.request = app.client.reverting.request
+        }
+    }
+
+    // The status area: an icon and its words, of a fixed height.
+    fn add_revert_status { mut ui: ui::Ui, text: []u8, color: ui::Color, icon: ui::Icon } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * REVERT_STATUS_LINES * 1.3 }, gap = 8.0, align_y = ui::Align::start,
+            padding = ui::inset{ by = 8.0 }, fill = t.field, radius = ui::round{ radius = t.radius }, .. }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size, color }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, overflow = ui::Overflow::ellipsis, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A dialog's button filled in the danger colour, of a fixed width, an icon before its label.
+    // Whether it was clicked (or Enter and Space).
+    fn add_danger_button { mut ui: ui::Ui, label: []u8, id: []u8, enabled: bool, icon: ui::Icon } -> bool {
+        let t = ui.theme
+        let key = ui::make_id{ ui, name = id }
+        let it = ui::press{ &ui, id = key, opts = ui::PressOpts{ enabled, .. } }
+        let fill = if not enabled { ui::mix_color{ a = t.danger, b = t.background, amount = 0.6 } } else if it.hovered { ui::mix_color{ a = t.danger, b = t.text, amount = 0.15 } } else { t.danger }
+        let text = if enabled { t.on_accent } else { ui::mix_color{ a = t.on_accent, b = t.background, amount = 0.4 } }
+        let b = ui::begin_element{ &ui, id = key, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = t.font_size * 9.0 }, height = ui::fix{ size = t.control_height }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.85, color = text }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id = key, role = ui::Role::button, label = id, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // What the revert does, in the frame's text: the slot, the turn, the turns after it that stay.
+    fn write_revert_text { mut ui: ui::Ui, app: App, thread: u64, turn: u32, slot: []u8, undo: bool } -> []u8 {
+        let lang = ui.lang
+        if undo {
+            ui::write_fmt{ &ui, text = tr::undo_text{ lang, slot, _ } }
+            return ui::take_text{ &ui }
+        }
+        let last = find_last_turn{ app, thread }
+        let after: i64 = if last > turn { @as(i64, last - turn) } else { 0 }
+        ui::write_fmt{ &ui, text = tr::revert_text{ lang, turn = @as(i64, turn), slot, after, from = @as(i64, turn) + 1, to = @as(i64, last), _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A step of the revert under way, in the frame's text: "2 of 2 · restoring the checkpoint",
+    // or that it has begun.
+    fn write_revert_step { mut ui: ui::Ui, r: client::Reverting, undo: bool } -> []u8 {
+        let lang = ui.lang
+        if r.step == 0 { return tr::revert_starting{ lang } }
+        let doing = match r.doing { closing => tr::revert_closing{ lang }, saving => tr::revert_saving{ lang }, else => if undo { tr::undo_restoring{ lang } } else { tr::revert_restoring{ lang } } }
+        ui::write_fmt{ &ui, text = tr::revert_step{ lang, step = @as(i64, r.step), steps = @as(i64, r.steps), doing, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // The hidden refs a revert saves at, refs/agent-ckpt/THREAD/before-revert-…, into `into`.
+    fn write_saved_ref { thread: u64, into: []mut u8 } -> usize {
+        let mut f = std::fixed::new{ buf = into }
+        let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+        std::utf8::push_fmt{ &b, text = @fmt("refs/agent-ckpt/{}/before-revert-…", thread) } iferr {}
+        return std::utf8::view{ b }.bytes.len
+    }
+
+    // A slot's folder's last two names (`zlang-pool/1`), what the dialog calls it.
+    fn get_slot_name { path: []u8 } -> []u8 from path {
+        let mut seen: u32 = 0
+        let mut k = path.len
+        while k > 0 {
+            let c = path[k - 1]
+            if c == '/' or c == '\\' {
+                seen = seen + 1
+                if seen == 2 { return path[k..] }
+            }
+            k = k - 1
+        }
+        return path
+    }
+
+    // The thread's last turn, as its transcript has it (0: none).
+    fn find_last_turn { app: App, thread: u64 } -> u32 {
+        let tr = client::find_transcript{ client = app.client, thread } ifnull { return 0 }
+        let entries = list::items{ list = tr.entries }
+        let mut i = entries.len
+        while i > 0 {
+            i = i - 1
+            if entries[i].kind == client::Kind::turn_start { return entries[i].item }
+        }
+        return 0
+    }
+
+    // An agent's turn that runs in the thread's slot: its agent, its name as the transcript
+    // shows it, and its turn (0: work of the slot's that isn't a turn of the thread's own, as a
+    // thread working in its slot).
+    struct Running { agent: u32 = 0, turn: u32 = 0 }
+
+    fn find_running_turn_of { app: App, thread: u64 } -> ?Running {
+        let agents = list::items{ list = app.client.agents }
+        let th = find_thread{ client = app.client, id = thread } ifnull { return null }
+        if th.running {
+            for a in agents {
+                if a.thread != thread or not a.running { continue }
+                let turn = if let tr = client::find_transcript{ client = app.client, thread } { client::find_running_turn{ entries = tr.entries, agent = a.number } } else { 0 }
+                return Running{ agent = a.number, turn }
+            }
+            return Running{ .. }
+        }
+        // A thread that works in this one's slot.
+        for g in list::items{ list = app.client.threads } { if g.host == thread and g.running and not g.archived { return Running{ .. } } }
+        return null
+    }
+
+}

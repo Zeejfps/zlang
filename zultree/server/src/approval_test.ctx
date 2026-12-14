@@ -512,7 +512,7 @@ namespace approval_tests {
         try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = utf8::view{ b = tb }.bytes
         try client::make_dirs{ &fs, dir }
-        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0 }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0, branch = "" }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &fb, text = @fmt("{}/paused_ask.jsonl", data) }
         let file = utf8::view{ b = fb }.bytes
@@ -897,7 +897,7 @@ namespace approval_tests {
             try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/{}", data, n) }
             let dir = utf8::view{ b = tb }.bytes
             try client::make_dirs{ &fs, dir }
-            try store::write_meta{ &threads, &fs, &mem, dir, id = @as(u64, n), project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::plan, parent = 0, host = 0 }
+            try store::write_meta{ &threads, &fs, &mem, dir, id = @as(u64, n), project = 0, agent = proto::Agent::claude, cwd = dir, mode = proto::Mode::plan, parent = 0, host = 0, branch = "" }
         }
         let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &eb, text = @fmt("{}/threads/2/events.jsonl", data) }

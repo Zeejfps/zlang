@@ -251,7 +251,7 @@ namespace ui {
             selected = if focused { text::Word{ start = field::get_lo{ f }, end = field::get_hi{ f } } } else { text::Word{ start = 0, end = 0 } },
             line_ends = true,
             caret = f.caret, up = edit.up, shown = focused and f.caret == f.anchor and field::is_caret_shown{ f, now },
-            width = f.caret_w, color = t.text, hint = if shown.len == 0 { rules.hint } else { "" }, hint_color = t.text_muted, diff = false,
+            width = f.caret_w, color = t.text, hint = if shown.len == 0 { rules.hint } else { "" }, hint_color = t.text_muted, diff = false, ..
         }
         add_edited_text{ &ui, id = text_id, text = shown, style = look.style, box = Box{ width = GROW, .. }, lines = &edit.lines, version = edit.version, marks }
         end{ &ui, scope = scroll }

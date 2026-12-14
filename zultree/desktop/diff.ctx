@@ -1,0 +1,234 @@
+// A file's diff as the Changes panel shows it (PLAN.md §6.5), made of the client's text of it
+// (client::Diff: git's unified diff, its pages one after another) as its pages come, each line
+// read once: the text the view draws (`code`: each line's code without its `+`, `-` or space,
+// tabs as spaces to the next stop of four, carriage returns at line ends left out; a hunk's
+// header and a note whole), a paragraph a line (ui::DiffPara: its look and its old and new line
+// numbers), and its code spans, coloured by the file's language (syntax/, by its path's
+// extension): the lines a side has, carried from one to the next on that side (a context line
+// on both), from a hunk's start afresh. The headers before the first hunk (`diff --git`, the
+// modes, the rename, `---`, `+++`) say nothing the file's line doesn't, and aren't shown; git's
+// `Binary files ... differ` is noted. A page that ends inside a line leaves that line for the
+// next; the last page's last line is read once the diff is whole.
+//
+// A frame draws only the lines in view (ui::add_selectable_diff_view, ui/PLAN.md §12.11), so a
+// diff of any length costs a frame what shows; reading costs each line once.
+
+use std::{heap, list}
+
+namespace desk {
+    const TAB_STOP: usize = 4
+
+    // A file's diff, read: which changes request and file it is of, how many bytes of the
+    // client's text are read (whole lines), the text shown with its paragraphs, spans and hunks
+    // (each hunk's header's paragraph), the file's language, where each side's next line number is
+    // and the lexers' states, whether a hunk has begun, the largest line number a hunk's header
+    // names (`most`, the gutter's digits), whether git said the file is binary, how far the text
+    // was looked through for a line's end (`scanned`: a line longer than what came is looked
+    // through once, not again at each look); and its view:
+    // the text's line breaks, its rows (a header and the text), its selection, and `version`,
+    // which counts the text's growth.
+    struct DiffDoc {
+        request: u32, file: u32, read: usize,
+        code: list::List(u8, heap::Heap), paras: list::List(ui::DiffPara, heap::Heap), spans: list::List(ui::CodeSpan, heap::Heap),
+        hunks: list::List(u32, heap::Heap),
+        lang: syntax::Lang, old_line: u32 = 0, new_line: u32 = 0, old_state: syntax::State = syntax::State{ .. }, new_state: syntax::State = syntax::State{ .. },
+        in_hunk: bool = false, most: u32 = 0, binary: bool = false, scanned: usize = 0,
+        lines: ui::TextLines, rows: ui::RowCache, select: ui::TextSelection, version: u32 = 1,
+    }
+
+    fn make_diff_doc { heap: *mut heap::Heap, request: u32, file: u32, path: []u8 } -> DiffDoc {
+        return DiffDoc{
+            request, file, read = 0,
+            code = list::new(u8){ realloc = heap::alloc, heap }, paras = list::new(ui::DiffPara){ realloc = heap::alloc, heap },
+            spans = list::new(ui::CodeSpan){ realloc = heap::alloc, heap }, hunks = list::new(u32){ realloc = heap::alloc, heap },
+            lang = syntax::find_lang_for_path{ path },
+            lines = ui::make_text_lines{ heap }, rows = ui::make_row_cache{ heap, guess = 24.0, follow = false }, select = ui::make_text_selection{}, ..
+        }
+    }
+
+    fn free_diff_doc { mut doc: DiffDoc } {
+        list::free{ list = &doc.code }
+        list::free{ list = &doc.paras }
+        list::free{ list = &doc.spans }
+        list::free{ list = &doc.hunks }
+        ui::free_text_lines{ lines = &doc.lines }
+        ui::free_row_cache{ rows = &doc.rows }
+    }
+
+    // Reads what came of the diff's text since: its whole lines, and with `whole` (no page is
+    // to come) its last line too. Whether the text shown grew.
+    fn read_diff_doc { mut doc: DiffDoc, text: []u8, whole: bool } -> bool {
+        let paras = doc.paras.len
+        let mut at = doc.read
+        while at < text.len {
+            // A line's end looked for from where the last look stopped.
+            let mut end = @max(at, @min(doc.scanned, text.len))
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            doc.scanned = end
+            if end == text.len and not whole { break }
+            read_diff_line{ &doc, line = text[at..end] } iferr { break }
+            at = if end < text.len { end + 1 } else { end }
+            doc.read = at
+        }
+        if doc.paras.len == paras { return false }
+        doc.version = doc.version +% 1
+        return true
+    }
+
+    // One line of git's diff, its line feed left out.
+    fn read_diff_line { mut doc: DiffDoc, line: []u8 } -> ! {
+        let mut l = line
+        if l.len > 0 and l[l.len - 1] == '\r' { l = l[..l.len - 1] }
+        if l.len >= 2 and l[0] == '@' and l[1] == '@' {
+            try add_hunk{ &doc, line = l }
+            return
+        }
+        if not doc.in_hunk {
+            if l.len >= 13 and l[..13] == "Binary files " { doc.binary = true }
+            if l.len >= 15 and l[..15] == "GIT binary patch" { doc.binary = true }
+            return
+        }
+        if l.len == 0 {
+            // A context line that lost its space (an editor's trailing whitespace trimmed).
+            try add_code{ &doc, kind = ui::DiffLine::context, code = l }
+            return
+        }
+        match l[0] {
+            '+' => { try add_code{ &doc, kind = ui::DiffLine::added, code = l[1..] } }
+            '-' => { try add_code{ &doc, kind = ui::DiffLine::removed, code = l[1..] } }
+            ' ' => { try add_code{ &doc, kind = ui::DiffLine::context, code = l[1..] } }
+            '\\' => {
+                let start = try begin_para{ &doc }
+                try push_bytes_expanded{ list = &doc.code, bytes = l }
+                try list::push{ list = &doc.paras, item = ui::DiffPara{ start, kind = ui::DiffLine::note, .. } }
+            }
+            else => { try add_code{ &doc, kind = ui::DiffLine::context, code = l } }
+        }
+    }
+
+    // The next paragraph's start: a line feed after the one before.
+    fn begin_para { mut doc: DiffDoc } -> !u32 {
+        if doc.paras.len > 0 { try list::push{ list = &doc.code, item = '\n' } }
+        return @as(u32, doc.code.len)
+    }
+
+    // A hunk's header, `@@ -OLD[,N] +NEW[,M] @@ CONTEXT`: its lines' numbers from there, both
+    // sides' colouring afresh; the header whole, its `@@` part in the meta colour, its context
+    // (git's guess of the function it is in) coloured as code.
+    fn add_hunk { mut doc: DiffDoc, line: []u8 } -> ! {
+        let start = try begin_para{ &doc }
+        try push_bytes_expanded{ list = &doc.code, bytes = line }
+        let index = @as(u32, doc.paras.len)
+        try list::push{ list = &doc.paras, item = ui::DiffPara{ start, kind = ui::DiffLine::hunk, .. } }
+        try list::push{ list = &doc.hunks, item = index }
+        doc.in_hunk = true
+        doc.old_state = syntax::State{ .. }
+        doc.new_state = syntax::State{ .. }
+        // The numbers.
+        let mut at: usize = 2
+        let old = read_hunk_range{ line, &at, sign = '-' }
+        let new = read_hunk_range{ line, &at, sign = '+' }
+        doc.old_line = old.start
+        doc.new_line = new.start
+        doc.most = @max(doc.most, @max(old.start +% old.count, new.start +% new.count))
+        // The `@@ ... @@` part, then the context.
+        let code: []u8 = list::items{ list = doc.code }
+        let text = code[start..]
+        let mut close: usize = 2
+        while close + 1 < text.len and not (text[close] == '@' and text[close + 1] == '@') { close = close + 1 }
+        let meta_end = if close + 1 < text.len { close + 2 } else { text.len }
+        try list::push{ list = &doc.spans, item = ui::CodeSpan{ start, end = start + @as(u32, meta_end), role = ui::CodeRole::meta } }
+        if meta_end < text.len and doc.lang != syntax::Lang::plain {
+            _ = syntax::lex_line{ lang = doc.lang, line = text[meta_end..], state = syntax::State{ .. }, put = add_span{ spans = &doc.spans, base = start + @as(u32, meta_end), _ } }
+        }
+    }
+
+    // A hunk header's range after `sign`: its first line and how many lines (1 when it says none).
+    struct HunkRange { start: u32 = 0, count: u32 = 1 }
+
+    fn read_hunk_range { line: []u8, mut at: usize, sign: u8 } -> HunkRange {
+        while at < line.len and line[at] != sign { at = at + 1 }
+        if at >= line.len { return HunkRange{ .. } }
+        at = at + 1
+        let mut r = HunkRange{ .. }
+        r.start = read_number{ line, &at }
+        if at < line.len and line[at] == ',' {
+            at = at + 1
+            r.count = read_number{ line, &at }
+        }
+        return r
+    }
+
+    fn read_number { line: []u8, mut at: usize } -> u32 {
+        let mut n: u64 = 0
+        while at < line.len and line[at] >= '0' and line[at] <= '9' {
+            if n < 4294967295 { n = @min(n * 10 + @as(u64, line[at] - '0'), 4294967295) }
+            at = at + 1
+        }
+        return @as(u32, n)
+    }
+
+    // A line of code on its side or both: its numbers, its code coloured from its side's state.
+    fn add_code { mut doc: DiffDoc, kind: ui::DiffLine, code: []u8 } -> ! {
+        let start = try begin_para{ &doc }
+        try push_bytes_expanded{ list = &doc.code, bytes = code }
+        let mut p = ui::DiffPara{ start, kind, .. }
+        if kind != ui::DiffLine::added {
+            p.old = doc.old_line
+            doc.old_line = doc.old_line +% 1
+        }
+        if kind != ui::DiffLine::removed {
+            p.new = doc.new_line
+            doc.new_line = doc.new_line +% 1
+        }
+        try list::push{ list = &doc.paras, item = p }
+        if doc.lang == syntax::Lang::plain { return }
+        let shown: []u8 = list::items{ list = doc.code }[start..]
+        let put = add_span{ spans = &doc.spans, base = start, _ }
+        match kind {
+            removed => { doc.old_state = syntax::lex_line{ lang = doc.lang, line = shown, state = doc.old_state, put } }
+            added => { doc.new_state = syntax::lex_line{ lang = doc.lang, line = shown, state = doc.new_state, put } }
+            else => {
+                // Both sides read it, each from its own state: the spans are the new side's.
+                doc.new_state = syntax::lex_line{ lang = doc.lang, line = shown, state = doc.new_state, put }
+                doc.old_state = syntax::lex_line{ lang = doc.lang, line = shown, state = doc.old_state, put = drop_span{ _ } }
+            }
+        }
+    }
+
+    // A span not kept: the old side's reading of a line both sides have.
+    fn drop_span { span: syntax::Span } {}
+
+    // A span of a line that starts at byte `base` of the text, kept (none where memory ran out:
+    // its bytes are the text's colour).
+    fn add_span { mut spans: list::List(ui::CodeSpan, heap::Heap), base: u32, span: syntax::Span } {
+        list::push{ list = &spans, item = ui::CodeSpan{ start = base + span.start, end = base + span.end, role = ui_code::to_code_role{ kind = span.kind } } } iferr {}
+    }
+
+    // `bytes` added, each tab as spaces to the next stop of TAB_STOP characters.
+    fn push_bytes_expanded { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ &list, extra = bytes.len }
+        let mut column: usize = 0
+        for c in bytes {
+            if c == '\t' {
+                let n = TAB_STOP - column % TAB_STOP
+                for _ in 0..n { try list::push{ &list, item = ' ' } }
+                column = column + n
+                continue
+            }
+            try list::push{ &list, item = c }
+            if (c & 0xC0) != 0x80 { column = column + 1 }
+        }
+    }
+
+    // How many digits the gutter's numbers take: the largest line a hunk names, at least 3.
+    fn count_digits { n: u32 } -> u32 {
+        let mut d: u32 = 1
+        let mut v = n
+        while v >= 10 {
+            v = v / 10
+            d = d + 1
+        }
+        return @max(d, 3)
+    }
+}

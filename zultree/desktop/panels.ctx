@@ -27,9 +27,11 @@
 //    its edges), copied with Ctrl+C while the transcript has the focus or from its context menu
 //    (Copy, Select all); the entries' text comes from the client's data, so a copy holds the
 //    entries scrolled out of view too, an agent's as the markdown it wrote.
-//  - Changes: which thread it follows, and the changes asked for last, file by file
-//    (changes.ctx); a turn's end in a transcript says how many files the turn changed once its
-//    checkpoint is in, a link to them in Changes, with Revert to this turn… (asked about first).
+//  - Changes: the diff view (changes.ctx, PLAN.md §6.5): all the followed thread's changes or a
+//    turn's, its files and a file's diff; a turn's end in a transcript says how many files the
+//    turn changed once its checkpoint is in, a link to them in Changes, with Revert to the end of
+//    this turn… (the revert dialog, revert.ctx); a revert's line has Undo while no turn has
+//    started since.
 //  - Todos: the todo lists of the followed thread's project (todo_panel.ctx, PLAN.md §6.4).
 //  - The thread group with no tab: "No thread open" and New thread.
 //
@@ -970,8 +972,9 @@ namespace desk {
     // An interrupted turn's Continue: a message to its agent that it goes on (`continue_with`). A
     // failed turn's Pick a model (the composer's model menu of its agent, `pick_model`) and Reuse
     // the message (your message that started it back in the composer, `reuse`, by its entry).
+    // A revert's Undo (`undo`: its event's number and its turn).
     union EntryAct {
-        turn{ turn: u32, revert: bool }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 }, toggle{ flag: u8 }, reveal{ entry: usize },
+        turn{ turn: u32, revert: bool }, undo{ event: u64, turn: u32 }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 }, toggle{ flag: u8 }, reveal{ entry: usize },
         continue_with{ agent: u32 }, pick_model{ agent: u32 }, reuse{ entry: usize },
     }
 
@@ -999,12 +1002,16 @@ namespace desk {
         match act {
             turn{ turn, revert } => {
                 if revert {
-                    client::ask_revert{ client = &app.client, &mailbox, &mem, thread, turn } iferr {}
+                    open_revert{ &app, thread, turn, undo = 0 }
                 } else {
+                    // Changes at that turn, brought to the front wherever it is (shown again
+                    // where it was if it was closed).
                     client::ask_changes{ client = &app.client, &mailbox, &mem, thread, turn } iferr {}
+                    app.changes.asked_for = thread
                     focus_panel{ &app, tab = TAB_CHANGES }
                 }
             }
+            undo{ event, turn } => { open_revert{ &app, thread, turn, undo = event } }
             answer{ approval, answer, mode, with_message } => {
                 let typed = trim{ text = app.deny.text[..app.deny.len] }
                 let message: ?[]u8 = if with_message and typed.len > 0 { typed } else { null }
@@ -1131,6 +1138,7 @@ namespace desk {
                 if look.menu { view.plan_menu = 0 }
             }
             if e.kind == client::Kind::tool { look.asking = is_call_asking{ entries, e } }
+            if e.kind == client::Kind::reverted { look.undo = is_undoable{ entries, at = k } and is_thread_listed{ app, thread } }
             let act = if e.kind == client::Kind::you {
                 show_message{ &ui, &app, e, look, lines = &texts[k], thread, room }
             } else {
@@ -1229,6 +1237,7 @@ namespace desk {
         lead: Lead = Lead::none, label: []u8 = "", detail: []u8 = "", state: TurnState = TurnState::none, start: ?client::Entry = null,
         piece: bool = false, hidden: bool = false, streaming: bool = false, when: When = When{ .. },
         message: ?usize = null, model_error: bool = false, present: bool = false,
+        undo: bool = false,
     }
 
     // The group's part of entry `at`'s look: what leads its row, whether it is a piece, a turn's
@@ -1412,7 +1421,9 @@ namespace desk {
         match e.kind {
             archived => { ui::write_fmt{ &ui, text = tr::entry_archived_text{ lang, files = @as(i64, e.item), slot, _ } } }
             unarchived => { ui::write_fmt{ &ui, text = tr::entry_unarchived_text{ lang, restored = if e.item == 1 { "yes" } else { "no" }, slot, _ } } }
-            reverted => { ui::write_fmt{ &ui, text = tr::entry_reverted_text{ lang, turn = @as(i64, e.item), ref = slot, _ } } }
+            reverted => {
+                if e.undo != 0 { ui::write_fmt{ &ui, text = tr::entry_undone_text{ lang, turn = @as(i64, e.item), ref = slot, _ } } } else { ui::write_fmt{ &ui, text = tr::entry_reverted_text{ lang, turn = @as(i64, e.item), ref = slot, _ } } }
+            }
             session_lost => { ui::write_fmt{ &ui, text = tr::entry_session_lost_text{ lang, why = slot, _ } } }
             else => { return null }
         }
@@ -1497,7 +1508,9 @@ namespace desk {
             session_lost => { add_event_line{ &ui, key, icon = ui::lucide::refresh_cw, color = t.warning, text = head } }
             archived => { add_event_line{ &ui, key, icon = ui::lucide::archive, color = t.text_muted, text = head } }
             unarchived => { add_event_line{ &ui, key, icon = ui::lucide::archive_restore, color = t.text_muted, text = head } }
-            reverted => { add_event_line{ &ui, key, icon = ui::lucide::undo_2, color = t.text_muted, text = head } }
+            reverted => {
+                if add_revert_line{ &ui, key, icon = if e.undo != 0 { ui::lucide::redo_2 } else { ui::lucide::undo_2 }, text = head, undo = look.undo } { return EntryAct::undo{ event = e.event, turn = e.item } }
+            }
             error => { add_error_inset{ &ui, key, text = list::items{ list = e.text } } }
             else => {
                 // A piece of no agent's (none comes so): as an agent's, across the whole row.

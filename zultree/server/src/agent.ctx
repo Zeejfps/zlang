@@ -1014,9 +1014,9 @@ namespace agent {
                 let first = list::items{ list = a.inbox }[0]
                 // After a revert, and after a session that couldn't be resumed, the process's first
                 // message starts with a note of it, until a turn starts; then the catch-up.
-                let mut nb: [160]u8
+                let mut nb: [200]u8
                 let noting = not a.link.noted
-                let note: []u8 = if a.reverted and noting { ckpt::write_revert_note{ turn = a.reverted_turn, into = nb[..] } } else { "" }
+                let note: []u8 = if a.reverted and noting { ckpt::write_revert_note{ turn = a.reverted_turn, undo = a.reverted_undo, into = nb[..] } } else { "" }
                 let lost: []u8 = if a.lost and noting { LOST_NOTE } else { "" }
                 // An agent added with a new role researches it first.
                 let research: []u8 = if a.researching and noting { list::items{ list = a.new_role } } else { "" }

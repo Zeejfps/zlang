@@ -1,0 +1,122 @@
+// A file's diff read for the Changes panel (diff.ctx): git's headers left out, a hunk's numbers,
+// each side's lines numbered, tabs as spaces to the next stop, carriage returns at line ends left
+// out, a note, git's binary line noted; a page that ends inside a line leaves it for the next, the
+// last read once the diff is whole; the code coloured by the file's language, each side from its
+// own state.
+
+use std::{Mem, Test, heap, list}
+
+const READ_DIFF: []u8 = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@ fn main() {\n     let a = 1;\r\n-\tlet b = 1; /* open\n+\tlet b = 2;\n+let c = 3;\n let d = 4;\n\\ No newline at end of file\n"
+
+fn get_code { doc: desk::DiffDoc } -> []u8 from doc {
+    return list::items{ list = doc.code }
+}
+
+fn get_para_text { doc: desk::DiffDoc, at: usize } -> []u8 from doc {
+    let paras = list::items{ list = doc.paras }
+    let code: []u8 = list::items{ list = doc.code }
+    let start = @as(usize, paras[at].start)
+    let end = if at + 1 < paras.len { @as(usize, paras[at + 1].start) - 1 } else { code.len }
+    return code[start..end]
+}
+
+// The role of the span that covers byte `at` of the text (plain where none does).
+fn get_role_at { doc: desk::DiffDoc, at: u32 } -> ui::CodeRole {
+    for s in list::items{ list = doc.spans } { if s.start <= at and at < s.end { return s.role } }
+    return ui::CodeRole::plain
+}
+
+#test
+fn reads_a_diffs_lines_with_their_numbers { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut doc = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "src/a.rs" }
+    @expect(&t, desk::read_diff_doc{ &doc, text = READ_DIFF, whole = true })
+    let paras = list::items{ list = doc.paras }
+    @require(&t, paras.len == 7)
+    // The hunk's header whole, its numbers taken.
+    @expect(&t, paras[0].kind == ui::DiffLine::hunk and get_para_text{ doc, at = 0 } == "@@ -10,3 +10,4 @@ fn main() {")
+    @expect(&t, doc.hunks.len == 1 and doc.most == 14)
+    // A context line on both sides, its carriage return left out.
+    @expect(&t, paras[1].kind == ui::DiffLine::context and paras[1].old == 10 and paras[1].new == 10 and get_para_text{ doc, at = 1 } == "    let a = 1;")
+    // The removed line, its tab to the stop of four; the added lines numbered on the new side.
+    @expect(&t, paras[2].kind == ui::DiffLine::removed and paras[2].old == 11 and paras[2].new == 0 and get_para_text{ doc, at = 2 } == "    let b = 1; /* open")
+    @expect(&t, paras[3].kind == ui::DiffLine::added and paras[3].new == 11 and paras[3].old == 0)
+    @expect(&t, paras[4].kind == ui::DiffLine::added and paras[4].new == 12)
+    @expect(&t, paras[5].kind == ui::DiffLine::context and paras[5].old == 12 and paras[5].new == 13)
+    // The note, whole.
+    @expect(&t, paras[6].kind == ui::DiffLine::note and get_para_text{ doc, at = 6 } == "\\ No newline at end of file")
+    // The header's @@ part in the meta colour; Rust's keywords as keywords.
+    @expect(&t, get_role_at{ doc, at = 0 } == ui::CodeRole::meta)
+    @expect(&t, get_role_at{ doc, at = paras[1].start + 4 } == ui::CodeRole::keyword)
+    // The removed line opens a comment on the old side only: the context line after it is read
+    // from the new side's state, its `let` a keyword.
+    @expect(&t, get_role_at{ doc, at = paras[2].start + 16 } == ui::CodeRole::comment)
+    @expect(&t, get_role_at{ doc, at = paras[5].start } == ui::CodeRole::keyword)
+    desk::free_diff_doc{ &doc }
+}
+
+#test
+fn reads_a_diff_page_by_page { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut doc = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "notes.txt" }
+    // A page that ends inside a line: the line waits.
+    let cut = 150
+    @expect(&t, desk::read_diff_doc{ &doc, text = READ_DIFF[..cut], whole = false })
+    let partial = doc.paras.len
+    let read = doc.read
+    @expect(&t, read <= cut and READ_DIFF[read - 1] == '\n')
+    // The rest: read from where it stopped, the same as read whole.
+    let version = doc.version
+    @expect(&t, desk::read_diff_doc{ &doc, text = READ_DIFF, whole = false })
+    @expect(&t, doc.version != version and doc.paras.len > partial)
+    let mut whole = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "notes.txt" }
+    _ = desk::read_diff_doc{ doc = &whole, text = READ_DIFF, whole = true }
+    @expect(&t, get_code{ doc } == get_code{ doc = whole })
+    // A plain file's lines have no spans but the headers'.
+    @expect(&t, doc.spans.len == 1)
+    // Nothing new: nothing grows.
+    @expect(&t, not desk::read_diff_doc{ &doc, text = READ_DIFF, whole = true })
+    // A last line with no line feed waits for the diff to be whole.
+    let mut tail = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "x" }
+    _ = desk::read_diff_doc{ doc = &tail, text = "@@ -1 +1 @@\n+last", whole = false }
+    @expect(&t, tail.paras.len == 1)
+    _ = desk::read_diff_doc{ doc = &tail, text = "@@ -1 +1 @@\n+last", whole = true }
+    @expect(&t, tail.paras.len == 2 and get_para_text{ doc = tail, at = 1 } == "last")
+    // git's binary line, noted; nothing shown.
+    let mut bin = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "a.png" }
+    _ = desk::read_diff_doc{ doc = &bin, text = "diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\n", whole = true }
+    @expect(&t, bin.binary and bin.paras.len == 0)
+    desk::free_diff_doc{ &doc }
+    desk::free_diff_doc{ doc = &whole }
+    desk::free_diff_doc{ doc = &tail }
+    desk::free_diff_doc{ doc = &bin }
+}
+
+// Each side reads its own lines from its own state: a comment opened on the new side (an added
+// `/*`) leaves the old side out of it, so a removed line after a line both have is code.
+#test
+fn each_side_reads_from_its_own_state { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut doc = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "a.rs" }
+    _ = desk::read_diff_doc{ &doc, text = "@@ -1,2 +1,3 @@\n+/* opened\n same\n-let x = 1;\n", whole = true }
+    let paras = list::items{ list = doc.paras }
+    @require(&t, paras.len == 4 and paras[3].kind == ui::DiffLine::removed)
+    @expect(&t, get_role_at{ doc, at = paras[3].start } == ui::CodeRole::keyword)
+    // The line both have is the new side's: in the comment.
+    @expect(&t, get_role_at{ doc, at = paras[2].start } == ui::CodeRole::comment)
+    desk::free_diff_doc{ &doc }
+}
+
+// A line longer than what came is looked through once: the next look starts where it stopped.
+#test
+fn a_long_line_is_looked_through_once { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut doc = desk::make_diff_doc{ heap = &h, request = 1, file = 0, path = "a.js" }
+    let text: []u8 = "@@ -0,0 +1 @@\n+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    _ = desk::read_diff_doc{ &doc, text, whole = false }
+    @expect(&t, doc.paras.len == 1 and doc.read == 14 and doc.scanned == text.len)
+    // Nothing new: nothing looked through again.
+    _ = desk::read_diff_doc{ &doc, text, whole = false }
+    @expect(&t, doc.scanned == text.len and doc.paras.len == 1)
+    desk::free_diff_doc{ &doc }
+}

@@ -135,13 +135,13 @@ namespace ckpt_safety_tests {
         let one = try take{ &proc, &fs, &mem, scene, slot, turn = 1, last = ckpt::Oid{ .. } }
         let mut said: slot::Said
         let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
-        _ = try ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "c.txt", old = "", &text, &said }
+        _ = try ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "c.txt", old = "", at = 0, &text, &said }
         @expect(&t, slot_tests::has{ text = list::items{ list = text }, part = "deleted file" })
         @expect(&t, not slot_tests::has{ text = list::items{ list = text }, part = "inner.txt" })
         list::clear{ list = &text }
-        let logo = try ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "logo2.bin", old = "logo.bin", &text, &said }
+        let logo = try ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "logo2.bin", old = "logo.bin", at = 0, &text, &said }
         @expect(&t, logo.binary)
-        @expect(&t, ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "b.txt", old = "", &text, &said } is ckpt::no_such_file)
+        @expect(&t, ckpt::write_file_diff{ &proc, &fs, dir = scene.repo, from = one.base, to = one.commit, path = "b.txt", old = "", at = 0, &text, &said } is ckpt::no_such_file)
         let mut names = list::new(u8){ realloc = heap::alloc, heap = &h }
         let mut counts = list::new(u8){ realloc = heap::alloc, heap = &h }
         let mut files = list::new(proto::FileChange){ realloc = heap::alloc, heap = &h }
@@ -273,7 +273,7 @@ namespace ckpt_safety_tests {
         let first = sync::with{ guarded = &hub, run = get_pair{ thread, at = 0, _ } }
         let second = sync::with{ guarded = &hub, run = get_pair{ thread, at = 1, _ } }
         let mut w3 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
-        @expect(&t, ckpt::write_file{ &proc, &fs, &mem, &hub, request = 3, thread, from = first.from.hex[..first.from.len], to = second.to.hex[..second.to.len], path = "fresh.txt", old = "", writer = &w3, &said } is ok)
+        @expect(&t, ckpt::write_file{ &proc, &fs, &mem, &hub, request = 3, thread, from = first.from.hex[..first.from.len], to = second.to.hex[..second.to.len], path = "fresh.txt", old = "", at = 0, writer = &w3, &said } is ok)
 
         // The agent's process runs: the revert ends it, and waits.
         sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Run::running, _ } }
@@ -326,5 +326,50 @@ namespace ckpt_safety_tests {
         @expect(&t, slot_tests::has{ text = log, part = "\"type\":\"reverted\",\"turn\":1," })
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/agent-ckpt/1/reverting"] } == "")
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["show", "refs/agent-ckpt/1/before-revert-1:two.txt"] } == "2")
+    }
+
+    // A revert a stop left once its files were written (its marker there, its event not): loaded
+    // again, it is finished, and its event says what the first try saved (the files before it),
+    // not what was there when it was finished: its Undo puts those back.
+    #test
+    fn a_finished_revert_keeps_what_it_first_saved { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_kept" } ifnull { return }
+        defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
+        let data = scene.data
+        let mut hb = heap::new{ &mem }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        @require(&t, thread != 0)
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn = 1 }, _ } }
+        try write{ &fs, heap = &h, dir = slot, name = "one.txt", bytes = "1\n" }
+        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, &hub }
+        let one = try sync::with{ guarded = &hub, run = ckpt_tests::get_last{ thread, _ } }
+        // The files before the revert: two.txt too. The revert runs whole, then the stop: no event.
+        try write{ &fs, heap = &h, dir = slot, name = "two.txt", bytes = "2\n" }
+        let mut said: slot::Said
+        let first = try ckpt::revert{ &proc, &fs, &mem, repo = scene.repo, slot, thread, turn = 1, to = one, &said }
+        @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "two.txt" } })
+        let first_ref: []u8 = first.ref[..first.ref_len]
+        let first_saved: []u8 = first.saved.hex[..first.saved.len]
+
+        let mut h2 = heap::new{ &mem }
+        let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = &loaded }
+        let log: []u8 = try sync::with{ guarded = &loaded, run = agent_tests::read_log{ &mem, thread, _ } }
+        let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &sb, text = @fmt("\"saved\":\"{}\",\"ref\":\"{}\"", first_saved, first_ref) }
+        @expect(&t, slot_tests::has{ text = log, part = utf8::view{ b = sb }.bytes })
+        // Its undo: two.txt back.
+        let n = try sync::with{ guarded = &loaded, run = ckpt_tests::find_last_revert{ thread, _ } }
+        @require(&t, n > 0)
+        @expect(&t, ckpt::undo_thread{ &threads, &proc, &fs, &mem, hub = &loaded, thread, turn = 1, undo = n, sure = true, time = 9, &said } is ok{ value == true })
+        @expect(&t, slot_tests::read{ &fs, heap = &h, path = try join{ heap = &h, a = slot, b = "two.txt" } } == "2\n")
     }
 }

@@ -285,14 +285,27 @@ namespace ui {
     // content `version`): part `part` of the row with `key`. Outside a scope it is an
     // add_long_text named by its key and part in the id scope open now.
     fn add_selectable_long_text { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
-        select::record_long{ &ui, key, part, text, style, box, &lines, version, diff = false }
+        select::record_long{ &ui, key, part, text, style, box, &lines, version, diff = false, view = DiffLook{ .. } }
     }
 
     // A diff's lines as add_selectable_long_text records a text, each line whose paragraph starts
     // with `+` on the theme's diff_added fill and with `-` on its diff_removed, across the
     // element's whole width (zultree's edit blocks, plan section 12.11).
     fn add_selectable_diff_text { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
-        select::record_long{ &ui, key, part, text, style, box, &lines, version, diff = true }
+        select::record_long{ &ui, key, part, text, style, box, &lines, version, diff = true, view = DiffLook{ .. } }
+    }
+
+    // A diff view's text (zultree's Changes, plan section 12.11) as add_selectable_long_text
+    // records a text, as `look` says: each paragraph's lines on its fill, its line numbers in a
+    // gutter of `look.gutter` units added to the box's left padding, its bytes in their code
+    // spans' colours. Only the lines in view are drawn; the paragraph and the span of the first
+    // are found by halving.
+    fn add_selectable_diff_view { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, look: DiffLook } {
+        let mut padding = box.padding ifnull Insets{ .. }
+        padding.left = padding.left + look.gutter
+        let mut b = box
+        b.padding = padding
+        select::record_long{ &ui, key, part, text, style, box = b, &lines, version, diff = false, view = look }
     }
 
     // ---- a selectable text its caller lays out and draws
@@ -438,14 +451,14 @@ namespace ui {
 
     namespace select {
         // add_selectable_long_text's work, its lines drawn as a diff's where `diff` says.
-        fn record_long { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, diff: bool } {
+        fn record_long { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, diff: bool, view: DiffLook } {
             if not tree::can_record{ &ui } { return }
             let found = find_text_row{ &ui, key }
             let scope = if found != null { ui.select.open.id } else { @as(Id, id::get_seed{ ui }) }
             let id = make_text_id{ scope, key, part }
             let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
             let row = found ifnull {
-                _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ diff, .. } }
+                _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ diff, view, .. } }
                 return
             }
             for which in 0..2 {
@@ -455,7 +468,7 @@ namespace ui {
             }
             hold_ends{ &ui, key, part, text, font = long.font }
             let range = take_range{ &ui, row, part, len = text.len }
-            let element = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ selected = range, diff, .. } }
+            let element = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ selected = range, diff, view, .. } }
             if element == tree::NONE { return }
             add_mark{ &ui, key, part, row, id, element, long = true, line_h = @as(i32, long.lh), pad = long.place.pad, width = long.place.width }
         }

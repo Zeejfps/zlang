@@ -19,9 +19,11 @@
 // lists (PLAN.md §6.4, add_demo_todos): zlang has two, the first of three groups whose items are
 // open, done and dropped, with notes and linked threads, changed by you, by Device 2, on the
 // server's computer and by Claude 1 and Codex 2 of thread 9; kotor has one. With --demo-notice an
-// agent of thread 12 ticks one too. No message goes anywhere: the data is the client's alone.
+// agent of thread 12 ticks one too. Changes (PLAN.md §6.5, answer_demo_asks): what the client asks
+// of thread 9's changes, a stop and a revert, answered here. No message goes anywhere: the data is
+// the client's alone.
 
-use std::{heap, json, list}
+use std::{Mem, heap, json, list, sync}
 
 namespace desk {
     // Thread 9's slot's files, as the server would list them.
@@ -87,13 +89,15 @@ namespace desk {
         DemoThread{ id = 6, project = 1, title = "friction 40", ago = 17 * DAY_MS, archived = true, .. },
     ]
 
-    // zlang's pool: thread 12's slot, thread 13's, one free and one whose setup failed.
+    // zlang's pool: thread 9's slot, thread 13's, one free, one whose setup failed, and thread
+    // 12's.
     struct DemoSlot { n: u32, state: proto::SlotState, thread: u64 = 0, why: []u8 = "" }
-    const DEMO_SLOTS: [4]DemoSlot = [
-        DemoSlot{ n = 1, state = proto::SlotState::busy, thread = 12, .. },
+    const DEMO_SLOTS: [5]DemoSlot = [
+        DemoSlot{ n = 1, state = proto::SlotState::busy, thread = 9, .. },
         DemoSlot{ n = 2, state = proto::SlotState::busy, thread = 13, .. },
         DemoSlot{ n = 3, state = proto::SlotState::free, .. },
         DemoSlot{ n = 4, state = proto::SlotState::broken, why = "the setup script failed with exit code 1: mklink: cannot create a file when that file already exists", .. },
+        DemoSlot{ n = 5, state = proto::SlotState::busy, thread = 12, .. },
     ]
 
     // The demo's data in `app`, its times before `app.now`, with `servers` servers (1 to 3).
@@ -408,4 +412,275 @@ namespace desk {
             try list::push{ list = &app.client.todos, item = p }
         }
     }
+}
+
+namespace desk {
+    // ---- the Changes panel's demo (PLAN.md §6.5)
+    //
+    // What the client asks of a server about changes, a demo answers itself (answer_demo_asks,
+    // called as the Changes panel and the revert dialog are drawn): thread 9's changes, all of them
+    // (json.ctx in three hunks, its new test, a big JSON file of 50,000 lines added, a PNG changed,
+    // a file renamed, a script made executable, a file deleted, a minified script of one line of a
+    // megabyte), turn 1's (json.ctx and its test) and turn 2's (json.ctx); each file's diff in
+    // pages of proto::DIFF_MOST, as a server pages it; a stop of thread 9's running turn (its turn
+    // ends, interrupted); and a revert, a step every REVERT_DEMO_FRAMES frames of the dialog, then
+    // its event and its reply. Any other thread changed nothing.
+
+    struct DemoFile { path: []u8, old: []u8 = "", status: proto::FileStatus, added: u32 = 0, removed: u32 = 0, binary: bool = false, old_mode: u32 = 33188, new_mode: u32 = 33188 }
+
+    const DEMO_CHANGES: [8]DemoFile = [
+        DemoFile{ path = "ctxlang/std/json.ctx", status = proto::FileStatus::modified, added = 9, removed = 4, .. },
+        DemoFile{ path = "ctxlang/std/tests/json_test.ctx", status = proto::FileStatus::added, added = 14, old_mode = 0, .. },
+        DemoFile{ path = "ctxlang/std/tests/data/large.json", status = proto::FileStatus::added, added = 50002, old_mode = 0, .. },
+        DemoFile{ path = "zultree/desktop/icons/logo.png", status = proto::FileStatus::modified, binary = true, .. },
+        DemoFile{ path = "ctxlang/std/json/reader.ctx", old = "ctxlang/std/json_reader.ctx", status = proto::FileStatus::renamed, added = 1, removed = 1, .. },
+        DemoFile{ path = "tools/fuzz_json.sh", status = proto::FileStatus::modified, new_mode = 33261, .. },
+        DemoFile{ path = "ctxlang/std/json_legacy.ctx", status = proto::FileStatus::deleted, removed = 6, new_mode = 0, .. },
+        DemoFile{ path = "zultree/desktop/web/app.min.js", status = proto::FileStatus::added, added = 1, old_mode = 0, .. },
+    ]
+
+    const REVERT_DEMO_FRAMES: u32 = 20
+
+    // Answers what the client asked that a demo answers: changes, a file's diff (page by page), a
+    // stop, a revert (a step at a time).
+    fn answer_demo_asks { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        let mut guard: u32 = 0
+        while guard < 64 {
+            guard = guard + 1
+            let mut found: ?client::Pending = null
+            for p in list::items{ list = app.client.pending } {
+                if found != null { continue }
+                if p.asked == client::Asked::changes or p.asked == client::Asked::file_diff or p.asked == client::Asked::stop { found = p }
+            }
+            let p = found ifnull { break }
+            match p.asked {
+                changes => { try answer_demo_changes{ &app, p } }
+                file_diff => {
+                    try answer_demo_page{ &app, p }
+                    try client::ask_diff_pages{ client = &app.client, &mailbox, &mem }
+                }
+                else => { try answer_demo_stop{ &app, p } }
+            }
+        }
+    }
+
+    // The changes asked: thread 9's (all, turn 1's or turn 2's), none of another's.
+    fn answer_demo_changes { mut app: App, p: client::Pending } -> ! {
+        let mut files: [8]proto::FileChange = [proto::FileChange{ path = "", status = proto::FileStatus::unknown, .. }; 8]
+        let mut n: usize = 0
+        if p.thread == 9 {
+            for f at i in DEMO_CHANGES {
+                let wanted = p.turn == 0 or (p.turn == 1 and i < 2) or (p.turn == 2 and i == 0)
+                if not wanted { continue }
+                files[n] = proto::FileChange{ path = f.path, old = f.old, status = f.status, added = f.added, removed = f.removed, binary = f.binary, old_mode = f.old_mode, new_mode = f.new_mode }
+                n = n + 1
+            }
+        }
+        let first = p.turn == 0
+        let from: []u8 = if first { "3f2a1c0e9b8d7a6f5e4d3c2b1a0f9e8d7c6b5a49" } else { "a1" }
+        try client::apply{ client = &app.client, message = proto::ToClient::changes{ request = p.request, thread = p.thread, turn = p.turn, from, to = "b2", files = files[..n], first = 0, count = @as(u32, n), branch = if first { "main" } else { null } } }
+    }
+
+    // A page of a file's diff, from where the last ended, at most proto::DIFF_MOST bytes cut where
+    // a line ends (inside a line longer than a page, where a character starts).
+    fn answer_demo_page { mut app: App, p: client::Pending } -> ! {
+        let c = app.client.changes
+        let mut at: u64 = 0
+        let mut file: u32 = 0
+        let mut found = false
+        for d in list::items{ list = c.diffs } {
+            if d.request != p.request { continue }
+            file = d.file
+            at = if d.have { d.next } else { 0 }
+            found = true
+        }
+        if not found or @as(usize, file) >= c.files.len {
+            try client::apply{ client = &app.client, message = proto::ToClient::reply{ request = p.request, error = "no such file", project = null, thread = null, question = null, agent = null, made = null } }
+            return
+        }
+        let f = list::items{ list = c.files }[file]
+        let path: []u8 = list::items{ list = f.path }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &text }
+        try write_demo_diff{ &text, path }
+        let whole: []u8 = list::items{ list = text }
+        let from = @min(@as(usize, at), whole.len)
+        let mut end = @min(whole.len, from + @as(usize, proto::DIFF_MOST))
+        if end < whole.len {
+            let mut cut = end
+            while cut > from and whole[cut - 1] != '\n' { cut = cut - 1 }
+            if cut > from { end = cut } else { while end > from + 1 and (whole[end] & 0xC0) == 0x80 { end = end - 1 } }
+        }
+        let next: ?u64 = if end < whole.len { @as(u64, end) } else { null }
+        let page_at: ?u64 = if from > 0 { @as(u64, from) } else { null }
+        try client::apply{ client = &app.client, message = proto::ToClient::file_diff{ request = p.request, thread = p.thread, path, text = whole[from..end], size = @as(u64, whole.len), binary = f.binary, at = page_at, next } }
+    }
+
+    // Thread 9's running turn stopped: it ends, interrupted, and the thread is idle.
+    fn answer_demo_stop { mut app: App, p: client::Pending } -> ! {
+        try client::apply{ client = &app.client, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = null, question = null, agent = null, made = null } }
+        let tr = client::find_transcript{ client = app.client, thread = p.thread } ifnull { return }
+        tr.received = tr.received + 1
+        tr.changes = tr.changes +% 1
+        let turn = client::find_running_turn{ entries = tr.entries, agent = 1 }
+        if turn == 0 { return }
+        try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 8120, output_tokens = 140, cost_usd = 0.0402 } } }
+        for &a in list::items{ list = app.client.agents } { if a.thread == p.thread { a.running = false } }
+        for &t in list::items{ list = app.client.threads } { if t.id == p.thread { t.running = false } }
+        app.client.listings = app.client.listings + 1
+    }
+
+    // A revert sent in a demo: a step every REVERT_DEMO_FRAMES frames of its dialog (saving, then
+    // restoring), then its `reverted` event in the transcript and its reply.
+    fn step_demo_revert { mut app: App } -> ! {
+        let r = app.client.reverting
+        if r.request == 0 or r.done { return }
+        app.demo_frames = app.demo_frames + 1
+        if app.demo_frames % REVERT_DEMO_FRAMES != 0 { return }
+        let step = app.demo_frames / REVERT_DEMO_FRAMES
+        if step <= 2 {
+            try client::apply{ client = &app.client, message = proto::ToClient::progress{ request = r.request, step, steps = 2, doing = if step == 1 { proto::RevertStep::saving } else { proto::RevertStep::restoring } } }
+            return
+        }
+        app.demo_frames = 0
+        if let tr = client::find_transcript{ client = app.client, thread = r.thread } {
+            tr.received = tr.received + 1
+            tr.changes = tr.changes +% 1
+            let undo: ?u64 = if r.undo > 0 { r.undo } else { null }
+            try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 0, time = app.now, event = proto::Event::reverted{ turn = r.turn, commit = "b2", saved = "d4", ref = "refs/agent-ckpt/9/before-revert-1", undo } }
+        }
+        try client::apply{ client = &app.client, message = proto::ToClient::reply{ request = r.request, error = null, project = null, thread = r.thread, question = null, agent = null, made = null } }
+    }
+
+    // A file's whole diff as git would write it, for the demo's files.
+    fn write_demo_diff { mut text: list::List(u8, heap::Heap), path: []u8 } -> ! {
+        if path == "ctxlang/std/json.ctx" { return try push_demo{ &text, bytes = DEMO_JSON_DIFF } }
+        if path == "ctxlang/std/tests/json_test.ctx" { return try push_demo{ &text, bytes = DEMO_TEST_DIFF } }
+        if path == "ctxlang/std/json/reader.ctx" { return try push_demo{ &text, bytes = DEMO_RENAME_DIFF } }
+        if path == "tools/fuzz_json.sh" { return try push_demo{ &text, bytes = "diff --git a/tools/fuzz_json.sh b/tools/fuzz_json.sh\nold mode 100644\nnew mode 100755\n" } }
+        if path == "ctxlang/std/json_legacy.ctx" { return try push_demo{ &text, bytes = DEMO_DELETED_DIFF } }
+        if path == "zultree/desktop/icons/logo.png" { return try push_demo{ &text, bytes = "diff --git a/zultree/desktop/icons/logo.png b/zultree/desktop/icons/logo.png\nindex 3b18e51..a0c4f72 100644\nBinary files a/zultree/desktop/icons/logo.png and b/zultree/desktop/icons/logo.png differ\n" } }
+        if path == "ctxlang/std/tests/data/large.json" {
+            try push_demo{ &text, bytes = "diff --git a/ctxlang/std/tests/data/large.json b/ctxlang/std/tests/data/large.json\nnew file mode 100644\nindex 0000000..5e1c309\n--- /dev/null\n+++ b/ctxlang/std/tests/data/large.json\n@@ -0,0 +1,50002 @@\n+[\n" }
+            for i in 1..50001 {
+                let mut buf: [128]u8
+                let mut f = std::fixed::new{ buf = buf[..] }
+                let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+                try std::utf8::push_fmt{ &b, text = @fmt("+  {{\"id\": {}, \"name\": \"item {}\", \"price\": {}.{:02}, \"tags\": [\"a\", \"b\"], \"ok\": {}}}{}\n", i, i, i % 97, i % 100, if i % 3 == 0 { "true" } else { "false" }, if i < 50000 { "," } else { "" }) }
+                try push_demo{ &text, bytes = std::utf8::view{ b }.bytes }
+            }
+            return try push_demo{ &text, bytes = "+]\n" }
+        }
+        if path == "zultree/desktop/web/app.min.js" {
+            try push_demo{ &text, bytes = "diff --git a/zultree/desktop/web/app.min.js b/zultree/desktop/web/app.min.js\nnew file mode 100644\nindex 0000000..9d0f2b1\n--- /dev/null\n+++ b/zultree/desktop/web/app.min.js\n@@ -0,0 +1 @@\n+" }
+            for i in 0..14000 {
+                let mut buf: [128]u8
+                let mut f = std::fixed::new{ buf = buf[..] }
+                let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
+                try std::utf8::push_fmt{ &b, text = @fmt("function f{}(a,b){{return a*{}+b.length||\"x{}\"}};var v{}=[{},{}];", i, i % 13, i, i, i, i * 2) }
+                try push_demo{ &text, bytes = std::utf8::view{ b }.bytes }
+            }
+            return try push_demo{ &text, bytes = "\n\\ No newline at end of file\n" }
+        }
+    }
+
+    fn push_demo { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ list = &text, extra = bytes.len }
+        for c in bytes { try list::push{ list = &text, item = c } }
+    }
+
+    const DEMO_JSON_DIFF: []u8 =
+        \\diff --git a/ctxlang/std/json.ctx b/ctxlang/std/json.ctx
+        \\index 7c41e0a..f2b9d13 100644
+        \\--- a/ctxlang/std/json.ctx
+        \\+++ b/ctxlang/std/json.ctx
+        \\@@ -78,9 +78,12 @@ namespace json {
+        \\     // ---- the reader
+        \\ 
+        \\-    // The first byte at or after `at` that isn't a space.
+        \\+    // The first byte at or after `at` that is no JSON whitespace: a space, a tab, a line
+        \\+    // feed or a carriage return (RFC 8259, section 2).
+        \\     fn skip_spaces { text: []u8, at: usize } -> usize {
+        \\         let mut i = at
+        \\-        while i < text.len and text[i] == ' ' { i = i + 1 }
+        \\+        while i < text.len and is_space{ c = text[i] } { i = i + 1 }
+        \\         return i
+        \\     }
+        \\+
+        \\+    fn is_space { c: u8 } -> bool { return c == ' ' or c == '\t' or c == '\n' or c == '\r' }
+        \\ 
+        \\     // The value at `at`.
+        \\     fn read_value { text: []u8, at: usize } -> !Value {
+        \\@@ -140,6 +143,7 @@ namespace json {
+        \\     fn read_array { text: []u8, at: usize } -> !Value {
+        \\         let mut i = skip_spaces{ text, at = at + 1 }
+        \\         let mut items = list::new(Value){ .. }
+        \\+        if i >= text.len { return end_of_input }
+        \\         while i < text.len and text[i] != ']' {
+        \\             let v = try read_value{ text, at = i }
+        \\             try list::push{ list = &items, item = v.value }
+        \\@@ -201,7 +205,6 @@ fn send { mut w: Writer, value: Value } -> ! {
+        \\     match value {
+        \\         number{ n } => { try write_number{ &w, n } }
+        \\-        // A string is written as it came, escapes and all.
+        \\-        string{ s } => { try write_raw{ &w, s } }
+        \\+        string{ s } => { try write_string{ &w, s } }
+        \\         null_ => { try write_null{ &w } }
+        \\     }
+        \\ }
+        \\
+
+    const DEMO_TEST_DIFF: []u8 =
+        \\diff --git a/ctxlang/std/tests/json_test.ctx b/ctxlang/std/tests/json_test.ctx
+        \\new file mode 100644
+        \\index 0000000..1fa2c3d
+        \\--- /dev/null
+        \\+++ b/ctxlang/std/tests/json_test.ctx
+        \\@@ -0,0 +1,14 @@
+        \\+// The reader takes every kind of JSON whitespace between values.
+        \\+
+        \\+use std::{Test, json}
+        \\+
+        \\+#test
+        \\+fn tabs_are_space { mut t: Test } -> ! {
+        \\+    let v = try json::read{ text = " \t[1,\t2]\r\n" }
+        \\+    @expect(&t, v is array)
+        \\+}
+        \\+
+        \\+#test
+        \\+fn an_empty_input_ends { mut t: Test } -> ! {
+        \\+    @expect(&t, json::read{ text = "  " } is json::end_of_input)
+        \\+}
+        \\
+
+    const DEMO_RENAME_DIFF: []u8 =
+        \\diff --git a/ctxlang/std/json_reader.ctx b/ctxlang/std/json/reader.ctx
+        \\similarity index 96%
+        \\rename from ctxlang/std/json_reader.ctx
+        \\rename to ctxlang/std/json/reader.ctx
+        \\index 0b1c2d3..4e5f607 100644
+        \\--- a/ctxlang/std/json_reader.ctx
+        \\+++ b/ctxlang/std/json/reader.ctx
+        \\@@ -1,4 +1,4 @@
+        \\-// The JSON reader (moved from json_reader.ctx).
+        \\+// The JSON reader.
+        \\ 
+        \\ namespace json {
+        \\     const DEPTH_MOST: usize = 512
+        \\
+
+    const DEMO_DELETED_DIFF: []u8 =
+        \\diff --git a/ctxlang/std/json_legacy.ctx b/ctxlang/std/json_legacy.ctx
+        \\deleted file mode 100644
+        \\index 9a8b7c6..0000000
+        \\--- a/ctxlang/std/json_legacy.ctx
+        \\+++ /dev/null
+        \\@@ -1,6 +0,0 @@
+        \\-// The old reader, kept for one release.
+        \\-namespace json_legacy {
+        \\-    fn read { text: []u8 } -> ?[]u8 {
+        \\-        return null
+        \\-    }
+        \\-}
+        \\
 }

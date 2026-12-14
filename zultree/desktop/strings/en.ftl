@@ -420,15 +420,73 @@ entry-turn-changed = Turn { $turn } changed { $files ->
 # @arg turn: i64
 entry-turn-unsaved = Turn { $turn }'s files couldn't be saved as a checkpoint: { $why }
 entry-show-changes-tip = Show this turn's changes in Changes
-entry-revert = Revert to this turn…
+entry-revert = Revert to the end of this turn…
 # The transcript's line of a revert: the turn the files went back to (0: the thread's start),
 # and the hidden ref what they were before is kept at.
 # @arg turn: i64
 entry-reverted-text = { $turn ->
-    [0] The files went back to how they were when the thread started.
-    [one] The files went back to how they were after turn { $turn }.
-   *[other] The files went back to how they were after turn { $turn }.
-} What they were before is kept at { $ref }.
+    [0] Reverted to the thread's start.
+    [one] Reverted to the end of turn { $turn }.
+   *[other] Reverted to the end of turn { $turn }.
+} What was there is kept at { $ref }.
+# An undo of a revert: the turn of the revert it undid.
+# @arg turn: i64
+entry-undone-text = { $turn ->
+    [0] Undid the revert to the thread's start.
+    [one] Undid the revert to the end of turn { $turn }.
+   *[other] Undid the revert to the end of turn { $turn }.
+} What was there is kept at { $ref }.
+entry-undo = Undo
+entry-undo-tip = Put the files back as they were before this revert…
+
+## The revert dialog (PLAN.md §6.5): of one fixed size, its status saying what happens.
+# @arg turn: i64
+revert-title = { $turn ->
+    [0] Revert to the thread's start?
+    [one] Revert to the end of turn { $turn }?
+   *[other] Revert to the end of turn { $turn }?
+}
+# @arg turn: i64
+undo-title = { $turn ->
+    [0] Undo the revert to the thread's start?
+    [one] Undo the revert to the end of turn { $turn }?
+   *[other] Undo the revert to the end of turn { $turn }?
+}
+# What a revert does: the slot, the turn, and the turns after it that stay ($after: how many,
+# $from and $to the first and last of them).
+# @arg turn: i64
+# @arg after: i64
+# @arg from: i64
+# @arg to: i64
+revert-text = { $turn ->
+    [0] The slot { $slot } goes back to how it was when the thread started.
+    [one] The slot { $slot } goes back to how it was when turn { $turn } ended.
+   *[other] The slot { $slot } goes back to how it was when turn { $turn } ended.
+} { $after ->
+    [0] The transcript stays as it is.
+    [one] Turn { $from } stays in the transcript.
+    [2] Turns { $from } and { $to } stay in the transcript.
+   *[other] Turns { $from } to { $to } stay in the transcript.
+}
+undo-text = The slot { $slot } goes back to how it was just before the revert. The transcript stays as it is.
+revert-saved = What is there now is saved first, at { $ref }, so this can be undone. Ignored files stay as they are, the branch stays where it is, and nothing is staged.
+# A step of a revert under way: its number, of how many, and what it does.
+# @arg step: i64
+# @arg steps: i64
+revert-step = { $step } of { $steps } · { $doing }
+revert-closing = closing the agents' processes
+revert-saving = saving what is there now
+revert-restoring = restoring the checkpoint
+undo-restoring = putting the files back
+revert-starting = Reverting…
+# An agent runs a turn in the slot: who, and which turn.
+# @arg turn: i64
+revert-running = { $who } is running turn { $turn } in this slot. Stop it first, or wait for it to end.
+revert-busy = Something runs in this slot. Wait for it to end.
+# @arg turn: i64
+revert-stop = Stop turn { $turn }
+revert-yes = Revert
+undo-yes = Undo
 
 ## The transcript's groups (PLAN.md §6.2): an agent's turn under one heading.
 # How the turn stands, right of the heading ($state: running, interrupted, failed).
@@ -527,41 +585,76 @@ tool-outcome-hits = { $hits ->
 ## Changes and Todos: the thread they follow.
 follow-label = Follows the focused thread tab:
 follow-none = No thread tab focused yet.
-## Changes: what the followed thread changed, a turn's or all of it, file by file.
-changes-pick = Pick a turn's line of the files it changed, or see everything the thread changed.
-changes-all = All changes
-changes-all-tooltip = Everything the thread changed, as its files are now
-changes-stale = The thread changed since: All changes shows it again.
+## Changes (PLAN.md §6.5): what the followed thread changed, all of it or a turn's, file by file.
+changes-title = Changes
+changes-no-thread = No thread tab focused yet: Changes shows the changes of the thread tab focused last.
+changes-pick-all = All changes
+changes-pick-all-tip = Everything the thread changed, against where it began
+# @arg turn: i64
+changes-pick-turn = Turn { $turn }
+changes-pick-turn-none = Turn
+changes-pick-turn-tip = One turn's changes: pick the turn
+# A turn in the pick's menu: its number and how many files it changed.
 # @arg turn: i64
 # @arg count: i64
-changes-turn-title = Turn { $turn }: { $count ->
+changes-turn-item = Turn { $turn } · { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+changes-no-turns = No turn has changed files yet
+# The line under the pick for all changes: the branch the thread began from (or none known),
+# the commit, and how many files changed.
+# @arg count: i64
+changes-against = Against { $branch } at { $commit }, where the thread began · { $count ->
     [one] { $count } file
    *[other] { $count } files
 }
 # @arg count: i64
-changes-all-title = All changes: { $count ->
+changes-against-commit = Against { $commit }, where the thread began · { $count ->
     [one] { $count } file
    *[other] { $count } files
 }
+# The line under the pick for a turn: who ran it, your message that started it, how many files.
+# @arg count: i64
+changes-turn-line = { $who }: “{ $message }” · { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+# @arg count: i64
+changes-turn-line-plain = { $who } · { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+changes-stale = Changed since
+changes-refresh = Refresh
+changes-refresh-tip = Ask for the changes again
+changes-revert = Revert…
+# @arg turn: i64
+changes-revert-tip = Revert the files to the end of turn { $turn }…
 changes-loading = Reading the changes…
 changes-none = No files changed.
-# @arg shown: i64
 # @arg count: i64
-changes-more = Showing the first { $shown } of { $count } files.
-# A file's line: how it changed ($status: A added, M changed, D deleted, R renamed), its path,
-# and the lines added and removed.
-# @arg added: i64
-# @arg removed: i64
-changes-file = { $status }  { $path }   +{ $added } −{ $removed }
-# @arg added: i64
-# @arg removed: i64
-changes-file-renamed = { $status }  { $old } → { $path }   +{ $added } −{ $removed }
-changes-file-binary = { $status }  { $path }   (binary)
+changes-more-files = { $count ->
+    [one] { $count } more file…
+   *[other] { $count } more files…
+}
+changes-more-failed = The rest of the files couldn't be listed.
+changes-pick-file = Pick a file on the left.
 changes-diff-loading = Reading the diff…
-changes-binary = A binary file: there are no lines to show.
-# @arg shown: u64
+# @arg got: u64
 # @arg size: u64
-changes-cut = Only the first { $shown } of its { $size } bytes are shown.
+changes-diff-pages = Reading the diff: { $got } of { $size } bytes…
+changes-binary = A binary file: there are no lines to show.
+changes-added = A new file.
+changes-deleted = The file was deleted.
+changes-renamed = Renamed from { $old }.
+changes-renamed-only = Renamed from { $old }, its lines unchanged.
+changes-mode = Its mode went from { $old } to { $new }.
+changes-mode-only = Only its mode changed, from { $old } to { $new }.
+changes-no-lines = No lines changed.
+# @arg shown: u64
+changes-cut = Too large to show whole: only the first { $shown } bytes of its diff are shown.
+changes-diff-failed = The diff couldn't be read: { $why }
 ## Todos (PLAN.md §6.4): a project's todo lists, their groups and items.
 todos-loading = Reading the todo lists…
 todos-no-project = No project yet: add one in Threads.

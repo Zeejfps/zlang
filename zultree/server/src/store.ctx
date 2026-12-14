@@ -35,9 +35,11 @@ namespace store {
     // A thread's meta.json: its project, its agent 1's program, where it works, and the mode its
     // agent 1 starts in until its log says (a thread from before modes has none: Full, as it ran).
     // Its other agents, and any change of agent 1, are its log's. `parent`: the thread whose agent
-    // started it with the zultree tools; `host`: the thread whose slot it works in (0: none).
+    // started it with the zultree tools; `host`: the thread whose slot it works in (0: none);
+    // `branch`: the branch its branch was made from, or its commit ("": not known, a thread from
+    // before it was kept, or one in another's slot).
     #json_gen::codec
-    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full, parent: u64 = 0, host: u64 = 0 }
+    struct ThreadMeta { id: u64, project: u32, agent: proto::Agent = proto::Agent::claude, cwd: []u8, mode: proto::Mode = proto::Mode::full, parent: u64 = 0, host: u64 = 0, branch: []u8 = "" }
 
     #json_gen::codec
     // The devices, and the number the next one gets (4294967296: none is left; 0, in a file from
@@ -179,11 +181,11 @@ namespace store {
     }
 
     // Writes thread `id`'s meta.json into its folder `dir`.
-    fn write_meta { mut threads: Threads, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8, mode: proto::Mode, parent: u64, host: u64 } -> ! {
+    fn write_meta { mut threads: Threads, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, cwd: []u8, mode: proto::Mode, parent: u64, host: u64, branch: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd, mode, parent, host } }
+        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, agent, cwd, mode, parent, host, branch } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
         try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir, name = "meta.json" }, bytes = json::view{ writer } }
@@ -273,6 +275,7 @@ namespace store {
         let t = hub::find{ value, id } ifnull { return }
         t.parent = meta.parent
         t.host = meta.host
+        try hub::set_bytes{ list = &t.began, bytes = meta.branch }
         let mut eb: [4096]u8
         try log::load{ &fs, &mem, heap = value.heap, lines = &t.lines, path = try data::join{ into = eb[..], dir, name = "events.jsonl" } }
         // What the events say of the thread.

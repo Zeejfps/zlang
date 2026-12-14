@@ -450,6 +450,30 @@ namespace e2e_tests {
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_reverted })
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "notes.txt" } == "first\n")
         @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "(none)")
+        // Undone, sent sure: the server says each step, then the files are back as they were.
+        let n = find_revert_event{ c, thread } ifnull { return no_ready_line }
+        try client::send_revert{ client = &c, &mailbox, &mem, thread, turn = 1, undo = n }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = undo_done })
+        @expect(&t, c.reverting.error.len == 0 and c.reverting.steps >= 2 and c.reverting.step == c.reverting.steps and c.reverting.doing == proto::RevertStep::restoring)
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_undone })
+        @expect(&t, try read_in_slot{ &fs, &mem, c, thread, name = "extra.txt" } == "x\n")
+    }
+
+    fn undo_done { c: client::Client } -> bool { return c.reverting.done }
+
+    // The event number of the thread's last revert.
+    fn find_revert_event { c: client::Client, thread: u64 } -> ?u64 {
+        let tr = client::find_transcript{ client = c, thread } ifnull { return null }
+        let mut n: ?u64 = null
+        for e in list::items{ list = tr.entries } { if e.kind == client::Kind::reverted { n = e.event } }
+        return n
+    }
+
+    fn is_undone { c: client::Client } -> bool {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } { if e.kind == client::Kind::reverted and e.undo != 0 { return true } }
+        }
+        return false
     }
 
     // ---- a server that dies

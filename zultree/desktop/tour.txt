@@ -2,7 +2,8 @@
 # data: the View menu, the Devices dialog, the settings, a transcript of two agents (PLAN.md §6.2:
 # each turn a group under its agent's heading, their tool blocks opened, a catch-up, the turns'
 # dividers, the Latest button, an interrupted turn, a failed one and its Reuse the message and Pick
-# a model, a running one), the composer (PLAN.md §6.3: the agent picker, the agent's model, Add
+# a model, a running one), Changes (PLAN.md §6.5: a turn's changes from its divider, the revert
+# dialog, all the changes, a diff of 50,000 lines), the composer (PLAN.md §6.3: the agent picker, the agent's model, Add
 # agent with a saved role, the @ list, a message's picture, what waits and its menu, a change that
 # applies next turn, running turn and Stop), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
 # card is out of view), the Todos panel (PLAN.md §6.4: notes, the menu, a drag), and a thread's
@@ -99,6 +100,24 @@ expect "Turn 2 changed 1 file"
 click "Turn 2 changed 1 file"
 frames 4
 shot ui/out/zultree-transcript-changes.png
+# Changes at turn 2 (PLAN.md §6.5): the pick on Turn 2, its file's diff on its fills, Revert…; the
+# revert dialog, Claude 1 running turn 5 in the slot (Stop turn 5); then all the thread's changes
+# and the diff of 50,000 lines, read in pages.
+expect "turn changes" checked
+click "revert turn"
+frames 4
+expect "stop turn"
+shot ui/out/zultree-changes-revert.png
+click cancel
+frames 3
+click "all changes"
+frames 6
+expect "all changes" checked
+click "changed/ctxlang/std/tests/data/large.json"
+frames 8
+shot ui/out/zultree-changes-big.png
+click "changed/ctxlang/std/json.ctx"
+frames 4
 # Codex 2's turn 3 was interrupted (Continue with Codex 2), and turn 4 failed for its model (Pick
 # a model, Reuse the message); Claude 1's turn 5 runs, its answer still coming, and the composer
 # says so (running turn 5, Stop, Queue, 2 queued).

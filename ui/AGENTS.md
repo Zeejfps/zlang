@@ -536,7 +536,8 @@ ui/
                 has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
                 end_selection (true: Ctrl+C asked for a copy),
                 add_selectable_text, add_selectable_long_text, add_selectable_diff_text (a diff's lines on
-                the diff fills), copy_selection (the program's text by key and
+                the diff fills), add_selectable_diff_view (a diff view's text: DiffLook's paragraphs, gutter,
+                code spans), copy_selection (the program's text by key and
                 part, into the Ui's copy buffer, Capacity.copy), get_row_keys; a selectable text its caller lays
                 out (12.14): DrawnText, DrawnPoint, DrawnPick, begin_drawn_text, get_drawn_point, pick_drawn_text,
                 take_drawn_range, add_drawn_part (an element of its own, pressed as the text), end_drawn_text;

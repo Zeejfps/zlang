@@ -222,3 +222,28 @@ fn holds_a_text_taller_than_the_layout { mut t: Test, mut mem: Mem } -> ! {
 fn show_tall { mut ui: ui::Ui, mut s: Long } {
     ui::add_long_text{ &ui, id = "text", text = list::items{ list = s.text }, style = ui::TextStyle{ size = 100000.0, .. }, box = ui::Box{ .. }, lines = &s.lines, version = 1 }
 }
+
+// Behind a modal (a dialog over the page), the region takes no pointer but still shows: its long
+// text draws the lines in view, as it does without the modal.
+fn show_long_under_modal { mut ui: ui::Ui, mut s: Long } {
+    show_long{ &ui, &s }
+    let modal = ui::begin_modal{ &ui, id = "dialog", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 40.0 }, .. }, .. } }
+    ui::end{ &ui, scope = modal }
+}
+
+#test
+fn draws_the_lines_in_view_behind_a_modal { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 65536 }
+    s.plain = true
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    let alone = read_drawn{ ui = w.ui, s, origin = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long_under_modal{ &s, _ } }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long_under_modal{ &s, _ } } }
+    let under = read_drawn{ ui = w.ui, s, origin = 0 }
+    @expect(&t, alone.count > 10 and under.right and under.count == alone.count and under.top == alone.top)
+    @expect(&t, not w.d.requests.animating)
+    @expect(&t, is_clean{ ui = w.ui })
+}

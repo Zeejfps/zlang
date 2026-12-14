@@ -37,7 +37,7 @@ use std::{alloc, math as libm}
 namespace ui {
     // An identified element as it was emitted, in device pixels. `order` is its tree's place among
     // the layers.
-    struct Hit { id: Id = NO_ID, rect: Rect = Rect{ .. }, area: Rect = Rect{ .. }, order: u32 = 0 }
+    struct Hit { id: Id = NO_ID, rect: Rect = Rect{ .. }, area: Rect = Rect{ .. }, order: u32 = 0, drawn: Rect = Rect{ .. } }
 
     // The rectangle, in device pixels, the element with this id had in the last finished frame;
     // null when that frame had none.
@@ -355,7 +355,11 @@ namespace ui {
                 area = cut_rect{ a = clip, b = map_rect{ m, r = grown } }
                 if not has_area{ r = area } { area = none }
             }
-            ui.emit.next[n] = Hit{ id = e.id, rect = shown, area, order }
+            // Where it shows, whether it takes the pointer or not (behind a modal it shows, and
+            // takes none): what a long text in it draws its lines in view by.
+            let seen = cut_rect{ a = clip, b = shown }
+            let drawn = if has_area{ r = seen } { seen } else { none }
+            ui.emit.next[n] = Hit{ id = e.id, rect = shown, area, order, drawn }
             ui.emit.next_count = ui.emit.next_count + 1
         }
 

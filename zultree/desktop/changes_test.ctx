@@ -1,7 +1,10 @@
-// A turn's checkpoint in the transcript and the Changes panel (panels.ctx, changes.ctx): the turn's
-// end says how many files it changed, a link to them, and its link and Revert to this turn… say what was
-// pressed; the panel lists the changes' files, and a file opened shows its diff, coloured as a
-// diff, asked of the server once.
+// A turn's checkpoint in the transcript and the Changes panel (panels.ctx, changes.ctx, diff.ctx,
+// revert.ctx), on the demo's data (demo.ctx answers what the panel asks): the turn's end says how
+// many files it changed, a link to them that brings Changes to the front at that turn; the panel's
+// head, its pick and the line under it; the files, the first picked, a picked file's diff on its
+// fills with its numbers and its code's colours; every kind of file said plainly; the keys; a
+// diff of 50,000 lines and a line of a megabyte drawn a view at a time; and the revert dialog in
+// each of its states, of one size, and the transcript's Undo.
 
 use std::{Mem, Test, Threads, heap, list, sync}
 
@@ -14,10 +17,35 @@ fn add_saved_turn { mut app: desk::App, files: u32 } -> ! {
 }
 
 fn has_drawn { ui: ui::Ui, text: []u8 } -> bool {
+    return find_drawn{ ui, text } != null
+}
+
+// The first text shape of the last frame whose bytes are `text`: its place and colour.
+struct Drawn { x: i32, y: i32, color: ui::Color }
+
+fn find_drawn { ui: ui::Ui, text: []u8 } -> ?Drawn {
     for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
-        if c is text{ text = span } { if ui::get_text{ ui, span } == text { return true } }
+        if c is text{ x, y, text = span, color } { if ui::get_text{ ui, span } == text { return Drawn{ x, y, color } } }
+    }
+    return null
+}
+
+// Whether a text shape of the last frame holds `part`.
+fn has_drawn_part { ui: ui::Ui, part: []u8 } -> bool {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ text = span } {
+            let s = ui::get_text{ ui, span }
+            if s.len < part.len { continue }
+            for i in 0..s.len - part.len + 1 { if s[i..i + part.len] == part { return true } }
+        }
     }
     return false
+}
+
+fn count_texts { ui: ui::Ui } -> u32 {
+    let mut n: u32 = 0
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] { if c is text { n = n + 1 } }
+    return n
 }
 
 #test
@@ -38,53 +66,390 @@ fn a_turns_end_says_what_it_changed { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
 }
 
+// The link brings Changes to the front at that turn, wherever it is: shown again where it was
+// though it was closed. Revert to the end of this turn… opens the revert dialog.
+#test
+fn the_link_brings_changes_at_its_turn { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    @require(&t, ui::hide_dock_tab{ layout = &app.layouts.layout, tab = desk::TAB_CHANGES })
+    desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = desk::EntryAct::turn{ turn = 3, revert = false }, lang = l10n::Lang{ .. } }
+    @expect(&t, desk::has_panel{ layout = app.layouts.layout, tab = desk::TAB_CHANGES } and app.want == desk::TAB_CHANGES)
+    @expect(&t, app.client.changes.thread == 9 and app.client.changes.turn == 3)
+    desk::take_entry_act{ &app, &mailbox, &mem, thread = 9, act = desk::EntryAct::turn{ turn = 3, revert = true }, lang = l10n::Lang{ .. } }
+    @expect(&t, app.revert.open and app.revert.thread == 9 and app.revert.turn == 3 and app.revert.undo == 0)
+}
+
+// The demo's app, its Changes following thread 9.
+struct Scene { app: desk::App, ui: ui::Ui, d: ui_test::Driver }
+
+fn make_scene { mut heap: heap::Heap, width: i32, height: i32 } -> !Scene {
+    let mut app = try make_test_app{ &heap }
+    app.demo = true
+    try desk::add_demo_data{ &app, servers = 1 }
+    let mut ui = try make_transcript_ui{ &heap }
+    // The palette's diff fills and code colours, the test font kept.
+    let font = ui.theme.font
+    ui::set_theme{ &ui, theme = desk::make_zultree_dark{} }
+    ui.theme.font = font
+    let d = try ui_test::make_driver{ realloc = heap::alloc, &heap, width, height, scale = 1.0, dt = 0.125, clipboard = 65536 }
+    return Scene{ app, ui, d }
+}
+
 fn show_changes { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
     desk::show_changes_panel{ &ui, &app, &mailbox, &mem, followed = 9 }
 }
 
-fn count_outbox { value: client::Mailbox } -> usize { return value.outbox.len }
+fn step_changes { mut s: Scene, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, frames: u32 } {
+    for _ in 0..frames { ui_test::step_frame{ d = &s.d, ui = &s.ui, show = show_changes{ app = &s.app, &mailbox, &mem, _ } } }
+}
 
+// A click on the text `text` as drawn: its pointer moved there, pressed, released.
+fn click_text { mut s: Scene, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> bool {
+    let at = find_drawn{ ui = s.ui, text } ifnull { return false }
+    _ = ui_test::move_pointer{ ui = &s.ui, x = at.x + 3, y = at.y + 3 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::push_button{ ui = &s.ui, button = 0, down = true, clicks = 1 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::push_button{ ui = &s.ui, button = 0, down = false, clicks = 1 }
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    return true
+}
+
+fn press_key { mut s: Scene, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ ui = &s.ui, key, mods }
+    step_changes{ &s, &mailbox, &mem, frames = 3 }
+}
+
+// The panel follows thread 9: all its changes asked for by themselves, the head, the pick and the
+// line under it, the files, the first picked and its diff: a hunk's header on its fill, removed
+// and added lines on theirs, the gutter's numbers, the code coloured as ctxlang.
 #test
-fn the_changes_panel_lists_files_and_opens_a_diff { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+fn the_panel_shows_all_changes_and_a_files_diff { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
-    let mut app = try make_test_app{ heap = &h }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    try client::ask_changes{ client = &app.client, &mailbox, &mem, thread = 9, turn = 3 }
-    app.client.changes.have = true
-    app.client.changes.count = 1
-    let mut file = client::File{ path = client::new_text{ client = app.client }, old = client::new_text{ client = app.client }, status = proto::FileStatus::modified, added = 1, removed = 1, binary = false }
-    try client::add_text{ text = &file.path, bytes = "a.txt" }
-    try list::push{ list = &app.client.changes.files, item = file }
-    let asked = sync::with{ guarded = &mailbox, run = count_outbox{ _ } }
-    let mut ui = try make_transcript_ui{ heap = &h }
-    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 600, height = 400, scale = 1.0, dt = 0.125, clipboard = 16 }
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } } }
-    @expect(&t, has_drawn{ ui, text = "Turn 3: 1 file" })
-    @expect(&t, has_drawn{ ui, text = "M  a.txt   +1 −1" })
-    // Opened, the file's diff is asked for, once.
-    @require(&t, ui_test::click{ &d, &ui, path = "file", show = show_changes{ &app, &mailbox, &mem, _ } })
-    for _ in 0..2 { ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } } }
-    @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ _ } } == asked + 1)
-    @expect(&t, has_drawn{ ui, text = "Reading the diff…" })
-    // It comes: its lines, a removed one in the removed colour.
-    let diff = client::find_diff{ changes = app.client.changes, file = 0 } ifnull { return }
-    diff.have = true
-    try client::add_text{ text = &diff.text, bytes = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n" }
-    diff.size = 70
-    for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } } }
-    let removed = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::removed }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @expect(&t, s.app.client.changes.thread == 9 and s.app.client.changes.turn == 0 and s.app.client.changes.have)
+    @expect(&t, has_drawn{ ui = s.ui, text = "Changes" } and has_drawn{ ui = s.ui, text = "std: json reader" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "All changes" } and has_drawn{ ui = s.ui, text = "Turn" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Against main at 3f2a1c0, where the thread began · 8 files" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "json.ctx" } and has_drawn{ ui = s.ui, text = "ctxlang/std" } and has_drawn{ ui = s.ui, text = "+9" } and has_drawn{ ui = s.ui, text = "−4" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "app.min.js" })
+    // The first file picked, its diff read whole.
+    @expect(&t, s.app.changes.picked == 0)
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "@@ -78,9 +78,12 @@" })
+    let removed = find_drawn{ ui = s.ui, text = "while" }
+    @expect(&t, removed != null)
+    // The gutter's numbers: the hunk's first lines, 78 on both sides.
+    @expect(&t, has_drawn{ ui = s.ui, text = "78" })
+    // A keyword in its role's colour.
+    let keyword = ui::get_code_color{ theme = s.ui.theme, role = ui::CodeRole::keyword }
     let mut coloured = false
-    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
-        if c is text{ text = span, color } { if ui::get_text{ ui, span } == "-one" and color == removed { coloured = true } }
+    for c in s.ui.draw.cmds[..@as(usize, s.ui.draw.count)] {
+        if c is text{ text = span, color } { if ui::get_text{ ui = s.ui, span } == "fn" and color == keyword { coloured = true } }
     }
     @expect(&t, coloured)
-    @expect(&t, has_drawn{ ui, text = "+two" })
-    @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ _ } } == asked + 1)
-    // All changes, clicked with the files drawn: asked for after them, its list empty till it comes.
-    @require(&t, ui_test::click{ &d, &ui, path = "all changes", show = show_changes{ &app, &mailbox, &mem, _ } })
-    @expect(&t, app.client.changes.turn == 0 and not app.client.changes.have)
-    @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ _ } } == asked + 2)
-    ui_test::step_frame{ &d, &ui, show = show_changes{ &app, &mailbox, &mem, _ } }
-    @expect(&t, has_drawn{ ui, text = "Reading the changes…" })
-    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+    // A removed line's and an added line's fills.
+    let mut removed_fill = false
+    let mut added_fill = false
+    for c in s.ui.draw.cmds[..@as(usize, s.ui.draw.count)] {
+        if c is rect{ style } {
+            if style.fill == s.ui.theme.diff_removed { removed_fill = true }
+            if style.fill == s.ui.theme.diff_added { added_fill = true }
+        }
+    }
+    @expect(&t, removed_fill and added_fill)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// The turn menu picks a turn: its changes, the line under the pick saying who ran it and the
+// message that started it; Revert… shows for a turn and opens the dialog. All changes again.
+#test
+fn the_pick_shows_a_turns_changes { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @expect(&t, not has_drawn{ ui = s.ui, text = "Revert…" })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "Turn" })
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "Turn 2 · 1 file" } and has_drawn{ ui = s.ui, text = "Turn 1 · 2 files" })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "Turn 1 · 2 files" })
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    @expect(&t, s.app.client.changes.turn == 1 and s.app.client.changes.count == 2)
+    @expect(&t, has_drawn{ ui = s.ui, text = "Turn 1" })
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "How does the reader skip whitespace? Show me, and the test." } and has_drawn_part{ ui = s.ui, part = "2 files" })
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "revert turn", show = show_changes{ app = &s.app, &mailbox, &mem, _ } })
+    @expect(&t, s.app.revert.open and s.app.revert.turn == 1 and s.app.revert.thread == 9)
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "all changes", show = show_changes{ app = &s.app, &mailbox, &mem, _ } })
+    step_changes{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, s.app.client.changes.turn == 0 and s.app.client.changes.count == 8)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// Every kind of file said plainly: a binary file, a rename, a mode change alone, a deletion, a
+// new file.
+#test
+fn each_kind_of_file_is_said_plainly { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "logo.png" })
+    @expect(&t, s.app.changes.picked == 3 and has_drawn{ ui = s.ui, text = "A binary file: there are no lines to show." })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "reader.ctx" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Renamed from ctxlang/std/json_reader.ctx." })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "fuzz_json.sh" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Only its mode changed, from 100644 to 100755." })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "json_legacy.ctx" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "The file was deleted." } and has_drawn_part{ ui = s.ui, part = "The old reader" })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "json_test.ctx" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "A new file." })
+    @expect(&t, s.d.unclean == 0)
+}
+
+// Keys: Up and Down pick the file before and after; Enter gives the diff the focus (its keys
+// scroll it, Ctrl+A and Ctrl+C copy it); n and p (and Alt+Down and Alt+Up) bring the next and the
+// previous hunk to the view's top.
+#test
+fn the_keys_go_through_files_and_hunks { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 300 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "json.ctx" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::down, mods = 0 }
+    @expect(&t, s.app.changes.picked == 1 and has_drawn{ ui = s.ui, text = "A new file." })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::up, mods = 0 }
+    @expect(&t, s.app.changes.picked == 0)
+    // Enter: the diff takes the keys.
+    press_key{ &s, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @expect(&t, not s.app.changes.focus_diff)
+    // Down now moves the diff, not the pick; Ctrl+A and Ctrl+C copy the diff's text.
+    press_key{ &s, &mailbox, &mem, key = ui::Key::down, mods = 0 }
+    @expect(&t, s.app.changes.picked == 0)
+    press_key{ &s, &mailbox, &mem, key = ui::Key::a, mods = ui::MOD_CTRL }
+    press_key{ &s, &mailbox, &mem, key = ui::Key::c, mods = ui::MOD_CTRL }
+    let doc = desk::find_diff_doc{ app = &s.app, file = 0 } ifnull { return }
+    let code: []u8 = list::items{ list = doc.code }
+    // The head's path, then the code: the rows' texts joined by a blank line.
+    let mut want = list::new(u8){ realloc = heap::alloc, heap = &h }
+    for c in "ctxlang/std/json.ctx\n\n" { try list::push{ list = &want, item = c } }
+    for c in code { try list::push{ list = &want, item = c } }
+    let wanted: []u8 = list::items{ list = want }
+    @expect(&t, ui_test::get_clipboard{ d = s.d } == wanted and code.len > 100)
+    press_key{ &s, &mailbox, &mem, key = ui::Key::up, mods = 0 }
+    // n: the first hunk at the top; n again: the second; p: back to the first.
+    let first = find_drawn{ ui = s.ui, text = "@@ -78,9 +78,12 @@" }
+    press_key{ &s, &mailbox, &mem, key = ui::Key::n, mods = 0 }
+    let at_first_at = find_drawn{ ui = s.ui, text = "@@ -78,9 +78,12 @@" }
+    @require(&t, at_first_at != null)
+    let at_first = at_first_at
+    press_key{ &s, &mailbox, &mem, key = ui::Key::n, mods = 0 }
+    let second_at = find_drawn{ ui = s.ui, text = "@@ -140,6 +143,7 @@" }
+    @require(&t, second_at != null)
+    let second = second_at
+    @expect(&t, second.y == at_first.y)
+    press_key{ &s, &mailbox, &mem, key = ui::Key::down, mods = ui::MOD_ALT }
+    let third_at = find_drawn{ ui = s.ui, text = "@@ -201,7 +205,6 @@" }
+    @require(&t, third_at != null)
+    let third = third_at
+    // The last hunk as near the top as the diff's end lets it.
+    @expect(&t, third.y >= at_first.y and third.y < at_first.y + 100)
+    press_key{ &s, &mailbox, &mem, key = ui::Key::p, mods = 0 }
+    let back_at = find_drawn{ ui = s.ui, text = "@@ -140,6 +143,7 @@" }
+    @require(&t, back_at != null)
+    let back = back_at
+    @expect(&t, back.y == at_first.y)
+    _ = first
+    @expect(&t, s.d.unclean == 0)
+}
+
+// A diff of 50,000 lines, its pages read as they come, and a file of one line of a megabyte:
+// each drawn a view at a time, a frame's text shapes few however long the text; scrolled to the
+// middle of the long one, the same.
+#test
+fn a_long_diff_costs_a_frame_what_shows { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "large.json" })
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    let d = client::find_diff{ changes = s.app.client.changes, file = 2 } ifnull { return }
+    // Paged: more than one page came, and all of it.
+    @expect(&t, d.size > @as(u64, proto::DIFF_MOST) and d.next == 0 and not d.asking and @as(u64, d.text.len) == d.size)
+    let doc = desk::find_diff_doc{ app = &s.app, file = 2 } ifnull { return }
+    @expect(&t, doc.paras.len == 50003)
+    // A frame draws the lines about the view (a view's height above and below it), each line's
+    // runs of one colour a shape: a few thousand shapes and elements, of the 50,000 lines' three
+    // quarters of a million tokens.
+    let top = count_texts{ ui = s.ui }
+    @expect(&t, top < 5000)
+    @expect(&t, s.ui.tree.count < 6000)
+    // Its middle: End, then the shapes still few.
+    _ = ui_test::move_pointer{ ui = &s.ui, x = 900, y = 400 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    for _ in 0..40 { _ = ui_test::turn_wheel{ ui = &s.ui, dx = 0.0, dy = -400.0 } }
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    @expect(&t, count_texts{ ui = s.ui } < 5000)
+    @expect(&t, s.ui.tree.count < 6000)
+    @expect(&t, not has_drawn{ ui = s.ui, text = "1" })
+    // The megabyte's line: one paragraph, broken into thousands of lines, drawn a view at a time.
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "app.min.js" })
+    step_changes{ &s, &mailbox, &mem, frames = 4 }
+    let min = desk::find_diff_doc{ app = &s.app, file = 7 } ifnull { return }
+    @expect(&t, min.code.len > 1000000 and ui::count_text_lines{ lines = min.lines } > 1000)
+    @expect(&t, count_texts{ ui = s.ui } < 5000)
+    @expect(&t, s.ui.tree.count < 6000)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// ---- the revert dialog
+
+fn show_revert { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    desk::show_revert_dialog{ &ui, &app, &mailbox, &mem }
+}
+
+fn step_revert { mut s: Scene, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, frames: u32 } {
+    for _ in 0..frames { ui_test::step_frame{ d = &s.d, ui = &s.ui, show = show_revert{ app = &s.app, &mailbox, &mem, _ } } }
+}
+
+fn get_dialog_rect { ui: ui::Ui } -> ?ui::Rect {
+    let node = ui::find_node{ ui, path = "revert" } ifnull { return null }
+    return node.rect
+}
+
+// The dialog's states, of one size: while an agent runs a turn in the slot, amber, with Stop turn
+// N; once it stops, what the server does first; Revert: its steps, the buttons disabled; done: it
+// closes, Changes shows all the changes, and the transcript's revert line has Undo, which opens
+// the dialog to undo it; a refusal says why.
+#test
+fn the_revert_dialog_says_what_happens { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1000, height = 700 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    desk::open_revert{ app = &s.app, thread = 9, turn = 1, undo = 0 }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "Revert to the end of turn 1?" })
+    // Claude 1 runs turn 5: amber, Stop turn 5.
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "running turn 5" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Stop turn 5" })
+    let running = get_dialog_rect{ ui = s.ui } ifnull { return }
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "stop turn", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    // Stopped: what happens, and what is saved first.
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "zlang-pool/1" })
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "turn 1 ended." } and has_drawn_part{ ui = s.ui, part = "Turns 2 to 5 stay" })
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "What is there now is saved first, at" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "Revert" })
+    let ready = get_dialog_rect{ ui = s.ui } ifnull { return }
+    @expect(&t, ready == running)
+    // Revert: it works, step by step, the buttons disabled.
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "go", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
+    @expect(&t, s.app.client.reverting.request != 0 and s.app.revert.request == s.app.client.reverting.request)
+    step_revert{ &s, &mailbox, &mem, frames = 25 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "1 of 2 · saving what is there now" })
+    let working = get_dialog_rect{ ui = s.ui } ifnull { return }
+    @expect(&t, working == running)
+    // Cancel does nothing while it works.
+    _ = ui_test::click{ d = &s.d, ui = &s.ui, path = "cancel", show = show_revert{ app = &s.app, &mailbox, &mem, _ } }
+    @expect(&t, s.app.revert.open)
+    step_revert{ &s, &mailbox, &mem, frames = 20 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "2 of 2 · restoring the checkpoint" })
+    step_revert{ &s, &mailbox, &mem, frames = 25 }
+    // Done: closed, all the changes asked for, the revert in the transcript.
+    @expect(&t, not s.app.revert.open)
+    @expect(&t, s.app.client.changes.turn == 0 and s.app.client.changes.thread == 9)
+    let tr = client::find_transcript{ client = s.app.client, thread = 9 } ifnull { return }
+    let last = list::items{ list = tr.entries }[tr.entries.len - 1]
+    @expect(&t, last.kind == client::Kind::reverted and last.item == 1 and last.event > 0)
+    // The transcript's line: Undo.
+    for _ in 0..6 { ui_test::step_frame{ d = &s.d, ui = &s.ui, show = desk::show_transcript{ app = &s.app, thread = 9, _ } } }
+    @expect(&t, has_drawn_part{ ui = s.ui, part = "Reverted to the end of turn 1." })
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "Undo", show = desk::show_transcript{ app = &s.app, thread = 9, _ } })
+    let act = s.app.entry_act ifnull { return }
+    @expect(&t, act == desk::EntryAct::undo{ event = last.event, turn = 1 })
+    s.app.entry_act = null
+    desk::take_entry_act{ app = &s.app, &mailbox, &mem, thread = 9, act, lang = l10n::Lang{ .. } }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "Undo the revert to the end of turn 1?" } and has_drawn{ ui = s.ui, text = "Undo" })
+    // A refusal: the server's words.
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "go", show = show_revert{ app = &s.app, &mailbox, &mem, _ } })
+    try client::apply{ client = &s.app.client, message = proto::ToClient::reply{ request = s.app.client.reverting.request, error = "the thread's slot is busy: try again in a moment", project = null, thread = null, question = null, agent = null, made = null } }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, s.app.revert.open and has_drawn{ ui = s.ui, text = "the thread's slot is busy: try again in a moment" })
+    let failed = get_dialog_rect{ ui = s.ui } ifnull { return }
+    @expect(&t, failed == running)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// A press on Stop turn 5 whose turn ends before the release (the button under the pointer is
+// Revert by then) clicks neither: no stop, no revert.
+#test
+fn a_stop_that_ends_over_revert_reverts_nothing { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1000, height = 700 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    desk::open_revert{ app = &s.app, thread = 9, turn = 1, undo = 0 }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    let node = ui::find_node{ ui = s.ui, path = "stop turn" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    _ = ui_test::move_pointer{ ui = &s.ui, x = node.rect.x + node.rect.w / 2, y = node.rect.y + node.rect.h / 2 }
+    step_revert{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::push_button{ ui = &s.ui, button = 0, down = true, clicks = 1 }
+    step_revert{ &s, &mailbox, &mem, frames = 1 }
+    // The turn ends meanwhile (elsewhere): the dialog's button is Revert now.
+    try end_running_turn{ app = &s.app }
+    step_revert{ &s, &mailbox, &mem, frames = 2 }
+    @expect(&t, ui::find_node{ ui = s.ui, path = "go" } != null)
+    _ = ui_test::push_button{ ui = &s.ui, button = 0, down = false, clicks = 1 }
+    step_revert{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, s.app.client.reverting.request == 0 and s.app.revert.request == 0)
+    let mut stops: u32 = 0
+    for p in list::items{ list = s.app.client.pending } { if p.asked == client::Asked::stop { stops = stops + 1 } }
+    @expect(&t, stops == 0 and s.app.revert.open)
+}
+
+// Thread 9's running turn ends, as its events and a thread list would say.
+fn end_running_turn { mut app: desk::App } -> ! {
+    let tr = client::find_transcript{ client = app.client, thread = 9 } ifnull { return }
+    tr.received = tr.received + 1
+    tr.changes = tr.changes +% 1
+    try client::apply_event{ client = app.client, entries = &tr.entries, n = tr.received, agent = 1, time = 1, event = proto::Event::turn_ended{ turn = 5, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } } }
+    for &a in list::items{ list = app.client.agents } { if a.thread == 9 { a.running = false } }
+    for &th in list::items{ list = app.client.threads } { if th.id == 9 { th.running = false } }
+}
+
+// The base branch is said unless it is the commit itself (by its whole id): a branch whose name
+// starts with the commit's short id is a branch.
+#test
+fn the_base_branch_is_said_by_its_whole_name { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    try client::set_text{ text = &s.app.client.changes.branch, bytes = "3f2a1c0-feature" }
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0-feature at 3f2a1c0, where the thread began · 8 files" })
+    try client::set_text{ text = &s.app.client.changes.branch, bytes = "3f2a1c0e9b8d7a6f5e4d3c2b1a0f9e8d7c6b5a49" }
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "Against 3f2a1c0, where the thread began · 8 files" })
+}
+
+// n on a file with no lines (a binary one) asks for nothing more: no frame after frame.
+#test
+fn a_hunk_key_on_a_file_with_no_lines_ends { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "logo.png" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::n, mods = 0 }
+    step_changes{ &s, &mailbox, &mem, frames = 3 }
+    @expect(&t, s.app.changes.jump == 0 and not s.d.requests.animating)
 }

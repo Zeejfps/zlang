@@ -101,7 +101,8 @@ namespace hub {
     // with messages waiting (`failures`), whether its turn runs (`busy`, turn `turn`), whether its
     // process runs (not while a failed start waits), and what happened to it (`activity`, its
     // events and its input written: an idle time starts again at each). Then what its next
-    // message tells it: its files were reverted to turn `reverted_turn` (`reverted`), its session
+    // message tells it: its files were reverted to turn `reverted_turn` (`reverted`; a revert
+    // undone, `reverted_undo`), its session
     // couldn't be resumed (`lost`), each until a turn of its starts; and its catch-up: the turns
     // up to `seen` are its session's (its own turn's start sets it), and `fresh`: its session is
     // new, with none of the thread (after another program, or a session lost). And its token for
@@ -134,6 +135,7 @@ namespace hub {
         activity: u64,
         reverted: bool,
         reverted_turn: u32,
+        reverted_undo: bool = false,
         lost: bool,
         seen: u32,
         fresh: bool,
@@ -204,6 +206,8 @@ namespace hub {
         last: ckpt::Oid,                        // what its next checkpoint is compared with: its last one, or the one its files were reverted to (empty: its base)
         ckpts: list::List(ckpt::Ckpt, heap::Heap),  // its turns' checkpoints, as their events said
         alls: list::List(ckpt::Pair, heap::Heap),   // the states its last all-changes answers were between, which file_diff may name
+        reverts: list::List(ckpt::Revert, heap::Heap),  // its reverts, as their events said: what an undo puts back
+        began: list::List(u8, heap::Heap),      // the branch its branch was made from, or its commit (empty: not known; meta.json's `branch`)
         waiting: list::List(Waiting, heap::Heap),   // your messages whose turns haven't started and that weren't removed, oldest first
         title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
         last_time: u64,                         // its last event's time
@@ -264,6 +268,8 @@ namespace hub {
         calls: list::List(Calls, heap::Heap),   // how many requests each zultree tools' caller has under way (mcp.ctx)
         roles_version: u64,                     // counts the changes to any project's roles (role.ctx)
         unproven: conn::Unproven,               // the connections that haven't shown a token yet (conn.ctx)
+        patches: list::List(ckpt::Patch, heap::Heap),   // files' diffs read for their pages (ckpt.ctx's write_file)
+        patches_used: u64,                      // counts the pages taken of them
     }
 
     // A zultree tools' caller's requests under way.
@@ -276,6 +282,7 @@ namespace hub {
     error no_project{ id: u32 }
     error no_agent{ agent: u32 }            // the thread has no such agent, or it was taken out
     error not_running{ thread: u64 }        // Stop of an agent that runs no turn
+    error other_turn{ turn: u32 }           // Stop of a turn that isn't the one the agent runs (it ended)
     error agent_working{ agent: u32 }       // the agent's turn runs, or messages or approvals wait for it: it can't be taken out, nor given another program
     error bad_agent                         // a program that is neither Claude nor Codex
     error last_agent{ agent: u32 }          // taking out the thread's only agent not taken out
@@ -380,6 +387,7 @@ namespace hub {
             calls = list::new(Calls){ realloc = heap::alloc, heap },
             roles_version = 1,
             unproven = conn::Unproven{ .. },
+            patches = list::new(ckpt::Patch){ realloc = heap::alloc, heap }, patches_used = 0,
         }
     }
 
@@ -523,7 +531,7 @@ namespace hub {
             link = new_link{ heap, mode, kind },
             session = new_bytes{ heap },
             exited = false, failures = 0, busy = false, turn = 0, process = false, activity = 0,
-            reverted = false, reverted_turn = 0, lost = false, seen = 0, fresh = false,
+            reverted = false, reverted_turn = 0, reverted_undo = false, lost = false, seen = 0, fresh = false,
             token = [0; 64], has_token = false,
         }
     }
@@ -564,6 +572,8 @@ namespace hub {
             last = ckpt::Oid{ .. },
             ckpts = list::new(ckpt::Ckpt){ realloc = heap::alloc, heap = value.heap },
             alls = list::new(ckpt::Pair){ realloc = heap::alloc, heap = value.heap },
+            reverts = list::new(ckpt::Revert){ realloc = heap::alloc, heap = value.heap },
+            began = new_bytes{ heap = value.heap },
             waiting = list::new(Waiting){ realloc = heap::alloc, heap = value.heap },
             title = new_bytes{ heap = value.heap },
             last_time = 0,
@@ -737,11 +747,13 @@ namespace hub {
                     t.last = c
                 }
             }
-            reverted{ turn, commit } => {
+            reverted{ turn, commit, saved, undo } => {
                 t.last = ckpt::make_oid{ text = commit }
+                try list::push{ list = &t.reverts, item = ckpt::Revert{ n, turn, saved = ckpt::make_oid{ text = saved } } }
                 for &a in list::items{ list = t.agents } {
                     a.reverted = true
                     a.reverted_turn = turn
+                    a.reverted_undo = undo != null
                     a.link.noted = false
                 }
             }
@@ -1015,6 +1027,16 @@ namespace hub {
     // Asks agent `agent` of thread `thread` to stop its running turn: its writing task sends the
     // agent's stop, and the process is killed if that turn hasn't ended soon after (agent.ctx).
     // Its waiting approvals are cancelled too (approval::stop).
+    // The same, only where the turn the agent runs is `turn` (other_turn else): a Stop that names
+    // the turn it means, checked under the lock, never stops the agent's next.
+    fn ask_stop_turn { mut value: Hub, thread: u64, agent: u32, turn: u32 } -> ! {
+        if let a = find_agent{ value, thread, agent } {
+            if a.busy and a.run == Run::running and a.turn != turn { return other_turn{ turn } }
+            if not a.busy { return other_turn{ turn } }
+        }
+        try ask_stop{ &value, thread, agent }
+    }
+
     fn ask_stop { mut value: Hub, thread: u64, agent: u32 } -> ! {
         let a = find_agent{ value, thread, agent } ifnull {
             if find{ value, id = thread } == null { return no_thread{ id = thread } }

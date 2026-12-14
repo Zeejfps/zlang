@@ -384,7 +384,11 @@ namespace pool {
         let mut scratch = arena::new{ buf = pages }
         let mut nb: [64]u8
         let run = try make_run{ claim, data, name = try write_run_name{ claim, into = nb[..] }, &scratch }
-        try slot::hand_out{ &proc, &fs, &mem, slot = claim.slot, run, base = base ifnull run.settings.branch, &said }
+        // The branch it is made from: the request's, the settings', else the project's folder's.
+        let mut fb: [256]u8
+        let asked = base ifnull run.settings.branch
+        let began = if asked.len > 0 { asked } else { try slot::find_base{ &proc, &fs, repo = run.repo, into = fb[..], &said } }
+        try slot::hand_out{ &proc, &fs, &mem, slot = claim.slot, run, base = began, &said }
         _ = try ckpt::write_base{ &proc, &fs, &mem, slot = claim.slot, thread = claim.thread, &said }
         let mut dir: [4096]u8
         let mut threads_dir: [4096]u8
@@ -394,8 +398,9 @@ namespace pool {
         try client::make_dirs{ &fs, dir = d }
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
         // event says it too (PLAN.md §4.9), as it is added.
-        try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode, parent, host = 0 }
+        try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode, parent, host = 0, branch = began }
         try sync::with{ guarded = &hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, role, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
+        try sync::with{ guarded = &hub, run = set_began{ thread = claim.thread, began, _ } }
     }
 
     // ---- a new thread in another's slot
@@ -441,9 +446,15 @@ namespace pool {
         return id
     }
 
+    // The branch thread `thread`'s branch was made from, kept (meta.json has it too).
+    fn set_began { mut value: hub::Hub, thread: u64, began: []u8 } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        try hub::set_bytes{ list = &t.began, bytes = began }
+    }
+
     // add_guest's thread, its meta.json and its place in the hub.
     fn add_made_guest { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, agent: proto::Agent, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, cwd: []u8, time: u64, parent: u64, host: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> ! {
-        try store::write_meta{ &threads, &fs, &mem, dir, id, project, agent, cwd, mode, parent, host }
+        try store::write_meta{ &threads, &fs, &mem, dir, id, project, agent, cwd, mode, parent, host, branch = "" }
         try add_started{ &value, &fs, &mem, id, project, kind = agent, mode, model, effort, name, role, dir, cwd, time, parent, host, first, by, calling }
     }
 
@@ -640,7 +651,7 @@ namespace pool {
         t.cwd = try hub::copy{ value, bytes = slot }
         t.moving = false
         let one = hub::get_agent{ t, agent = 1 } ifnull { return hub::no_agent{ agent = 1 } }
-        try store::write_meta{ &threads, &fs, &mem, dir = t.dir, id = thread, project = t.project, agent = one.kind, cwd = slot, mode = one.mode, parent = t.parent, host = t.host }
+        try store::write_meta{ &threads, &fs, &mem, dir = t.dir, id = thread, project = t.project, agent = one.kind, cwd = slot, mode = one.mode, parent = t.parent, host = t.host, branch = list::items{ list = t.began } }
         _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::unarchived{ slot, restored } }
         if why.len > 0 { _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::error{ text = why } } }
     }

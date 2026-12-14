@@ -207,6 +207,7 @@ fn main {
     let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
     app.can_start = local and linked and client::can_start_at{ address }
     app.start_data = data
+    app.demo = opts.demo > 0
     if opts.demo > 0 {
         let wall = clock::read_wall{ &clock }
         app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
@@ -350,7 +351,7 @@ fn run {
     d.provider = ui_fonts::get_provider{ lib = &lib }
     // A frame records only what is in view: a transcript is a row list (panels.ctx), whatever its
     // length, so the frame's buffers are the dock's and the panels' worth.
-    let cap = ui::Capacity{ elements = 16384, .. }
+    let cap = ui::Capacity{ elements = 32768, cmds = 65536, .. }
     let mut uis: [10]ui::Ui
     for k in 0..DOCK_UIS {
         uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap }

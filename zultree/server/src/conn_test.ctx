@@ -48,6 +48,7 @@ namespace conn_tests {
             roles => kind == "roles",
             role => kind == "role",
             files => kind == "files",
+            progress => kind == "progress",
             unknown => false,
         }
     }

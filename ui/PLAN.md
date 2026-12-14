@@ -3892,6 +3892,35 @@ held every element and line drawn and the app showed only its last 200 KB.
   the context line, Ctrl+A and Ctrl+C copying the bytes as they are;
   `fills_the_middle_rows_of_a_long_added_line`: a `+` line of 300 rows scrolled into its middle,
   every row drawn filled.
+- **A diff view's text** (added for zultree's Changes, `zultree/PLAN.md` M7 step 5, 2026-12-13).
+  `ui::add_selectable_diff_view{ &ui, key, part, text, style, box, &lines, version, look }`
+  records a text as `add_selectable_long_text` does, its paragraphs described by the program
+  (`ui::DiffLook`): each paragraph's start and look (`ui::DiffPara`, `ui::DiffLine`: context,
+  added, removed, a hunk's header, a note) and its old and new line numbers; the text's code spans
+  (`ui::CodeSpan`s of the whole text, in order); a gutter's width, added to the box's left padding;
+  and a hunk header's fill. Each drawn line is on its paragraph's fill (added and removed on the
+  theme's diff fills, a hunk on `look.hunk`), the element's whole width, a wrapped paragraph's
+  later rows too; a paragraph's first row shows its numbers right-aligned in the gutter's two
+  columns, in the muted text; its bytes are drawn in their spans' roles' colours (`Theme.code`,
+  which `set_theme` works out; `find_code_role` moved into the core for it), the bytes of one
+  colour in a row one paint (spaces between them too; spaces that start or end a run drawn as
+  nothing), each put where the line shaped whole puts its first character; a note's in the muted
+  text. The paragraph and the span of the first line drawn are
+  found by halving, then carried from line to line, so a frame costs the lines in view whatever
+  the text's length. A copy is the text's bytes: the numbers are not in it. `ui/tests/select`
+  (`diff.ctx`): `draws_a_diff_views_lines_at_scale_1` and `_1_5` (each look's fill and width, the
+  numbers on a paragraph's first row only and in their columns, a keyword's and the header's
+  colours, a note muted, the text past the gutter, Ctrl+A and Ctrl+C the bytes as they are),
+  `draws_the_middle_of_fifty_thousand_lines` (scrolled to line 25,000: a few dozen lines drawn,
+  their keyword coloured, line 25,001's numbers).
+- **Behind a modal** (found by M7 step 5, 2026-12-13). A scroll region behind a modal takes no
+  pointer (its hit area is empty), and a long text in it foresaw its view from that area, so it
+  drew none of its lines while a dialog was up. A hit now also says where it shows (`Hit.drawn`,
+  its rectangle cut to its clip, whether it takes the pointer or not), a region keeps it
+  (`Region.drawn`), and a long text foresees its view and is checked after the solve by that; the
+  pointer still goes by `area`. `ui/tests/rows` (`long.ctx`,
+  `draws_the_lines_in_view_behind_a_modal`: the same lines drawn with a modal over the region as
+  without, and no frame asked for).
 - **The fixed-height list stays.** `begin_list` (stage 12) is a list of rows of one height with a
   selection and a cursor the keys move: the data page's and the table's. It shares the region and
   its bars with the row list and is not made a case of it: its rows are found by arithmetic, and

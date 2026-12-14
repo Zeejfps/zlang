@@ -577,6 +577,13 @@ namespace approval {
     // Stops agent `agent`'s running turn (hub::ask_stop), its waiting approvals cancelled first:
     // the agent is answered no, then stopped. `cancel`: why, as the approvals' events say (a
     // Stop's, or the server's as it stops).
+    // stop, where `turn` names one only if the agent runs that turn (hub::ask_stop_turn): checked
+    // and stopped under one lock.
+    fn stop_turn { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, turn: ?u32, time: u64, cancel: proto::Cancel } -> ! {
+        if let n = turn { try hub::ask_stop_turn{ &value, thread, agent, turn = n } } else { try hub::ask_stop{ &value, thread, agent } }
+        try cancel_all{ &value, &fs, &mem, thread, agent, time, write = true, cancel }
+    }
+
     fn stop { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64, cancel: proto::Cancel } -> ! {
         try hub::ask_stop{ &value, thread, agent }
         try cancel_all{ &value, &fs, &mem, thread, agent, time, write = true, cancel }

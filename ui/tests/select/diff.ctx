@@ -130,3 +130,175 @@ fn fills_the_middle_rows_of_a_long_added_line { mut t: Test, mut mem: Mem } -> !
     @expect(&t, find_line{ ui = w.ui, text = "+ab ab ab ab ab" } == null)
     @expect(&t, is_clean{ ui = w.ui })
 }
+
+// A diff view's text (plan section 12.11, add_selectable_diff_view): the program's paragraphs
+// say each line's look and numbers. A hunk's header on its fill, a removed line on diff_removed,
+// an added one on diff_added across its wrapped rows, a context line on none; the gutter shows a
+// removed line's old number, an added one's new number and a context line's both, on its first
+// row only; a code span's bytes in its role's colour, a note's in the muted text. A copy is the
+// text's bytes, no number among them.
+const VIEW: []u8 = "@@ -7,2 +7,2 @@ fn send\nlet a = 1\nadded line that is long enough to wrap in the narrow column\nsame\n\\ No newline at end of file"
+
+const VIEW_PARAS: [5]ui::DiffPara = [
+    ui::DiffPara{ start = 0, kind = ui::DiffLine::hunk, .. },
+    ui::DiffPara{ start = 24, kind = ui::DiffLine::removed, old = 7, .. },
+    ui::DiffPara{ start = 34, kind = ui::DiffLine::added, new = 7, .. },
+    ui::DiffPara{ start = 94, kind = ui::DiffLine::context, old = 8, new = 8 },
+    ui::DiffPara{ start = 99, kind = ui::DiffLine::note, .. },
+]
+const VIEW_SPANS: [2]ui::CodeSpan = [
+    ui::CodeSpan{ start = 0, end = 15, role = ui::CodeRole::meta },
+    ui::CodeSpan{ start = 24, end = 27, role = ui::CodeRole::keyword },
+]
+const HUNK: ui::Color = ui::Color{ r = 40, g = 44, b = 52, a = 255 }
+
+fn get_view { mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    if key != 0 or part > 0 { return null }
+    return VIEW
+}
+
+fn show_view { mut ui: ui::Ui, mut d: Diff } {
+    _ = ui::begin_selection{ &ui, id = "view", select = &d.select, rows = null, opts = ui::SelectOpts{ .. } }
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 300.0 }, .. }, .. } }
+    let look = ui::DiffLook{ paras = VIEW_PARAS[..], spans = VIEW_SPANS[..], gutter = 60.0, hunk = HUNK }
+    ui::add_selectable_diff_view{ &ui, key = 0, part = 0, text = VIEW, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, .. }, .. }, lines = &d.lines, version = 1, look }
+    ui::end{ &ui, scope = col }
+    let asked = ui::end_selection{ &ui, select = &d.select }
+    if asked { ui::copy_selection{ &ui, select = &d.select, rows = null, text_of = get_view{ _ } } }
+}
+
+fn step_view { mut w: World, mut d: Diff } {
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_view{ &d, _ } }
+}
+
+// The text shapes of the last frame whose bytes are `text`: how many, and the first one's
+// place and colour.
+struct Shown { count: u32 = 0, x: i32 = 0, y: i32 = 0, color: ui::Color = ui::Color{ .. } }
+
+fn find_shown { ui: ui::Ui, text: []u8 } -> Shown {
+    let mut s = Shown{ .. }
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ x, y, text = span, color } {
+            if ui::get_text{ ui, span } != text { continue }
+            if s.count == 0 {
+                s.x = x
+                s.y = y
+                s.color = color
+            }
+            s.count = s.count + 1
+        }
+    }
+    return s
+}
+
+fn check_view { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale }
+    let mut h = heap::new{ &mem }
+    let mut d = Diff{ select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap = &h } }
+    for _ in 0..3 { step_view{ &w, &d } }
+    let width = ui::scale_length{ length = 300.0, scale }
+    // The hunk's header on its fill, as wide as the element.
+    let hunk = find_fills{ ui = w.ui, color = HUNK }
+    @expect(&t, hunk.count == 1 and hunk.first.w == width)
+    // The removed line on its fill, its keyword in the keyword's colour, the rest in the text's.
+    let removed = find_fills{ ui = w.ui, color = w.ui.theme.diff_removed }
+    let keyword = find_shown{ ui = w.ui, text = "let" }
+    @expect(&t, removed.count == 1 and removed.first.y == keyword.y and removed.first.w == width)
+    @expect(&t, keyword.color == ui::get_code_color{ theme = w.ui.theme, role = ui::CodeRole::keyword })
+    // The rest one run, its leading space drawn as nothing.
+    let rest = find_shown{ ui = w.ui, text = "a = 1" }
+    @expect(&t, rest.count == 1 and rest.color == w.ui.theme.text and rest.x > keyword.x)
+    // The text starts past the gutter and the padding.
+    @expect(&t, keyword.x == ui::scale_length{ length = 64.0, scale })
+    // The hunk's @@ part in the meta colour.
+    let meta = find_shown{ ui = w.ui, text = "@@ -7,2 +7,2 @@" }
+    @expect(&t, meta.count == 1 and meta.color == ui::get_code_color{ theme = w.ui.theme, role = ui::CodeRole::meta })
+    // The added line wraps: every row on its fill; its number once.
+    let added = find_fills{ ui = w.ui, color = w.ui.theme.diff_added }
+    @expect(&t, added.count >= 2)
+    // Numbers: 7 twice (the removed line's old, the added line's new), 8 twice (the context
+    // line's), all muted, each on its paragraph's first row; the hunk and the note have none.
+    let sevens = find_shown{ ui = w.ui, text = "7" }
+    let eights = find_shown{ ui = w.ui, text = "8" }
+    @expect(&t, sevens.count == 2 and eights.count == 2 and sevens.color == w.ui.theme.text_muted)
+    @expect(&t, sevens.y == keyword.y)
+    let same = find_shown{ ui = w.ui, text = "same" }
+    @expect(&t, eights.y == same.y and not has_fill_at{ ui = w.ui, y = same.y })
+    // The old column's numbers left of the new column's.
+    let removed_old = sevens.x
+    let mut new_x: i32 = 0
+    for c in w.ui.draw.cmds[..@as(usize, w.ui.draw.count)] {
+        if c is text{ x, y, text = span } { if ui::get_text{ ui = w.ui, span } == "8" and y == same.y and x > new_x { new_x = x } }
+    }
+    @expect(&t, new_x > removed_old)
+    // The note in the muted text.
+    let note = find_shown{ ui = w.ui, text = "\\ No newline at end of file" }
+    @expect(&t, note.count == 1 and note.color == w.ui.theme.text_muted)
+    // Ctrl+A and Ctrl+C copy the text's bytes, no number among them.
+    _ = ui_test::move_pointer{ ui = &w.ui, x = keyword.x + 2, y = keyword.y + 2 }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_view{ &w, &d }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_view{ &w, &d }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    step_view{ &w, &d }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    step_view{ &w, &d }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == VIEW)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn draws_a_diff_views_lines_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+    try check_view{ &t, &mem, scale = 1.0 }
+}
+
+#test
+fn draws_a_diff_views_lines_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    try check_view{ &t, &mem, scale = 1.5 }
+}
+
+// A diff view of 50,000 paragraphs, every one coloured, scrolled to its middle: the paragraph
+// and the span of the first line drawn are found by halving, and a frame draws only the lines
+// about the view, each with its number and its fill.
+struct Big { lines: ui::TextLines, text: []u8, paras: []ui::DiffPara, spans: []ui::CodeSpan }
+
+fn show_big { mut ui: ui::Ui, mut d: Big } {
+    let region = ui::begin_scroll{ &ui, id = "region", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 300.0 }, height = ui::fix{ size = 200.0 }, .. }, .. } }
+    let look = ui::DiffLook{ paras = d.paras, spans = d.spans, gutter = 80.0, hunk = HUNK }
+    ui::add_selectable_diff_view{ &ui, key = 0, part = 0, text = d.text, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, lines = &d.lines, version = 1, look }
+    ui::end{ &ui, scope = region }
+}
+
+#test
+fn draws_the_middle_of_fifty_thousand_lines { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ heap = &arena, scale = 1.0 }
+    let mut h = heap::new{ &mem }
+    let mut bytes = std::list::new(u8){ realloc = heap::alloc, heap = &h }
+    let mut paras = std::list::new(ui::DiffPara){ realloc = heap::alloc, heap = &h }
+    let mut spans = std::list::new(ui::CodeSpan){ realloc = heap::alloc, heap = &h }
+    for i in 0..50000 {
+        let start = @as(u32, bytes.len)
+        let kind = if i % 3 == 0 { ui::DiffLine::removed } else if i % 3 == 1 { ui::DiffLine::added } else { ui::DiffLine::context }
+        try std::list::push{ list = &paras, item = ui::DiffPara{ start, kind, old = @as(u32, i) + 1, new = @as(u32, i) + 1 } }
+        for c in "let x = 1" { try std::list::push{ list = &bytes, item = c } }
+        try std::list::push{ list = &spans, item = ui::CodeSpan{ start, end = start + 3, role = ui::CodeRole::keyword } }
+        try std::list::push{ list = &bytes, item = '\n' }
+    }
+    let mut d = Big{ lines = ui::make_text_lines{ heap = &h }, text = std::list::items{ list = bytes }, paras = std::list::items{ list = paras }, spans = std::list::items{ list = spans } }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_big{ &d, _ } } }
+    @expect(&t, ui::count_text_lines{ lines = d.lines } >= 50000)
+    // To the middle: line 25,000's top.
+    let lh = ui::text::get_line_metrics{ cache = &w.ui.cache, list = w.ui.draw, provider = w.ui.provider, font = w.ui.theme.font, size = ui::to_font_size{ ui = w.ui, size = w.ui.theme.font_size } }.height
+    ui::set_scroll{ ui = &w.ui, id = ui::make_id{ ui = w.ui, name = "region" }, x = 0, y = 25000 * lh }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_big{ &d, _ } } }
+    // Only the lines about the view: their keywords, each in its colour, and line 25,001's number.
+    let keywords = find_shown{ ui = w.ui, text = "let" }
+    @expect(&t, keywords.count > 5 and keywords.count < 60)
+    @expect(&t, keywords.color == ui::get_code_color{ theme = w.ui.theme, role = ui::CodeRole::keyword })
+    @expect(&t, find_shown{ ui = w.ui, text = "25001" }.count == 2)
+    @expect(&t, find_fills{ ui = w.ui, color = w.ui.theme.diff_added }.count > 1)
+    @expect(&t, is_clean{ ui = w.ui })
+}

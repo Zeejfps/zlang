@@ -1,0 +1,120 @@
+# The diff view of M7 step 5 (PLAN.md §6.5) on the demo's thread 9, the main window at its default
+# size (1440 by 900 units) at scale 1, headless: the Changes tab dragged to the window's bottom
+# edge and made taller by its splitter, then all the thread's changes (json.ctx in three hunks),
+# the turn menu and turn 1's changes, the diff of 50,000 lines at its top and its middle, the
+# minified line of a megabyte, a binary file, a rename and a mode change, the hunk keys, and the
+# revert dialog: Claude 1 running turn 5 in the slot (Stop turn 5), stopped (what is saved
+# first), working (its steps), and done (the transcript's line with Undo). It names no node by its
+# words, so it runs in every language and palette; run it once each, renaming the pictures after
+# each run:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --app-data DIR --script zultree/desktop/diffview.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# The pictures go to ui/out/zultree-diff-*.png.
+
+frames 10
+
+# Changes, from the right, to the window's bottom edge; its splitter up.
+move 1022 46
+frames 1
+down
+frames 1
+move 1000 100
+frames 1
+move 700 500
+frames 1
+move 640 845
+frames 2
+up
+frames 6
+move 700 589
+frames 1
+down
+frames 1
+move 700 450
+frames 1
+move 700 330
+frames 1
+up
+frames 8
+
+# All of thread 9's changes: the files, json.ctx picked, its three hunks.
+shot ui/out/zultree-diff-all.png
+
+# The pick's turn menu: the turns that changed files, each with its count.
+click "turn changes"
+frames 4
+shot ui/out/zultree-diff-turn-menu.png
+click "#1/turn"
+frames 6
+shot ui/out/zultree-diff-turn.png
+click "all changes"
+frames 6
+
+# The diff of 50,000 lines, read in pages: its top, then its middle.
+click "changed/ctxlang/std/tests/data/large.json"
+frames 8
+shot ui/out/zultree-diff-big.png
+move 900 700
+frames 1
+wheel -4000
+frames 8
+shot ui/out/zultree-diff-big-middle.png
+
+# A minified script, one line of a megabyte, wrapped.
+click "changed/zultree/desktop/web/app.min.js"
+frames 8
+shot ui/out/zultree-diff-minified.png
+
+# A binary file, a rename, a mode change alone, a file deleted.
+click "changed/zultree/desktop/icons/logo.png"
+frames 6
+shot ui/out/zultree-diff-binary.png
+click "changed/ctxlang/std/json/reader.ctx"
+frames 6
+shot ui/out/zultree-diff-rename.png
+click "changed/tools/fuzz_json.sh"
+frames 6
+shot ui/out/zultree-diff-mode.png
+click "changed/ctxlang/std/json_legacy.ctx"
+frames 6
+shot ui/out/zultree-diff-deleted.png
+
+# The keys: json.ctx picked by Up from the file list, Enter gives the diff the keys, n twice: the
+# second hunk at the view's top.
+click "changed/ctxlang/std/tests/json_test.ctx"
+frames 4
+key up
+frames 4
+key enter
+frames 3
+key n
+frames 4
+key n
+frames 4
+shot ui/out/zultree-diff-hunk.png
+
+# Turn 1 again, and Revert…: Claude 1 runs turn 5 in the slot.
+click "turn changes"
+frames 4
+click "#1/turn"
+frames 6
+click "revert turn"
+frames 4
+shot ui/out/zultree-diff-revert-running.png
+# Stop turn 5: the turn stops, and the dialog says what happens and what is saved first.
+click "stop turn"
+frames 6
+shot ui/out/zultree-diff-revert.png
+# Revert: its steps, the buttons disabled.
+click go
+frames 24
+shot ui/out/zultree-diff-revert-working.png
+frames 50
+# Done: the dialog closed, Changes on all the changes, the transcript's line with Undo.
+move 640 300
+frames 1
+key end
+frames 6
+shot ui/out/zultree-diff-reverted.png

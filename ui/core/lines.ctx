@@ -27,8 +27,15 @@
 // breaks it before it records it (`break_long_text`), to size itself by its lines, and records it
 // with its selection, its caret and its hint (`add_edited_text`); `find_text_line`,
 // `locate_text_caret` and `pick_text_line` place a byte among the lines and a point on a line.
+//
+// A diff view's text (add_selectable_diff_view, plan section 12.11) is a long text whose
+// paragraphs the program describes (`DiffLook`): each one's look (a line put in, taken out, a
+// hunk's header, a note) fills its lines across the element, a gutter left of the text shows its
+// old and new line numbers on its first line, and the program's code spans colour its bytes. A
+// frame finds the first drawn line's paragraph and span by halving, then carries both from line
+// to line: what it costs is the lines in view, whatever the text's length.
 
-use std::{heap, list}
+use std::{heap, list, slice}
 
 namespace ui {
     // A text's line breaks, on the program's heap. `width`, `size`, `font`, `version` and `len` are
@@ -82,12 +89,32 @@ namespace ui {
     // `line_ends`: a selected line end shows (the editor's: a selection of a line break alone).
     // `diff`: the text is a diff's lines, each line whose paragraph starts with `+` on the theme's
     // diff_added fill and with `-` on its diff_removed, the element's whole width
-    // (add_selectable_diff_text).
+    // (add_selectable_diff_text). `view`: a diff view's paragraphs, gutter and code spans
+    // (add_selectable_diff_view; none when it has no paragraphs).
     struct EditMarks {
         selected: text::Word = text::Word{ start = 0, end = 0 }, line_ends: bool = false,
         caret: usize = 0, up: bool = false, shown: bool = false, width: i32 = 1, color: Color = Color{ .. },
         hint: []u8 = "", hint_color: Color = Color{ .. },
-        diff: bool = false,
+        diff: bool = false, view: DiffLook = DiffLook{ .. },
+    }
+
+    // How a diff view's paragraph shows: a line the same on both sides, put in, taken out, a hunk's
+    // header (`@@ -140,6 +140,9 @@ fn send`), or a note (git's "\ No newline at end of file").
+    enum DiffLine: u8 { context, added, removed, hunk, note }
+
+    // A paragraph of a diff view's text: the byte it starts at, its look, and the line numbers
+    // its gutter shows on its first line, before and after (0: none on that side).
+    struct DiffPara { start: u32 = 0, kind: DiffLine = DiffLine::context, old: u32 = 0, new: u32 = 0 }
+
+    // What a diff view draws besides its text: its paragraphs, in order of their starts, the first
+    // at byte 0 (`paras`); its code spans, bytes of the whole text in order, none overlapping
+    // (`spans`: the rest is the theme's text); its gutter's width, two columns of line numbers
+    // left of the text inside its padding (`gutter`, logical units); and the fill of a hunk's
+    // header (`hunk`; added and removed lines are on the theme's diff fills). A note's paragraph
+    // and the gutter's numbers are the theme's muted text.
+    struct DiffLook {
+        paras: []DiffPara = slice::empty(DiffPara){}, spans: []CodeSpan = slice::empty(CodeSpan){},
+        gutter: f32 = 0.0, hunk: Color = Color{ r = 0, g = 0, b = 0, a = 0 },
     }
 
     // Where a byte of a long text stands: its line and how far across the line, in pixels from
@@ -206,8 +233,8 @@ namespace ui {
         let pad = place.pad
         let pads_y = @as(i64, pad.top) + @as(i64, pad.bottom)
         let at = place.at
-        // What the view shows, foreseen: the region's area in the last frame and where the
-        // element's top will be on the screen.
+        // What the view shows, foreseen: where the region was drawn in the last frame (behind a
+        // modal too, where it takes no pointer) and where the element's top will be on the screen.
         let mut view_lo: i64 = 0
         let mut view_hi = @as(i64, ui.draw.height)
         let mut view_top: ?i64 = null
@@ -215,8 +242,8 @@ namespace ui {
         if at != tree::NONE {
             moved = @as(i64, ui.scroll.regions[at].moved_y)
             if let l = place.seen {
-                view_lo = @as(i64, l.area.y)
-                view_hi = @as(i64, l.area.y) + @as(i64, l.area.h)
+                view_lo = @as(i64, l.drawn.y)
+                view_hi = @as(i64, l.drawn.y) + @as(i64, l.drawn.h)
                 view_top = @as(i64, l.origin_y) + @as(i64, l.y)
             }
         }
@@ -328,6 +355,18 @@ namespace ui {
                 let at = @as(usize, all[r].start)
                 lead = if at < text.len { text[at] } else { 0 }
             }
+            // A diff view's paragraph and span of the first line drawn, by halving, then carried.
+            let look = marks.view
+            let paras = look.paras
+            let spans = look.spans
+            let mut para: usize = 0
+            let mut span: usize = 0
+            let gutter_px = to_pixels{ ui, length = look.gutter }
+            if paras.len > 0 and first < @as(i64, shown) {
+                let at = all[@as(usize, first)].start
+                para = find_para{ paras, at }
+                span = find_span{ spans, at }
+            }
             let mut i = first
             while i < stop {
                 let line = all[@as(usize, i)]
@@ -354,6 +393,24 @@ namespace ui {
                         paint_rect{ &ui, rect = Rect{ x = 0, y, w, h = @as(i32, lh) }, style = RectStyle{ fill = f, .. } }
                     }
                 }
+                // A diff view's line: its paragraph's fill, and on its first line its numbers.
+                let mut kind = DiffLine::context
+                if paras.len > 0 {
+                    while para + 1 < paras.len and paras[para + 1].start <= line.start { para = para + 1 }
+                    let p = paras[para]
+                    kind = p.kind
+                    let fill: ?Color = match p.kind { added => ui.theme.diff_added, removed => ui.theme.diff_removed, hunk => look.hunk, else => null }
+                    if let f = fill {
+                        let w = add_pixels{ a = add_pixels{ a = long.place.width, b = pad.left }, b = pad.right }
+                        paint_rect{ &ui, rect = Rect{ x = 0, y, w, h = @as(i32, lh) }, style = RectStyle{ fill = f, .. } }
+                    }
+                    if p.start == line.start and gutter_px > 0 {
+                        let left = sub_pixels{ a = pad.left, b = gutter_px }
+                        let half = gutter_px / 2
+                        draw_number{ &ui, font, size, n = p.old, right = add_pixels{ a = left, b = half - @as(i32, lh / 3) }, y }
+                        draw_number{ &ui, font, size, n = p.new, right = add_pixels{ a = left, b = gutter_px - @as(i32, lh / 3) }, y }
+                    }
+                }
                 i = i + 1
                 if line.end <= line.start { continue }
                 let x = get_line_x{ long, line }
@@ -375,7 +432,10 @@ namespace ui {
                         paint_rect{ &ui, rect = Rect{ x = add_pixels{ a = x, b = from }, y, w = sub_pixels{ a = to, b = from }, h = @as(i32, lh) }, style = RectStyle{ fill = ui.theme.selection, .. } }
                     }
                 }
-                if plain {
+                if paras.len > 0 {
+                    let base_color = if kind == DiffLine::note { ui.theme.text_muted } else { long.color }
+                    span = draw_spans{ &ui, font, size, x, y, bytes, from = line.start, spans, at_span = span, color = base_color }
+                } else if plain {
                     paint_text{ &ui, font, size, x, y, text = bytes, color = long.color }
                 } else {
                     paint_text_effect{ &ui, font, size, x, y, text = bytes, color = long.color, effect = long.effect }
@@ -397,6 +457,95 @@ namespace ui {
             }
             end_long_view{ &ui, place = long.place, view, drawn_lo = first * lh, drawn_hi = stop * lh, full }
             return element
+        }
+
+        // The paragraph a byte is in: the last whose start is at or before it.
+        fn find_para { paras: []DiffPara, at: u32 } -> usize {
+            let mut lo: usize = 0
+            let mut hi = paras.len
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2
+                if paras[mid].start <= at { lo = mid } else { hi = mid }
+            }
+            return lo
+        }
+
+        // The first span that ends past a byte.
+        fn find_span { spans: []CodeSpan, at: u32 } -> usize {
+            let mut lo: usize = 0
+            let mut hi = spans.len
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if spans[mid].end <= at { lo = mid + 1 } else { hi = mid }
+            }
+            return lo
+        }
+
+        // A line number in the theme's muted text, its right edge at `right` (none for 0).
+        fn draw_number { mut ui: Ui, font: Font, size: i32, n: u32, right: i32, y: i32 } {
+            if n == 0 { return }
+            let mut digits: [10]u8
+            let mut k = digits.len
+            let mut v = n
+            while v > 0 {
+                k = k - 1
+                digits[k] = '0' + @trunc(u8, v % 10)
+                v = v / 10
+            }
+            let w = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = digits[k..] }
+            paint_text{ &ui, font, size, x = sub_pixels{ a = right, b = w }, y, text = digits[k..], color = ui.theme.text_muted }
+        }
+
+        // A drawn line's bytes (`bytes`, from byte `from` of the text) in its spans' roles'
+        // colours (the theme's, `Theme.code`), the rest in `color`, from span `at_span` on: the bytes of one colour in a row
+        // (spaces between them too) a paint, put where the line shaped whole puts its first
+        // character, so a kerned pair across two colours keeps its places; spaces that start or
+        // end a run drawn as nothing. The first span the next line may need.
+        fn draw_spans { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, bytes: []u8, from: u32, spans: []CodeSpan, at_span: usize, color: Color } -> usize {
+            let end = from + @as(u32, bytes.len)
+            let mut k = at_span
+            let mut at = from
+            // The run being gathered: its first and last bytes that aren't spaces, its colour.
+            let mut run_lo = end
+            let mut run_hi = from
+            let mut run_color = color
+            while at < end {
+                while k < spans.len and spans[k].end <= at { k = k + 1 }
+                let mut stop = end
+                let mut c = color
+                if k < spans.len and spans[k].start <= at {
+                    stop = @min(end, spans[k].end)
+                    // The theme's colour of the role (set_theme works out every one), else the text's.
+                    c = find_code_role{ colors = ui.theme.code, role = spans[k].role } ifnull ui.theme.text
+                } else if k < spans.len and spans[k].start < end {
+                    stop = spans[k].start
+                }
+                // The part's bytes that aren't spaces.
+                let mut lo = at
+                while lo < stop and bytes[lo - from] == ' ' { lo = lo + 1 }
+                let mut hi = stop
+                while hi > lo and bytes[hi - from - 1] == ' ' { hi = hi - 1 }
+                if lo < hi {
+                    if run_lo < run_hi and c != run_color {
+                        put_run{ &ui, font, size, x, y, bytes, from, lo = run_lo, hi = run_hi, color = run_color }
+                        run_lo = end
+                    }
+                    if run_lo >= run_hi { run_lo = lo }
+                    run_hi = hi
+                    run_color = c
+                }
+                at = stop
+            }
+            if run_lo < run_hi { put_run{ &ui, font, size, x, y, bytes, from, lo = run_lo, hi = run_hi, color = run_color } }
+            // k is the span the line ended in (it may go on into the next line), or the one after.
+            return k
+        }
+
+        // Bytes `lo` to `hi` of a drawn line (bytes of the text; the line starts at `from`), where
+        // the line shaped whole puts them.
+        fn put_run { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, bytes: []u8, from: u32, lo: u32, hi: u32, color: Color } {
+            let px = if lo == from { 0 } else { text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes, index = lo - from } }
+            paint_text{ &ui, font, size, x = add_pixels{ a = x, b = px }, y, text = bytes[lo - from..hi - from], color }
         }
 
         // FNV-1a over `bytes`, on from `h`.

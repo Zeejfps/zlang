@@ -42,6 +42,7 @@ namespace proto_tests {
             "{\"type\":\"set_settings\",\"request\":10,\"project\":1,\"settings\":{\"pool\":\"D:\\\\pools\\\\zlang\",\"ready\":2,\"most\":6,\"setup\":\"mklink /J build ..\\\\build\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"C:\\\\bin\\\\codex.exe\",\"branch\":\"main\",\"mode\":\"ask\",\"catch_up\":8000}}",
             "{\"type\":\"remove_slot\",\"request\":11,\"project\":1,\"slot\":2,\"discard\":1234}",
             "{\"type\":\"stop\",\"request\":6,\"thread\":4,\"agent\":2}",
+            "{\"type\":\"stop\",\"request\":6,\"thread\":4,\"agent\":2,\"turn\":10}",
             "{\"type\":\"remove_message\",\"request\":18,\"thread\":4,\"message\":12}",
             "{\"type\":\"send\",\"request\":3,\"thread\":4,\"agent\":1,\"text\":\"hi\"}",
             "{\"type\":\"add_agent\",\"request\":22,\"thread\":4,\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\",\"name\":\"reviewer\"}",
@@ -55,6 +56,8 @@ namespace proto_tests {
             "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":0,\"first\":1000}",
             "{\"type\":\"file_diff\",\"request\":13,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"src/new.ctx\",\"old\":\"src/old.ctx\"}",
             "{\"type\":\"revert\",\"request\":14,\"thread\":4,\"turn\":2,\"sure\":true}",
+            "{\"type\":\"revert\",\"request\":15,\"thread\":4,\"turn\":2,\"sure\":true,\"undo\":31}",
+            "{\"type\":\"file_diff\",\"request\":16,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"big.js\",\"old\":\"\",\"at\":1048576}",
             "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"claude\",\"more\":false,\"mode\":\"plan\",\"model\":\"opus\",\"effort\":\"max\",\"name\":\"lead\"}",
             "{\"type\":\"set_mode\",\"request\":15,\"thread\":4,\"agent\":1,\"mode\":\"auto_edit\"}",
             "{\"type\":\"answer\",\"request\":16,\"thread\":4,\"approval\":2,\"answer\":\"deny\",\"message\":\"not that file\"}",
@@ -87,7 +90,7 @@ namespace proto_tests {
         }
         let to_client: [_][]u8 = [
             "{\"type\":\"welcome\",\"version\":3,\"device\":0}",
-            "{\"type\":\"welcome\",\"version\":14,\"device\":2}",
+            "{\"type\":\"welcome\",\"version\":15,\"device\":2}",
             "{\"type\":\"paired\",\"version\":3,\"device\":2,\"token\":\"0f\"}",
             "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000}",
             "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":3}",
@@ -108,8 +111,11 @@ namespace proto_tests {
             "{\"type\":\"reply\",\"request\":3,\"error\":\"all 4 slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}",
             "{\"type\":\"reply\",\"request\":3,\"error\":\"x\",\"question\":{\"type\":\"discard\",\"why\":\"contains modified or untracked files\",\"changes\":1234}}",
             "{\"type\":\"reply\",\"request\":14,\"question\":{\"type\":\"revert\",\"turn\":2}}",
-            "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":3,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"b.txt\",\"old\":\"a.txt\",\"status\":\"renamed\",\"added\":1,\"removed\":0,\"binary\":false},{\"path\":\"x.png\",\"old\":\"\",\"status\":\"added\",\"added\":0,\"removed\":0,\"binary\":true}],\"first\":0,\"count\":2}",
+            "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":3,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"b.txt\",\"old\":\"a.txt\",\"status\":\"renamed\",\"added\":1,\"removed\":0,\"binary\":false,\"old_mode\":33188,\"new_mode\":33261},{\"path\":\"x.png\",\"old\":\"\",\"status\":\"added\",\"added\":0,\"removed\":0,\"binary\":true,\"old_mode\":0,\"new_mode\":33188}],\"first\":0,\"count\":2}",
+            "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":0,\"from\":\"a1\",\"to\":\"b2\",\"files\":[],\"first\":0,\"count\":0,\"branch\":\"main\"}",
             "{\"type\":\"file_diff\",\"request\":13,\"thread\":4,\"path\":\"b.txt\",\"text\":\"diff --git a/b.txt b/b.txt\\n\",\"size\":27,\"binary\":false}",
+            "{\"type\":\"file_diff\",\"request\":16,\"thread\":4,\"path\":\"big.js\",\"text\":\"+x\\n\",\"size\":3000000,\"binary\":false,\"at\":1048576,\"next\":2097152}",
+            "{\"type\":\"progress\",\"request\":14,\"step\":2,\"steps\":3,\"doing\":\"saving\"}",
             "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":1,\"most\":4,\"setup\":\"\",\"teardown\":\"\",\"handout\":\"\",\"env\":[],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"auto_edit\",\"catch_up\":16000}}",
             "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\",\"slots\":[{\"n\":1,\"path\":\"/work/proj-pool/1\",\"state\":\"busy\",\"thread\":4,\"why\":\"\"},{\"n\":2,\"path\":\"/work/proj-pool/2\",\"state\":\"broken\",\"thread\":0,\"why\":\"setup failed\"}]}]}",
             "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}]}",
@@ -128,9 +134,10 @@ namespace proto_tests {
             "{\"type\":\"error\",\"text\":\"no such model\"}",
             "{\"type\":\"archived\",\"slot\":\"/work/proj-pool/1\",\"files\":3,\"head\":\"agent/4\",\"detached\":false}",
             "{\"type\":\"unarchived\",\"slot\":\"/work/proj-pool/2\",\"restored\":true}",
-            "{\"type\":\"checkpoint\",\"turn\":2,\"base\":\"a1\",\"commit\":\"b2\",\"files\":[{\"path\":\"gone.txt\",\"old\":\"\",\"status\":\"deleted\",\"added\":0,\"removed\":3,\"binary\":false}],\"count\":1}",
+            "{\"type\":\"checkpoint\",\"turn\":2,\"base\":\"a1\",\"commit\":\"b2\",\"files\":[{\"path\":\"gone.txt\",\"old\":\"\",\"status\":\"deleted\",\"added\":0,\"removed\":3,\"binary\":false,\"old_mode\":33188,\"new_mode\":0}],\"count\":1}",
             "{\"type\":\"checkpoint\",\"turn\":3,\"base\":\"\",\"commit\":\"\",\"files\":[],\"count\":0,\"error\":\"the slot's folder isn't a worktree\"}",
             "{\"type\":\"reverted\",\"turn\":1,\"commit\":\"a1\",\"saved\":\"c3\",\"ref\":\"refs/agent-ckpt/4/before-revert-1\"}",
+            "{\"type\":\"reverted\",\"turn\":1,\"commit\":\"c3\",\"saved\":\"d4\",\"ref\":\"refs/agent-ckpt/4/before-revert-2\",\"undo\":31}",
             "{\"type\":\"mode\",\"mode\":\"plan\"}",
             "{\"type\":\"message_removed\",\"message\":12}",
             "{\"type\":\"session_lost\",\"session\":\"9e51980b\",\"why\":\"No conversation found with session ID: 9e51980b\"}",
@@ -235,14 +242,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":14,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":15,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":14,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":15,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":15}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":16}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":15,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":16,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

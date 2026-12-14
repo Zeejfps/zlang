@@ -112,11 +112,14 @@ namespace client {
     // denial, its checkpoint, an approval's answer, a message's turn starting or its removal), so
     // a window redoes only what changed.
     // Your message's pictures (`pictures`, null for none): each its name, kind and size.
+    // A revert: its `reverted` event's number (`event`, which an undo names) and the revert it
+    // undid (`undo`, that one's event number; 0: none).
     struct Entry {
         kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0, saved: bool = false, files: u32 = 0,
         mode: proto::Mode = proto::Mode::unknown, approval: ?*mut Approval = null, message: u64 = 0, waiting: bool = false, removed: bool = false, agent: u32 = 0, by: ?proto::By = null,
         tool: ?*mut Tool = null, caught: ?CaughtUp = null, note: ?*mut AgentNote = null, pictures: ?*mut list::List(PictureRef, heap::Heap) = null,
         time: u64 = 0, turn: u32 = 0, outcome: ?proto::TurnEnd = null, took: u64 = 0,
+        event: u64 = 0, undo: u64 = 0,
     }
 
     // A picture of your message, as its `user_text` event names it (proto::Picture): its name in
@@ -138,6 +141,7 @@ namespace client {
     struct SendResult { request: u32, ok: bool, why: [512]u8 = [0; 512], why_len: usize = 0 }
     const SEND_LOST: []u8 = "the connection to the server dropped before it answered: if the message isn't in the transcript, send it again"
     const DROPPED: []u8 = "the connection to the server dropped before it answered"
+    const REVERT_LOST: []u8 = "the connection to the server dropped before it answered: the transcript says whether the files were reverted"
     const SEND_TOO_LONG: []u8 = "the message is longer than the server takes (4 MiB)"
 
     // The files of a thread's slot the last ask_list_files asked for: the thread, the request,
@@ -261,24 +265,41 @@ namespace client {
     // of (0: none asked), whether they came, and the settings, each text from the client's heap
     // (`env`: each variable on a line of its own).
     // The changes the client asked for last (ask_changes): the thread's, of turn `turn` (0: all
-    // of them), whether they came, the two states they are between, the files (the first page
-    // the server sends) and how many in all; and the diffs of the files asked for since
-    // (ask_file_diff). `stale`: all of the thread's changes, and a checkpoint or a revert came
-    // since. `version` counts their changes.
+    // of them), whether they came, the two states they are between, the files (the pages the
+    // server sent: the first, then those ask_more_files asked for) and how many in all, and for
+    // all of them the branch the thread began from (`branch`; empty: not known); and the diffs of
+    // the files asked for since (ask_file_diff). `more`: the request of the next page of files
+    // asked for (0: none); `more_failed`: one was refused (the client's note says why), and no
+    // other is asked for until the changes are. `stale`: all of the thread's changes, and a
+    // checkpoint or a revert came since, or a page of files that isn't between the same states.
+    // `version` counts their changes.
     struct Changes {
         thread: u64, turn: u32, request: u32, have: bool, stale: bool,
         from: list::List(u8, heap::Heap), to: list::List(u8, heap::Heap),
         files: list::List(File, heap::Heap), count: u32,
         diffs: list::List(Diff, heap::Heap), version: u32,
+        branch: list::List(u8, heap::Heap), more: u32 = 0, more_failed: bool = false,
     }
 
     // A file the changes have (proto::FileChange).
-    struct File { path: list::List(u8, heap::Heap), old: list::List(u8, heap::Heap), status: proto::FileStatus, added: u32, removed: u32, binary: bool }
+    struct File { path: list::List(u8, heap::Heap), old: list::List(u8, heap::Heap), status: proto::FileStatus, added: u32, removed: u32, binary: bool, old_mode: u32 = 0, new_mode: u32 = 0 }
 
-    // A file's diff asked for: which file (its place in the changes' files), whether it came, and
-    // its text (at most proto::DIFF_MOST bytes; `size` its whole size), or that it is binary; or
-    // that it failed (`failed`, its text why). A failed one isn't asked again until the changes are.
-    struct Diff { file: u32, request: u32, have: bool, text: list::List(u8, heap::Heap), size: u64, binary: bool, failed: bool = false }
+    // A file's diff asked for: which file (its place in the changes' files), whether its first
+    // page came, and its text (the pages that came, one after another; `size` its whole size),
+    // or that it is binary. Its pages are asked for one after another (`request` the last,
+    // `asking` while it is out), from `next` (0: none to ask: it is whole, or failed, or `cut`:
+    // longer than proto::DIFF_SHOWN_MOST, and the rest isn't asked for). A page refused, or lost
+    // with its connection, fails it (`failed`, `why`; the pages that came stay), and it isn't
+    // asked again until the changes are.
+    struct Diff {
+        file: u32, request: u32, have: bool, text: list::List(u8, heap::Heap), size: u64, binary: bool, failed: bool = false,
+        why: list::List(u8, heap::Heap), next: u64 = 0, asking: bool = false, cut: bool = false,
+    }
+
+    // A sure revert or undo sent (send_revert): its request, thread, turn and the revert it
+    // undoes (0: none); the step the server's last `progress` said had begun (0: none yet), of
+    // how many, doing what; whether its reply came, and why it failed (empty: it worked).
+    struct Reverting { request: u32 = 0, thread: u64 = 0, turn: u32 = 0, undo: u64 = 0, step: u32 = 0, steps: u32 = 0, doing: proto::RevertStep = proto::RevertStep::closing, done: bool = false, error: list::List(u8, heap::Heap) }
 
     // A paired device, as the server lists it (proto::Device): its number, its name, when it
     // paired and when it last said hello (0: never since), and whether it is this client's.
@@ -332,6 +353,7 @@ namespace client {
         questions: list::List(Question, heap::Heap),    // what replies asked, oldest first, each until it is answered
         settings: Settings,                     // the project's settings the last get_settings asked for
         changes: Changes,                       // the changes the last ask_changes asked for
+        reverting: Reverting,                   // the revert the last send_revert sent
         devices: Devices,                       // the paired devices, as the last ask_devices had them
         listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
@@ -376,7 +398,9 @@ namespace client {
             changes = Changes{
                 thread = 0, turn = 0, request = 0, have = false, stale = false, from = list::new(u8){ realloc = heap::alloc, heap }, to = list::new(u8){ realloc = heap::alloc, heap },
                 files = list::new(File){ realloc = heap::alloc, heap }, count = 0, diffs = list::new(Diff){ realloc = heap::alloc, heap }, version = 0,
+                branch = list::new(u8){ realloc = heap::alloc, heap }, ..
             },
+            reverting = Reverting{ error = list::new(u8){ realloc = heap::alloc, heap }, .. },
             devices = Devices{ have = false, stale = false, list = list::new(Device){ realloc = heap::alloc, heap } },
             listings = 0,
             changed = true,
@@ -488,6 +512,12 @@ namespace client {
             _ = take_pending{ &client, request = p.request }
             if p.asked == Asked::send { try add_send_result{ &client, request = p.request, ok = false, why = SEND_LOST } }
             if p.asked == Asked::change_todos { try add_todo_result{ &client, request = p.request, ok = false, why = DROPPED } }
+            // A revert whose reply was lost: the dialog stops waiting, and says why (the
+            // transcript says whether it was done).
+            if p.asked == Asked::revert and p.request == client.reverting.request and not client.reverting.done {
+                client.reverting.done = true
+                try set_text{ text = &client.reverting.error, bytes = REVERT_LOST }
+            }
             let answer = &client.answers[@as(u8, p.asked)]
             if answer.request == p.request and not answer.done {
                 answer.done = true
@@ -504,6 +534,17 @@ namespace client {
         if files.request != 0 and not files.have and not files.failed and not sync::with{ guarded = &mailbox, run = is_carried{ request = files.request, _ } } {
             try ask_list_files{ &client, &mailbox, &mem, thread = files.thread }
         }
+        // A diff's page and a page of files still wanted are asked for again (ask_diff_pages,
+        // the panel's ask_more_files).
+        for i in 0..client.changes.diffs.len {
+            let d = list::items{ list = client.changes.diffs }[i]
+            if not d.asking or sync::with{ guarded = &mailbox, run = is_carried{ request = d.request, _ } } { continue }
+            list::items{ list = client.changes.diffs }[i].asking = false
+            let at = if d.have { d.next } else { 0 }
+            if not d.have or d.next > 0 { try ask_diff_page{ &client, &mailbox, &mem, file = d.file, at } }
+        }
+        if client.changes.more != 0 and not sync::with{ guarded = &mailbox, run = is_carried{ request = client.changes.more, _ } } { client.changes.more = 0 }
+        try ask_diff_pages{ &client, &mailbox, &mem }
     }
 
     fn add_send_result { mut client: Client, request: u32, ok: bool, why: []u8 } -> ! {
@@ -555,6 +596,7 @@ namespace client {
             tr.ask_again = false
             try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
         }
+        try ask_diff_pages{ &client, &mailbox, &mem }
     }
 
     // Follows the todo lists of each project the server lists that the client doesn't follow
@@ -732,35 +774,51 @@ namespace client {
                     }
                 }
             }
-            changes{ request, from, to, files, count } => {
+            changes{ request, from, to, files, count, branch } => {
                 // An answer to changes asked before the last: only its request goes.
                 _ = take_pending{ &client, request }
                 let c = &client.changes
+                if request == c.more and c.more != 0 {
+                    // A next page of files: theirs only if it is between the same states.
+                    c.more = 0
+                    c.version = c.version +% 1
+                    if from != list::items{ list = c.from } or to != list::items{ list = c.to } {
+                        c.stale = true
+                        return
+                    }
+                    try add_files{ client, files = &c.files, from = files }
+                    return
+                }
                 if request != c.request { return }
                 client.answers[@as(u8, Asked::changes)].done = true
                 c.have = true
                 try set_text{ text = &c.from, bytes = from }
                 try set_text{ text = &c.to, bytes = to }
+                try set_text{ text = &c.branch, bytes = branch ifnull "" }
                 c.count = count
-                for f in files {
-                    let mut file = File{ path = new_text{ client }, old = new_text{ client }, status = f.status, added = f.added, removed = f.removed, binary = f.binary }
-                    try add_text{ text = &file.path, bytes = f.path }
-                    try add_text{ text = &file.old, bytes = f.old }
-                    try list::push{ list = &c.files, item = file }
-                }
+                try add_files{ client, files = &c.files, from = files }
                 c.version = c.version +% 1
             }
-            file_diff{ request, text, size, binary } => {
+            file_diff{ request, text, size, binary, at, next } => {
                 _ = take_pending{ &client, request } ifnull { return }
                 let c = &client.changes
                 for &d in list::items{ list = c.diffs } {
-                    if d.request != request { continue }
+                    if d.request != request or not d.asking { continue }
+                    d.asking = false
+                    if (at ifnull 0) == 0 { try set_text{ text = &d.text, bytes = text } } else { try add_text{ text = &d.text, bytes = text } }
                     d.have = true
-                    try set_text{ text = &d.text, bytes = text }
                     d.size = size
                     d.binary = binary
+                    d.next = next ifnull 0
                     c.version = c.version +% 1
                 }
+            }
+            progress{ request, step, steps, doing } => {
+                let r = &client.reverting
+                if r.request != request or r.done { return }
+                r.step = step
+                r.steps = steps
+                r.doing = doing
             }
             devices{ request, devices } => {
                 // Only the answer to the last ask_devices.
@@ -872,9 +930,20 @@ namespace client {
                         if d.request != request or error == null { continue }
                         d.have = true
                         d.failed = true
-                        try set_text{ text = &d.text, bytes = why }
+                        d.asking = false
+                        d.next = 0
+                        try set_text{ text = &d.why, bytes = why }
                         client.changes.version = client.changes.version +% 1
                     }
+                }
+                if asked == Asked::changes and request == client.changes.more and client.changes.more != 0 {
+                    client.changes.more = 0
+                    client.changes.more_failed = error != null
+                    client.changes.version = client.changes.version +% 1
+                }
+                if asked == Asked::revert and request == client.reverting.request {
+                    client.reverting.done = true
+                    try set_text{ text = &client.reverting.error, bytes = error ifnull "" }
                 }
                 if let why = error {
                     try set_text{ text = &client.note, bytes = why }
@@ -1972,7 +2041,11 @@ namespace client {
                 e.files = count
                 try set_text{ text = &e.text, bytes = error ifnull "" }
             }
-            reverted{ turn, ref } => { try add_entry{ client, &entries, kind = Kind::reverted, item = turn, whole = true, text = ref } }
+            reverted{ turn, ref, undo } => {
+                let mut t = new_text{ client }
+                try add_text{ text = &t, bytes = ref }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::reverted, text = t, item = turn, whole = true, failed = false, event = n, undo = undo ifnull 0, .. } }
+            }
             unarchived{ slot, restored } => { try add_entry{ client, &entries, kind = Kind::unarchived, item = @as(u32, restored), whole = true, text = slot } }
             mode{ mode } => { try list::push{ list = &entries, item = Entry{ kind = Kind::mode, text = new_text{ client }, item = 0, whole = true, failed = false, mode, .. } } }
             agent_added{ agent = kind, model, effort, mode, name, role, role_version, new_role } => {
@@ -2333,7 +2406,7 @@ namespace client {
             unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },
             get_settings => proto::ToServer::get_settings{ request, project = pending.project },
             remove_slot => proto::ToServer::remove_slot{ request, project = pending.project, slot = pending.slot, discard = changes },
-            revert => proto::ToServer::revert{ request, thread = pending.thread, turn = pending.turn, sure = yes },
+            revert => proto::ToServer::revert{ request, thread = pending.thread, turn = pending.turn, sure = yes, undo = null },
             revoke => proto::ToServer::revoke{ request, device = pending.device, sure = yes },
             else => @panic("client::send_pending: not a request a question asks about"),
         }
@@ -2344,6 +2417,24 @@ namespace client {
     // (get_question), and a yes sends it again, sure.
     fn ask_revert { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, turn: u32 } -> ! {
         try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::revert, thread, turn, .. }, yes = false, changes = 0 }
+    }
+
+    // Reverts the thread's files to turn `turn` (0: as it started), or with `undo` (not 0) puts
+    // back the files the revert whose event is numbered `undo` saved: sure, as the app asked
+    // first. Client.reverting follows it: the server's progress, then its reply.
+    fn send_revert { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, turn: u32, undo: u64 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::revert, thread, turn, .. } }
+        let r = &client.reverting
+        r.request = request
+        r.thread = thread
+        r.turn = turn
+        r.undo = undo
+        r.step = 0
+        r.steps = 0
+        r.done = false
+        list::clear{ list = &r.error }
+        let undoing: ?u64 = if undo > 0 { undo } else { null }
+        try queue{ &mailbox, &mem, message = proto::ToServer::revert{ request, thread, turn, sure = true, undo = undoing } }
     }
 
     // Asks for the paired devices (PLAN.md §5.2), into Client.devices.
@@ -2372,6 +2463,37 @@ namespace client {
         try queue{ &mailbox, &mem, message = proto::ToServer::changes{ request, thread, turn, first = 0 } }
     }
 
+    // Asks for the next page of the changes' files, where the server has more than came and none
+    // is asked for (nor was refused).
+    fn ask_more_files { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
+        let c = client.changes
+        if not c.have or c.more != 0 or c.more_failed or c.stale or @as(usize, c.count) <= c.files.len { return }
+        let request = try add_pending{ &client, pending = Pending{ request = 0, asked = Asked::changes, thread = c.thread, turn = c.turn, .. } }
+        client.changes.more = request
+        try queue{ &mailbox, &mem, message = proto::ToServer::changes{ request, thread = c.thread, turn = c.turn, first = @as(u32, c.files.len) } }
+    }
+
+    // A request numbered and waiting for its answer, its kind's last answer left as it is (a
+    // page after a first: the first's answer still says how the kind went).
+    fn add_pending { mut client: Client, pending: Pending } -> !u32 {
+        let request = client.next_request
+        client.next_request = request + 1
+        let mut p = pending
+        p.request = request
+        try list::push{ list = &client.pending, item = p }
+        return request
+    }
+
+    // A page of the changes' files, after those the changes have.
+    fn add_files { client: Client, mut files: list::List(File, heap::Heap), from: []proto::FileChange } -> ! {
+        for f in from {
+            let mut file = File{ path = new_text{ client }, old = new_text{ client }, status = f.status, added = f.added, removed = f.removed, binary = f.binary, old_mode = f.old_mode, new_mode = f.new_mode }
+            try add_text{ text = &file.path, bytes = f.path }
+            try add_text{ text = &file.old, bytes = f.old }
+            try list::push{ list = &files, item = file }
+        }
+    }
+
     // The changes' files and diffs gone, and what they were between.
     fn clear_changes { mut changes: Changes } {
         for &f in list::items{ list = changes.files } {
@@ -2379,26 +2501,60 @@ namespace client {
             list::free{ list = &f.old }
         }
         list::clear{ list = &changes.files }
-        for &d in list::items{ list = changes.diffs } { list::free{ list = &d.text } }
+        for &d in list::items{ list = changes.diffs } {
+            list::free{ list = &d.text }
+            list::free{ list = &d.why }
+        }
         list::clear{ list = &changes.diffs }
         list::clear{ list = &changes.from }
         list::clear{ list = &changes.to }
+        list::clear{ list = &changes.branch }
         changes.have = false
         changes.stale = false
+        changes.more = 0
+        changes.more_failed = false
         changes.count = 0
         changes.version = changes.version +% 1
     }
 
-    // Asks for the diff of the changes' file `file` (its place in Client.changes.files), once.
+    // Asks for the diff of the changes' file `file` (its place in Client.changes.files), once:
+    // its first page, then each next as the one before comes (ask_diff_pages).
     fn ask_file_diff { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, file: u32 } -> ! {
         let c = client.changes
         if not c.have or file >= @as(u32, c.files.len) { return }
         if find_diff{ changes = c, file } != null { return }
+        try list::push{ list = &client.changes.diffs, item = Diff{ file, request = 0, have = false, text = new_text{ client }, size = 0, binary = false, why = new_text{ client }, .. } }
+        try ask_diff_page{ &client, &mailbox, &mem, file, at = 0 }
+    }
+
+    // The page from byte `at` of the diff of the changes' file `file`, asked for.
+    fn ask_diff_page { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, file: u32, at: u64 } -> ! {
+        let c = client.changes
+        let d = find_diff{ changes = c, file } ifnull { return }
         let f = list::items{ list = c.files }[file]
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::file_diff, thread = c.thread, .. } }
-        try list::push{ list = &client.changes.diffs, item = Diff{ file, request, have = false, text = new_text{ client }, size = 0, binary = false, .. } }
+        d.request = request
+        d.asking = true
         client.changes.version = client.changes.version +% 1
-        try queue{ &mailbox, &mem, message = proto::ToServer::file_diff{ request, thread = c.thread, from = list::items{ list = c.from }, to = list::items{ list = c.to }, path = list::items{ list = f.path }, old = list::items{ list = f.old } } }
+        let from_at: ?u64 = if at > 0 { at } else { null }
+        try queue{ &mailbox, &mem, message = proto::ToServer::file_diff{ request, thread = c.thread, from = list::items{ list = c.from }, to = list::items{ list = c.to }, path = list::items{ list = f.path }, old = list::items{ list = f.old }, at = from_at } }
+    }
+
+    // The next page of each diff whose last page came and that has more, asked for; one whose
+    // next page would start past proto::DIFF_SHOWN_MOST is cut there.
+    fn ask_diff_pages { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
+        for i in 0..client.changes.diffs.len {
+            let d = list::items{ list = client.changes.diffs }[i]
+            if d.asking or d.failed or d.next == 0 { continue }
+            if d.next >= proto::DIFF_SHOWN_MOST {
+                let kept = &list::items{ list = client.changes.diffs }[i]
+                kept.cut = true
+                kept.next = 0
+                client.changes.version = client.changes.version +% 1
+                continue
+            }
+            try ask_diff_page{ &client, &mailbox, &mem, file = d.file, at = d.next }
+        }
     }
 
     // The diff asked for of the changes' file `file`, if one was.
@@ -2431,8 +2587,15 @@ namespace client {
 
     // Stops agent `agent`'s running turn.
     fn ask_stop { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32 } -> ! {
-        let request = try take_request{ &client, asked = Asked::stop }
-        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread, agent } }
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::stop, thread, turn = 0, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread, agent, turn = null } }
+    }
+
+    // Stops agent `agent`'s turn `turn`, only if it is that turn the agent runs when the server
+    // takes the request (a Stop that names its turn: never the agent's next).
+    fn ask_stop_turn { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, turn: u32 } -> ! {
+        let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::stop, thread, turn, .. } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::stop{ request, thread, agent, turn } }
     }
 
     // Stops the running turn of each agent of the thread that is working.

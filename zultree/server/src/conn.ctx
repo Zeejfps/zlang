@@ -404,9 +404,9 @@ namespace conn {
                 }
             }
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
-            stop{ request, thread, agent = number } => {
+            stop{ request, thread, agent = number, turn } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread, agent = number, time, cancel = proto::Cancel::stop, _ } } {
+                match sync::with{ guarded = &hub, run = approval::stop_turn{ &fs, &mem, thread, agent = number, turn, time, cancel = proto::Cancel::stop, _ } } {
                     ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
@@ -499,25 +499,29 @@ namespace conn {
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
-            file_diff{ request, thread, from, to, path, old } => {
+            file_diff{ request, thread, from, to, path, old, at } => {
                 let mut h = heap::new{ &mem }
                 let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
                 defer json::free{ &writer }
                 let mut said: slot::Said
-                match ckpt::write_file{ &proc, &fs, &mem, &hub, request, thread, from, to, path, old, &writer, &said } {
+                match ckpt::write_file{ &proc, &fs, &mem, &hub, request, thread, from, to, path, old, at = at ifnull 0, &writer, &said } {
                     ok => { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } } }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
-            revert{ request, thread, turn, sure } => {
+            revert{ request, thread, turn, sure, undo } => {
                 let time = agent::read_time{ &clock }
                 let mut said: slot::Said
-                match ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn, sure, time, &said } {
-                    ok{ value } => {
-                        // Not sure yet: the client asks, and sends it again.
-                        let question: ?proto::Question = if value { null } else { proto::Question::revert{ turn } }
-                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question, agent = null, made = null } }
+                if not sure {
+                    // Not sure yet: the client asks, and sends it again.
+                    match ckpt::check_revert{ &threads, &proc, &fs, &mem, &hub, thread, turn, undo = undo ifnull 0, &said } {
+                        ok => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = proto::Question::revert{ turn }, agent = null, made = null } } }
+                        err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                     }
+                    return
+                }
+                match revert_in_steps{ &net, &threads, &proc, &fs, &mem, &hub, &sender, request, thread, turn, undo = undo ifnull 0, time, &said } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
                     err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
                 }
             }
@@ -719,6 +723,12 @@ namespace conn {
             utf8::push_fmt{ &b, text = @fmt("the thread has no checkpoint of turn {}", turn) } iferr {}
         } else if error is ckpt::unknown_state {
             utf8::push_fmt{ &b, text = @fmt("those changes are no longer the thread's: ask for its changes again") } iferr {}
+        } else if error is ckpt::no_revert{ undo } {
+            utf8::push_fmt{ &b, text = @fmt("the thread's log has no revert {} to undo", undo) } iferr {}
+        } else if error is ckpt::revert_passed{ undo } {
+            utf8::push_fmt{ &b, text = @fmt("revert {} can't be undone any more: a turn or another revert came since", undo) } iferr {}
+        } else if error is ckpt::diff_too_large {
+            utf8::push_fmt{ &b, text = @fmt("the file's diff is too large to show") } iferr {}
         } else {
             let n = slot::write_why{ error, said, into = why[..] }
             if error is slot::has_changes { question = proto::Question::discard{ why = why[..n], changes = said.hash } }
@@ -733,6 +743,8 @@ namespace conn {
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
         if error is hub::no_agent{ agent } {
             utf8::push_fmt{ &b, text = @fmt("the thread has no agent {}", agent) } iferr {}
+        } else if error is hub::other_turn{ turn } {
+            utf8::push_fmt{ &b, text = @fmt("turn {} isn't running any more: nothing was stopped", turn) } iferr {}
         } else if error is hub::agent_working{ agent } {
             utf8::push_fmt{ &b, text = @fmt("agent {} is working: its turn runs, or messages or approvals wait for it; stop it first, or wait", agent) } iferr {}
         } else if error is hub::last_agent{ agent } {
@@ -771,6 +783,52 @@ namespace conn {
 
     fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
         try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null, agent = null, made = null } }
+    }
+
+    // A sure revert (or undo, `undo` not 0) of the thread, the client told of each step as it
+    // begins (`progress`): the agents' processes closing, where any runs; the files saved; the
+    // files written. Every message is written before the thread's slot is claimed (both counts of
+    // steps: whether a process runs is known only once it is), and a message that can't be sent
+    // (the client gone) doesn't stop the revert: between the claim and the revert's own steps,
+    // which let the slot go when they fail, nothing can fail but the wait for the processes,
+    // which lets it go too.
+    fn revert_in_steps { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, request: u32, thread: u64, turn: u32, undo: u64, time: u64, mut said: slot::Said } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut closing = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &closing }
+        let mut saving3 = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &saving3 }
+        let mut restoring3 = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &restoring3 }
+        let mut saving2 = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &saving2 }
+        let mut restoring2 = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &restoring2 }
+        try proto::write_to_client{ writer = &closing, value = proto::ToClient::progress{ request, step = 1, steps = 3, doing = proto::RevertStep::closing } }
+        try proto::write_to_client{ writer = &saving3, value = proto::ToClient::progress{ request, step = 2, steps = 3, doing = proto::RevertStep::saving } }
+        try proto::write_to_client{ writer = &restoring3, value = proto::ToClient::progress{ request, step = 3, steps = 3, doing = proto::RevertStep::restoring } }
+        try proto::write_to_client{ writer = &saving2, value = proto::ToClient::progress{ request, step = 1, steps = 2, doing = proto::RevertStep::saving } }
+        try proto::write_to_client{ writer = &restoring2, value = proto::ToClient::progress{ request, step = 2, steps = 2, doing = proto::RevertStep::restoring } }
+        let claimed = try ckpt::claim_revert{ &threads, &mem, &hub, thread, turn, undo }
+        defer ckpt::free_look{ &mem, look = claimed.look }
+        if claimed.closing {
+            tell_text{ &net, &threads, &sender, text = json::view{ writer = closing } }
+            try ckpt::wait_closed{ &threads, &hub, thread }
+        }
+        let saving = if claimed.closing { json::view{ writer = saving3 } } else { json::view{ writer = saving2 } }
+        let restoring = if claimed.closing { json::view{ writer = restoring3 } } else { json::view{ writer = restoring2 } }
+        let tell = tell_step{ &net, &threads, &sender, saving, restoring, _ }
+        try ckpt::finish_thread_revert{ &proc, &fs, &mem, &hub, claimed, thread, undo, time, tell, &said }
+    }
+
+    // A revert's step told to the client: its message, written before.
+    fn tell_step { mut net: Net, mut threads: Threads, mut sender: websocket::Sender, saving: []u8, restoring: []u8, doing: proto::RevertStep } {
+        tell_text{ &net, &threads, &sender, text = if doing == proto::RevertStep::saving { saving } else { restoring } }
+    }
+
+    // A message sent, if it can be: a client gone misses it, and the work goes on.
+    fn tell_text { mut net: Net, mut threads: Threads, mut sender: websocket::Sender, text: []u8 } {
+        _ = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = text } } iferr {}
     }
 
     // A reply that a request failed: `why` if there is one, otherwise the error's name.

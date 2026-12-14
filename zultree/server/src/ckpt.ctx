@@ -29,7 +29,17 @@
 //   commit has; ignored files are left alone. A nested repository the revert would change, or a
 //   folder where N has a file, refuses it. The branch and its commits stay, and nothing is
 //   staged. Its `reverted` event is written, and the agent's next message starts with a note
-//   that says so (agent.ctx): its session isn't rewound.
+//   that says so (agent.ctx): its session isn't rewound. A sure revert goes in steps its caller
+//   is told of (conn.ctx sends them as `progress`): the agents' processes closed (where one
+//   runs), the files saved, the files written.
+// - Undoing a revert puts back the files a `reverted` event saved (its `saved`), as a revert to
+//   them does: the files now saved first, at the next before-revert-<k>, so an undo can be undone
+//   too. Its `reverted` event names the one it undid (`undo`) and that one's turn. Only the
+//   thread's last move is undone (no revert after it, no turn started since: checked as the
+//   revert is claimed).
+// - The marker's second parent is what the revert saved, and its message names that ref: a
+//   revert a stop left, finished, says it saved that (and its undo puts it back), though the files
+//   as they were at the finish are saved first too, at a ref of their own.
 // - While a revert runs, refs/agent-ckpt/<thread>/reverting names it (its commit's parent is N,
 //   its message N's turn): a server that stops part way finds it when it loads, and finishes
 //   the revert (saving what the files are then first) before the thread does anything else.
@@ -41,9 +51,14 @@
 //
 // Diffs: `changes` lists the files between two states, a turn's (its checkpoint against its
 // event's base) or all of the thread's (its base against its files now, written as a tree while
-// the thread's slot is claimed, so it is the thread's; an archived thread's last checkpoint);
+// the thread's slot is claimed, so it is the thread's; an archived thread's last checkpoint),
+// each with its modes (git's raw list); all of them say the branch the thread began from.
 // `file_diff` gives one file's unified diff between two states the thread's log or one of its last
-// ALLS_KEPT `changes` answers named, that file alone, cut at DIFF_MOST bytes.
+// ALLS_KEPT `changes` answers named, that file alone, a page of at most DIFF_MOST bytes from the
+// byte asked for, cut where a line ends (inside a line longer than a page, where a character
+// starts); no page goes past DIFF_SHOWN_MOST. git makes the diff once, read only as far as
+// DIFF_SHOWN_MOST and a byte (git is ended there), and the hub keeps it (PATCHES_KEPT of them)
+// for its next pages.
 
 use std::{Clock, Fs, Mem, Proc, Threads, alloc, fs, heap, json, list, sync, task, thread, utf8}
 
@@ -70,9 +85,15 @@ namespace ckpt {
     // where a folder must be) is: `said` names it.
     error nested_repo
     error path_in_way
-    // More changed files than git's lists can be read for; a file that isn't among the changes.
+    // More changed files than git's lists can be read for; a file that isn't among the changes; a
+    // page of a file's diff past DIFF_SHOWN_MOST.
     error too_many_files
     error no_such_file
+    error diff_too_large
+    // An undo of a revert the thread's log has no `reverted` event of, or of one that is no longer
+    // its last move (a turn started, or another revert came, since).
+    error no_revert{ undo: u64 }
+    error revert_passed{ undo: u64 }
 
     // `text` as an id: empty where it isn't one (not 40 or 64 hex digits).
     fn make_oid { text: []u8 } -> Oid {
@@ -96,8 +117,10 @@ namespace ckpt {
         return try slot::write_fmt{ into, text = @fmt("refs/agent-ckpt/{}/reverting", thread) }
     }
 
-    // What the agent's first message after a revert to turn `turn` starts with, into `into`.
-    fn write_revert_note { turn: u32, into: []mut u8 } -> []u8 {
+    // What the agent's first message after a revert to turn `turn` (an undo of one: `undo`)
+    // starts with, into `into`.
+    fn write_revert_note { turn: u32, undo: bool, into: []mut u8 } -> []u8 {
+        if undo { return slot::write_fmt{ into, text = @fmt("(zultree: a revert of the files to turn {} was undone: they are back as they were before it.)\n\n", turn) } iferr { into[..0] } }
         if turn == 0 { return slot::write_fmt{ into, text = @fmt("(zultree: the files were reverted to how they were when this thread started.)\n\n") } iferr { into[..0] } }
         return slot::write_fmt{ into, text = @fmt("(zultree: the files were reverted to how they were after turn {}.)\n\n", turn) } iferr { into[..0] }
     }
@@ -233,12 +256,13 @@ namespace ckpt {
 
     // The files changed from `from` to `to` (commits or trees) in the repo at `dir`, as
     // `git diff-tree -r -M` finds them, in its order: from the `first` on, at most `most` of them
-    // added to `files`, their paths in `names` (git's list, which `counts` holds the line counts
-    // of). How many in all; too_many_files where git's lists are longer than `room` bytes.
+    // added to `files`, their paths and modes in `names` (git's raw list, which `counts` holds the
+    // line counts of). How many in all; too_many_files where git's lists are longer than `room`
+    // bytes.
     fn list_files { mut proc: Proc, mut fs: Fs, dir: []u8, from: Oid, to: Oid, first: u32, most: u32, room: usize, mut names: list::List(u8, heap::Heap), mut counts: list::List(u8, heap::Heap), mut files: list::List(proto::FileChange, heap::Heap), mut said: slot::Said } -> !u32 {
         let a = from.hex[..from.len]
         let b = to.hex[..to.len]
-        try slot::read_step{ &proc, &fs, dir, args = ["diff-tree", "-r", "-z", "-M", "--name-status", a, b], whole = &names, most = room, name = "list the changed files", &said }
+        try slot::read_step{ &proc, &fs, dir, args = ["diff-tree", "-r", "-z", "-M", "--raw", a, b], whole = &names, most = room, name = "list the changed files", &said }
         if said.size > @as(u64, names.len) { return too_many_files }
         try slot::read_step{ &proc, &fs, dir, args = ["diff-tree", "-r", "-z", "-M", "--numstat", a, b], whole = &counts, most = room, name = "count the changed lines", &said }
         if said.size > @as(u64, counts.len) { return too_many_files }
@@ -248,7 +272,11 @@ namespace ckpt {
         let mut ct: usize = 0
         let mut count: u32 = 0
         while at < n.len {
-            let status = take_field{ text = n, &at }
+            // `:SRCMODE DSTMODE SRC DST STATUS`, then the path (two for a rename or a copy).
+            let head = take_field{ text = n, &at }
+            if head.len < 2 or head[0] != ':' { break }
+            let raw = read_raw{ head }
+            let status = raw.status
             if status.len == 0 { break }
             let two = status[0] == 'R' or status[0] == 'C'
             let first_path = take_field{ text = n, &at }
@@ -260,11 +288,40 @@ namespace ckpt {
                 try list::push{ list = &files, item = proto::FileChange{
                     path, old, status = read_status{ c = status[0] }, binary,
                     added = if binary { 0 } else { read_count{ text = stat.added } }, removed = if binary { 0 } else { read_count{ text = stat.removed } },
+                    old_mode = raw.old_mode, new_mode = raw.new_mode,
                 } }
             }
             count = count + 1
         }
         return count
+    }
+
+    // A raw record's head, `:SRCMODE DSTMODE SRC DST STATUS`: its modes (octal digits; 0 for
+    // none, git's 000000) and its status (a letter, and a rename's or a copy's score).
+    struct Raw { old_mode: u32, new_mode: u32, status: []u8 }
+
+    fn read_raw { head: []u8 } -> Raw from head {
+        let mut parts: [5][]u8 = [head[..0]; 5]
+        let mut k: usize = 0
+        let mut from: usize = 1
+        for c at i in head {
+            if i == 0 or c != ' ' { continue }
+            if k < 4 { parts[k] = head[from..i] }
+            k = k + 1
+            from = i + 1
+        }
+        if k < 4 { return Raw{ old_mode = 0, new_mode = 0, status = head[..0] } }
+        return Raw{ old_mode = read_mode{ text = parts[0] }, new_mode = read_mode{ text = parts[1] }, status = head[from..] }
+    }
+
+    // Octal digits as a number (0 where any isn't one, or past 32 bits).
+    fn read_mode { text: []u8 } -> u32 {
+        let mut n: u64 = 0
+        for c in text {
+            if c < '0' or c > '7' or n > 536870911 { return 0 }
+            n = n * 8 + @as(u64, c - '0')
+        }
+        return @as(u32, n)
     }
 
     // The text from `at` to the next NUL, and `at` past it.
@@ -287,12 +344,29 @@ namespace ckpt {
 
     // A file's diff from `from` to `to` in the repo at `dir`: the file at `path` alone (at `old`
     // in `from` when renamed, "" otherwise; not what is under a folder of that name),
-    // no_such_file where it isn't among the changes; its unified diff into `text`, at most
-    // proto::DIFF_MOST bytes and cut where a line ends, and whether git counts it binary.
-    struct Diff { size: u64, binary: bool }
+    // no_such_file where it isn't among the changes; a page of its unified diff into `text`, from
+    // byte `at` of the whole, cut as the header says (take_page); how long the diff is (as far as
+    // it was read: one past proto::DIFF_SHOWN_MOST where it is longer), whether git counts it
+    // binary, and where the next page starts (`next`; 0: this page is its end). diff_too_large
+    // for a page at or past proto::DIFF_SHOWN_MOST.
+    struct Diff { size: u64, binary: bool, next: u64 = 0 }
 
-    fn write_file_diff { mut proc: Proc, mut fs: Fs, dir: []u8, from: Oid, to: Oid, path: []u8, old: []u8, mut text: list::List(u8, heap::Heap), mut said: slot::Said } -> !Diff {
-        let most = @as(usize, proto::DIFF_MOST)
+    fn write_file_diff { mut proc: Proc, mut fs: Fs, dir: []u8, from: Oid, to: Oid, path: []u8, old: []u8, at: u64, mut text: list::List(u8, heap::Heap), mut said: slot::Said } -> !Diff {
+        if at >= proto::DIFF_SHOWN_MOST { return diff_too_large }
+        let binary = try read_patch{ &proc, &fs, dir, from, to, path, old, &text, &said }
+        let whole: []mut u8 = list::items{ list = text }
+        let page = take_page{ whole, at, page = @as(usize, proto::DIFF_MOST), shown_most = @as(usize, proto::DIFF_SHOWN_MOST) }
+        let size = @as(u64, whole.len)
+        // The page alone in `text`.
+        for i in page.from..page.end { whole[i - page.from] = whole[i] }
+        text.len = page.end - page.from
+        return Diff{ size, binary, next = page.next }
+    }
+
+    // The file's whole diff, as write_file_diff says, into `text`: git's output read as far as
+    // proto::DIFF_SHOWN_MOST and a byte more (git ended there: the rest is never read); whether
+    // git counts the file binary.
+    fn read_patch { mut proc: Proc, mut fs: Fs, dir: []u8, from: Oid, to: Oid, path: []u8, old: []u8, mut text: list::List(u8, heap::Heap), mut said: slot::Said } -> !bool {
         let a = from.hex[..from.len]
         let b = to.hex[..to.len]
         // The pathspec: each path itself, not the files under a folder of its name.
@@ -319,13 +393,100 @@ namespace ckpt {
             }
         }
         if not found { return no_such_file }
-        try slot::read_step{ &proc, &fs, dir, args = ["diff-tree", "-r", "-p", "-M", a, b, "--", p, q, o, r], whole = &text, most = most + 1, name = "read the file's diff", &said }
-        if text.len > most {
-            let mut end = most
-            while end > 0 and list::items{ list = text }[end - 1] != '\n' { end = end - 1 }
-            while text.len > end { _ = list::pop{ list = &text } }
+        list::clear{ list = &text }
+        try slot::read_capped{ &proc, &fs, dir, args = ["diff-tree", "-r", "-p", "-M", a, b, "--", p, q, o, r], whole = &text, most = @as(usize, proto::DIFF_SHOWN_MOST) + 1, name = "read the file's diff", &said }
+        return binary
+    }
+
+    // A page of a diff `whole` (its bytes as far as they were read: at most `shown_most` and one
+    // more), from byte `at`: at most `page` bytes, and never past `shown_most`. Where more follows
+    // it ends where its last line does, or, in a line longer than it, where a character starts
+    // (a byte at least); `next` is then its end, else 0.
+    struct Page { from: usize, end: usize, next: u64 }
+
+    fn take_page { whole: []u8, at: u64, page: usize, shown_most: usize } -> Page {
+        let from_at = @min(@as(usize, @min(at, @as(u64, whole.len))), whole.len)
+        let limit = @min(@min(from_at + page, shown_most), whole.len)
+        if limit >= whole.len { return Page{ from = from_at, end = whole.len, next = 0 } }
+        let mut end = limit
+        let mut cut = end
+        while cut > from_at and whole[cut - 1] != '\n' { cut = cut - 1 }
+        if cut > from_at {
+            end = cut
+        } else {
+            let mut back: usize = 0
+            while back < 3 and end > from_at + 1 and (whole[end] & 0xC0) == 0x80 {
+                end = end - 1
+                back = back + 1
+            }
         }
-        return Diff{ size = said.size, binary }
+        if end <= from_at { end = @min(from_at + 1, whole.len) }
+        return Page{ from = from_at, end, next = @as(u64, end) }
+    }
+
+    // A file's diff read once for its pages (write_file): the thread and the states and paths it
+    // is of, its bytes as read_patch read them, whether binary, and when it was last used (the
+    // hub's count). The hub keeps PATCHES_KEPT, the least used last going first; states are
+    // commits and trees, named by their contents, so a diff kept is the diff of those states.
+    struct Patch { thread: u64, from: Oid, to: Oid, path: list::List(u8, heap::Heap), old: list::List(u8, heap::Heap), text: list::List(u8, heap::Heap), binary: bool, used: u64 }
+    const PATCHES_KEPT: usize = 4
+
+    fn is_patch { p: Patch, thread: u64, from: Oid, to: Oid, path: []u8, old: []u8 } -> bool {
+        let pp: []u8 = list::items{ list = p.path }
+        let po: []u8 = list::items{ list = p.old }
+        return p.thread == thread and p.from == from and p.to == to and pp == path and po == old
+    }
+
+    // A page of the kept diff of these states and paths into `into`, if one is kept: its size,
+    // whether binary, and where the next page starts.
+    fn take_kept_page { mut value: hub::Hub, thread: u64, from: Oid, to: Oid, path: []u8, old: []u8, at: u64, mut into: list::List(u8, heap::Heap) } -> !?Diff {
+        value.patches_used = value.patches_used + 1
+        for &p in list::items{ list = value.patches } {
+            if not is_patch{ p, thread, from, to, path, old } { continue }
+            p.used = value.patches_used
+            let whole: []u8 = list::items{ list = p.text }
+            let page = take_page{ whole, at, page = @as(usize, proto::DIFF_MOST), shown_most = @as(usize, proto::DIFF_SHOWN_MOST) }
+            list::clear{ list = &into }
+            try list::reserve{ list = &into, extra = page.end - page.from }
+            for c in whole[page.from..page.end] { try list::push{ list = &into, item = c } }
+            return Diff{ size = @as(u64, whole.len), binary = p.binary, next = page.next }
+        }
+        return null
+    }
+
+    // A file's diff kept (a copy of `text`), the least used one let go where PATCHES_KEPT are.
+    fn keep_patch { mut value: hub::Hub, thread: u64, from: Oid, to: Oid, path: []u8, old: []u8, text: []u8, binary: bool } -> ! {
+        if value.patches.len >= PATCHES_KEPT {
+            let items = list::items{ list = value.patches }
+            let mut least: usize = 0
+            for p at i in items { if p.used < items[least].used { least = i } }
+            list::free{ list = &items[least].path }
+            list::free{ list = &items[least].old }
+            list::free{ list = &items[least].text }
+            items[least] = items[items.len - 1]
+            _ = list::pop{ list = &value.patches }
+        }
+        let mut p = Patch{ thread, from, to, path = list::new(u8){ realloc = heap::alloc, heap = value.heap }, old = list::new(u8){ realloc = heap::alloc, heap = value.heap }, text = list::new(u8){ realloc = heap::alloc, heap = value.heap }, binary, used = value.patches_used }
+        let kept = fill_patch{ &p, path, old, text }
+        if kept is err{ error } {
+            list::free{ list = &p.path }
+            list::free{ list = &p.old }
+            list::free{ list = &p.text }
+            return error
+        }
+        list::push{ list = &value.patches, item = p } iferr err{ error } {
+            list::free{ list = &p.path }
+            list::free{ list = &p.old }
+            list::free{ list = &p.text }
+            return error
+        }
+    }
+
+    fn fill_patch { mut p: Patch, path: []u8, old: []u8, text: []u8 } -> ! {
+        try list::reserve{ list = &p.text, extra = text.len }
+        for c in path { try list::push{ list = &p.path, item = c } }
+        for c in old { try list::push{ list = &p.old, item = c } }
+        for c in text { try list::push{ list = &p.text, item = c } }
     }
 
     // ---- revert
@@ -336,9 +497,21 @@ namespace ckpt {
     // The paths a revert writes and removes, NUL-ended one after another.
     struct Plan { writes: list::List(u8, heap::Heap), removes: list::List(u8, heap::Heap), kept: list::List(u8, heap::Heap) }
 
-    // Reverts thread `thread`'s files in `slot` to `to`, its checkpoint of turn `turn`, as the
-    // header says; the marker ref stays until finish_marker.
+    // Reverts thread `thread`'s files in `slot` to `to`, its checkpoint of turn `turn` (or, with
+    // `undo` not 0, the files the `reverted` event numbered `undo` saved), as the header says; the
+    // marker ref stays until finish_marker.
     fn revert { mut proc: Proc, mut fs: Fs, mut mem: Mem, repo: []u8, slot: []u8, thread: u64, turn: u32, to: Oid, mut said: slot::Said } -> !Reverted {
+        return try revert_telling{ &proc, &fs, &mem, repo, slot, thread, turn, undo = 0, to, kept = null, tell = tell_nothing{ _ }, &said }
+    }
+
+    fn tell_nothing { doing: proto::RevertStep } {}
+
+    // revert, `tell` told as the files are saved (`saving`) and as they are written (`restoring`).
+    // `kept`: a revert a stop left part way, finished: what its first try saved, which the revert
+    // says it saved (its marker too, should this one stop as well), though the files as they are
+    // now are saved first again, at a ref of their own.
+    fn revert_telling { mut proc: Proc, mut fs: Fs, mut mem: Mem, repo: []u8, slot: []u8, thread: u64, turn: u32, undo: u64, to: Oid, kept: ?Reverted, tell: &fn{ doing: proto::RevertStep }, mut said: slot::Said } -> !Reverted {
+        tell{ doing = proto::RevertStep::saving }
         try slot::verify{ &proc, &fs, repo, slot, &said }
         try check_links{ &proc, &fs, &mem, slot, &said }
         let head = try find{ &proc, &fs, dir = slot, spec = "HEAD^{commit}", name = "read the slot's commit", &said }
@@ -377,11 +550,20 @@ namespace ckpt {
             }
             k = k + 1
         }
-        // The marker: a commit on N whose message names N's turn.
+        // What the revert says it saved: this, or a first try's.
+        if let k = kept { out = k }
+        // The marker: a commit on N (its first parent) and on what was saved (its second), whose
+        // message names N's turn (an undo's: the event it undoes, then the turn) and the saved
+        // ref, so a stop part way finishes the revert with what this one saved.
         let mut xb: [80]u8
-        let mut nb: [96]u8
+        let mut nb: [256]u8
         let target_tree = try find{ &proc, &fs, dir = slot, spec = try write_spec{ oid = to, suffix = "^{tree}", into = xb[..] }, name = "read the checkpoint's files", &said }
-        let marker = try write_commit{ &proc, &fs, dir = slot, tree = target_tree, parent = to, message = try slot::write_fmt{ into = nb[..], text = @fmt("zultree: thread {} reverts to turn {}", thread, turn) }, &said }
+        let saved_ref = out.ref[..out.ref_len]
+        let message = if undo > 0 { try slot::write_fmt{ into = nb[..], text = @fmt("zultree: thread {} undoes revert {} to turn {}; saved at {}", thread, undo, turn, saved_ref) } } else { try slot::write_fmt{ into = nb[..], text = @fmt("zultree: thread {} reverts to turn {}; saved at {}", thread, turn, saved_ref) } }
+        try slot::step_with{ &proc, &fs, dir = slot, args = ["commit-tree", target_tree.hex[..target_tree.len], "-p", to.hex[..to.len], "-p", out.saved.hex[..out.saved.len], "-m", message], env = slot::IDENTITY[..], name = "write the revert's marker", &said }
+        let marker = make_oid{ text = said.out[..slot::output_len{ said }] }
+        if marker.len == 0 { return slot::git_failed{ step = "read the revert's marker" } }
+        tell{ doing = proto::RevertStep::restoring }
         let mut kb: [64]u8
         try write_ref_to{ &proc, &fs, dir = slot, ref = try write_marker_ref{ thread, into = kb[..] }, oid = marker, &said }
         // N's files written, from an index of N's; the files N hasn't removed.
@@ -620,19 +802,35 @@ namespace ckpt {
 
     // ---- what clients ask
 
-    // A request's thread, copied out of the hub: its repo, its slot, whether it is live (not
-    // archived), and the states it is about.
-    struct Look { repo: []mut u8, slot: []mut u8, live: bool, from: Oid, to: Oid }
+    // A request's thread, copied out of the hub: its repo, its slot, the branch it began from
+    // (empty: not known), whether it is live (not archived), and the states it is about.
+    struct Look { repo: []mut u8, slot: []mut u8, began: []mut u8, live: bool, from: Oid, to: Oid }
 
     fn free_look { mut mem: Mem, look: Look } {
         let mut h = heap::new{ &mem }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = look.repo, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = look.slot, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = look.began, count = 0 }
+    }
+
+    fn drop_bytes { mut mem: Mem, bytes: []mut u8 } {
+        let mut h = heap::new{ &mem }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
     }
 
     fn make_look { value: hub::Hub, mut mem: Mem, t: *mut hub::Thread, from: Oid, to: Oid } -> !Look {
         let p = hub::find_project{ value, id = t.project } ifnull { return hub::no_project{ id = t.project } }
-        return Look{ repo = try pool::copy_out{ &mem, bytes = p.repo }, slot = try pool::copy_out{ &mem, bytes = t.cwd }, live = not t.archived, from, to }
+        let repo = try pool::copy_out{ &mem, bytes = p.repo }
+        let slot = pool::copy_out{ &mem, bytes = t.cwd } iferr err{ error } {
+            drop_bytes{ &mem, bytes = repo }
+            return error
+        }
+        let began = pool::copy_out{ &mem, bytes = list::items{ list = t.began } } iferr err{ error } {
+            drop_bytes{ &mem, bytes = repo }
+            drop_bytes{ &mem, bytes = slot }
+            return error
+        }
+        return Look{ repo, slot, began, live = not t.archived, from, to }
     }
 
     fn find_ckpt { t: *mut hub::Thread, turn: u32 } -> ?Ckpt {
@@ -715,7 +913,8 @@ namespace ckpt {
         let mut files = list::new(proto::FileChange){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &files }
         let count = try list_files{ &proc, &fs, dir = look.repo, from, to, first, most = proto::FILES_MOST, room = NAMES_MOST, &names, &counts, &files, &said }
-        try proto::write_to_client{ &writer, value = proto::ToClient::changes{ request, thread, turn, from = from.hex[..from.len], to = to.hex[..to.len], files = list::items{ list = files }, first, count } }
+        let branch: ?[]u8 = if turn == 0 and look.began.len > 0 { look.began } else { null }
+        try proto::write_to_client{ &writer, value = proto::ToClient::changes{ request, thread, turn, from = from.hex[..from.len], to = to.hex[..to.len], files = list::items{ list = files }, first, count, branch } }
     }
 
     // A live thread's base and its files now, its slot claimed.
@@ -742,23 +941,48 @@ namespace ckpt {
         return try make_look{ value, &mem, t, from = a, to = b }
     }
 
-    // The answer to a `file_diff` request, written into `writer`.
-    fn write_file { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), request: u32, thread: u64, from: []u8, to: []u8, path: []u8, old: []u8, mut writer: json::Writer(heap::Heap), mut said: slot::Said } -> ! {
+    // The answer to a `file_diff` request, its page from byte `at`, written into `writer`.
+    fn write_file { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), request: u32, thread: u64, from: []u8, to: []u8, path: []u8, old: []u8, at: u64, mut writer: json::Writer(heap::Heap), mut said: slot::Said } -> ! {
         let look = try sync::with{ guarded = &hub, run = begin_file_diff{ &mem, thread, from, to, _ } }
         defer free_look{ &mem, look }
+        if at >= proto::DIFF_SHOWN_MOST { return diff_too_large }
         let mut h = heap::new{ &mem }
         let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &text }
-        let diff = try write_file_diff{ &proc, &fs, dir = look.repo, from = look.from, to = look.to, path, old, &text, &said }
-        try proto::write_to_client{ &writer, value = proto::ToClient::file_diff{ request, thread, path, text = list::items{ list = text }, size = diff.size, binary = diff.binary } }
+        // The diff is read from git once for its pages, kept in the hub while they are read.
+        let mut diff = Diff{ size = 0, binary = false, .. }
+        if let kept = try sync::with{ guarded = &hub, run = take_kept_page{ thread, from = look.from, to = look.to, path, old, at, into = &text, _ } } {
+            diff = kept
+        } else {
+            let binary = try read_patch{ &proc, &fs, dir = look.repo, from = look.from, to = look.to, path, old, &text, &said }
+            let whole: []mut u8 = list::items{ list = text }
+            // Kept if the hub has room; a diff not kept is read again for its next page.
+            _ = sync::with{ guarded = &hub, run = keep_patch{ thread, from = look.from, to = look.to, path, old, text = whole, binary, _ } } iferr {}
+            let page = take_page{ whole, at, page = @as(usize, proto::DIFF_MOST), shown_most = @as(usize, proto::DIFF_SHOWN_MOST) }
+            for i in page.from..page.end { whole[i - page.from] = whole[i] }
+            text.len = page.end - page.from
+            diff = Diff{ size = @as(u64, whole.len), binary, next = page.next }
+        }
+        let from_at: ?u64 = if at > 0 { at } else { null }
+        let next: ?u64 = if diff.next > 0 { diff.next } else { null }
+        try proto::write_to_client{ &writer, value = proto::ToClient::file_diff{ request, thread, path, text = list::items{ list = text }, size = diff.size, binary = diff.binary, at = from_at, next } }
     }
 
     // ---- revert, in the hub
 
-    // A revert of `thread` to turn `turn` checked, as the header says, and, if `sure`, its slot
-    // claimed (`moving`) and its agent's process, if one runs, told to end: what it is reverted
-    // to (empty for the base, which is read from git).
-    fn begin_revert { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32, sure: bool } -> !Look {
+    // A revert the thread's log has: its `reverted` event's number, its turn, and the files it
+    // saved before it (what an undo puts back).
+    struct Revert { n: u64, turn: u32, saved: Oid }
+
+    // A revert checked and, if sure, claimed: what it is about (`look.to`: what it reverts to,
+    // empty for the base, which is read from git), its turn (an undo's: the revert's), whether
+    // its thread's agents' processes were running and are closing (`closing`).
+    struct Claimed { look: Look, turn: u32, closing: bool }
+
+    // A revert of `thread` to turn `turn`, or (`undo` not 0) an undo of the revert whose
+    // `reverted` event is numbered `undo`, checked, as the header says, and, if `sure`, its slot
+    // claimed (`moving`) and its agents' processes, where any run, told to end.
+    fn begin_revert { mut value: hub::Hub, mut mem: Mem, thread: u64, turn: u32, undo: u64, sure: bool } -> !Claimed {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
@@ -770,19 +994,41 @@ namespace ckpt {
             if g.busy or g.waiting.len > 0 or hub::has_inbox{ t = g } { return hub::shared_slot{ thread = g.id } }
         }
         let mut to = Oid{ .. }
-        if turn > 0 {
+        let mut at_turn = turn
+        if undo > 0 {
+            let r = find_revert{ t, n = undo } ifnull { return no_revert{ undo } }
+            // Still the thread's last move: no revert after it, and no turn started since. Checked
+            // as the revert is claimed, so an undo asked for before either came changes nothing.
+            if not is_last_move{ t, n = undo } { return revert_passed{ undo } }
+            to = r.saved
+            at_turn = r.turn
+        } else if turn > 0 {
             let c = find_ckpt{ t, turn } ifnull { return no_checkpoint{ turn } }
             to = c.commit
         }
+        let closing = hub::has_process{ t = t.* }
         let look = try make_look{ value, &mem, t, from = Oid{ .. }, to }
         if sure {
-            let u = hub::find{ value, id = thread } ifnull { return look }
+            let u = hub::find{ value, id = thread } ifnull { return Claimed{ look, turn = at_turn, closing } }
             u.moving = true
             // Its agents' processes closed, and what they started ended (agent.ctx's
             // watch_process).
             hub::close_all{ t = u }
         }
-        return look
+        return Claimed{ look, turn = at_turn, closing }
+    }
+
+    // Whether the revert whose event is numbered `n` is the thread's last revert, with no turn
+    // started after it.
+    fn is_last_move { t: *mut hub::Thread, n: u64 } -> bool {
+        for r in list::items{ list = t.reverts } { if r.n > n { return false } }
+        for m in list::items{ list = t.turns } { if m.start > n { return false } }
+        return true
+    }
+
+    fn find_revert { t: *mut hub::Thread, n: u64 } -> ?Revert {
+        for r in list::items{ list = t.reverts } { if r.n == n { return r } }
+        return null
     }
 
     // Whether no process of the thread's agents runs.
@@ -791,54 +1037,87 @@ namespace ckpt {
         return not hub::has_process{ t = t.* }
     }
 
-    // Reverts `thread`'s files to turn `turn`, as the header says, its `reverted` event at
-    // `time`, once its last turn's checkpoint is in and its agent's process has ended. Without
-    // `sure`, only checks that it can: false (the client asks, and sends it again sure). True
-    // once it is done.
+    // Reverts `thread`'s files to turn `turn` (or undoes the revert `undo`, not 0), as the header
+    // says, its `reverted` event at `time`, once its last turn's checkpoint is in and its agents'
+    // processes have ended. Without `sure`, only checks that it can: false (the client asks, and
+    // sends it again sure). True once it is done.
     fn revert_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, sure: bool, time: u64, mut said: slot::Said } -> !bool {
-        try wait_saved{ &threads, &hub, thread }
-        let look = try sync::with{ guarded = &hub, run = begin_revert{ &mem, thread, turn, sure, _ } }
-        defer free_look{ &mem, look }
+        return try undo_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn, undo = 0, sure, time, &said }
+    }
+
+    fn undo_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64, sure: bool, time: u64, mut said: slot::Said } -> !bool {
         if not sure {
-            if turn == 0 {
-                let mut rb: [64]u8
-                if try resolve_ref{ &proc, &fs, dir = look.repo, ref = try write_ref{ thread, turn = 0, into = rb[..] }, &said } == null { return no_checkpoint{ turn } }
-            }
+            try check_revert{ &threads, &proc, &fs, &mem, &hub, thread, turn, undo, &said }
             return false
         }
+        let claimed = try claim_revert{ &threads, &mem, &hub, thread, turn, undo }
+        defer free_look{ &mem, look = claimed.look }
+        try wait_closed{ &threads, &hub, thread }
+        try finish_thread_revert{ &proc, &fs, &mem, &hub, claimed, thread, undo, time, tell = tell_nothing{ _ }, &said }
+        return true
+    }
+
+    // Whether the revert can be made now, as begin_revert says (and, to the base, whether the
+    // thread has one), claiming nothing.
+    fn check_revert { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64, mut said: slot::Said } -> ! {
+        try wait_saved{ &threads, &hub, thread }
+        let claimed = try sync::with{ guarded = &hub, run = begin_revert{ &mem, thread, turn, undo, sure = false, _ } }
+        defer free_look{ &mem, look = claimed.look }
+        if undo == 0 and turn == 0 {
+            let mut rb: [64]u8
+            if try resolve_ref{ &proc, &fs, dir = claimed.look.repo, ref = try write_ref{ thread, turn = 0, into = rb[..] }, &said } == null { return no_checkpoint{ turn } }
+        }
+    }
+
+    // A sure revert's first step: its last turn's checkpoint waited for, then the revert checked
+    // and the thread's slot claimed, its agents' processes told to end. The caller frees the
+    // look (free_look) and goes on with wait_closed and finish_thread_revert.
+    fn claim_revert { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, turn: u32, undo: u64 } -> !Claimed {
+        try wait_saved{ &threads, &hub, thread }
+        return try sync::with{ guarded = &hub, run = begin_revert{ &mem, thread, turn, undo, sure = true, _ } }
+    }
+
+    // Waits until no process of the claimed thread's agents runs; the slot let go if the wait
+    // fails.
+    fn wait_closed { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
         let waited = sync::when{ &threads, guarded = &hub, ready = has_no_process{ thread, _ }, run = pool::nothing{ _ } }
         if waited is err{ error } {
             sync::with{ guarded = &hub, run = release_slot{ thread, _ } }
             return error
         }
-        let done = revert_to{ &proc, &fs, &mem, look, thread, turn, &said } iferr err{ error } {
+    }
+
+    // A claimed revert made: the files saved and written (`tell` told of each), its event
+    // written, the slot let go, the marker gone.
+    fn finish_thread_revert { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), claimed: Claimed, thread: u64, undo: u64, time: u64, tell: &fn{ doing: proto::RevertStep }, mut said: slot::Said } -> ! {
+        let done = revert_to{ &proc, &fs, &mem, look = claimed.look, thread, turn = claimed.turn, undo, tell, &said } iferr err{ error } {
             sync::with{ guarded = &hub, run = release_slot{ thread, _ } }
             return error
         }
-        try sync::with{ guarded = &hub, run = finish_revert{ &fs, &mem, thread, time, turn, done, _ } }
-        try finish_marker{ &proc, &fs, slot = look.slot, thread, &said }
-        return true
+        try sync::with{ guarded = &hub, run = finish_revert{ &fs, &mem, thread, time, turn = claimed.turn, undo, done, _ } }
+        try finish_marker{ &proc, &fs, slot = claimed.look.slot, thread, &said }
     }
 
     struct Done { to: Oid, reverted: Reverted }
 
-    fn revert_to { mut proc: Proc, mut fs: Fs, mut mem: Mem, look: Look, thread: u64, turn: u32, mut said: slot::Said } -> !Done {
+    fn revert_to { mut proc: Proc, mut fs: Fs, mut mem: Mem, look: Look, thread: u64, turn: u32, undo: u64, tell: &fn{ doing: proto::RevertStep }, mut said: slot::Said } -> !Done {
         let mut to = look.to
-        if turn == 0 {
+        if undo == 0 and turn == 0 {
             let mut rb: [64]u8
             to = try resolve_ref{ &proc, &fs, dir = look.repo, ref = try write_ref{ thread, turn = 0, into = rb[..] }, &said } ifnull { return no_checkpoint{ turn } }
         }
-        let reverted = try revert{ &proc, &fs, &mem, repo = look.repo, slot = look.slot, thread, turn, to, &said }
+        let reverted = try revert_telling{ &proc, &fs, &mem, repo = look.repo, slot = look.slot, thread, turn, undo, to, kept = null, tell, &said }
         return Done{ to, reverted }
     }
 
     // The revert's event written, and the thread's slot free again.
-    fn finish_revert { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, turn: u32, done: Done } -> ! {
+    fn finish_revert { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, turn: u32, undo: u64, done: Done } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return }
         t.moving = false
         t.recheck = false
         let r = done.reverted
-        _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::reverted{ turn, commit = done.to.hex[..done.to.len], saved = r.saved.hex[..r.saved.len], ref = r.ref[..r.ref_len] } }
+        let undid: ?u64 = if undo > 0 { undo } else { null }
+        _ = try hub::record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::reverted{ turn, commit = done.to.hex[..done.to.len], saved = r.saved.hex[..r.saved.len], ref = r.ref[..r.ref_len], undo = undid } }
     }
 
     // A revert a stop left part way (its marker there as the log loads), finished: the files as
@@ -852,7 +1131,7 @@ namespace ckpt {
         match finished {
             ok{ value } => {
                 if let done = value {
-                    try sync::with{ guarded = &hub, run = finish_revert{ &fs, &mem, thread = job.thread, time, turn = done.turn, done = done.done, _ } }
+                    try sync::with{ guarded = &hub, run = finish_revert{ &fs, &mem, thread = job.thread, time, turn = done.turn, undo = done.undo, done = done.done, _ } }
                     try finish_marker{ &proc, &fs, slot = job.slot, thread = job.thread, &said }
                     return
                 }
@@ -875,21 +1154,55 @@ namespace ckpt {
         t.recheck = false
     }
 
-    struct Marked { turn: u32, done: Done }
+    struct Marked { turn: u32, undo: u64, done: Done }
 
-    // The marker's revert done again, if the thread has a marker.
+    // The number after `key` in `text` (0: none).
+    fn read_after { text: []u8, key: []u8 } -> u64 {
+        let rest = find_after{ text, key }
+        let mut e: usize = 0
+        while e < rest.len and rest[e] >= '0' and rest[e] <= '9' { e = e + 1 }
+        return utf8::parse_u64{ s = utf8::of{ chars = rest[..e] } } ifnull 0
+    }
+
+    // What follows `key` in `text`, to the line's end or a `;` (empty: no `key`).
+    fn find_after { text: []u8, key: []u8 } -> []u8 from text {
+        if text.len < key.len { return text[..0] }
+        for i in 0..text.len - key.len + 1 {
+            if text[i..i + key.len] != key { continue }
+            let mut e = i + key.len
+            while e < text.len and text[e] != '\n' and text[e] != ';' { e = e + 1 }
+            return text[i + key.len..e]
+        }
+        return text[..0]
+    }
+
+    // The marker's revert done again, if the thread has a marker: its message's last number is
+    // the turn, and an undo's names the revert it undoes before it (`undoes revert N to turn T`).
     fn finish_marked { mut proc: Proc, mut fs: Fs, mut mem: Mem, job: Job, mut said: slot::Said } -> !?Marked {
         if job.repo.len == 0 { return null }
         let mut kb: [64]u8
         let marker = try resolve_ref{ &proc, &fs, dir = job.slot, ref = try write_marker_ref{ thread = job.thread, into = kb[..] }, &said } ifnull { return null }
         try slot::step{ &proc, &fs, dir = job.slot, args = ["show", "-s", "--format=%B", marker.hex[..marker.len]], name = "read the revert's marker", &said }
-        let message = said.out[..slot::output_len{ said }]
-        let mut at = message.len
-        while at > 0 and message[at - 1] != ' ' { at = at - 1 }
-        let turn = read_count{ text = message[at..] }
+        let mut mb: [512]u8
+        let n = @min(slot::output_len{ said }, mb.len)
+        for c at i in said.out[..n] { mb[i] = c }
+        let message: []u8 = mb[..n]
+        let turn = @as(u32, read_after{ text = message, key = " to turn " })
+        let undo = read_after{ text = message, key = " undoes revert " }
         let mut sb: [80]u8
         let to = try find{ &proc, &fs, dir = job.slot, spec = try write_spec{ oid = marker, suffix = "^1", into = sb[..] }, name = "read the revert's checkpoint", &said }
-        let reverted = try revert{ &proc, &fs, &mem, repo = job.repo, slot = job.slot, thread = job.thread, turn, to, &said }
-        return Marked{ turn, done = Done{ to, reverted } }
+        // What the first try saved (a marker from before it was kept has none: saved again).
+        let mut kept: ?Reverted = null
+        let ref = find_after{ text = message, key = "; saved at " }
+        if ref.len > 0 and ref.len <= 96 {
+            let mut s2: [80]u8
+            if let saved = try resolve{ &proc, &fs, dir = job.slot, spec = try write_spec{ oid = marker, suffix = "^2", into = s2[..] }, &said } {
+                let mut k = Reverted{ saved, ref = [0; 96], ref_len = ref.len }
+                for c at i in ref { k.ref[i] = c }
+                kept = k
+            }
+        }
+        let reverted = try revert_telling{ &proc, &fs, &mem, repo = job.repo, slot = job.slot, thread = job.thread, turn, undo, to, kept, tell = tell_nothing{ _ }, &said }
+        return Marked{ turn, undo, done = Done{ to, reverted } }
     }
 }

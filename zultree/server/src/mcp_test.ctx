@@ -719,8 +719,8 @@ namespace mcp_tests {
         let d2 = try join{ heap = &h, a = all, b = "2" }
         try fs::make_dir{ &fs, path = d1 }
         try fs::make_dir{ &fs, path = d2 }
-        try store::write_meta{ &threads, &fs, &mem, dir = d1, id = 1, project = 0, agent = proto::Agent::claude, cwd = data, mode = proto::Mode::ask, parent = 0, host = 0 }
-        try store::write_meta{ &threads, &fs, &mem, dir = d2, id = 2, project = 0, agent = proto::Agent::codex, cwd = data, mode = proto::Mode::ask, parent = 1, host = 1 }
+        try store::write_meta{ &threads, &fs, &mem, dir = d1, id = 1, project = 0, agent = proto::Agent::claude, cwd = data, mode = proto::Mode::ask, parent = 0, host = 0, branch = "" }
+        try store::write_meta{ &threads, &fs, &mem, dir = d2, id = 2, project = 0, agent = proto::Agent::codex, cwd = data, mode = proto::Mode::ask, parent = 1, host = 1, branch = "" }
         {
             let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
             defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }

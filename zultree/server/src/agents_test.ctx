@@ -309,7 +309,12 @@ namespace agents_tests {
         one.turn = 1
         @expect(&t, hub::ask_stop{ &value, thread, agent = 2 } is hub::not_running)
         @expect(&t, hub::ask_stop{ &value, thread, agent = 3 } is hub::no_agent)
-        try hub::ask_stop{ &value, thread, agent = 1 }
+        // A Stop that names a turn the agent no longer runs (turn 0 ended, turn 1 runs) stops
+        // nothing; one of agent 2, which runs none, neither.
+        @expect(&t, hub::ask_stop_turn{ &value, thread, agent = 1, turn = 0 } is hub::other_turn{ turn == 0 })
+        @expect(&t, (hub::find_agent{ value, thread, agent = 1 } ifnull { return }).link.stop == hub::Stop::none)
+        @expect(&t, hub::ask_stop_turn{ &value, thread, agent = 2, turn = 1 } is hub::other_turn)
+        try hub::ask_stop_turn{ &value, thread, agent = 1, turn = 1 }
         @expect(&t, (hub::find_agent{ value, thread, agent = 1 } ifnull { return }).link.stop == hub::Stop::asked)
         @expect(&t, (hub::find_agent{ value, thread, agent = 2 } ifnull { return }).link.stop == hub::Stop::none)
         @expect(&t, hub::change_agent{ &value, &fs, &mem, thread, agent = 1, kind = proto::Agent::codex, model = null, effort = null, name = null, time = 0 } is hub::agent_working)

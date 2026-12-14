@@ -287,7 +287,7 @@ namespace ui {
             want_x: i32 = 0, want_y: i32 = 0, x: i32 = 0, y: i32 = 0,
             max_x: i32 = 0, max_y: i32 = 0, view_w: i32 = 0, view_h: i32 = 0, content_w: i32 = 0, content_h: i32 = 0,
             travel_x: i32 = 0, travel_y: i32 = 0, press_x: i32 = 0, press_y: i32 = 0,
-            area: Rect = Rect{ .. }, origin_y: i32 = 0,
+            area: Rect = Rect{ .. }, origin_y: i32 = 0, drawn: Rect = Rect{ .. },
             moved_y: i32 = 0, list: u32 = tree::NONE,
             bars: bool = true, fade: ?Color = null, fade_w: i32 = 0, fade_in: Sides = Sides{ .. }, fades: [4]u32 = [tree::NONE; 4],
             sideways: bool = false,
@@ -1061,7 +1061,7 @@ namespace ui {
                 let mut view_lo: i64 = 0
                 let mut view_hi = @as(i64, ui.draw.height)
                 if k.region < ui.scroll.count {
-                    let a = ui.scroll.regions[k.region].area
+                    let a = ui.scroll.regions[k.region].drawn
                     view_lo = @as(i64, a.y)
                     view_hi = @as(i64, a.y) + @as(i64, a.h)
                 }
@@ -1098,6 +1098,7 @@ namespace ui {
                 let e = ui.tree.elements[r.element]
                 ui.scroll.regions[at].origin_y = hold_pixels{ v = @as(i64, e.y) + @as(i64, e.padding.top) - @as(i64, e.scroll_y) }
                 ui.scroll.regions[at].area = Rect{ .. }
+                ui.scroll.regions[at].drawn = Rect{ .. }
                 if r.id == NO_ID { continue }
                 let slot = find_slot{ ui, id = r.id, table = ui.scroll.regions[..count] }
                 if ui.scroll.index[slot] == 0 { ui.scroll.index[slot] = @as(u32, at + 1) }
@@ -1108,6 +1109,7 @@ namespace ui {
                     let slot = ui.scroll.index[find_slot{ ui, id = h.id, table = ui.scroll.regions[..count] }]
                     if slot == 0 { continue }
                     ui.scroll.regions[slot - 1].area = h.area
+                    ui.scroll.regions[slot - 1].drawn = h.drawn
                     ui.scroll.regions[slot - 1].order = h.order
                 }
             }

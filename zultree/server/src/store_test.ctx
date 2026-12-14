@@ -32,7 +32,7 @@ namespace store_tests {
         try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = std::utf8::view{ b = tb }.bytes
         try client::make_dirs{ &fs, dir }
-        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0 }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0, branch = "" }
         let mut eb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }
         try std::utf8::push_fmt{ b = &eb, text = @fmt("{}/events.jsonl", dir) }
         let events = std::utf8::view{ b = eb }.bytes
@@ -69,7 +69,7 @@ namespace store_tests {
             try std::utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/{}", data, id) }
             let dir = std::utf8::view{ b = tb }.bytes
             try client::make_dirs{ &fs, dir }
-            try store::write_meta{ &threads, &fs, &mem, dir, id, project = if id == 4 { 3 } else { 1 }, agent = proto::Agent::claude, cwd = if id == 4 { third } else { one }, mode = proto::Mode::full, parent = 0, host = 0 }
+            try store::write_meta{ &threads, &fs, &mem, dir, id, project = if id == 4 { 3 } else { 1 }, agent = proto::Agent::claude, cwd = if id == 4 { third } else { one }, mode = proto::Mode::full, parent = 0, host = 0, branch = "" }
         }
         // Thread 4's archive got as far as its event.
         let mut eb = std::utf8::builder{ realloc = std::heap::alloc, heap = &h }

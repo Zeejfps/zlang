@@ -139,6 +139,17 @@ namespace ui {
         property: ?Color = null, variable: ?Color = null, added: ?Color = null, removed: ?Color = null, meta: ?Color = null,
     }
 
+    // A role's colour as the theme sets it (null: unset; plain is the text's).
+    fn find_code_role { colors: CodeColors, role: CodeRole } -> ?Color {
+        let c = colors
+        return match role {
+            plain => null, keyword => c.keyword, type_name => c.type_name, function => c.function, string => c.string, escape => c.escape,
+            number => c.number, comment => c.comment, doc_comment => c.doc_comment, operator => c.operator, punctuation => c.punctuation,
+            constant => c.constant, attribute => c.attribute, label => c.label, preprocessor => c.preprocessor, tag => c.tag,
+            property => c.property, variable => c.variable, added => c.added, removed => c.removed, meta => c.meta,
+        }
+    }
+
     // A code line's bytes `start` to `end` (from the line's start) in a role's colour.
     struct CodeSpan { start: u32 = 0, end: u32 = 0, role: CodeRole = CodeRole::plain }
     // What a colouring keeps from one line to the next (a comment that goes on, a string, the

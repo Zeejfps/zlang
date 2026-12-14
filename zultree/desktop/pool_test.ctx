@@ -157,13 +157,13 @@ namespace pool_tests {
         @expect(&t, has_shape{ ui = f.ui, text = "Settings of zlang" })
         // New threads' mode, as the settings say.
         @expect(&t, app.fields.mode == proto::Mode::ask and has_shape{ ui = f.ui, text = "Ask" })
-        // A Remove for each of zlang's four slots, in the area that scrolls.
+        // A Remove for each of zlang's five slots, in the area that scrolls.
         let mut removes: u32 = 0
         for i in 0..ui::get_node_count{ ui = f.ui } {
             let n = ui::get_node{ ui = f.ui, index = i } ifnull { continue }
             if n.label == "remove" { removes = removes + 1 }
         }
-        @expect(&t, removes == 4)
+        @expect(&t, removes == 5)
         @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" })
         @require(&t, app.fields.saving)
         let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }

@@ -41,6 +41,8 @@ namespace client_tests {
         return try list::take{ list = &out }
     }
 
+    fn is_sent { text: []u8, want: []u8 } -> bool { return text == want }
+
     fn entry_text { e: client::Entry } -> []u8 from e {
         return list::items{ list = e.text }
     }
@@ -317,8 +319,8 @@ namespace client_tests {
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":6,\"error\":\"those changes are no longer the thread's\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let failed = client::find_diff{ changes = c.changes, file = 0 } ifnull { return }
-        let why: []u8 = list::items{ list = failed.text }
-        @expect(&t, failed.failed and failed.have and why == "those changes are no longer the thread's")
+        let why: []u8 = list::items{ list = failed.why }
+        @expect(&t, failed.failed and failed.have and why == "those changes are no longer the thread's" and failed.text.len == 0)
         // An answer to changes asked before the last takes its request out of those pending.
         _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 1 }
@@ -342,6 +344,124 @@ namespace client_tests {
         // Asked again: the changes and their diffs start over.
         try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 0 }
         @expect(&t, not c.changes.have and c.changes.files.len == 0 and c.changes.diffs.len == 0 and c.changes.turn == 0)
+    }
+
+    // A long diff comes in pages, each asked for as the one before comes, joined in order; a page
+    // lost with its connection is asked for again; one past DIFF_SHOWN_MOST is not asked for: the
+    // diff is cut. The changes' further files come in pages too, kept only while they are between
+    // the same states; all of them name the branch the thread began from; a file's modes come with
+    // it.
+    #test
+    fn a_diff_and_the_files_come_in_pages { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::ask_changes{ client = &c, &mailbox, &mem, thread = 4, turn = 0 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":1,\"thread\":4,\"turn\":0,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"run.sh\",\"status\":\"modified\",\"old_mode\":33188,\"new_mode\":33261}],\"first\":0,\"count\":3,\"branch\":\"main\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @require(&t, c.changes.have and c.changes.files.len == 1)
+        @expect(&t, list_text{ l = c.changes.branch } == "main")
+        let f = list::items{ list = c.changes.files }[0]
+        @expect(&t, f.old_mode == 33188 and f.new_mode == 33261)
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        // The next page of files, once.
+        try client::ask_more_files{ client = &c, &mailbox, &mem }
+        try client::ask_more_files{ client = &c, &mailbox, &mem }
+        let more: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, more == "{\"type\":\"changes\",\"request\":2,\"thread\":4,\"turn\":0,\"first\":1}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":2,\"thread\":4,\"turn\":0,\"from\":\"a1\",\"to\":\"b2\",\"files\":[{\"path\":\"x.txt\",\"status\":\"added\"}],\"first\":1,\"count\":3}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.changes.files.len == 2 and c.changes.more == 0 and not c.changes.stale)
+        // A page between other states (the slot changed between them): not kept, the changes stale.
+        try client::ask_more_files{ client = &c, &mailbox, &mem }
+        try post{ &mailbox, &mem, text = "{\"type\":\"changes\",\"request\":3,\"thread\":4,\"turn\":0,\"from\":\"a1\",\"to\":\"c3\",\"files\":[{\"path\":\"y.txt\",\"status\":\"added\"}],\"first\":2,\"count\":3}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.changes.files.len == 2 and c.changes.stale)
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+
+        // run.sh's diff, in three pages.
+        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 0 }
+        let first: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, first == "{\"type\":\"file_diff\",\"request\":4,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"run.sh\",\"old\":\"\"}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"file_diff\",\"request\":4,\"thread\":4,\"path\":\"run.sh\",\"text\":\"+one\\n\",\"size\":15,\"binary\":false,\"next\":5}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let second: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, second == "{\"type\":\"file_diff\",\"request\":5,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"run.sh\",\"old\":\"\",\"at\":5}\n")
+        // The connection drops before the second comes: it is asked for again.
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let again: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, again == "{\"type\":\"file_diff\",\"request\":6,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"run.sh\",\"old\":\"\",\"at\":5}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"file_diff\",\"request\":6,\"thread\":4,\"path\":\"run.sh\",\"text\":\"+two\\n\",\"size\":15,\"binary\":false,\"at\":5,\"next\":10}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"file_diff\",\"request\":7,\"thread\":4,\"path\":\"run.sh\",\"text\":\"+three\\n\",\"size\":15,\"binary\":false,\"at\":10}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let d = client::find_diff{ changes = c.changes, file = 0 } ifnull { return }
+        @expect(&t, list_text{ l = d.text } == "+one\n+two\n+three\n" and d.next == 0 and not d.asking and not d.cut)
+        @expect(&t, is_sent{ text = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }, want = "" })
+
+        // x.txt's diff: its next page past DIFF_SHOWN_MOST is not asked for.
+        try client::ask_file_diff{ client = &c, &mailbox, &mem, file = 1 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"file_diff\",\"request\":8,\"thread\":4,\"path\":\"x.txt\",\"text\":\"+x\\n\",\"size\":100000000,\"binary\":false,\"next\":67108864}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let x = client::find_diff{ changes = c.changes, file = 1 } ifnull { return }
+        @expect(&t, x.cut and x.next == 0 and x.have)
+        @expect(&t, is_sent{ text = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }, want = "" })
+    }
+
+    // A revert sent sure: the server's progress, step by step, then its reply; an undo names the
+    // revert it undoes, and its entry says so.
+    #test
+    fn a_revert_says_how_it_goes { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try client::send_revert{ client = &c, &mailbox, &mem, thread = 4, turn = 7, undo = 0 }
+        @expect(&t, is_sent{ text = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }, want = "{\"type\":\"revert\",\"request\":1,\"thread\":4,\"turn\":7,\"sure\":true}\n" })
+        @expect(&t, c.reverting.request == 1 and c.reverting.step == 0 and not c.reverting.done)
+        try post{ &mailbox, &mem, text = "{\"type\":\"progress\",\"request\":1,\"step\":1,\"steps\":2,\"doing\":\"saving\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.reverting.step == 1 and c.reverting.steps == 2 and c.reverting.doing == proto::RevertStep::saving)
+        try post{ &mailbox, &mem, text = "{\"type\":\"progress\",\"request\":1,\"step\":2,\"steps\":2,\"doing\":\"restoring\"}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"event\":{\"type\":\"reverted\",\"turn\":7,\"commit\":\"b2\",\"saved\":\"c3\",\"ref\":\"refs/agent-ckpt/4/before-revert-1\"}}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"thread\":4}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.reverting.step == 2 and c.reverting.doing == proto::RevertStep::restoring and c.reverting.done and c.reverting.error.len == 0)
+        // Undone: the request names the revert's event, and the undo's entry names it too.
+        try client::send_revert{ client = &c, &mailbox, &mem, thread = 4, turn = 7, undo = 1 }
+        @expect(&t, is_sent{ text = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }, want = "{\"type\":\"revert\",\"request\":2,\"thread\":4,\"turn\":7,\"sure\":true,\"undo\":1}\n" })
+        @expect(&t, not c.reverting.done and c.reverting.undo == 1 and c.reverting.step == 0)
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"event\":{\"type\":\"reverted\",\"turn\":7,\"commit\":\"c3\",\"saved\":\"d4\",\"ref\":\"refs/agent-ckpt/4/before-revert-2\",\"undo\":1}}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"thread\":4}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return }
+        let es = list::items{ list = tr.entries }
+        @require(&t, es.len == 2)
+        @expect(&t, es[0].kind == client::Kind::reverted and es[0].event == 1 and es[0].undo == 0 and es[0].item == 7)
+        @expect(&t, es[1].kind == client::Kind::reverted and es[1].event == 2 and es[1].undo == 1)
+        // Its reply lost with the connection: the revert stops waiting, and says so.
+        try client::send_revert{ client = &c, &mailbox, &mem, thread = 4, turn = 1, undo = 0 }
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.reverting.done and list_text{ l = c.reverting.error } == "the connection to the server dropped before it answered: the transcript says whether the files were reverted")
+        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        // A Stop that names its turn.
+        try client::ask_stop_turn{ client = &c, &mailbox, &mem, thread = 4, agent = 1, turn = 10 }
+        @expect(&t, is_sent{ text = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }, want = "{\"type\":\"stop\",\"request\":4,\"thread\":4,\"agent\":1,\"turn\":10}\n" })
+        // Refused: the reply's words.
+        try client::send_revert{ client = &c, &mailbox, &mem, thread = 4, turn = 1, undo = 0 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":5,\"error\":\"the thread's agent is working\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.reverting.done and list_text{ l = c.reverting.error } == "the thread's agent is working")
     }
 
     // An agent's models come in place of those it had; another agent's stay. A thread says its

@@ -147,9 +147,11 @@ namespace desk {
         // settings are open, and their fields.
         archiving: bool, archive_thread: u64, archive_asked: bool, archive_request: u32, unarchiving: u64,
         configuring_project: bool, setting: u32, fields: ProjectFields,
-        // The Changes panel (changes.ctx): the changes request its diffs' markdown is of, and the
-        // markdown.
-        changes_request: u32, change_docs: list::List(ChangeDoc, heap::Heap),
+        // The Changes panel (changes.ctx), and the revert dialog (revert.ctx).
+        changes: ChangesPanel, revert: RevertDialog = RevertDialog{ .. },
+        // A demo (main.ctx's --demo): what the client asks of a server the demo answers itself
+        // (demo.ctx's answer_demo_asks).
+        demo: bool = false, demo_frames: u32 = 0,
         entry_act: ?EntryAct,               // what an entry of a transcript was asked to do this frame (panels.ctx)
         deny: DenyDraft,                    // the message of the approval being denied (panels.ctx)
         // A server on this machine (start.ctx): whether the app may start one (it connects to this
@@ -206,7 +208,7 @@ namespace desk {
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
             archiving = false, archive_thread = 0, archive_asked = false, archive_request = 0, unarchiving = 0,
             configuring_project = false, setting = 0, fields = make_project_fields{ heap },
-            changes_request = 0, change_docs = list::new(ChangeDoc){ realloc = heap::alloc, heap }, entry_act = null, deny = DenyDraft{ .. },
+            changes = make_changes_panel{ heap }, entry_act = null, deny = DenyDraft{ .. },
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false, devices_open = false, revoke_on = 0,
             adding_agent = make_add_agent{ heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
@@ -235,6 +237,7 @@ namespace desk {
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices_open)
             +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
+            +% @as(u64, app.revert.open) +% @as(u64, app.revert.request) +% @as(u64, app.changes.picked)
     }
 
     // ---- opening threads
@@ -481,6 +484,7 @@ namespace desk {
             show_settings{ &ui, &app }
             show_about{ &ui, &app }
             show_archive_dialog{ &ui, &app, &mailbox, &mem }
+            show_revert_dialog{ &ui, &app, &mailbox, &mem }
             show_project_settings{ &ui, &app, &mailbox, &mem }
             show_start_dialog{ &ui, &app, &mailbox }
             show_devices_dialog{ &ui, &app, &mailbox, &mem }

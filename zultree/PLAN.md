@@ -556,7 +556,9 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
     holding other bytes is written over. A message the server would refuse (to an archived thread,
     to an agent taken out, too long) is refused before any picture is kept.
   - `meta.json`: the project, agent 1's program and the mode it starts in, where the thread
-    works, the thread whose agent started it, and the thread whose slot it works in (§4.5). Its agents, and any change of agent 1, are the log's: a thread from before several
+    works, the thread whose agent started it, the thread whose slot it works in (§4.5), and the
+    branch its branch was made from (its commit where it was made from none; none for a thread
+    from before M7 step 5, or one in another's slot). Its agents, and any change of agent 1, are the log's: a thread from before several
     agents loads as one with agent 1, its log unchanged.
 - Each project has a folder, `projects/<id>`, for its settings (`settings.json`), todo lists
   (`todos.json`, §4.4) and roles (`roles.json`, §4.3). A thread's folder holds the brief file each
@@ -622,7 +624,7 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   (tracked and untracked, not the ignored ones) as a commit on the thread's HEAD at
   `refs/agent-ckpt/<thread-name>/<turn>`, without touching the slot's index, HEAD or stash, and
   log the files the turn changed since the checkpoint before: path, added, changed, deleted or
-  renamed, lines added and removed (the first 1000 files). The commit's message names the thread,
+  renamed, lines added and removed, and the modes before and after (the first 1000 files). The commit's message names the thread,
   the turn and when it ended; when nothing changed it has the same tree, so no file is stored
   again. The thread's start is checkpoint 0, saved when it gets its slot. No message goes to the
   agent until the turn's checkpoint is logged, so a thread in a slot runs one turn at a time (and
@@ -640,6 +642,22 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   the revert would change refuses it. The branch stays where it is and nothing is staged. A revert
   the server's stop left part way is finished when the server starts again. The agent's session is
   not rewound: its next message starts with a note that the files were reverted.
+  - A revert sent sure goes in steps, each told to the client that sent it as it begins
+    (`progress`): the agents' processes closing (only where one runs), the files saved, the
+    checkpoint's files written. Then its `reverted` event and its reply.
+- **Undo a revert:** a revert's request may name a `reverted` event of the thread's log
+  (`undo`): the files go back to the commit that revert saved, as a revert to it does (checked,
+  refused and done the same way, in the same steps): what is there now is saved first, at the next
+  `before-revert-<k>`, so an undo can be undone too. Its `reverted` event names the revert it
+  undid, and the agent's next message starts with a note that a revert was undone. Only the
+  thread's last move can be undone: the revert is its last, and no turn has started since,
+  checked as the revert is claimed.
+- A revert's slot, once claimed, is let go however the revert ends: every message to its client
+  is written before the claim, and one that can't be sent (the client gone) doesn't stop it.
+- A revert's marker names what it saved (its second parent, and the ref in its message), so a
+  revert a stop left part way, finished as the server starts, says it saved that: its undo puts
+  back the files as they were before the first try (what the files were at the finish is saved at
+  a ref of its own too).
 - Checkpoints are hidden refs, in no branch list. All of them are kept, through archive and
   unarchive; zultree deletes none.
 - Removing a slot (a free or broken one, from Project settings) never uses `--force`; if it has
@@ -879,8 +897,18 @@ Every agent has a mode, and the mode can change between turns:
 - A reply can carry a question (a pool that is full, a slot with changes to throw away, a revert).
   The client asks the user, and sends the request again with the answer.
 - Diffs: `changes{thread, turn, first}` lists the files a turn changed (turn 0: everything the
-  thread changed, its start against its files now), 1000 at a time; `file_diff{thread, from, to,
-  path}` sends one file's diff, at most 256 KiB, and says when a file is binary.
+  thread changed, its start against its files now, and the branch it began from), 1000 at a time,
+  each with its modes; `file_diff{thread, from, to, path, at}` sends a page of one file's diff from
+  byte `at`, at most 1 MiB, cut where a line ends (inside a longer line, where a character
+  starts), with where the next page starts and the size (as far as read: past 64 MiB, git's
+  output isn't read, and git is ended), and says when a file is binary; no page goes past 64 MiB.
+  The server makes the diff once, for its first page, and keeps it (four files' diffs) for the
+  pages after; its states are commits and trees, named by their contents. The client asks for
+  each next page as the one before comes (protocol 15).
+- `stop` may name the turn it means (`turn`): the server stops it only if the agent still runs
+  that turn (protocol 15).
+- A sure `revert` (or its `undo`) is answered by `progress` messages, a step each, then its reply
+  (protocol 15).
 - Pictures go as binary WebSocket messages (protocol 13). A binary message is a picture: a head on
   its first line (JSON: `request`, `index`, `media`, and from the server `thread` and `name`), a
   line feed, then the picture's bytes. A client sends a message's pictures just before its `send`,
@@ -958,9 +986,9 @@ Every agent has a mode, and the mode can change between turns:
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - M6 step 7 built all of this but what the client does not know yet: several servers (M7 step
-  6), and what M7 builds: the diff view (Changes only says which thread it follows). M7 step 1
-  built the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4 the todo lists (§6.4), M7
-  step 7 the transcript's and the composer's look.
+  6), and what M7 builds. M7 step 1 built the transcript (§6.2), M7 step 2 the composer (§6.3),
+  M7 step 4 the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 7 the transcript's and
+  the composer's look.
 - The Threads tree (2026-12-12) hangs a thread under the thread that started it (core's
   `Thread`'s `parent`, which the thread list carries since M5 step 3), and is built for what the
   client does not know yet: other
@@ -1061,8 +1089,8 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   "Turn 7 interrupted" or "Turn 7 failed"; then how long the turn took, its tokens ("72k in, 1.2k
   out") and its cost ("$0.31"), joined by middle dots. Its turn's message stays its start's though
   the thread was listed idle before a reconnect's events came: a list stops messages waiting only
-  once the client has the events up to its last. Revert to this turn… is a small button at
-  the end of the words that shows while the pointer is over the divider or the link or the button
+  once the client has the events up to its last. Revert to the end of this turn… (the revert
+  dialog, §6.5) is a small button at the end of the words that shows while the pointer is over the divider or the link or the button
   has the focus; it is a tab stop, so the keyboard reaches it. A checkpoint that failed says why
   under the divider, in the danger colour.
   - Under an interrupted turn's group, while its agent is in the thread: Continue with its agent ("Continue with Codex 2"), which
@@ -1077,7 +1105,8 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   researches; a change says whether its session ended); what an agent was caught up on ("Codex 2
   was caught up on 3 messages", opening to what it held and the text it was given); the agent's
   mode where it is set ("Mode: Ask. …"); a session the agent couldn't resume, and why; an
-  archive, an unarchive and a revert. Not shown: the agent's session id, Codex's turn diff (the
+  archive, an unarchive and a revert (the last one with Undo while no turn has started since,
+  §6.5). Not shown: the agent's session id, Codex's turn diff (the
   turn's divider covers it), and an `other` event (kept in the server's log for fixing bugs).
 - **The Latest button.** While the transcript is scrolled up from its end, a round button over its
   bottom, in the middle, says Latest (with a dot once an event came since the view left the end);
@@ -1344,13 +1373,74 @@ M7 step 4 built this (`desktop/todo_panel.ctx`; `core/client.ctx`'s `take_todo_r
 
 ### 6.5 Diff view
 
-- Pick "all changes" or one turn.
-- Lines coloured as added, removed or unchanged, with code colouring.
-- Handles very long diffs without slowing down.
-- "Revert to this turn" button.
-- M4 step 3 built a first version: a turn's end in the transcript says "Turn 7 changed 4 files",
-  with Revert to this turn… (the line a link to the turn's changes since M7 step 1); Changes lists
-  the files of a turn or of all changes, and an opened file shows its diff in diff colours.
+M7 step 5 built this (`desktop/changes.ctx`, `diff.ctx`, `revert.ctx`; `core/client.ctx`; the
+server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view).
+
+- **The Changes tab** follows the thread tab focused last. A thread it hasn't shown asks for all
+  its changes once.
+- **The head**, of one height: "Changes · thread title".
+- **The pick**, a segmented control: All changes, or Turn N ▾, a menu of the thread's turns that
+  changed files, newest first, each with its file count ("Turn 7 · 2 files").
+  - After it, while all the changes are stale (a checkpoint or a revert came since): "Changed
+    since" and Refresh.
+  - For a turn: Revert…. All changes have none: a revert goes to the end of one turn.
+  - A line under it, of one height: for all changes, "Against main at 3f2a1c0, where the thread
+    began · 6 files" (the branch the thread's branch was made from, without it where none is
+    known); for a turn, who ran it, your message that started it and the file count.
+- **The files**, on the left, a row list: each its status's icon, its name, its folder muted,
+  and +N −M in the diff colours (a binary file's icon instead). The picked one is filled. A list
+  longer than a page (1000 files) asks for the next page as it nears its end.
+- **The diff**, on the right, a row list of the file's head and its text:
+  - The head: the file's path and +N −M; under it what is to say of it: a new file, deleted,
+    renamed (from where; "its lines unchanged" when they are), its mode changed ("from 100644 to
+    100755"; "Only its mode changed"), binary, its pages coming ("Reading the diff: 2,097,152 of
+    3,145,728 bytes…"), too large to show whole (only its first 64 MiB shown), or failed, with
+    why.
+  - The text: each line on its fill (taken out red, put in green, the same on none), a hunk's
+    header (`@@ -140,6 +140,9 @@ fn send`) on a dim inset, a note (`\ No newline at end of
+    file`) muted; old and new line numbers in a gutter on each line's first row; coloured by the
+    file's language (`syntax/`, by its extension), each side read from its own state (a line both
+    have by both), afresh at each hunk; in the monospace face; tabs as spaces to the next stop of four; wrapped. Only the lines
+    in view are drawn, so a diff of 50,000 lines or a line of a megabyte costs a frame what
+    shows. Selectable and copyable: a copy is the head's path and the code, no numbers.
+  - The client reads each page once as it comes (`desk::DiffDoc`): its lines, numbers, spans and
+    hunks; a line longer than what came is looked through once.
+- **Keys.** The file list is one tab stop (the picked row, or the first in view). Up and Down
+  pick the file before or after; Enter gives the diff the keys. With either focused, n and p, or
+  Alt+Down and Alt+Up, bring the next or the previous hunk to the view's top. The diff takes the
+  row list's keys and Ctrl+C.
+- **"Turn 7 changed 2 files"** in the transcript brings Changes to the front at that turn,
+  wherever it is docked or floating, and shows it again where it was if it was closed.
+- **Revert.** The turn's end's Revert to the end of this turn… and Changes' Revert… open a dialog
+  of one fixed size: "Revert to the end of turn 7?"
+  - "The slot zlang-pool/1 goes back to how it was when turn 7 ended. Turns 8 and 9 stay in the
+    transcript."
+  - A status area. At first what the server does first: "What is there now is saved first, at
+    refs/agent-ckpt/9/before-revert-…, so this can be undone. Ignored files stay as they are, the
+    branch stays where it is, and nothing is staged."
+  - While an agent's turn runs in the slot, in amber: "Builder is running turn 10 in this slot.
+    Stop it first, or wait for it to end.", and in Revert's place "Stop turn 10", a button of its
+    own (a press on it that ends over Revert, the turn having ended, presses neither). Its Stop
+    names turn 10: the server stops it only if that turn still runs.
+  - While the server works, its steps ("2 of 2 · restoring the checkpoint"), the buttons
+    disabled. A refusal: the server's words, in red.
+  - Cancel and Revert (red). A reply lost with the connection ends the wait, and says the
+    transcript tells whether the files were reverted. Done: the dialog closes, Changes shows all
+    the changes, and the
+    transcript has "Reverted to the end of turn 7. What was there is kept at
+    refs/agent-ckpt/9/before-revert-1. · Undo".
+- **Undo**, on the last revert's line while no turn has started since, opens the same dialog to
+  undo it: the files go back to how they were just before the revert (§4.8). Its line says "Undid
+  the revert to the end of turn 7". The server checks again as it takes the undo that the revert
+  is still the thread's last move.
+- Everything shows in the dark and light palettes and in `en-XA`.
+- `--demo 1` answers Changes itself (`desk::answer_demo_asks`): thread 9's changes (json.ctx in
+  three hunks, its new test, a JSON file of 50,000 lines, a PNG, a rename, a mode change, a file
+  deleted, a minified script of one line of a megabyte), each diff in pages; turns 1 and 2's; a
+  stop of its running turn; and a revert, a step at a time. The tour (`desktop/tour.txt`) opens
+  Changes from a turn's divider, the revert dialog, All changes and the long diff;
+  `desktop/diffview.txt` makes the step's pictures with Changes docked at the bottom
+  (`ui/out/zultree-diff-*.png`).
 
 ### 6.6 Inside the app
 
@@ -1541,7 +1631,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 2. The composer (section 6.3).
 - [x] 3. Approval cards (section 6.2).
 - [x] 4. Todo lists (section 6.4).
-- [ ] 5. The diff view (section 6.5).
+- [x] 5. The diff view (section 6.5).
 - [ ] 6. Several servers at once.
 - [x] 7. A UI pass over the transcript and composer, with the wireframes' Transcript frame as the
   guide (M8 does the other frames). Done before step 5.

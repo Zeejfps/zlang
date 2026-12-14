@@ -101,17 +101,7 @@ namespace ui {
         CodeRole::meta,
     ]
 
-    // A role's colour as the theme sets it (null: unset; plain is the text's).
-    fn find_code_role { colors: CodeColors, role: CodeRole } -> ?Color {
-        let c = colors
-        return match role {
-            plain => null, keyword => c.keyword, type_name => c.type_name, function => c.function, string => c.string, escape => c.escape,
-            number => c.number, comment => c.comment, doc_comment => c.doc_comment, operator => c.operator, punctuation => c.punctuation,
-            constant => c.constant, attribute => c.attribute, label => c.label, preprocessor => c.preprocessor, tag => c.tag,
-            property => c.property, variable => c.variable, added => c.added, removed => c.removed, meta => c.meta,
-        }
-    }
-
+    // Sets a role's colour in `colors` (plain has none to set).
     fn put_code_role { mut colors: CodeColors, role: CodeRole, color: Color } {
         match role {
             plain => {}

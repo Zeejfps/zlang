@@ -566,6 +566,32 @@ namespace desk {
         ui::end{ &ui, scope = row }
     }
 
+    // A revert's line: an event line, with Undo after its words where the revert may be undone
+    // (`undo`). Whether Undo was pressed.
+    fn add_revert_line { mut ui: ui::Ui, key: u64, icon: ui::Icon, text: []u8, undo: bool } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 26.0, right = 8.0, top = 2.0, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::start, .. }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = t.text_muted }
+        // Its words on a line, cut with dots where the row is short, Undo right after them.
+        ui::add_selectable_text{ &ui, key, part = PART_HEAD, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let mut pressed = false
+        if undo {
+            ui::add_text{ &ui, text = "·", style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            pressed = add_inline_link{ &ui, name = "undo", text = tr::entry_undo{ lang }, tip = tr::entry_undo_tip{ lang }, size = t.font_size * 0.85 }
+        }
+        ui::add_spacer{ &ui }
+        ui::end{ &ui, scope = row }
+        return pressed
+    }
+
+    // Whether the revert at entry `at` may be undone: no turn has started since, and no revert
+    // came after it.
+    fn is_undoable { entries: []client::Entry, at: usize } -> bool {
+        for e in entries[at + 1..] { if e.kind == client::Kind::turn_start or e.kind == client::Kind::reverted { return false } }
+        return true
+    }
+
     // Whether an entry is an agent's note (show_agent_note).
     fn is_agent_note { kind: client::Kind } -> bool {
         return kind == client::Kind::agent_added or kind == client::Kind::agent_changed or kind == client::Kind::agent_removed or kind == client::Kind::role_taken
