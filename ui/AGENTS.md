@@ -494,7 +494,8 @@ ui/
     host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor (CURSOR_COUNT; 12.9), Requests
     input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx select.ctx transfer.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
-    input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
+    input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, get_press_point and get_release_point (where a
+                button's last press and release came, each as its event did), take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, count_typed, count_paste,
                 get_typed, get_paste (what an editor makes room for first), carry_input (the rest of a frame's input put
                 off to the next, in its order: after the editor's Enter or Tab), set_cursor,
@@ -504,7 +505,8 @@ ui/
                 set_text_input, copy_text (into the copy buffer), copy_whole_text (all or none: a cut's), ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
                 write_shortcut (both in a language: the keys' and the shortcuts' words are messages)
-    interact.ctx PressOpts, Interaction, press, press_over (a widget that says itself whether the pointer is over
+    interact.ctx PressOpts, Interaction, press, press_over, get_hit_at (the topmost region at a point: a press or a release
+                judged where it came) (a widget that says itself whether the pointer is over
                 it: a selection over its texts, the editor over its parts), get_hover, get_hot, get_hover_time, take_wheel,
                 take_wheel_x, is_pointer_over
     focus.ctx   Links, set_links, set_focus (waits up to two frames for a widget not recorded yet), get_focus, ask_first_focus
@@ -851,6 +853,8 @@ ui/
                                    Ui), hidden.ctx (hidden tabs: shown again where they were, saved, the widget hiding
                                    a marked tab), windows.ctx (two Uis sharing a DockWindows, the test playing the host),
                                    cursor.ctx (12.9: the look over a tab and while it drags, in one window and across two),
+                                   middle.ctx (a tab's middle click closes it as its close button does, its × too,
+                                   judged where its press and release came; a middle press never drags),
                                    long.ctx (a tab of a 300-character label: held to DockOpts.tab_most, cut with dots,
                                    its tooltip, the ghost, the row's measures, the ▾ list; a most under the controls'
                                    room; the tooltip and the list in a narrow window; goldens golden/dock-long-1x,

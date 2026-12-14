@@ -20,8 +20,9 @@
 //    agent's text is markdown (ui/markdown, ui/PLAN.md §12.14: a link clicked is opened by the
 //    OS, through the host); a person's message is shown as it was typed,
 //    plain (what they wrote, not a document: a `*` in it is a `*`). Each agent is named and
-//    coloured, a tool call is a block that opens to its input and output, a catch-up one that
-//    opens to what the agent was given, and an agent added, changed or taken out a line
+//    coloured, its steps one after another (thinking, tool calls, answered approvals) one foldout
+//    that says what they did, a tool call in it a row that opens to its input and output, a
+//    catch-up one that opens to what the agent was given, and an agent added, changed or taken out a line
 //    (transcript.ctx, PLAN.md §6.2); your message's pictures are thumbnails under it. The
 //    transcript's text is selectable (ui/PLAN.md §12.12): every
 //    entry's heading and text are one selection, dragged across entries (the view scrolls past
@@ -42,7 +43,7 @@
 // when scrolled up. It starts with the last FIRST_ENTRIES entries and adds older ones above,
 // ENTRIES_STEP at a time, as the view nears its top.
 
-use std::{Mem, ascii, fmt, heap, list, sync}
+use std::{Mem, ascii, fmt, heap, list, map, sync}
 
 namespace desk {
     // The widest a transcript's column and the composer are, in logical units: longer lines are
@@ -50,6 +51,8 @@ namespace desk {
     const READING_MOST: f32 = 860.0
     // The least room beside the column, either side.
     const READING_SIDE: f32 = 20.0
+    // The band under a transcript that the Latest button is in: a control's height and this.
+    const LATEST_ROOM: f32 = 4.0
     const FIRST_ENTRIES: usize = 40
     const ENTRIES_STEP: usize = 40
     const THREAD_ROW: f32 = 28.0
@@ -902,13 +905,14 @@ namespace desk {
     // A block's look asked to change (`flag`: SHOWN_OPEN, SHOWN_ALL; transcript.ctx), which the
     // transcript makes itself.
     // An entry brought into view, its block opened (`reveal`: an approval's card's link to its
-    // call), which the transcript makes itself.
+    // call), which the transcript makes itself. A foldout of steps opened or closed (`fold`, by
+    // its run's first entry), which the transcript makes itself.
     // An interrupted turn's Continue: a message to its agent that it goes on (`continue_with`). A
     // failed turn's Pick a model (the composer's model menu of its agent, `pick_model`) and Reuse
     // the message (your message that started it back in the composer, `reuse`, by its entry).
     // A revert's Undo (`undo`: its event's number and its turn).
     union EntryAct {
-        turn{ turn: u32, revert: bool }, undo{ event: u64, turn: u32 }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 }, toggle{ flag: u8 }, reveal{ entry: usize },
+        turn{ turn: u32, revert: bool }, undo{ event: u64, turn: u32 }, answer{ approval: u32, answer: proto::Answer, mode: ?proto::Mode, with_message: bool }, remove{ message: u64 }, toggle{ flag: u8 }, reveal{ entry: usize }, fold{ start: usize },
         continue_with{ agent: u32 }, pick_model{ agent: u32 }, reuse{ entry: usize },
     }
 
@@ -960,6 +964,7 @@ namespace desk {
             remove{ message } => { client::ask_remove_message{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, message } iferr {} }
             toggle => {}
             reveal => {}
+            fold => {}
             continue_with{ agent } => { client::ask_send{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent, text = tr::turn_continue_message{ lang } } iferr {} }
             pick_model{ agent } => {
                 if not is_agent_present{ app, thread, agent } { return }
@@ -1018,53 +1023,72 @@ namespace desk {
         view.rows_len = entries.len
         view.rows_ok = true
         refresh_view{ view, entries, changes }
-        // The approvals waiting, and their keys; an entry asked into view.
+        // The approvals waiting, and their keys.
         let waiting = view.waiting
         take_approval_keys{ &ui, &app, view, entries, waiting, thread }
-        make_reveal{ &ui, view }
-        // A block asked to open or close last frame: its row held where it was (its row found
-        // by its entry, older entries having loaded above it since), then changed. One that gets
-        // shorter (closed, or its output shown short again) and whose top was above the view has
-        // its top at the view's top.
+        // A block asked to open or close last frame: changed, its row held where it was (its row
+        // found by its entry, older entries having loaded above it since). One that gets shorter
+        // (closed, or its output shown short again) and whose top was above the view has its top
+        // at the view's top. A foldout of steps is its run's first entry's look; opened or closed,
+        // and the foldout of an entry asked into view opened (the call of an approval's card,
+        // each frame until it shows: runs may join meanwhile), the runs and the rows are made again
+        // before the rows are held and drawn.
+        let mut held: ?Toggle = null
+        let mut refold = false
         if let tg = view.toggle {
             view.toggle = null
-            if tg.entry < view.shown.len and tg.entry >= view.from {
-                let look = list::items{ list = view.shown }[tg.entry]
+            if tg.entry < view.shown.len and tg.at < view.shown.len {
+                let look = list::items{ list = view.shown }[tg.at]
                 let shrinks = look & tg.flag != 0
-                let top = if shrinks and tg.top < 0 { 0 } else { tg.top }
-                ui::hold_row{ rows = &view.rows, index = @as(u32, tg.entry - view.from), top }
-                list::items{ list = view.shown }[tg.entry] = look ^ tg.flag
+                list::items{ list = view.shown }[tg.at] = look ^ tg.flag
+                if tg.flag == SHOWN_STEPS { refold = true }
+                held = Toggle{ entry = tg.entry, at = tg.at, flag = tg.flag, top = if shrinks and tg.top < 0 { 0 } else { tg.top } }
             }
         }
+        if open_reveal_fold{ view, entries } { refold = true }
+        if refold { index_view{ view, entries } iferr {} }
+        if let tg = held {
+            if let row = find_entry_row{ view = view.*, entry = tg.entry } { ui::hold_row{ rows = &view.rows, index = row, top = tg.top } }
+        }
+        // An entry asked into view.
+        make_reveal{ &ui, view, entries }
         // The list and, over its bottom, the Latest button.
         let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         // A column READING_MOST wide at most, in the middle of the list (as the last frame laid it
         // out), the room beside it empty; the list's bar stays at its edge.
         let side = get_reading_side{ ui, width = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "transcript" } } { r.w } else { 0 } }
         let rows = ui::begin_row_list{ &ui, id = "transcript", rows = &view.rows, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = side, right = side, top = 20.0, bottom = 20.0 }, ..
+            width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = side, right = side, top = 20.0, bottom = 0.0 }, ..
         }, .. } }
         let texts = list::items{ list = view.texts }
         let outputs = list::items{ list = view.outputs }
         let shown = list::items{ list = view.shown }
-        // The selection is over every entry, those older than the rows loaded too, so Select all
-        // and a copy have them all; the rows loaded are the entries from `from` on.
+        // The selection is over every row, those older than the rows loaded too, so Select all
+        // and a copy have them all (a folded run's one row its line); the rows loaded are those
+        // from `first` on.
         let keys = list::items{ list = view.keys }
+        let index = get_step_index{ view = view.* }
         // The room a bubble has: the list's view less its padding, as the last frame left it.
         let room = if let v = ui::get_scroll{ ui, id = rows.id } { @as(f32, v.view_w) / ui::get_scale{ ui } - 40.0 } else { BUBBLE_MOST }
-        let selecting = ui::begin_selection{ &ui, id = "selection", select = &view.select, rows = keys, opts = ui::SelectOpts{ focus = rows.id, first = @as(u64, view.from), .. } }
+        let selecting = ui::begin_selection{ &ui, id = "selection", select = &view.select, rows = keys, opts = ui::SelectOpts{ focus = rows.id, first = @as(u64, view.first), .. } }
         let followed = find_followed_thread{ app } == thread
         for i in rows.first..rows.last {
-            let k = view.from + @as(usize, i)
+            let row = view.first + @as(usize, i)
+            if row >= keys.len { break }
+            let k = @as(usize, keys[row])
             if k >= entries.len or k >= texts.len or k >= outputs.len or k >= shown.len { break }
             let e = entries[k]
             let top = get_entry_top{ entries, at = k, first = view.from }
-            let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
+            // Its version as it draws now (its heading's row moved): a row in view is measured
+            // anew at once.
+            let version = get_row_version{ entries, index, at = k, first = view.from }
+            if version != list::items{ list = view.rows.versions }[i] { ui::touch_row{ rows = &view.rows, index = i, version } }
+            let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
             let plan = if let a = e.approval { a.kind == proto::ApprovalKind::plan } else { false }
             let doc = if (e.kind == client::Kind::agent and e.ended == null) or plan { find_entry_doc{ view, heap, at = k } } else { null }
             let who = write_agent_label{ &ui, agents, thread = thread.id, number = e.agent, kind, several }
             let mut look = EntryLook{ who, several, key = @as(u64, k), device, when, offline, .. }
-            fill_entry_look{ &ui, &look, entries, agents, thread = thread.id, kind, at = k, first = view.from }
+            fill_entry_look{ &ui, &look, entries, agents, thread = thread.id, kind, at = k, first = view.from, index }
             // A turn's time shown: its quarter hour's offset asked for where the app has none.
             if let s = look.start { if s.time > 0 { want_zone{ &app, ms = s.time } } }
             if e.kind == client::Kind::approval {
@@ -1083,6 +1107,7 @@ namespace desk {
             }
             if e.kind == client::Kind::tool { look.asking = is_call_asking{ entries, e } }
             if e.kind == client::Kind::reverted { look.undo = is_undoable{ entries, at = k } and is_thread_listed{ app, thread } }
+            let moved = if let s = look.steps { s.head and move_steps_focus{ &ui, view, steps = s, row = k } } else { false }
             let act = if e.kind == client::Kind::you {
                 show_message{ &ui, &app, e, look, lines = &texts[k], thread, room }
             } else {
@@ -1091,10 +1116,14 @@ namespace desk {
             // The card the keys act on, drawn (its buttons, by show_approval_card): its list, for
             // the next frame's strokes.
             if look.keyed { view.keyed.list = rows.id }
+            if let s = look.steps { if s.head { keep_steps_focus{ ui, view, steps = s, row = k, moved } } }
             if let a = act {
                 // A block opened or closed: made in the next frame, its row held where it is.
                 if a is toggle{ flag } {
-                    view.toggle = Toggle{ entry = k, flag, top = item.top }
+                    view.toggle = Toggle{ entry = k, at = k, flag, top = item.top }
+                    ui::set_animating{ &ui }
+                } else if a is fold{ start } {
+                    view.toggle = Toggle{ entry = k, at = start, flag = SHOWN_STEPS, top = item.top }
                     ui::set_animating{ &ui }
                 } else if a is reveal{ entry } {
                     ask_reveal{ view, entry, focus = 0, open = true }
@@ -1107,14 +1136,15 @@ namespace desk {
         let asked = ui::end_selection{ &ui, select = &view.select }
         ui::end{ &ui, scope = rows.scope }
         let received = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { tr.received } else { 0 }
+        // Under the list, over the composer, while the list is scrolled up: the Latest button.
         show_latest_button{ &ui, view, rows, received }
         ui::end{ &ui, scope = frame }
         settle_reveal{ ui, view }
         // Copy and Select all, on a right click or the Menu key; Ctrl+C while it has the focus.
         let picked = ui::add_selection_menu{ &ui, select = &view.select, rows = keys, selecting, target = rows.id }
-        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agents, thread = thread.id, kind, several, shown = list::items{ list = view.shown }, device, when, first = view.from, _ } } }
+        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, agents, thread = thread.id, kind, several, shown = list::items{ list = view.shown }, index, device, when, first = view.from, _ } } }
         // Older entries above, the view staying where it is.
-        if rows.near_top and view.from > 0 {
+        if rows.near_top and view.first > 0 {
             add_older_entries{ view } iferr {}
             // A frame with them at once, so what comes next (the wheel) finds them laid out.
             ui::set_animating{ &ui }
@@ -1134,21 +1164,24 @@ namespace desk {
         return @max(READING_SIDE, (wide - READING_MOST) * 0.5)
     }
 
-    // The Latest button, while the transcript is scrolled up from its end: over the list's bottom,
-    // in the middle; a click (Enter, Space) takes the view to the end, which it follows again.
+    // The Latest button, while the transcript is scrolled up from its end: in a band of its own
+    // under the list (between it and the composer, always there, so the list's height never
+    // changes as the button comes and goes), in the middle, so it covers nothing of the
+    // transcript; a click (Enter, Space) takes the view to the end, which it follows again.
     // A dot says more came since the view left the end: an event the transcript took after the
     // last it had then (`received`, the transcript's).
     fn show_latest_button { mut ui: ui::Ui, mut view: TranscriptView, rows: ui::RowList, received: u64 } {
         let t = ui.theme
         let lang = ui.lang
+        let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = t.control_height + LATEST_ROOM }, align_x = ui::Align::center, align_y = ui::Align::center, gap = 0.0, ..
+        } }
         if rows.pinned {
             view.seen_received = received
+            ui::end{ &ui, scope = over }
             return
         }
         let fresh = received > view.seen_received
-        let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            width = ui::take{ part = 1.0 }, place = ui::Place{ anchor_y = 1.0, y = -48.0, .. }, align_x = ui::Align::center, gap = 0.0, ..
-        } }
         let id = ui::make_id{ ui, name = "latest" }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
@@ -1184,19 +1217,30 @@ namespace desk {
     // text still coming in a turn that runs (`streaming`), and the time shown (`when`). A failed
     // turn's end: your message that started it (Reuse the message) and whether an error of the
     // turn names its model (Pick a model); whether the entry's agent is still in the thread
-    // (`present`: Continue and Pick a model are for it alone).
+    // (`present`: Continue and Pick a model are for it alone). A step (transcript.ctx's foldouts):
+    // its run of steps as its row sees it (`steps`), and for the row of the foldout's heading what
+    // the run did (`sum`) and its line in words (`line`).
     struct EntryLook {
         who: []u8, several: bool, key: u64, device: u32 = 0, call: ?usize = null, program: proto::Agent = proto::Agent::claude, focus: bool = false, guard: bool = false, keyed: bool = false, menu: bool = false, asking: bool = false,
         lead: Lead = Lead::none, label: []u8 = "", detail: []u8 = "", state: TurnState = TurnState::none, start: ?client::Entry = null,
         piece: bool = false, hidden: bool = false, streaming: bool = false, when: When = When{ .. },
         message: ?usize = null, model_error: bool = false, present: bool = false,
         undo: bool = false, offline: bool = false,
+        steps: ?Steps = null, sum: StepsSummary = StepsSummary{ .. }, line: []u8 = "",
     }
 
     // The group's part of entry `at`'s look: what leads its row, whether it is a piece, a turn's
-    // start your message draws, text still coming, and a failed turn's buttons.
-    fn fill_entry_look { mut ui: ui::Ui, mut look: EntryLook, entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, at: usize, first: usize } {
+    // start your message draws, text still coming, and a failed turn's buttons; a step's run, and
+    // what it did where the row heads its foldout (`index`: the transcript's runs).
+    fn fill_entry_look { mut ui: ui::Ui, mut look: EntryLook, entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, at: usize, first: usize, index: StepIndex } {
         let e = entries[at]
+        look.steps = find_steps{ index, at, first }
+        if let s = look.steps {
+            if s.head {
+                look.sum = get_steps_summary{ entries, agents, thread, run = index.runs[s.run], now = look.when.now }
+                look.line = if look.sum.live != null { write_steps_live{ &ui, entries, sum = look.sum } } else { write_steps_line{ &ui, sum = look.sum } }
+            }
+        }
         look.lead = find_lead{ entries, at, first }
         look.label = write_lead{ &ui, lead = look.lead, entries, agents, thread, kind, several = look.several }
         if look.lead is group{ number, start } {
@@ -1295,22 +1339,35 @@ namespace desk {
 
     // The text of an entry the transcript's selection copies, by its row's key (the entry's
     // index) and part, as it is shown: PART_LEAD what leads its row (its group's agent, a turn's
-    // start: write_lead), PART_HEAD its own heading (get_entry_head; a turn's end its first words);
-    // then its text: your message's, an agent's, an error's; thinking's, a catch-up's (what it
+    // start: write_lead), PART_STEPS the line of the foldout of steps its row heads while it is
+    // folded (a step of a folded foldout has no texts; an open foldout's steps have theirs),
+    // PART_HEAD its own heading (get_entry_head; a turn's end its first words); then its text: your message's, an agent's, an error's; thinking's, a catch-up's (what it
     // held, then its text), an agent's note's and a tool's (its edit's lines or its input, then as
     // much of its output as shows) while open (`shown`, each entry's look); an approval's parts in
     // the order its card shows them (approvals.ctx's PART_*; its answer's words by `device`, this
     // client's), an answered one's line, and its card's parts while it is open, each as much of it as shows; a turn's end's usage, then why its checkpoint failed; null past them. `agents`:
     // the client's, which name the entry's agent; `kind`: the thread's agent's program;
-    // `several`: the thread has several agents; `when`: the time shown; `first`: the first row
-    // loaded (find_lead).
-    fn get_entry_text { entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, several: bool, shown: []u8, device: u32, when: When, first: usize, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    // `several`: the thread has several agents; `index`: its runs of steps; `when`: the time
+    // shown; `first`: the first row loaded (find_lead).
+    fn get_entry_text { entries: []client::Entry, agents: []client::Agent, thread: u64, kind: proto::Agent, several: bool, shown: []u8, index: StepIndex, device: u32, when: When, first: usize, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
         if key >= @as(u64, entries.len) { return null }
         let at = @as(usize, key)
         let e = entries[at]
         let look: u8 = if at < shown.len { shown[at] } else { 0 }
         let open = look & SHOWN_OPEN != 0
+        // A step: a folded run is its first entry's row alone, which has the foldout's line (its
+        // other entries have no row: nothing); open, each step its own texts.
+        let steps = find_steps{ index, at, first }
+        if let s = steps { if not s.open and at != s.start { return null } }
         if part == PART_LEAD { return write_lead{ &ui, lead = find_lead{ entries, at, first }, entries, agents, thread, kind, several } }
+        if part == PART_STEPS {
+            let s = steps ifnull { return "" }
+            if s.open { return "" }
+            let sum = get_steps_summary{ entries, agents, thread, run = index.runs[s.run], now = when.now }
+            let line = if sum.live != null { write_steps_live{ &ui, entries, sum } } else { write_steps_line{ &ui, sum } }
+            return write_steps_text{ &ui, sum, line }
+        }
+        if let s = steps { if not s.open { return null } }
         // A tool's row as it shows, its outcome as it says it.
         if part == PART_HEAD { if let call = e.tool { return write_tool_line{ &ui, tool = call.*, asking = is_call_asking{ entries, e } } } }
         if e.kind == client::Kind::turn_start { return null }
@@ -1450,6 +1507,8 @@ namespace desk {
         let t = ui.theme
         let key = look.key
         if look.hidden { return null }
+        // A step of a folded foldout, not its heading's row: nothing.
+        if let s = look.steps { if not s.head and not s.open { return null } }
         if e.kind == client::Kind::turn_start {
             add_turn_head{ &ui, key, start = e, when = look.when }
             return null
@@ -1496,10 +1555,26 @@ namespace desk {
         return null
     }
 
-    // An agent's piece in its group's text column (show_entry).
+    // An agent's piece in its group's text column (show_entry). A step: its foldout's heading where
+    // its row has it, then while the foldout is open its own row on the foldout's rail.
     fn show_piece { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: ThreadRef, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
         let t = ui.theme
         let key = look.key
+        if let s = look.steps {
+            let mut act: ?EntryAct = null
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+            if s.head {
+                if add_steps_head{ &ui, steps = s, sum = look.sum, line = look.line } { act = EntryAct::fold{ start = s.start } }
+            }
+            if s.open {
+                let rail = begin_steps_rail{ &ui }
+                let own = show_step{ &ui, e, look, &lines, &output, shown, doc, thread, &deny, &keyed }
+                end_steps_rail{ &ui, rail }
+                if own != null { act = own }
+            }
+            ui::end{ &ui, scope = col }
+            return act
+        }
         match e.kind {
             approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc, &keyed } }
             tool => {
@@ -1534,6 +1609,23 @@ namespace desk {
             ui::end{ &ui, scope = caret }
         }
         return null
+    }
+
+    // A step's own row (show_piece): a tool call's, thinking's or an answered approval's.
+    fn show_step { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, thread: ThreadRef, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
+        let key = look.key
+        match e.kind {
+            tool => {
+                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking }
+                return if flag != 0 { EntryAct::toggle{ flag } } else { null }
+            }
+            reasoning => {
+                if show_reasoning{ &ui, e, key, &lines, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                return null
+            }
+            approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc, &keyed } }
+            else => { return null }
+        }
     }
 
     // An error, row `key`: its text (part PART_TEXT) in the danger colour, in a red inset.
@@ -1745,32 +1837,110 @@ namespace desk {
             keys = list::new(u64){ realloc = heap::alloc, heap = app.heap },
             docs = list::new(ui_md::Doc){ realloc = heap::alloc, heap = app.heap }, doc_of = list::new(u32){ realloc = heap::alloc, heap = app.heap },
             outputs = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, shown = list::new(u8){ realloc = heap::alloc, heap = app.heap }, toggle = null,
-            queued = list::new(u32){ realloc = heap::alloc, heap = app.heap }, ..
+            queued = list::new(u32){ realloc = heap::alloc, heap = app.heap },
+            run_of = list::new(u32){ realloc = heap::alloc, heap = app.heap }, runs = list::new(Run){ realloc = heap::alloc, heap = app.heap },
+            tally = map::make(u64, u32){ realloc = heap::alloc, heap = app.heap }, ..
         }
         list::push{ list = &app.views, item = made } iferr { return null }
         let items = list::items{ list = app.views }
         return &items[items.len - 1]
     }
 
-    // The view's rows follow the entries: the last FIRST_ENTRIES when it has none, new entries at
-    // the end, an entry that changed told by its version; and a line cache for each entry.
-    // Rows of entries loaded already are told of a new version only when the entries changed
-    // (`fresh`).
+    // The view follows the entries: a line cache and a look for each entry; when the entries
+    // changed (`fresh`), its runs and rows made again (index_view).
     fn follow_entries { mut view: TranscriptView, heap: *mut heap::Heap, entries: []client::Entry, fresh: bool } -> ! {
         while view.texts.len < entries.len { try list::push{ list = &view.texts, item = ui::make_text_lines{ heap } } }
         while view.outputs.len < entries.len { try list::push{ list = &view.outputs, item = ui::make_text_lines{ heap } } }
         while view.shown.len < entries.len { try list::push{ list = &view.shown, item = 0 } }
-        while view.keys.len < entries.len { try list::push{ list = &view.keys, item = @as(u64, view.keys.len) } }
-        let count = @as(usize, ui::count_rows{ rows = view.rows })
-        if count == 0 { view.from = if entries.len > FIRST_ENTRIES { entries.len - FIRST_ENTRIES } else { 0 } }
-        let shown = view.from + count
-        if shown < entries.len { try add_entry_rows{ &view, at = @as(u32, count), first = shown, count = entries.len - shown } }
-        if not fresh { return }
+        if fresh { try index_view{ &view, entries } }
+    }
+
+    // The view's runs of steps (index_steps) and its rows made again as the entries and the
+    // foldouts are now: its rows' keys every entry's that has a row (a folded run's first alone),
+    // the rows loaded the last FIRST_ENTRIES when it has none, else from the row that holds entry
+    // `from` (a folded run's, where it holds it) on, kept by key (ui::sync_rows), each row's
+    // version told. Linear in the entries, done only when they or a foldout change.
+    fn index_view { mut view: TranscriptView, entries: []client::Entry } -> ! {
+        try index_steps{ entries, shown = list::items{ list = view.shown }, of = &view.run_of, runs = &view.runs, tally = &view.tally }
+        list::clear{ list = &view.keys }
+        let of = list::items{ list = view.run_of }
+        let runs = list::items{ list = view.runs }
+        try list::reserve{ list = &view.keys, extra = entries.len }
+        for k in 0..entries.len {
+            let r = of[k]
+            if r == NO_RUN or runs[r].open or runs[r].start == k { try list::push{ list = &view.keys, item = @as(u64, k) } }
+        }
+        let keys = list::items{ list = view.keys }
+        if keys.len == 0 {
+            view.first = 0
+            view.from = 0
+            try ui::sync_rows{ rows = &view.rows, keys }
+            return
+        }
+        if ui::count_rows{ rows = view.rows } == 0 {
+            view.first = if keys.len > FIRST_ENTRIES { keys.len - FIRST_ENTRIES } else { 0 }
+        } else {
+            view.first = find_item{ keys, entry = view.from }
+        }
+        view.from = @as(usize, keys[view.first])
+        try ui::sync_rows{ rows = &view.rows, keys = keys[view.first..] }
+        let index = get_step_index{ view = view }
         let versions = list::items{ list = view.rows.versions }
         for i in 0..versions.len {
-            let k = view.from + i
-            if k < entries.len and versions[i] != entries[k].version { ui::touch_row{ rows = &view.rows, index = @as(u32, i), version = entries[k].version } }
+            let version = get_row_version{ entries, index, at = @as(usize, keys[view.first + i]), first = view.from }
+            if versions[i] != version { ui::touch_row{ rows = &view.rows, index = @as(u32, i), version } }
         }
+    }
+
+    // The view's runs of steps, as transcript.ctx reads them.
+    fn get_step_index { view: TranscriptView } -> StepIndex {
+        return StepIndex{ of = list::items{ list = view.run_of }, runs = list::items{ list = view.runs } }
+    }
+
+    // The place in `keys` (rows' entries, in order) of the row that holds entry `entry`: the last
+    // whose entry is at or before it (a folded run's row holds its run's every entry).
+    fn find_item { keys: []u64, entry: usize } -> usize {
+        let mut lo: usize = 0
+        let mut hi = keys.len
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2
+            if keys[mid] <= @as(u64, entry) { lo = mid } else { hi = mid }
+        }
+        return lo
+    }
+
+    // The row of the loaded rows that holds entry `entry` (find_item); null where it isn't loaded.
+    fn find_entry_row { view: TranscriptView, entry: usize } -> ?u32 {
+        let keys = list::items{ list = view.keys }
+        if keys.len == 0 { return null }
+        let at = find_item{ keys, entry }
+        if at < view.first or keys[at] > @as(u64, entry) { return null }
+        return @as(u32, at - view.first)
+    }
+
+    // Before a foldout heading is drawn on row `row` (its entry), its run `steps`: the heading
+    // that had the keyboard focus, drawn on another row now (its run joined to the one before it,
+    // older rows loaded above it), takes the focus here, given before its press so the focus
+    // never lapses. Whether it moved.
+    fn move_steps_focus { mut ui: ui::Ui, mut view: TranscriptView, steps: Steps, row: usize } -> bool {
+        let f = view.steps_focus ifnull { return false }
+        if f.row == row or f.entry < steps.start or f.entry >= steps.end { return false }
+        ui::set_focus{ &ui, id = ui::make_id{ ui, name = "steps" } }
+        ui::set_focus_visible{ &ui, visible = true }
+        view.steps_focus = StepsFocus{ entry = steps.start, row }
+        return true
+    }
+
+    // After a foldout heading is drawn on row `row`: whether it has the focus, kept (move_steps_focus
+    // reads it), or let go once it lost it (`moved`: given this frame, not lost).
+    fn keep_steps_focus { ui: ui::Ui, mut view: TranscriptView, steps: Steps, row: usize, moved: bool } {
+        let focused = ui::is_focused{ ui, id = ui::make_id{ ui, name = "steps" } }
+        if focused {
+            view.steps_focus = StepsFocus{ entry = steps.start, row }
+            return
+        }
+        if moved { return }
+        if let f = view.steps_focus { if f.row == row { view.steps_focus = null } }
     }
 
     // What waits in the transcript (the approvals, your messages: `waiting`, `queued`), looked for
@@ -1789,20 +1959,16 @@ namespace desk {
         view.scanned_ok = true
     }
 
-    // ENTRIES_STEP older entries above the first shown (fewer at the first entry).
+    // ENTRIES_STEP older rows above the first loaded (fewer at the first), their keys `keys`'.
+    // A foldout's heading may move up from the row that had it: the rows looked at again next.
     fn add_older_entries { mut view: TranscriptView } -> ! {
-        let k = if view.from > ENTRIES_STEP { ENTRIES_STEP } else { view.from }
-        try add_entry_rows{ &view, at = 0, first = view.from - k, count = k }
-        view.from = view.from - k
-    }
-
-    // Rows for entries `first` to `first + count`, their keys their indices, at row `at`.
-    fn add_entry_rows { mut view: TranscriptView, at: u32, first: usize, count: usize } -> ! {
-        let mut keys = list::new(u64){ realloc = heap::alloc, heap = view.texts.heap }
-        defer list::free{ list = &keys }
-        try list::reserve{ list = &keys, extra = count }
-        for k in first..first + count { try list::push{ list = &keys, item = @as(u64, k) } }
-        try ui::insert_rows{ rows = &view.rows, at, keys = list::items{ list = keys } }
+        let k = @min(ENTRIES_STEP, view.first)
+        if k == 0 { return }
+        let keys = list::items{ list = view.keys }
+        try ui::insert_rows{ rows = &view.rows, at = 0, keys = keys[view.first - k..view.first] }
+        view.first = view.first - k
+        view.from = @as(usize, keys[view.first])
+        view.rows_ok = false
     }
 
     // ---- Changes and Todos

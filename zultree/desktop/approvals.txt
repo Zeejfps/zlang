@@ -60,19 +60,28 @@ wheel -7
 frames 8
 shot ui/out/zultree-approvals-kinds-3.png
 
-# The answered, at the top: each a line, its answer in a few words and what it asked: allowed once,
-# for this agent on Device 2, by an earlier allow; denied; cancelled by a Stop; a plan kept
-# planning, then approved.
+# The answered, at the top: each a step in its turn's foldout of steps (PLAN.md §6.2), which
+# counts the denial; turn 1's opened (by its heading's place in this picture): each a line, its
+# answer in a few words and what it asked: allowed once, for this agent on Device 2, by an
+# earlier allow; denied; cancelled by a Stop.
 wheel 200
 frames 8
 wheel 200
 frames 8
+move 360 375
+frames 1
+down
+frames 1
+up
+frames 6
+move 700 450
+frames 2
 shot ui/out/zultree-approvals-answered.png
 
 
 # The denied command opened (by its row's place in this picture), the view moved down to it: who
 # asked, why, the command, and the answer whole, with its message.
-move 400 507
+move 400 519
 frames 1
 down
 frames 1
@@ -85,15 +94,21 @@ shot ui/out/zultree-approvals-answered-open.png
 wheel -6
 frames 8
 
-# Claude 1's plans answered, opened (the lower first): kept planning, with what to change, then
-# approved into Auto-edit, each plan whole.
-move 400 561
+# Claude 1's plans answered: turn 2's foldout opened, then each plan (the lower first): kept
+# planning, with what to change, then approved into Auto-edit, each plan whole.
+move 360 525
+frames 1
+down
+frames 1
+up
+frames 6
+move 400 582
 frames 1
 down
 frames 1
 up
 frames 4
-move 400 528
+move 400 553
 frames 1
 down
 frames 1
@@ -106,10 +121,16 @@ shot ui/out/zultree-approvals-plans.png
 wheel -12
 frames 8
 
-# Codex 2's: denied with a note it wasn't told (opened: the folder, its reading, the note and
-# that Codex wasn't told), cancelled as its turn ended, as its process ended, as the server
-# stopped.
-move 400 460
+# Codex 2's turn 3: its foldout opened, then its denial with a note it wasn't told (opened: the
+# folder, its reading, the note and that Codex wasn't told); its cancels as its turn ended, as its
+# process ended, as the server stopped are in the foldouts of the turns after.
+move 360 458
+frames 1
+down
+frames 1
+up
+frames 6
+move 400 486
 frames 1
 down
 frames 1

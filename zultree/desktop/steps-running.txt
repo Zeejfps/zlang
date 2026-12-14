@@ -1,0 +1,55 @@
+# An agent's step in progress (PLAN.md §6.2), the demo's thread 12: Claude 1 runs turn 4, has read
+# conn.ctx and searched for the pairing code, and runs the server's tests; its foldout says that
+# step live, "Running ctxc test zultree/server…", and how long so far, and stays folded; then
+# opened, the command's row says "running". Run it as steps.txt is, with --thread 12:
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 12 --size 910x1050 --app-data DIR --script zultree/desktop/steps-running.txt
+#
+# The pictures go to ui/out/zultree-steps-running.png and -running-open.png.
+
+frames 10
+
+# The thread's tab alone, as steps.txt has it.
+move 892 702
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 3
+move 892 46
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 3
+move 256 46
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 6
+
+shot ui/out/zultree-steps-running.png
+
+# Opened: the read, the search and the command still running, its row saying so.
+move 160 369
+frames 1
+down
+frames 1
+up
+frames 6
+move 20 600
+frames 2
+shot ui/out/zultree-steps-running-open.png

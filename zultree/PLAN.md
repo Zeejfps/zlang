@@ -1434,7 +1434,8 @@ Every agent has a mode, and the mode can change between turns:
 ### 6.2 Transcript
 
 M7 step 1 built this (`desktop/panels.ctx`, `desktop/transcript.ctx`, `core/client.ctx`); M7 step 3
-the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
+the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below; after M8, an agent's steps
+as one foldout.
 
 - **Agents told apart.** An agent is named by its name, else by its program ("Claude", "Codex"),
   with its number when the thread has had more than one agent ("Codex 2"). Its colour is the
@@ -1463,8 +1464,42 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   language (`syntax/`, §12.15); a line feed shows as a line break; a link clicked opens in the OS's
   browser (web and mail addresses only). Inline code stays plain. While the turn runs and the
   text still comes, a caret block shows under it.
-- **Thinking** is a row like a tool's: a brain icon and "Reasoning summary" ("Thinking…" while it
-  comes), closed at first; open, its text, muted.
+- **Steps as one foldout.** An agent's steps are its thinking, its tool calls and its approvals
+  once answered. Steps that come one after another in a turn are one foldout. The agent's text, an
+  error, a waiting approval or anything else ends the run, so the transcript stays in order: the
+  agent's words show between its foldouts. One foldout per run, not one per turn, by the owner's
+  word: a turn's single foldout would have to move steps away from the words about them, or hide
+  the words.
+  - Folded at first. Its line: a chevron, a list icon, what the steps did ("Thought, ran 3
+    commands, read 2 files, edited 1 file", then searches, pages fetched, sub-agents, other tools
+    and approvals answered), muted and cut with dots; on the right how many failed in the danger
+    colour ("1 failed") and were denied in the warning colour ("1 denied"), so a failure is never
+    hidden, and how long they took, from the first step's time to the time of what came after.
+    Files are counted by the files the steps touch, each once (a change of two files is two, two
+    edits of one file one). Each denial counts once: a call denied by its approval counts as that
+    approval, a call Codex declined after an approval that named no call pairs with it, and a
+    plan sent back with Keep planning is no denial.
+  - While a step runs, the line says that step instead ("Running ctxc test zultree/server…",
+    "Reading json.ctx…", "Thinking…", "Waiting for your approval: rm x"), with a spinner in the
+    info colour and how long so far, which goes on each second; it stays folded unless opened.
+  - Open, each step is a row on a rule that runs down from the foldout's chevron, the rows
+    touching: no frames, one indent, one spacing. Every step's row looks alike: a chevron, the
+    icon of its kind, what kind it is, what it acts on (muted, in the monospace face for a tool),
+    and on the right how it came out. Each row opens to its details as before.
+  - A waiting approval is never in a fold: its card shows in the open after the foldout its call
+    is in (the call's row may be inside). Once answered it becomes a step, and the runs on either
+    side of it join. An error that ends a turn shows in the open too.
+  - A click on the foldout's line, or Enter or Space while it has the focus (it is a tab stop),
+    opens and closes it, its line held under the pointer. Whether it is open is kept while the
+    app runs, per foldout (its first entry's). Two runs that join are open if either was, and a
+    foldout heading that had the focus keeps it where the joined heading is drawn. Show the call
+    opens the foldout its call is in, again in each frame until the call shows.
+  - The runs are an index the view keeps, made again only when the transcript's entries change
+    or a foldout opens or closes, in time linear in the entries; a frame looks nothing up by
+    scanning. A folded run is one row of the transcript's list, so a run of any length costs one
+    row; an open run is a row a step.
+- **Thinking** is a step's row: a brain icon, "Reasoning summary" ("Thinking…" while it comes) and
+  its first line, closed at first; open, its text, muted and small.
 - **Your message** is a bubble on the right, of the info surface, rounded, as wide as its text up
   to 520 units, with a small label over the text in the info colour ("You", or "You → Codex 2" in
   a thread of several agents; a message sent with the zultree tools by who sent it, "Thread 3's
@@ -1478,15 +1513,18 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   started has the line alone. A time is local by the OS's offset from UTC at that time
   (`ui_sdl::read_utc_offset`, `ui/PLAN.md` §12.19): each quarter hour a time is shown in is asked
   once (`App.zones`), now's offset standing in until it comes.
-- **Tool calls** are rows, closed at first: a chevron, what kind of tool it is in the monospace
-  face (command, edit, read, search, web, sub-agent; an MCP or zultree tool by its server and name,
-  "zultree: todo_add"), what it acts on, muted and cut with dots, and on the right how it came out:
+- **Tool calls** are steps' rows, closed at first: a chevron, an icon of its kind (a terminal, a
+  file with a pen, a file, a search, a globe, a bot, a wrench), what kind of tool it is (command,
+  edit, read, search, web, sub-agent; an MCP or zultree tool by its server and name, "zultree:
+  todo_add"), what it acts on, muted, in the monospace face and cut with dots, and on the right how
+  it came out:
   "running", "waiting for you" while its approval waits, "exit 0" (success colour) or "exit 1"
   (danger) for a command, "45 lines" for a read, "3 hits" for a search (its output's lines that
   aren't empty), "+1 −1" in the diff colours for an edit, "failed", "denied", "interrupted",
   "done". Its tooltip has the tool's name as the agent gave it. A click on the row, or Enter or
   Space while it has the focus, opens and closes it.
-  - Open, its body is an inset of the field's colour: an edit's lines on the diff fills, a line
+  - Open, its body is under it, past its chevron, an inset of the field's colour with no frame:
+    an edit's lines on the diff fills, a line
     taken out on `diff_removed` and one put in on `diff_added` (`ui::add_selectable_diff_text`,
     `ui/PLAN.md` §12.11), where the client has them (Claude's Edit, MultiEdit and Write; Codex's
     file changes: an update's unified diff, its headers before the first hunk left out, an added
@@ -1538,8 +1576,9 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   archive, an unarchive and a revert (the last one with Undo while no turn has started since,
   §6.5). Not shown: the agent's session id, Codex's turn diff (the
   turn's divider covers it), and an `other` event (kept in the server's log for fixing bugs).
-- **The Latest button.** While the transcript is scrolled up from its end, a round button over its
-  bottom, in the middle, says Latest (with a dot once an event came since the view left the end);
+- **The Latest button.** While the transcript is scrolled up from its end, a round button in a
+  band under the transcript (always there, so the transcript's height never changes, and the
+  button covers none of it), in the middle, says Latest (with a dot once an event came since the view left the end);
   a click, Enter or Space takes the view to the end, which it follows again.
 - **Approval cards** (M4 step 4, M7 step 3, M8 step 4, `desktop/approvals.ctx`) are pieces of
   their agent's group. A waiting card is on the warning surface, framed in the warning colour
@@ -1596,14 +1635,14 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
     of view, a bar over the composer, as wide as the composer and framed as a waiting card, says
     with a bell what it asks for and how many more wait ("Claude wants to run a command · 1 more
     waiting"), with Show, which brings it into view with the keys.
-  - Once answered, the card is one line, framed as a tool's row and opened the same way (a click,
-    Enter or Space): its answer's mark (a check in the success colour for allowed, a ban in the
+  - Once answered, the card is a step: one line in its agent's foldout, a row as a tool's, opened
+    the same way (a click, Enter or Space): its answer's mark (a check in the success colour for allowed, a ban in the
     danger colour for denied, a pencil for a plan kept planning, a slashed circle for cancelled),
     its answer in a few words ("Allowed once", "Allowed by an earlier allow", "Denied", "Approved,
     then Auto-edit", "Cancelled by a Stop", "Withdrawn", with where it came from), then the first
     line of what it asked as it is, muted (a plan's first markdown heading, else its first
-    words). Its tooltip says the answer whole. Opened, under a rule, the card as it waited
-    without its buttons, then its answer whole. A copy has the line, and the card's parts while
+    words). Its tooltip says the answer whole. Opened, under it with no frame, the card as it
+    waited without its buttons, then its answer whole. A copy has the line, and the card's parts while
     it is open, each only as much as shows (a long command's, preview's or patterns' start until
     its Show all). The answer, whole, says how: allowed once, for this agent, or without asking by an earlier
     allow for this agent; denied, with the message, and that Codex wasn't told it; a plan approved
@@ -1641,23 +1680,27 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
     stricter mode drops them all, §4.9).
 - **Selecting and copying.** Text can be selected and copied anywhere in the transcript, entries
   scrolled out of view too, in reading order. Each entry's texts are numbered as they read: what
-  leads its row (its group's agent name, once a group; a turn's "Turn 7"), its own heading (your
+  leads its row (its group's agent name, once a group; a turn's "Turn 7"), a foldout's line while
+  it is folded, its own heading (your
   message's label, a tool's row, an approval's who asks for what, a quiet line), its text, and
   what more it has (a tool's output, a catch-up's text, an approval's parts in the order its card
   shows them, a checkpoint's failure). A copy has one agent name a group, not one a piece. A tool's
   row is copied as one line as it shows (its kind, what it acts on, its outcome), and its edit lines or
   input and its output while it is open, as much of the output as shows; a turn's divider as its
-  words and its usage. A click on a row that opens opens or closes it; it doesn't select.
+  words and its usage. A folded foldout is copied as its line, with its failures, denials and
+  time; an open one as its steps' rows, not its line. A click on a row that opens opens or closes it; it doesn't select.
 - **Scrolling.** The transcript stays at the bottom while agents write, whichever agents; it stays
-  put if you have scrolled up. Opening or closing a block keeps its row where it was, and what is
+  put if you have scrolled up. Opening or closing a block or a foldout keeps its row where it was, and what is
   below it moves, at the bottom too; a block that gets shorter with its row above the view (Show
   less at the end of a long output) has its row at the view's top. Scrolled back to the bottom, or
   by Latest, the transcript follows again.
 - **Older turns.** The transcript starts with the last 40 entries and adds 40 older ones above as
   the view nears its top. The client still receives the whole transcript from the server. An
   event the client can't take (no memory) is asked for again, with those after it. Which
-  blocks are open, and which outputs are shown whole, is kept while the app runs, and stays as
-  older entries load.
+  blocks and foldouts are open, and which outputs are shown whole, is kept while the app runs,
+  and stays as older entries load. A folded run is one row, its first entry's; an open run's line
+  is on its first row loaded, moving up to its first entry as older rows load. Select all and a
+  copy have every row, those not loaded too, a folded run as its line.
 - `--demo 1 --thread 9` shows a thread of Claude 1 and Codex 2 with all of this, its events at
   their times over the last forty minutes: Claude 1 thinks, reads a file, answers with code, runs
   the tests and edits a file; Codex 2 is added, caught up, runs the tests in Codex's PowerShell
@@ -1682,7 +1725,10 @@ the approval cards (`desktop/approvals.ctx`); M7 step 7 the look below.
   title cuts it rather than grows (the header, the Threads rows, the Changes and Todos follow
   lines, the ▾ list; the windows' titles and the Window menu take its first 80 and 60 characters
   and "…"); `desktop/long.txt` makes `ui/out/zultree-tabs-long*.png`, and `desktop/titles_test.ctx`
-  checks it.
+  checks it. Thread 12's Claude 1 has read a file and searched, and runs the server's tests, its
+  foldout saying so live. `desktop/steps.txt` (thread 9) and `desktop/steps-running.txt` (thread
+  12) make the foldouts' pictures, folded, open, with a failure and running, in dark, light and
+  en-XA (`ui/out/zultree-steps-*.png`); `desktop/steps_test.ctx` checks them.
 
 ### 6.3 Composer
 

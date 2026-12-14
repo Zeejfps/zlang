@@ -73,8 +73,10 @@ namespace groups {
         // divider's words, the turn's checkpoint not in yet
         @expect(&t, count_shapes{ ui, text = "Turn 1" } == 2 and count_shapes{ ui, text = "4:01" } == 1)
         @expect(&t, count_shapes{ ui, text = "You → Codex 2" } == 1)
-        // the command's row: its exit code
-        @expect(&t, count_shapes{ ui, text = "exit 0" } == 1)
+        // the command a foldout, folded: what it did and how long (from its start to the text
+        // after it), its row not drawn
+        @expect(&t, count_shapes{ ui, text = "Ran 1 command" } == 1 and count_shapes{ ui, text = "2m 00s" } == 1)
+        @expect(&t, count_shapes{ ui, text = "exit 0" } == 0)
         // the divider: 5 minutes, the tokens and the cost
         @expect(&t, count_shapes{ ui, text = "5m 00s · 72k in, 1.2k out · $0.31" } == 1)
         // Ctrl+A, Ctrl+C: the agent once
@@ -90,7 +92,7 @@ namespace groups {
         ui_test::step_frame{ &d, &ui, show = show_pane{ &app, _ } }
         // the turn's start's quarter hour asked of the OS for its own offset
         @expect(&t, app.zones_wanted.len == 1 and list::items{ list = app.zones_wanted }[0] == (TEN + 60000) / desk::QUARTER_MS)
-        @expect(&t, ui_test::get_clipboard{ d } == "Turn 1\nYou → Codex 2\ngo\n\nCodex 2\nfirst\n\nCommand make (exit 0)\n\nsecond\n\nTurn 1\n5m 00s · 72k in, 1.2k out · $0.31")
+        @expect(&t, ui_test::get_clipboard{ d } == "Turn 1\nYou → Codex 2\ngo\n\nCodex 2\nfirst\n\nRan 1 command · 2m 00s\n\nsecond\n\nTurn 1\n5m 00s · 72k in, 1.2k out · $0.31")
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
     }
 
@@ -422,9 +424,13 @@ namespace groups {
         let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
         let entries = list::items{ list = tr.entries }
         let all = list::items{ list = desk::get_client{ app = app, server = 0 }.agents }
-        let edit = desk::get_entry_text{ entries, agents = all, thread = 9, kind = proto::Agent::claude, several = true, shown = [], device = 0, when = desk::When{ .. }, first = 0, &ui, key = 0, part = desk::PART_HEAD } ifnull ""
+        // the two calls one foldout, open
+        let open: [3]u8 = [desk::SHOWN_STEPS, 0, 0]
+        let ix = try steps::index_entries{ heap = &h, entries, open = true }
+        let index = steps::get_index{ ix }
+        let edit = desk::get_entry_text{ entries, agents = all, thread = 9, kind = proto::Agent::claude, several = true, shown = open[..], index, device = 0, when = desk::When{ .. }, first = 0, &ui, key = 0, part = desk::PART_HEAD } ifnull ""
         @expect(&t, edit == "Edit f (+1 \u{2212}2)")
-        let call = desk::get_entry_text{ entries, agents = all, thread = 9, kind = proto::Agent::claude, several = true, shown = [], device = 0, when = desk::When{ .. }, first = 0, &ui, key = 1, part = desk::PART_HEAD } ifnull ""
+        let call = desk::get_entry_text{ entries, agents = all, thread = 9, kind = proto::Agent::claude, several = true, shown = open[..], index, device = 0, when = desk::When{ .. }, first = 0, &ui, key = 1, part = desk::PART_HEAD } ifnull ""
         @expect(&t, call == "Command rm x (waiting for you)")
     }
 

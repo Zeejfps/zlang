@@ -149,6 +149,16 @@ fn click_right { mut d: ui_test::Driver, mut ui: ui::Ui, x: i32, y: i32, show: &
     ui_test::step_frame{ &d, &ui, show }
 }
 
+// A middle click at (x, y): move, press and release of the middle button over three frames.
+fn click_middle { mut d: ui_test::Driver, mut ui: ui::Ui, x: i32, y: i32, show: &fn{ mut ui: ui::Ui } } {
+    _ = ui_test::move_pointer{ &ui, x, y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+}
+
 // Moves the pointer onto the node at `path` and runs a frame.
 fn hover_node { mut d: ui_test::Driver, mut ui: ui::Ui, path: []u8, show: &fn{ mut ui: ui::Ui } } -> bool {
     let at = ui_test::find_center{ ui, path } ifnull { return false }

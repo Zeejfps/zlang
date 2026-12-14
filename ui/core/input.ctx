@@ -61,6 +61,8 @@ namespace ui {
                 } else if ui.input.pending.down[b] {
                     ui.input.pending.down[b] = false
                     ui.input.pending.released[b] = true
+                    ui.input.pending.release_x[b] = ui.input.pending.x
+                    ui.input.pending.release_y[b] = ui.input.pending.y
                 }
                 return input::is_pointer_taken{ ui }
             }
@@ -140,6 +142,8 @@ namespace ui {
                         if ui.input.pending.down[b] {
                             ui.input.pending.down[b] = false
                             ui.input.pending.released[b] = true
+                            ui.input.pending.release_x[b] = ui.input.pending.x
+                            ui.input.pending.release_y[b] = ui.input.pending.y
                             ui.input.pending.cancelled[b] = true
                         }
                         b = b + 1
@@ -176,6 +180,23 @@ namespace ui {
     fn is_pressed { ui: Ui, button: u8 } -> bool {
         let b = @as(usize, button)
         return b < BUTTONS and ui.input.now.pressed[b]
+    }
+
+    // Where pointer button `button` (0 left, 1 right, 2 middle) last went down, in device pixels,
+    // as the event came: a press and a release in one frame's input each keep their own place,
+    // whatever the pointer did after (a click judged where it was made, not where the frame's
+    // pointer ended). The origin for a button that never went down.
+    fn get_press_point { ui: Ui, button: u8 } -> Point {
+        let b = @as(usize, button)
+        if b >= BUTTONS { return Point{ x = 0, y = 0 } }
+        return Point{ x = ui.input.now.press_x[b], y = ui.input.now.press_y[b] }
+    }
+
+    // Where pointer button `button` last came up, in device pixels, as the event came (above).
+    fn get_release_point { ui: Ui, button: u8 } -> Point {
+        let b = @as(usize, button)
+        if b >= BUTTONS { return Point{ x = 0, y = 0 } }
+        return Point{ x = ui.input.now.release_x[b], y = ui.input.now.release_y[b] }
     }
 
     // The sum of every frame's `dt` so far, in seconds.
@@ -499,6 +520,7 @@ namespace ui {
             pressed: [5]bool, released: [5]bool,        // went down, went up, during them
             cancelled: [5]bool,                         // went up because the window lost the keyboard
             press_x: [5]i32, press_y: [5]i32,           // where each last went down
+            release_x: [5]i32, release_y: [5]i32,       // where each last came up
             clicks: [5]u8,                              // which click of a series that press was
             wheel_x: f32, wheel_y: f32,
             mods: u8,                                   // the modifiers of the last key event

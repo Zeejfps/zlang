@@ -1,0 +1,160 @@
+// A tab's middle click (ui/widgets/dock.ctx): it closes the tab as its close button does, shown or
+// not, at scales 1 and 1.5; a tab that cannot close stays; a tab marked keep_dock_tab_hidden is
+// hidden; and a middle press moved across the dock drags nothing, previews nothing and, let go
+// elsewhere, closes nothing.
+
+use std::{Mem, Test}
+
+#test
+fn closes_a_tab_by_its_middle_click_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_middle_close{ &t, &mem, scale = 1.0 } }
+#test
+fn closes_a_tab_by_its_middle_click_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_middle_close{ &t, &mem, scale = 1.5 } }
+
+// notes.txt (not shown) and then main.ctx (shown) middle-clicked in the right group; Files, which
+// cannot be closed, middle-clicked in the left.
+fn check_middle_close { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let shown = s.layout.nodes[1].shown
+    let notes = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_middle{ &d, &ui, x = notes.x, y = notes.y, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // notes.txt closed; the tab shown stays shown
+    @expect(&t, s.closed_count == 1 and s.closed[0] == 4 and s.changes == 1)
+    @expect(&t, get_group{ s, tab = 4 } == ui::DOCK_NONE and s.layout.nodes[1].shown == shown)
+    let main = ui_test::find_center{ ui, path = "#3" } ifnull ui::Point{ .. }
+    click_middle{ &d, &ui, x = main.x, y = main.y, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // main.ctx, the tab shown, closed: todo.txt takes its place
+    @expect(&t, s.closed_count == 2 and s.closed[1] == 3 and s.layout.nodes[1].shown == 5)
+    let files = ui_test::find_center{ ui, path = "#1" } ifnull ui::Point{ .. }
+    click_middle{ &d, &ui, x = files.x, y = files.y, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // Files cannot be closed: nothing more closes
+    @expect(&t, s.closed_count == 2 and get_group{ s, tab = 1 } == 0)
+    @expect(&t, ui::find_dock_fault{ layout = s.layout } == ui::DockFault::none and d.unclean == 0)
+}
+
+// A tab the program keeps hidden when closed: its middle click hides it, as its close button would.
+#test
+fn hides_a_marked_tab_by_its_middle_click { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.hides = 4
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let notes = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_middle{ &d, &ui, x = notes.x, y = notes.y, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // notes.txt is in no group, still in the layout, hidden
+    @expect(&t, s.closed_count == 1 and s.closed[0] == 4 and ui::is_dock_tab_hidden{ layout = s.layout, tab = 4 })
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn drags_nothing_by_a_middle_press_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_middle_no_drag{ &t, &mem, scale = 1.0 } }
+#test
+fn drags_nothing_by_a_middle_press_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_middle_no_drag{ &t, &mem, scale = 1.5 } }
+
+// notes.txt pressed with the middle button and moved over the left group's middle, where a left
+// drag would join it: no drag, no preview, the arrow kept; let go there, nothing moves or closes.
+fn check_middle_no_drag { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let before = s.layout
+    let at = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    let to = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.6 }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = (at.x + to.x) / 2, y = (at.y + to.y) / 2 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = to.x, y = to.y }
+    ui_test::step_frame{ &d, &ui, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // held over the left group: no drag is on and no preview is drawn
+    @expect(&t, not ui::is_dragging{ &ui } and find_preview{ ui } == null)
+    @expect(&t, d.requests.cursor != ui::Cursor::grabbing and d.requests.cursor != ui::Cursor::not_allowed)
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    // let go away from the tab: the layout is as it was, nothing closed or changed
+    @expect(&t, s.layout == before and s.closed_count == 0 and s.changes == 0)
+    @expect(&t, d.unclean == 0)
+}
+
+// Review #3: a middle press over notes.txt and its release over todo.txt in one frame's input
+// close neither (each judged where its event came, not where the frame's pointer ended); nor
+// across two frames.
+#test
+fn closes_nothing_by_a_middle_press_and_release_over_two_tabs { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let notes = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    let todo = ui_test::find_center{ ui, path = "#5" } ifnull ui::Point{ .. }
+    @require(&t, notes.x != todo.x)
+    _ = ui_test::move_pointer{ &ui, x = notes.x, y = notes.y }
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    _ = ui_test::move_pointer{ &ui, x = todo.x, y = todo.y }
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    // one frame: nothing closed
+    @expect(&t, s.closed_count == 0 and s.changes == 0)
+    _ = ui_test::move_pointer{ &ui, x = notes.x, y = notes.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = todo.x, y = todo.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    // two frames: nothing closed either
+    @expect(&t, s.closed_count == 0 and s.changes == 0)
+    @expect(&t, d.unclean == 0)
+}
+
+// Review #10: the middle click anywhere on the tab closes it, its close button included: a press
+// and a release on the shown tab's ×, then a press on a tab's label and its release on its ×.
+#test
+fn closes_a_tab_by_a_middle_click_on_its_close_button { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let x = ui_test::find_center{ ui, path = "#3/.close" } ifnull ui::Point{ .. }
+    @require(&t, x.x > 0)
+    click_middle{ &d, &ui, x = x.x, y = x.y, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // main.ctx, by its ×
+    @expect(&t, s.closed_count == 1 and s.closed[0] == 3)
+    // notes.txt, now shown, its × drawn: pressed on its label, let go on its ×
+    let label = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    let close = ui_test::find_center{ ui, path = "#4/.close" } ifnull ui::Point{ .. }
+    @require(&t, close.x > 0)
+    _ = ui_test::move_pointer{ &ui, x = label.x, y = label.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = close.x, y = close.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    @expect(&t, s.closed_count == 2 and s.closed[1] == 4)
+    @expect(&t, ui::find_dock_fault{ layout = s.layout } == ui::DockFault::none and d.unclean == 0)
+}

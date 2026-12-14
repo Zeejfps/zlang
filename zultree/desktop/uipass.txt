@@ -54,38 +54,55 @@ frames 6
 shot ui/out/zultree-uipass-end.png
 
 # Codex 2's turns: grouped under one heading, its command (Codex's PowerShell wrapper taken off)
-# and its denied edit, the turn's divider; turn 3 interrupted, Continue.
+# and its denied edit folded into one line that counts the failure and the denial, the turn's
+# divider; turn 3 interrupted, Continue.
 move 450 500
 wheel 14
 frames 8
 shot ui/out/zultree-uipass-codex.png
 
 # Claude 1's first turn: your message as a bubble under "Turn 1", the group's heading, its
-# thinking, its read (45 lines), its answer, its command (exit 0), its edit (+1 −1), and the
-# divider; the Latest button over the bottom, with its dot once Claude 1's answer went on.
+# thinking and read folded into one line ("Thought, read 1 file"), its answer, its command and
+# edit folded into another, and the divider; the Latest button over the bottom, with its dot
+# once Claude 1's answer went on.
 wheel 30
 frames 8
 idle 6 0 1000
 frames 4
 shot ui/out/zultree-uipass-claude.png
 
-# The edit and the read opened (by their rows' places in this picture): the edit's lines on their
-# fills, the read's output in the inset.
-move 300 777
+# Claude 1's two foldouts of steps opened (by their headings' places in this picture, the lower
+# first, so the upper doesn't move it): its thinking and read, then its command and edit, each a
+# row on its foldout's rail; the read opened, its output in the inset.
+move 160 753
 frames 1
 down
 frames 1
 up
 frames 6
-move 300 391
+move 160 400
+frames 1
+down
+frames 1
+up
+frames 6
+move 300 456
 frames 1
 down
 frames 1
 up
 frames 6
 shot ui/out/zultree-uipass-open.png
+
+# Down to the command and the edit, the edit opened: its lines on their fills.
 wheel -24
 frames 8
+move 300 464
+frames 1
+down
+frames 1
+up
+frames 6
 shot ui/out/zultree-uipass-edit.png
 
 # Latest: back to the end, followed again.

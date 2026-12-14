@@ -6,26 +6,29 @@
 //    mark, orange; agent 2 the second, teal; on through the eight, then round again), in the
 //    dark palette and the light one: its group's avatar and its quiet lines' icons.
 //  - An agent's turn is a group (below): one heading, its pieces in the text column.
-//  - A tool call is a row: a chevron, what kind of tool in the monospace face, what it acts on,
-//    and how it came out on the right (an edit's lines put in and taken out), that opens and
-//    closes it, by a click or Enter and Space; closed at first. Open, in a darker inset, an edit's
-//    lines on their diff fills or its input, and its output (in the monospace face, selectable).
-//    An output of more than OUTPUT_LINES lines or OUTPUT_BYTES bytes shows its start, with how
-//    many of its lines show and Show all; shown whole, Show less.
-//  - Thinking is a row that opens the same way to its text.
+//  - Its steps (thinking, tool calls, approvals once answered) that come one after another are
+//    one foldout (below): a line that says what they did, folded at first; open, each step a row.
+//  - A step's row, every step alike: a chevron, the icon of its kind, what kind it is, what it acts
+//    on (muted, in the monospace face for a tool), and how it came out on the right (an edit's
+//    lines put in and taken out), that opens and closes it, by a click or Enter and Space; closed
+//    at first. A tool call open, under it in a darker inset with no frame, an edit's lines on
+//    their diff fills or its input, and its output (in the monospace face, selectable). An output
+//    of more than OUTPUT_LINES lines or OUTPUT_BYTES bytes shows its start, with how many of its
+//    lines show and Show all; shown whole, Show less.
+//  - Thinking's row is "Reasoning summary" and its first line; open, its text, quiet.
 //  - What an agent was caught up on, and an agent added, changed, given its role or taken out,
 //    are quiet lines that open the same way to what more they have.
 //  - A turn's start ("Turn 7", the local time) and a turn's divider (its words, how long it took,
 //    its tokens and cost).
 //
-// What is open, and what is shown whole, is the view's (`TranscriptView.shown`, a byte an entry),
-// kept while the app runs. A click asks for the change (`EntryAct::toggle`), which the next frame
+// What is open, and what is shown whole, is the view's (`TranscriptView.shown`, a byte an entry;
+// a foldout's, its run's first entry's), kept while the app runs. A click asks for the change (`EntryAct::toggle`), which the next frame
 // makes with the block's row held where it is (ui::hold_row), so its heading stays under the
 // pointer and what is below it moves, at the transcript's pinned end too; the transcript pins
 // itself again once the view is back at its end. A copy of the transcript takes a block's
 // heading, and its input and output while it is open, as they are shown.
 
-use std::{fmt, list, slice}
+use std::{fmt, heap, list, map, slice}
 
 namespace desk {
     // An entry's look (TranscriptView.shown): its block open; its output shown whole.
@@ -33,9 +36,15 @@ namespace desk {
     const SHOWN_ALL: u8 = 2
     // A waiting approval's patterns (what Allow for this agent would allow) shown whole.
     const SHOWN_PATTERNS: u8 = 4
+    // A run of steps' foldout open (on the run's first entry: Steps).
+    const SHOWN_STEPS: u8 = 8
     // How much of a tool's output shows before Show all.
     const OUTPUT_LINES: usize = 30
     const OUTPUT_BYTES: usize = 6000
+    // An open step's body is this far in, past its row's chevron, under its icon.
+    const STEP_BODY_LEFT: f32 = 26.0
+    // A thinking's first line in its row is at most this many bytes.
+    const FIRST_LINE_MOST: usize = 300
 
     // ---- agents
 
@@ -98,8 +107,14 @@ namespace desk {
     // hovered, its fill; to the accessibility tree a tree node, open or not, labelled `label`. Its
     // chevron first.
     fn begin_block_head { mut ui: ui::Ui, label: []u8, shown: u8 } -> BlockHead {
+        return begin_named_head{ &ui, name = "head", label, shown }
+    }
+
+    // A block's heading by its id's `name` (begin_block_head's), for a row with two headings: a
+    // foldout of steps over the first step's own.
+    fn begin_named_head { mut ui: ui::Ui, name: []u8, label: []u8, shown: u8 } -> BlockHead {
         let t = ui.theme
-        let id = ui::make_id{ ui, name = "head" }
+        let id = ui::make_id{ ui, name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let toggled = it.clicked or (it.focused and ui::take_activation{ &ui, it })
         let open = shown & SHOWN_OPEN != 0
@@ -327,30 +342,56 @@ namespace desk {
         return n
     }
 
-    // A tool call's row, row `key`: a line (part PART_HEAD to a copy, not selectable itself: a
-    // click on it opens and closes the block) of its chevron, what kind of tool it is in the
-    // monospace face, what it acts on, muted, and on the right how it came out (an edit's lines
-    // put in and taken out, in the diff's colours). Open, in a darker inset: an edit's lines on
-    // their diff fills (part PART_TEXT, from `lines`) where the client has them, else its input;
-    // then its output (part PART_MORE, in `output`), cut short as get_shown_output says, with Show
-    // all or Show less. While it waits for its approval (`asking`), its outcome says so. What of
-    // its look (`shown`) was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
+    // A step's icon by its tool's kind: a terminal, a file with a pen, a file, a search, a globe,
+    // a bot; a wrench for any other tool (an MCP tool, a zultree tool).
+    fn get_tool_icon { kind: proto::ToolKind } -> ui::Icon {
+        return match kind {
+            command => ui::lucide::square_terminal, file_edit => ui::lucide::file_pen_line, file_read => ui::lucide::file_text,
+            search => ui::lucide::text_search, web => ui::lucide::globe, sub_agent => ui::lucide::bot, else => ui::lucide::wrench,
+        }
+    }
+
+    // A step's row as every step has it (a tool call, thinking, an answered approval): its heading
+    // (`head`, begun by the caller: its chevron) then `icon` in `icon_color`, what kind of step it
+    // is (`kind`, small, in the text's colour) and what it acts on (`target`, muted and cut with
+    // dots, in the monospace face where `mono`); the caller adds its outcome on the right and ends
+    // the heading.
+    fn add_step_words { mut ui: ui::Ui, head: BlockHead, icon: ui::Icon, icon_color: ui::Color, kind: []u8, target: []u8, mono: bool } {
+        let t = ui.theme
+        let small = t.font_size * 0.85
+        let font = if mono { ui::get_style_font{ theme = t, style = ui::FontStyle::mono } } else { t.font }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = icon_color }
+        ui::add_text{ &ui, text = kind, style = ui::TextStyle{ size = small, color = get_head_color{ theme = t, hovered = head.hovered, color = t.text }, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = target, style = ui::TextStyle{ font, size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // What an open step shows under its row: a column lined up with its icon (past the chevron),
+    // `gap` between its parts; the caller ends it.
+    fn begin_step_body { mut ui: ui::Ui, gap: f32 } -> ui::Scope {
+        return ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = STEP_BODY_LEFT, top = 2.0, bottom = 4.0, .. }, gap, .. }, .. } }
+    }
+
+    // A tool call's row, row `key` (a step: in its steps' foldout): its heading (part PART_HEAD to
+    // a copy, not selectable itself: a click on it opens and closes the block), its chevron, the
+    // icon of its kind, what kind of tool it is, what it acts on in the monospace face, muted, and
+    // on the right how it came out (an edit's lines put in and taken out, in the diff's colours).
+    // Open, under it, in an inset of the field's colour with no frame: an edit's lines on their
+    // diff fills (part PART_TEXT, from `lines`) where the client has them, else its input; then
+    // its output (part PART_MORE, in `output`), cut short as get_shown_output says, with Show all
+    // or Show less. While it waits for its approval (`asking`), its outcome says so. What of its
+    // look (`shown`) was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
     fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool } -> u8 {
         let t = ui.theme
         let lang = ui.lang
         let tool = e.tool ifnull { return 0 }
         let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
         let small = t.font_size * 0.85
-        let bw = t.border_width
-        let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, gap = 0.0, fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = bw }, radius = ui::round{ radius = 6.0 }, clip = true, ..
-        }, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
         let summary: []u8 = list::items{ list = tool.summary }
         let head_text = write_tool_head{ &ui, tool = tool.* }
         let head = begin_block_head{ &ui, label = head_text, shown }
         let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
-        ui::add_text{ &ui, text = get_tool_title{ &ui, tool = tool.* }, style = ui::TextStyle{ font = mono, size = small, .. }, box = ui::Box{ .. } }
-        ui::add_text{ &ui, text = summary, style = ui::TextStyle{ font = mono, size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        add_step_words{ &ui, head, icon = get_tool_icon{ kind = tool.kind }, icon_color = get_head_muted{ theme = t, head }, kind = get_tool_title{ &ui, tool = tool.* }, target = summary, mono = true }
         let counted = not asking and tool.state == client::ToolState::done and tool.added + tool.removed > 0
         if counted {
             ui::write_fmt{ &ui, text = @fmt("+{}", tool.added) }
@@ -370,9 +411,9 @@ namespace desk {
         let tip = ui::take_text{ &ui }
         ui::add_tooltip{ &ui, anchor = head.id, text = tip }
         if head.open {
+            let around = begin_step_body{ &ui, gap = 0.0 }
             let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-                width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 8.0 }, gap = 4.0, fill = t.field,
-                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = bw, .. }, ..
+                width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 8.0 }, gap = 4.0, fill = t.field, radius = ui::round{ radius = 6.0 }, ..
             }, .. } }
             let code = ui::TextStyle{ font = mono, size = small, .. }
             let diff: []u8 = list::items{ list = tool.diff }
@@ -406,28 +447,52 @@ namespace desk {
                 }
             }
             ui::end{ &ui, scope = body }
+            ui::end{ &ui, scope = around }
         }
-        ui::end{ &ui, scope = card }
+        ui::end{ &ui, scope = col }
         return asked
     }
 
-    // An agent's thinking, row `key`: a line that opens and closes it (part PART_HEAD to a copy;
-    // "Reasoning summary", or "Thinking…" while it comes), and open, its text, muted (part
-    // PART_TEXT). Whether it was asked to open or close.
+    // An agent's thinking, row `key` (a step: in its steps' foldout), as a tool's row: a brain,
+    // "Reasoning summary" ("Thinking…" while it comes), and its first line, muted (part PART_HEAD
+    // to a copy); open, its text under it, muted and small (part PART_TEXT). Whether it was asked
+    // to open or close.
     fn show_reasoning { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, shown: u8 } -> bool {
         let t = ui.theme
-        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, .. }, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
         let label = get_reasoning_head{ ui, e }
+        let text: []u8 = list::items{ list = e.text }
         let head = begin_block_head{ &ui, label, shown }
-        ui::add_icon{ &ui, icon = ui::lucide::brain, size = t.font_size * 0.9, color = t.text_muted }
-        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = get_head_muted{ theme = t, head }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        add_step_words{ &ui, head, icon = ui::lucide::brain, icon_color = get_head_muted{ theme = t, head }, kind = label, target = get_first_words{ text }, mono = false }
         end_block_head{ &ui, head }
         if head.open {
-            ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. },
-                box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. }, &lines, version = e.version }
+            let body = begin_step_body{ &ui, gap = 0.0 }
+            ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            ui::end{ &ui, scope = body }
         }
         ui::end{ &ui, scope = col }
         return head.toggled
+    }
+
+    // A text's first line that has more than spaces, at most FIRST_LINE_MOST bytes (cut where a
+    // character starts); empty for none.
+    fn get_first_words { text: []u8 } -> []u8 from text {
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' and i + 1 < text.len { continue }
+            let mut end = if c == '\n' { i } else { i + 1 }
+            if end > from and text[end - 1] == '\r' { end = end - 1 }
+            let line = text[from..end]
+            let mut full = false
+            for x in line { if x != ' ' and x != '\r' and x != '\t' { full = true } }
+            if full {
+                let mut n = @min(line.len, FIRST_LINE_MOST)
+                while n > 0 and n < line.len and (line[n] & 0xC0) == 0x80 { n = n - 1 }
+                return line[..n]
+            }
+            from = i + 1
+        }
+        return text[..0]
     }
 
     fn get_reasoning_head { ui: ui::Ui, e: client::Entry } -> []u8 {
@@ -634,13 +699,18 @@ namespace desk {
     const AVATAR_SIDE: f32 = 24.0
     const AVATAR_GAP: f32 = 10.0
     const BUBBLE_MOST: f32 = 520.0
+    // An open foldout's rail (begin_steps_rail): its rule under the middle of the foldout's
+    // chevron (a heading's padding and half its 16 units), its steps this far past the rule.
+    const RAIL_LEFT: f32 = 11.5
+    const RAIL_IN: f32 = 4.0
     // An entry's texts in its row (ui's selection parts): what leads the row (the group's heading,
-    // a turn's start), the entry's own heading, its text, and what more it has (a tool's output, a
-    // catch-up's text).
+    // a turn's start), the foldout of steps its row heads (its line while it is folded), the
+    // entry's own heading, its text, and what more it has (a tool's output, a catch-up's text).
     const PART_LEAD: u32 = 0
-    const PART_HEAD: u32 = 1
-    const PART_TEXT: u32 = 2
-    const PART_MORE: u32 = 3
+    const PART_STEPS: u32 = 1
+    const PART_HEAD: u32 = 2
+    const PART_TEXT: u32 = 3
+    const PART_MORE: u32 = 4
 
     // How an agent's turn stands, as its group's heading says: running, interrupted, failed, or
     // nothing to say (done, or between turns).
@@ -719,11 +789,13 @@ namespace desk {
         return if a.running { TurnState::running } else { TurnState::none }
     }
 
-    // The space above entry `at`'s row: none for the first entry and for a turn's start your
-    // message draws; PIECE_GAP inside a group (a turn's end whose buttons belong to its group
-    // too); GROUP_GAP between the rest.
+    // The space above entry `at`'s row: none for the first entry, for a turn's start your
+    // message draws and for a step after the first of its foldout (its steps touch, on their
+    // rail); PIECE_GAP inside a group (a turn's end whose buttons belong to its group too);
+    // GROUP_GAP between the rest.
     fn get_entry_top { entries: []client::Entry, at: usize, first: usize } -> f32 {
         if at == 0 or at >= entries.len or is_start_with_message{ entries, at, first } { return 0.0 }
+        if at > first and joins_steps{ entries, at } { return 0.0 }
         if joins_group{ entries, at, first } { return PIECE_GAP }
         let e = entries[at]
         if e.kind == client::Kind::turn and has_turn_buttons{ e } and is_group_piece{ e = entries[at - 1] } and entries[at - 1].agent == e.agent { return PIECE_GAP }
@@ -735,6 +807,418 @@ namespace desk {
     fn has_turn_buttons { e: client::Entry } -> bool {
         let ended = e.ended ifnull { return false }
         return ended.end == proto::TurnEnd::interrupted or ended.end == proto::TurnEnd::failed
+    }
+
+    // ---- an agent's steps as one foldout (PLAN.md §6.2)
+    //
+    // An agent's steps (its thinking, its tool calls and its approvals once answered: is_step)
+    // that come one after another in a turn are one foldout, folded at first: a row that says
+    // what they did ("Thought, ran 3 commands, read 2 files"), how many failed and were denied in
+    // their colours, and how long they took. While one runs it says that one instead ("Running
+    // make test…" and how long so far). Its text, an error, a waiting approval or anything else
+    // ends the run, so the transcript reads in order, the agent's words between its foldouts.
+    // Open, each step is a row hung on a rule from the foldout's chevron, opening to its details.
+    //
+    // The runs are an index the view keeps (index_steps), made again only when the transcript's
+    // entries change or a foldout opens or closes: each entry's run, and each run's ends, whether
+    // it is open and what it did. A row of the list is an entry, but a folded run is one row, its
+    // first entry's, which draws the foldout: a run of any length costs one row and nothing a
+    // frame. An open run is a row an entry: the first of them loaded draws the foldout's heading
+    // over its own step. Whether a run is open is its first entry's look (SHOWN_STEPS), kept while
+    // the app runs; two runs that join (an approval between them answered) are open if either was.
+
+    // No run: an entry that is no step (StepIndex.of).
+    const NO_RUN: u32 = 4294967295
+    // The keys of index_steps' scratch tally, each a hash of a name or a path told apart by kind.
+    const TALLY_READ: u64 = 0x5245414400000000
+    const TALLY_EDIT: u64 = 0x4544495400000000
+    const TALLY_ASKED: u64 = 0x41534b4400000000
+    const TALLY_CALLS: u64 = 0x43414c4c00000000
+    const TALLY_DENIED: u64 = 0x6400000000000000
+    const TALLY_DECLINED: u64 = 0x6300000000000000
+
+    // A run of steps (index_steps): its first entry and the entry after its last; whether its
+    // foldout is open; what its entries say it did (get_steps_summary adds what a frame knows).
+    struct Run { start: usize, end: usize, open: bool, sum: StepsSummary }
+
+    // A transcript's runs of steps as its view keeps them: each entry's run (its place in `runs`;
+    // NO_RUN for an entry that is no step), and the runs in order.
+    struct StepIndex { of: []u32, runs: []Run }
+
+    // A run of steps as entry `at`'s row sees it: its run's place in the index and ends; whether
+    // this row draws the foldout's heading (a folded run's one row; an open run's first row
+    // loaded, from `first`); whether the foldout is open.
+    struct Steps { run: u32, start: usize, end: usize, head: bool, open: bool }
+
+    // What a run of steps did, as its foldout says it: how many of each kind (thinking, commands,
+    // files read and files edited, each file once, searches, the web, sub-agents, other tools,
+    // approvals answered); how many failed, and how many denials (each once: a call denied by its
+    // approval counts as that approval, one denied with none apart, an approval denied with no
+    // call as itself; a plan kept planning is no denial); the step in progress (`live`: a tool
+    // running, or thinking still coming while the turn runs) and whether it waits for its
+    // approval (`asking`); the last thinking still coming (`thinking`); how long (`took`, the live
+    // step's so far, else the run's, from its first entry's time to the time of the entry after
+    // it; null where a time isn't known).
+    struct StepsSummary {
+        thought: u32 = 0, commands: u32 = 0, reads: u32 = 0, edits: u32 = 0, searches: u32 = 0, web: u32 = 0, agents: u32 = 0, tools: u32 = 0, answers: u32 = 0,
+        failed: u32 = 0, denied: u32 = 0, live: ?usize = null, asking: bool = false, thinking: ?usize = null, took: ?u64 = null,
+    }
+
+    // Whether an entry is a step of an agent's turn: its thinking, a tool call, an approval once
+    // answered (a waiting one is a card in the open).
+    fn is_step { e: client::Entry } -> bool {
+        if not is_group_piece{ e } { return false }
+        if e.kind == client::Kind::tool or e.kind == client::Kind::reasoning { return true }
+        if e.kind != client::Kind::approval { return false }
+        let a = e.approval ifnull { return false }
+        return a.answer != proto::Answer::unknown
+    }
+
+    // Whether entry `at` goes on the run of steps of the one before it: both steps of one agent's
+    // turn.
+    fn joins_steps { entries: []client::Entry, at: usize } -> bool {
+        if at == 0 or at >= entries.len { return false }
+        let e = entries[at]
+        let p = entries[at - 1]
+        return is_step{ e } and is_step{ e = p } and p.agent == e.agent and p.turn == e.turn
+    }
+
+    // The run of steps entry `at` is in, as its row sees it (Steps), the rows loaded from entry
+    // `first`; null for an entry that is no step.
+    fn find_steps { index: StepIndex, at: usize, first: usize } -> ?Steps {
+        if at >= index.of.len { return null }
+        let r = index.of[at]
+        if r == NO_RUN or @as(usize, r) >= index.runs.len { return null }
+        let run = index.runs[r]
+        let head = if run.open { at == @max(run.start, first) } else { at == run.start }
+        return Steps{ run = r, start = run.start, end = run.end, head, open = run.open }
+    }
+
+    // The version entry `at`'s row is measured at: its entry's, and how its steps' foldout has it
+    // draw (none, its step, the heading, the heading and its step), so the list measures it again
+    // when the foldout opens or closes, or older rows load above its heading.
+    fn get_row_version { entries: []client::Entry, index: StepIndex, at: usize, first: usize } -> u32 {
+        let e = entries[at]
+        let s = find_steps{ index, at, first } ifnull { return e.version *% 8 }
+        let role: u32 = if s.head { if s.open { 4 } else { 3 } } else { 2 }
+        return e.version *% 8 +% role
+    }
+
+    // A key for approval `number` of agent `agent` in index_steps' tally, of `kind`.
+    fn make_tally_key { kind: u64, agent: u32, number: u32 } -> u64 {
+        return kind ^ (@as(u64, agent & 0xFFFF) << 32) ^ @as(u64, number)
+    }
+
+    // A key for a name or a path in index_steps' tally, of `kind` (its top byte the kind's).
+    fn make_name_key { kind: u64, name: []u8 } -> u64 {
+        return (kind & 0xFF00000000000000) | (@hash(name) & 0x00FFFFFFFFFFFFFF)
+    }
+
+    // The runs of a transcript's steps made again, as `entries` are now, into `of` and `runs`
+    // (StepIndex's), each entry looked at a few times however long its run. A run's foldout is open
+    // where any of its entries' looks says so (SHOWN_STEPS in `shown`), and the mark is put on its
+    // first entry alone: two runs that join are open if either was. `tally`: scratch, the
+    // approvals asked and called for, and the files a run read and edited.
+    fn index_steps { entries: []client::Entry, shown: []mut u8, mut of: list::List(u32, heap::Heap), mut runs: list::List(Run, heap::Heap), mut tally: map::Map(u64, u32, heap::Heap) } -> ! {
+        list::clear{ list = &of }
+        list::clear{ list = &runs }
+        map::clear{ m = &tally }
+        // Each approval by its agent and number, and those a call asks for.
+        for e at k in entries {
+            if e.kind == client::Kind::approval { try map::put{ m = &tally, key = make_tally_key{ kind = TALLY_ASKED, agent = e.agent, number = e.item }, value = @as(u32, k) } }
+            if let call = e.tool { if call.approval != 0 { try map::put{ m = &tally, key = make_tally_key{ kind = TALLY_CALLS, agent = e.agent, number = call.approval }, value = 1 } } }
+        }
+        try list::reserve{ list = &of, extra = entries.len }
+        let mut k: usize = 0
+        while k < entries.len {
+            if not is_step{ e = entries[k] } {
+                try list::push{ list = &of, item = NO_RUN }
+                k = k + 1
+                continue
+            }
+            let start = k
+            let mut end = k + 1
+            while end < entries.len and joins_steps{ entries, at = end } { end = end + 1 }
+            let r = @as(u32, runs.len)
+            let mut open = false
+            for i in start..end {
+                try list::push{ list = &of, item = r }
+                if i < shown.len and shown[i] & SHOWN_STEPS != 0 {
+                    open = true
+                    shown[i] = shown[i] & ~SHOWN_STEPS
+                }
+            }
+            if open and start < shown.len { shown[start] = shown[start] | SHOWN_STEPS }
+            let sum = try sum_steps{ entries, start, end, &tally }
+            try list::push{ list = &runs, item = Run{ start, end, open, sum } }
+            k = end
+        }
+    }
+
+    // What the run of steps from `start` to `end` did, as its entries say (StepsSummary, but for
+    // what a frame knows: get_steps_summary). `tally`: index_steps', the approvals by number
+    // already in it; the run's files and pairs are added and taken out again.
+    fn sum_steps { entries: []client::Entry, start: usize, end: usize, mut tally: map::Map(u64, u32, heap::Heap) } -> !StepsSummary {
+        let mut sum = StepsSummary{ .. }
+        let mut keys = list::new(u64){ realloc = heap::alloc, heap = tally.heap }
+        defer list::free{ list = &keys }
+        for k in start..@min(end, entries.len) {
+            let e = entries[k]
+            if e.kind == client::Kind::reasoning {
+                sum.thought = sum.thought + 1
+                if not e.whole { sum.thinking = k }
+            } else if let a = e.approval {
+                sum.answers = sum.answers + 1
+                if a.answer == proto::Answer::deny and a.kind != proto::ApprovalKind::plan {
+                    let called = map::has{ m = tally, key = make_tally_key{ kind = TALLY_CALLS, agent = e.agent, number = e.item } }
+                    // One a call asks for counts as that call's denial; one no call asks for
+                    // pairs with a call of its tool's name denied with no approval (Codex's file
+                    // change asked before it started, then declined), the two counted once.
+                    let tool: []u8 = list::items{ list = a.tool }
+                    if called or not try take_pair{ &tally, &keys, mine = make_name_key{ kind = TALLY_DENIED, name = tool }, other = make_name_key{ kind = TALLY_DECLINED, name = tool } } { sum.denied = sum.denied + 1 }
+                }
+            } else if let call = e.tool {
+                let summary: []u8 = list::items{ list = call.summary }
+                match call.kind {
+                    command => { sum.commands = sum.commands + 1 }
+                    file_read => { sum.reads = sum.reads + try count_new_files{ &tally, &keys, kind = TALLY_READ, paths = summary } }
+                    file_edit => { sum.edits = sum.edits + try count_new_files{ &tally, &keys, kind = TALLY_EDIT, paths = summary } }
+                    search => { sum.searches = sum.searches + 1 }
+                    web => { sum.web = sum.web + 1 }
+                    sub_agent => { sum.agents = sum.agents + 1 }
+                    else => { sum.tools = sum.tools + 1 }
+                }
+                if call.state == client::ToolState::failed { sum.failed = sum.failed + 1 }
+                if call.state == client::ToolState::denied {
+                    let name: []u8 = list::items{ list = call.name }
+                    if call.approval == 0 {
+                        if not try take_pair{ &tally, &keys, mine = make_name_key{ kind = TALLY_DECLINED, name }, other = make_name_key{ kind = TALLY_DENIED, name } } { sum.denied = sum.denied + 1 }
+                    } else if not is_answered_no{ entries, tally, agent = e.agent, number = call.approval } {
+                        sum.denied = sum.denied + 1
+                    }
+                }
+                if call.state == client::ToolState::running { sum.live = k }
+            }
+        }
+        if end < entries.len {
+            let from = entries[start].time
+            let to = entries[end].time
+            if from > 0 and to >= from { sum.took = to - from }
+        }
+        for key in list::items{ list = keys } { _ = map::remove{ m = &tally, key } }
+        return sum
+    }
+
+    // What run `run` did as its foldout says it in a frame (its summary from the index, and what
+    // the frame knows): thinking still coming while its agent's turn runs is the step in progress
+    // (its turn's state looked up only then: `agents`, `thread`); whether a call in progress
+    // waits for its approval; the step in progress's time so far at `now`.
+    fn get_steps_summary { entries: []client::Entry, agents: []client::Agent, thread: u64, run: Run, now: u64 } -> StepsSummary {
+        let mut sum = run.sum
+        if sum.live == null {
+            if let k = sum.thinking {
+                let e = entries[k]
+                if get_turn_state{ entries, agents, thread, start = find_turn_start{ entries, at = k, turn = e.turn }, number = e.agent } == TurnState::running { sum.live = k }
+            }
+        }
+        let k = sum.live ifnull { return sum }
+        let e = entries[k]
+        sum.asking = e.kind == client::Kind::tool and is_call_asking{ entries, e }
+        sum.took = if e.time > 0 and now >= e.time { now - e.time } else { null }
+        return sum
+    }
+
+    // Whether agent `agent`'s approval `number` was answered no (a plan's too): a call it asked
+    // for, denied, counts as that approval (a plan kept planning not at all), not on its own.
+    fn is_answered_no { entries: []client::Entry, tally: map::Map(u64, u32, heap::Heap), agent: u32, number: u32 } -> bool {
+        let k = map::get{ m = tally, key = make_tally_key{ kind = TALLY_ASKED, agent, number } } ifnull { return false }
+        if @as(usize, k) >= entries.len { return false }
+        let a = entries[k].approval ifnull { return false }
+        return a.answer == proto::Answer::deny
+    }
+
+    // A denial of one side (`mine`) paired with one of the other (`other`) the run has left
+    // unpaired, by its tool's name: true, and the other's count one less; else false, and mine
+    // counted (its key kept in `keys`, taken out of the tally at the run's end).
+    fn take_pair { mut tally: map::Map(u64, u32, heap::Heap), mut keys: list::List(u64, heap::Heap), mine: u64, other: u64 } -> !bool {
+        let left = map::get{ m = tally, key = other } ifnull 0
+        if left > 0 {
+            try map::put{ m = &tally, key = other, value = left - 1 }
+            return true
+        }
+        let had = map::get{ m = tally, key = mine } ifnull 0
+        try map::put{ m = &tally, key = mine, value = had + 1 }
+        try list::push{ list = &keys, item = mine }
+        return false
+    }
+
+    // How many of the files `paths` names (a tool's summary: one path, or a file change's paths
+    // joined by ", ", a move as "from → to") the run hasn't counted yet, of `kind` (read, edited);
+    // each counted from then on (its key kept in `keys`).
+    fn count_new_files { mut tally: map::Map(u64, u32, heap::Heap), mut keys: list::List(u64, heap::Heap), kind: u64, paths: []u8 } -> !u32 {
+        let mut n: u32 = 0
+        let mut from: usize = 0
+        let mut i: usize = 0
+        while i <= paths.len {
+            let cut = i == paths.len or (paths[i] == ',' and i + 1 < paths.len and paths[i + 1] == ' ')
+            if not cut {
+                i = i + 1
+                continue
+            }
+            let mut path = paths[from..i]
+            // A move by where it came from.
+            for c at j in path {
+                if c == ' ' and j + 4 < path.len and path[j + 1..j + 4] == "→" {
+                    path = path[..j]
+                    break
+                }
+            }
+            if path.len > 0 {
+                let key = make_name_key{ kind, name = path }
+                if not map::has{ m = tally, key } {
+                    try map::put{ m = &tally, key, value = 1 }
+                    try list::push{ list = &keys, item = key }
+                    n = n + 1
+                }
+            }
+            i = i + 2
+            from = i
+        }
+        return n
+    }
+
+    // What a run of steps did, in words (its foldout's line): a phrase of each kind it has, in
+    // order, joined by commas, the first with a capital.
+    fn write_steps_line { mut ui: ui::Ui, sum: StepsSummary } -> []u8 {
+        let lang = ui.lang
+        let mut said: []u8 = ""
+        if sum.thought > 0 { said = tr::steps_thought_first{ lang } }
+        let counts: [8]u32 = [sum.commands, sum.reads, sum.edits, sum.searches, sum.web, sum.agents, sum.tools, sum.answers]
+        for n at i in counts {
+            if n == 0 { continue }
+            let first = said.len == 0
+            let count = @as(i64, n)
+            match i {
+                0 => { if first { ui::write_fmt{ &ui, text = tr::steps_commands_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_commands{ lang, count, _ } } } }
+                1 => { if first { ui::write_fmt{ &ui, text = tr::steps_reads_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_reads{ lang, count, _ } } } }
+                2 => { if first { ui::write_fmt{ &ui, text = tr::steps_edits_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_edits{ lang, count, _ } } } }
+                3 => { if first { ui::write_fmt{ &ui, text = tr::steps_searches_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_searches{ lang, count, _ } } } }
+                4 => { if first { ui::write_fmt{ &ui, text = tr::steps_web_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_web{ lang, count, _ } } } }
+                5 => { if first { ui::write_fmt{ &ui, text = tr::steps_agents_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_agents{ lang, count, _ } } } }
+                6 => { if first { ui::write_fmt{ &ui, text = tr::steps_tools_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_tools{ lang, count, _ } } } }
+                else => { if first { ui::write_fmt{ &ui, text = tr::steps_answers_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_answers{ lang, count, _ } } } }
+            }
+            let more = ui::take_text{ &ui }
+            if first {
+                said = more
+            } else {
+                ui::write_fmt{ &ui, text = tr::steps_join{ lang, said, more, _ } }
+                said = ui::take_text{ &ui }
+            }
+        }
+        return said
+    }
+
+    // The step in progress, in words (the foldout's line while it runs): what it does and to
+    // what, or that it waits for your approval.
+    fn write_steps_live { mut ui: ui::Ui, entries: []client::Entry, sum: StepsSummary } -> []u8 {
+        let lang = ui.lang
+        let at = sum.live ifnull { return "" }
+        let mut kind: []u8 = "thinking"
+        let mut title: []u8 = ""
+        let mut summary: []u8 = ""
+        if let call = entries[at].tool {
+            kind = if sum.asking { "asking" } else {
+                match call.kind { command => "command", file_read => "file_read", file_edit => "file_edit", search => "search", web => "web", sub_agent => "sub_agent", else => "other" }
+            }
+            title = get_tool_title{ &ui, tool = call.* }
+            summary = list::items{ list = call.summary }
+        }
+        ui::write_fmt{ &ui, text = tr::steps_running{ lang, kind, title, summary, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A run of steps' foldout as one line (a copy's, the accessibility tree's): its line (`line`,
+    // write_steps_line's or write_steps_live's), then how many failed and were denied and how long
+    // it took, each after a middle dot.
+    fn write_steps_text { mut ui: ui::Ui, sum: StepsSummary, line: []u8 } -> []u8 {
+        let lang = ui.lang
+        let mut said = line
+        if sum.failed > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_failed{ lang, count = @as(i64, sum.failed), _ } }
+            let failed = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, failed) }
+            said = ui::take_text{ &ui }
+        }
+        if sum.denied > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_denied{ lang, count = @as(i64, sum.denied), _ } }
+            let denied = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, denied) }
+            said = ui::take_text{ &ui }
+        }
+        if let ms = sum.took {
+            let took = write_duration{ &ui, ms }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, took) }
+            said = ui::take_text{ &ui }
+        }
+        return said
+    }
+
+    // A run of steps' foldout heading (begin_named_head's, "steps": a tab stop, a click, Enter or
+    // Space opens and closes it): its chevron, a list's checks (a circle of the info colour while
+    // a step runs), its line (`line`) muted and cut with dots, then on the right how many failed in
+    // the danger colour and were denied in the warning colour, and how long, muted. While a step
+    // runs with its time known, a frame is asked for at the next second, so its time goes on.
+    // Whether it was asked to open or close.
+    fn add_steps_head { mut ui: ui::Ui, steps: Steps, sum: StepsSummary, line: []u8 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = t.font_size * 0.85
+        let live = sum.live != null
+        let label = write_steps_text{ &ui, sum, line }
+        let head = begin_named_head{ &ui, name = "steps", label, shown = if steps.open { SHOWN_OPEN } else { 0 } }
+        let icon = if live { ui::lucide::loader_circle } else { ui::lucide::list_checks }
+        let icon_color = if live { get_head_color{ theme = t, hovered = head.hovered, color = t.info } } else { get_head_muted{ theme = t, head } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = icon_color }
+        ui::add_text{ &ui, text = line, style = ui::TextStyle{ size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if sum.failed > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_failed{ lang, count = @as(i64, sum.failed), _ } }
+            let failed = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = failed, style = ui::TextStyle{ size = small, color = get_head_color{ theme = t, hovered = head.hovered, color = t.danger }, .. }, box = ui::Box{ .. } }
+        }
+        if sum.denied > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_denied{ lang, count = @as(i64, sum.denied), _ } }
+            let denied = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = denied, style = ui::TextStyle{ size = small, color = get_head_color{ theme = t, hovered = head.hovered, color = t.warning }, .. }, box = ui::Box{ .. } }
+        }
+        if let ms = sum.took {
+            let took = write_duration{ &ui, ms }
+            ui::add_text{ &ui, text = took, style = ui::TextStyle{ size = small, color = get_head_muted{ theme = t, head }, .. }, box = ui::Box{ .. } }
+            if live { ui::ask_wake{ &ui, after = @as(f32, 1000 - ms % 1000) / 1000.0 } }
+        }
+        end_block_head{ &ui, head }
+        ui::add_tooltip{ &ui, anchor = head.id, text = tr::steps_tip{ lang } }
+        return head.toggled
+    }
+
+    // The rail an open foldout's steps hang on: a rule down from under the foldout's chevron, the
+    // steps in past it. Each step's row has its own piece of it, the rows touching, so it runs
+    // unbroken; end it with end_steps_rail.
+    struct Rail { outer: ui::Scope, inner: ui::Scope }
+
+    fn begin_steps_rail { mut ui: ui::Ui } -> Rail {
+        let t = ui.theme
+        let outer = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = RAIL_LEFT, .. }, gap = 0.0, .. }, .. } }
+        let inner = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = RAIL_IN, top = 1.0, bottom = 1.0, .. }, gap = 0.0,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ left = t.border_width, .. }, ..
+        }, .. } }
+        return Rail{ outer, inner }
+    }
+
+    fn end_steps_rail { mut ui: ui::Ui, rail: Rail } {
+        ui::end{ &ui, scope = rail.inner }
+        ui::end{ &ui, scope = rail.outer }
     }
 
     // An agent's program as the group's heading names it ("Claude", "Codex").

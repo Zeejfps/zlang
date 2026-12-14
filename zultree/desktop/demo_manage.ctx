@@ -18,7 +18,7 @@
 //  - Project settings: zlang's, with scripts, a codex program and variables; a save and a slot's
 //    removal are taken.
 
-use std::{alloc, heap, list, slice}
+use std::{alloc, heap, json, list, slice}
 
 namespace desk {
     // A version of a demo role: its project and role, its number, how long before now it was
@@ -212,7 +212,9 @@ namespace desk {
     }
 
     // Thread 12's transcript, "zultree: connections": its Claude 1 runs turn 4 (end_demo_turn's),
-    // so a Stop of it names that turn (the archive dialog's).
+    // so a Stop of it names that turn (the archive dialog's). It has read conn.ctx and searched for
+    // the pairing code, and runs the server's tests, started 12 seconds before now: its foldout of
+    // steps says that step live (PLAN.md §6.2; steps.txt photographs it).
     fn add_demo_running { mut app: App } -> ! {
         let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
         let start = if app.now > HOUR_MS { app.now - HOUR_MS } else { 0 }
@@ -221,7 +223,12 @@ namespace desk {
             DemoEvent{ at = 0, event = proto::Event::agent_added{ agent = proto::Agent::claude, model = "opus", effort = "high", mode = proto::Mode::auto_edit, name = "", role = "", role_id = null, role_version = null, new_role = null } },
             DemoEvent{ at = 10, event = proto::Event::user_text{ text = "Pair devices with a code, and keep their tokens apart from the settings.", by = null, pictures = null } },
             DemoEvent{ at = 11, event = proto::Event::turn_started{ turn = 4 } },
-            DemoEvent{ at = 40, event = proto::Event::text_delta{ item = 1, text = "Reading `conn.ctx` and the pairing code first." } },
+            DemoEvent{ at = 40, event = proto::Event::text{ item = 1, text = "Reading `conn.ctx` and the pairing code first." } },
+            DemoEvent{ at = 44, event = proto::Event::tool_started{ item = 2, id = "r2", name = "Read", kind = proto::ToolKind::file_read, input = json::Raw{ text = "{\"file_path\":\"C:/dev/zlang-pool/5/zultree/server/src/conn.ctx\"}" } } },
+            DemoEvent{ at = 45, event = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"1\\tuse std::{Mem, Net, list}\\n2\\n3\\tnamespace conn {\"" }, failed = false, exit_code = null } },
+            DemoEvent{ at = 50, event = proto::Event::tool_started{ item = 3, id = "r3", name = "Grep", kind = proto::ToolKind::search, input = json::Raw{ text = "{\"pattern\":\"pair_code\",\"path\":\"zultree/server\"}" } } },
+            DemoEvent{ at = 51, event = proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"zultree/server/src/pair.ctx\\nzultree/server/src/conn.ctx\"" }, failed = false, exit_code = null } },
+            DemoEvent{ at = 3588, event = proto::Event::tool_started{ item = 4, id = "r4", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test zultree/server\",\"description\":\"Run the server's tests\"}" } } },
         ]
         for e in events {
             d.n = d.n + 1

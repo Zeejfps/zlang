@@ -37,6 +37,12 @@ namespace blocks {
         return true
     }
 
+    // Every foldout of thread 9's steps opened, then frames until the transcript settles.
+    fn unfold { mut p: Pane, mut app: desk::App } {
+        open_steps{ &app, thread = desk::ThreadRef{ id = 9, .. } }
+        settle{ &p, &app }
+    }
+
     fn is_open { ui: ui::Ui, label: []u8 } -> bool {
         let n = find_labeled{ ui, label } ifnull { return false }
         return n.flags & ui::NODE_OPEN != 0
@@ -114,6 +120,7 @@ namespace blocks {
         try add_events{ &app, events = events[..], agents = agents[..] }
         let mut p = try make_pane{ heap = &h, height = 900 }
         settle{ &p, &app }
+        unfold{ &p, &app }
         @expect(&t, find_labeled{ ui = p.ui, label = RUN_LABEL } != null and not is_open{ ui = p.ui, label = RUN_LABEL })
         @expect(&t, has_shape{ ui = p.ui, text = "Command" } and has_shape{ ui = p.ui, text = "make test" } and has_shape{ ui = p.ui, text = "exit 2" })
         @expect(&t, not has_shape{ ui = p.ui, text = "ok 1" })
@@ -170,6 +177,7 @@ namespace blocks {
         let mut p = try make_pane{ heap = &h, height = 900 }
         ui::set_theme{ ui = &p.ui, theme = desk::make_zultree_light{} }
         settle{ &p, &app }
+        unfold{ &p, &app }
         let th = p.ui.theme
         @expect(&t, find_text_color{ ui = p.ui, text = "1 line" } == th.text_muted)
         @expect(&t, find_text_color{ ui = p.ui, text = "denied" } == th.warning)
@@ -346,6 +354,7 @@ namespace blocks {
             let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
             @expect(&t, view.rows.pinned)
         }
+        unfold{ &p, &app }
         let label = "Command make (Done)"
         let before = find_labeled{ ui = p.ui, label } ifnull { return }
         @require(&t, click{ &p, &app, label })
@@ -394,6 +403,7 @@ namespace blocks {
         try add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
         let mut p = try make_pane{ heap = &h, height = 300 }
         settle{ &p, &app }
+        unfold{ &p, &app }
         let label = "Command make (Running)"
         @require(&t, click{ &p, &app, label })
         @expect(&t, is_open{ ui = p.ui, label })
@@ -407,7 +417,7 @@ namespace blocks {
         }
         let moved = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @expect(&t, moved.from == 0)
-        @expect(&t, list::items{ list = moved.shown }[99] == desk::SHOWN_OPEN)
+        @expect(&t, list::items{ list = moved.shown }[99] == desk::SHOWN_STEPS | desk::SHOWN_OPEN)
         // and back down to it, still open
         _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::end, mods = 0 }
         ui::set_focus{ ui = &p.ui, id = ui::make_id{ ui = p.ui, name = "transcript" } }
@@ -457,6 +467,7 @@ namespace blocks {
         try add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
         let mut p = try make_pane{ heap = &h, height = 300 }
         settle{ &p, &app }
+        unfold{ &p, &app }
         let label = "Command make (Running)"
         let before = find_labeled{ ui = p.ui, label } ifnull { return }
         _ = ui_test::move_pointer{ ui = &p.ui, x = before.rect.x + 4, y = before.rect.y + before.rect.h / 2 }
@@ -497,13 +508,17 @@ namespace blocks {
         let mut p = try make_pane{ heap = &h, height = 300 }
         settle{ &p, &app }
         let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
-        list::items{ list = view.shown }[0] = desk::SHOWN_OPEN | desk::SHOWN_ALL
+        list::items{ list = view.shown }[0] = desk::SHOWN_STEPS | desk::SHOWN_OPEN | desk::SHOWN_ALL
+        view.rows_ok = false
         ui::pin_rows{ rows = &view.rows }
         settle{ &p, &app }
         @require(&t, find_labeled{ ui = p.ui, label = "show all" } != null)
         @require(&t, click{ &p, &app, label = "show all" })
+        // its foldout's heading at the top, the block's right under it
+        let fold = find_labeled{ ui = p.ui, label = "Ran 1 command" } ifnull { return }
         let head = find_labeled{ ui = p.ui, label = "Command make (Done)" } ifnull { return }
-        @expect(&t, head.rect.y >= 0 and head.rect.y < 60)
+        @expect(&t, fold.rect.y >= 0 and fold.rect.y < 60)
+        @expect(&t, head.rect.y > fold.rect.y and head.rect.y < fold.rect.y + 40)
         @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 1000 lines" } or has_shape{ ui = p.ui, text = "ok 1" })
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
@@ -531,7 +546,8 @@ namespace blocks {
         p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
         settle{ &p, &app }
         let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
-        list::items{ list = view.shown }[0] = desk::SHOWN_OPEN
+        list::items{ list = view.shown }[0] = desk::SHOWN_STEPS | desk::SHOWN_OPEN
+        view.rows_ok = false
         settle{ &p, &app }
         // the transcript's 20 units of padding each side
         let right = 220 - 20

@@ -686,6 +686,119 @@ tool-outcome-hits = { $hits ->
     [one] { $hits } hit
    *[other] { $hits } hits
 }
+## An agent's steps (its thinking and tool calls one after another) as one foldout: its line
+## says what they did, each kind of step a phrase, joined by commas; the first phrase is the
+## `-first` message, with a capital.
+steps-thought-first = Thought
+steps-thought = thought
+# @arg count: i64
+steps-commands-first = { $count ->
+    [one] Ran { $count } command
+   *[other] Ran { $count } commands
+}
+# @arg count: i64
+steps-commands = { $count ->
+    [one] ran { $count } command
+   *[other] ran { $count } commands
+}
+# @arg count: i64
+steps-reads-first = { $count ->
+    [one] Read { $count } file
+   *[other] Read { $count } files
+}
+# @arg count: i64
+steps-reads = { $count ->
+    [one] read { $count } file
+   *[other] read { $count } files
+}
+# @arg count: i64
+steps-edits-first = { $count ->
+    [one] Edited { $count } file
+   *[other] Edited { $count } files
+}
+# @arg count: i64
+steps-edits = { $count ->
+    [one] edited { $count } file
+   *[other] edited { $count } files
+}
+# @arg count: i64
+steps-web-first = { $count ->
+    [one] Fetched { $count } page
+   *[other] Fetched { $count } pages
+}
+# @arg count: i64
+steps-web = { $count ->
+    [one] fetched { $count } page
+   *[other] fetched { $count } pages
+}
+# @arg count: i64
+steps-agents-first = { $count ->
+    [one] Ran { $count } sub-agent
+   *[other] Ran { $count } sub-agents
+}
+# @arg count: i64
+steps-agents = { $count ->
+    [one] ran { $count } sub-agent
+   *[other] ran { $count } sub-agents
+}
+# @arg count: i64
+steps-tools-first = { $count ->
+    [one] Used { $count } tool
+   *[other] Used { $count } tools
+}
+# @arg count: i64
+steps-tools = { $count ->
+    [one] used { $count } tool
+   *[other] used { $count } tools
+}
+# @arg count: i64
+steps-answers-first = { $count ->
+    [one] Answered { $count } approval
+   *[other] Answered { $count } approvals
+}
+# @arg count: i64
+steps-answers = { $count ->
+    [one] answered { $count } approval
+   *[other] answered { $count } approvals
+}
+# @arg count: i64
+steps-searches-first = { $count ->
+    [one] Searched once
+   *[other] Searched { $count } times
+}
+# @arg count: i64
+steps-searches = { $count ->
+    [one] searched once
+   *[other] searched { $count } times
+}
+# Two phrases joined.
+# @arg said: []u8
+# @arg more: []u8
+steps-join = { $said }, { $more }
+# How many steps failed, and how many were denied, after the line, in their colours.
+# @arg count: i64
+steps-failed = { $count } failed
+# @arg count: i64
+steps-denied = { $count } denied
+# The step in progress while the turn runs, in place of the line: what it does and what to
+# ($kind: command, file_read, file_edit, search, web, sub_agent, thinking, asking; any other tool
+# by its $title).
+# @arg kind: []u8
+# @arg title: []u8
+# @arg summary: []u8
+steps-running = { $kind ->
+    [command] Running { $summary }…
+    [file_read] Reading { $summary }…
+    [file_edit] Editing { $summary }…
+    [search] Searching { $summary }…
+    [web] Fetching { $summary }…
+    [sub_agent] Running a sub-agent: { $summary }…
+    [thinking] Thinking…
+    [asking] Waiting for your approval: { $summary }
+   *[other] Using { $title }…
+}
+# The foldout's tooltip.
+steps-tip = Show or hide each step
 
 ## Changes and Todos: the thread they follow.
 follow-label = Follows the focused thread tab:

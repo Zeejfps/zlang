@@ -1,0 +1,86 @@
+# An agent's steps as one foldout (PLAN.md §6.2): the pictures of the demo's thread 9 at about the
+# size of a thread tab on a laptop, 910 by 1050 units, the Todos, Changes and Threads tabs closed
+# so the thread's tab has it all. It names no node by its words (a foldout's label is its line), so
+# it runs in every language and palette; run it once each, renaming the pictures after each run
+# (zultree-steps-NAME-dark.png, -light, -en-XA):
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --size 910x1050 --app-data DIR --script zultree/desktop/steps.txt
+#   (then again with --theme light, and with --lang en-XA)
+#
+# steps-running.txt makes the running one, of thread 12. The pictures go to
+# ui/out/zultree-steps-*.png.
+
+frames 10
+
+# The thread's tab alone: Todos, Changes and Threads closed, each by the first item (Close) of its
+# group's menu, the ⋮ at the group's right end (a place no language moves).
+move 892 702
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 3
+move 892 46
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 3
+move 256 46
+frames 1
+down
+frames 1
+up
+frames 3
+key down
+frames 1
+key enter
+frames 6
+
+# Folded: Claude 1's first turn from the top, its thinking and read one line ("Thought, read 1
+# file", how long), its answer, its command and edit another.
+move 450 500
+wheel 80
+frames 10
+shot ui/out/zultree-steps-folded.png
+
+# Open: both foldouts opened (the lower first, so the upper doesn't move it), each step a row on
+# its foldout's rail: the thinking by its first line, the read, the command, the edit.
+move 160 753
+frames 1
+down
+frames 1
+up
+frames 6
+move 160 400
+frames 1
+down
+frames 1
+up
+frames 6
+move 20 600
+frames 2
+shot ui/out/zultree-steps-open.png
+
+# With a failure: Codex 2's turn 2, its command that failed and its edit denied (and the denial
+# answered) one foldout that counts them in their colours; opened, the rows say how each ended.
+move 450 500
+wheel -14
+frames 8
+move 160 626
+frames 1
+down
+frames 1
+up
+frames 6
+move 20 600
+frames 2
+shot ui/out/zultree-steps-failure.png

@@ -113,6 +113,16 @@ namespace ui {
         return it
     }
 
+    // The id of the topmost region of the last finished frame at (`x`, `y`), device pixels: what a
+    // press or a release there was over, judged at its own place (get_press_point,
+    // get_release_point) rather than where the frame's pointer ended. NO_ID over none, and behind
+    // a modal tree.
+    fn get_hit_at { ui: Ui, x: i32, y: i32 } -> Id {
+        let top = interact::find_topmost{ ui, x, y }
+        if top == tree::NONE { return NO_ID }
+        return ui.emit.hits[top].id
+    }
+
     // What the pointer is over this frame (what `Interaction.hovered` answers): NO_ID while another
     // widget holds the pointer. A widget made of parts with ids of their own (the multi-line
     // editor: its box, its scroll region, its text) is pressed as one through `press_over` with it.

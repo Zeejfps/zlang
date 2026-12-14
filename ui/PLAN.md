@@ -3250,7 +3250,12 @@ A package of its own at the repository's root, `l10n/`, because programs without
   along its foot, over the rule, in the focus ring's colour when its group is focused and the
   strong border's when not; a hovered tab takes the hover fill. Each tab has its label, an
   optional dot (a colour), and a close button on hover and
-  on the shown tab (Lucide's `x` at 12 units in a 20-unit square). A program may put a button
+  on the shown tab (Lucide's `x` at 12 units in a 20-unit square). A middle click on a tab
+  closes it as its close button does (a tab the program said is not closable stays; one marked
+  `keep_dock_tab_hidden` is hidden): its press and its release each over the same tab, its close
+  button included, each judged where its event came (`get_press_point`, `get_release_point`,
+  `get_hit_at`), so a press over one tab and a release over another in one frame's input close
+  neither. It holds no pointer and never starts a drag, which is the left button's. A program may put a button
   right after a group's tabs (`set_dock_strip_button{ &ui, &dock, icon, tip }` in a `tab` step:
   zultree's "+", a new thread): it sits in the row right after the tabs while they fit with it,
   and outside the row, before ▾, while they do not. It is a tab stop: a click, or Enter or Space
@@ -3397,6 +3402,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
   dots, its dot and close button whole, its tooltip the whole label, the ghost tab and the drag's
   card held alike, the row's range and the tab shown brought into view by the held widths, the ▾
   list's most; goldens `dock-long-1x`, `-1.5x`); both menus;
+  a tab's middle click (`ui/tests/dock/middle.ctx`: closed shown or not, kept when it cannot
+  close, hidden when marked, a middle press moved across the dock dragging nothing);
   Ctrl+Tab and Ctrl+W; a splitter between groups; a panel's scroll offset kept through a move;
   all at scales 1 and 1.5; and in `en-XA`.
 

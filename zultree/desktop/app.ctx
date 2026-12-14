@@ -12,7 +12,7 @@
 // window, which has no menu bar, takes the same strokes itself; the dock takes Ctrl+Tab,
 // Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
 
-use std::{Mem, heap, list, sync}
+use std::{Mem, heap, list, map, sync}
 
 namespace desk {
     const NAME_ROOM: usize = 64
@@ -85,11 +85,24 @@ namespace desk {
         // `seen_buttons` and `buttons_before`: which of that card's buttons each of those frames
         // drew whole in view, each by its own rectangle (approvals.ctx's KEY_BUTTON_*).
         keyed: KeyedCard = KeyedCard{ .. }, seen_card: u32 = 0, seen_before: u32 = 0, seen_buttons: u8 = 0, buttons_before: u8 = 0, guard_card: u32 = 0,
+        // Its steps' runs (transcript.ctx's index_steps), made again with its rows (index_view):
+        // each entry's run (`run_of`) and the runs; `tally`, index_steps' scratch. Its rows are
+        // `keys` (every entry's that has one, a folded run's first alone, in order) from `first`
+        // on, the rows loaded, whose first is entry `from`. `steps_focus`: the foldout heading
+        // that has the keyboard focus, by its run's first entry and its row's entry, which the
+        // focus follows to the row its heading moves to (runs joined, older rows loaded).
+        run_of: list::List(u32, heap::Heap), runs: list::List(Run, heap::Heap), tally: map::Map(u64, u32, heap::Heap), first: usize = 0,
+        steps_focus: ?StepsFocus = null,
     }
 
-    // A block's look asked to change by a click (EntryAct::toggle): entry `entry`'s `flag`, its row
-    // `top` pixels below the view's top when it was clicked.
-    struct Toggle { entry: usize, flag: u8, top: i32 }
+    // The foldout heading that has the keyboard focus (TranscriptView.steps_focus): its run's
+    // first entry, and the entry whose row draws it.
+    struct StepsFocus { entry: usize, row: usize }
+
+    // A block's look asked to change by a click (EntryAct::toggle, EntryAct::fold): entry `at`'s
+    // `flag` (a foldout's is its run's first entry's), by a click in entry `entry`'s row, `top`
+    // pixels below the view's top when it was clicked.
+    struct Toggle { entry: usize, at: usize, flag: u8, top: i32 }
     const NO_DOC: u32 = 4294967295
 
     // A change of agent `agent`'s model, effort or mode asked in `thread` while its turn `turn`
@@ -372,6 +385,9 @@ namespace desk {
             list::free{ list = &gone.shown }
             list::free{ list = &gone.queued }
             list::free{ list = &gone.keys }
+            list::free{ list = &gone.run_of }
+            list::free{ list = &gone.runs }
+            map::free{ m = &gone.tally }
             list::free{ list = &gone.docs }
             list::free{ list = &gone.doc_of }
             let items = list::items{ list = app.views }

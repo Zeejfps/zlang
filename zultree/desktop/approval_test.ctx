@@ -36,6 +36,12 @@ namespace approval_cards {
         return true
     }
 
+    // Every foldout of thread 4's steps opened (answered cards are steps), then two frames.
+    fn unfold { mut p: Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        open_steps{ &app, thread = desk::ThreadRef{ id = 4, .. } }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+    }
+
     fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
         let n = find_labeled{ ui, label } ifnull { return false }
         return n.flags & ui::NODE_DISABLED == 0
@@ -100,6 +106,7 @@ namespace approval_cards {
         @expect(&t, not is_enabled{ ui = p.ui, label = "allow once" })
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true}}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
+        unfold{ &p, &app, &mailbox, &mem }
         @expect(&t, has_shape{ ui = p.ui, text = "Allowed once" })
         @expect(&t, find_labeled{ ui = p.ui, label = "allow once" } == null)
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
@@ -128,6 +135,7 @@ namespace approval_cards {
         @expect(&t, app.deny.thread == desk::ThreadRef{ id = 0, .. })
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"not that\",\"told\":false}}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
+        unfold{ &p, &app, &mailbox, &mem }
         // Answered: one line, how in a few words and what; opened, the card and its answer whole.
         @expect(&t, has_shape{ ui = p.ui, text = "Denied" } and has_shape{ ui = p.ui, text = "git status --short" })
         @expect(&t, not has_shape{ ui = p.ui, text = "Denied: not that (Codex takes no message with a refusal: it wasn't told why.)" })
@@ -170,6 +178,7 @@ namespace approval_cards {
         @expect(&t, sent == "{\"type\":\"answer\",\"request\":1,\"thread\":4,\"approval\":1,\"answer\":\"once\",\"mode\":\"auto_edit\"}\n")
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"}}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
+        unfold{ &p, &app, &mailbox, &mem }
         // Its line says it in a few words, the plan by its heading; opened, whole.
         @expect(&t, has_shape{ ui = p.ui, text = "Approved, then Auto-edit" } and has_shape{ ui = p.ui, text = "Plan" })
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "Approved, then Auto-edit · Plan" })
@@ -357,6 +366,7 @@ namespace approval_cards {
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}}]}" }
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
+        unfold{ &p, &app, &mailbox, &mem }
         // Answered here: no word of where.
         @expect(&t, has_shape{ ui = p.ui, text = "Allowed once" })
         // The next: Alt+D opens its Deny…, its field focused.
@@ -419,6 +429,7 @@ namespace approval_cards {
         try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
         let mut p = try make_tall_pane{ heap = &h, height = 1400 }
         step{ &p, &app, &mailbox, &mem, count = 4 }
+        unfold{ &p, &app, &mailbox, &mem }
         // Each a line: how in a few words, where from.
         @expect(&t, has_shape{ ui = p.ui, text = "Allowed once (on Device 2)" })
         @expect(&t, has_shape{ ui = p.ui, text = "Allowed by an earlier allow" })
@@ -467,6 +478,7 @@ namespace approval_cards {
         try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
         let mut p = try make_tall_pane{ heap = &h, height = 1400 }
         step{ &p, &app, &mailbox, &mem, count = 5 }
+        unfold{ &p, &app, &mailbox, &mem }
         @expect(&t, has_shape{ ui = p.ui, text = "waiting for you" })
         @expect(&t, has_shape{ ui = p.ui, text = "Showing 30 of 50 lines" } and has_shape{ ui = p.ui, text = "echo line 30" } and not has_shape{ ui = p.ui, text = "echo line 31" })
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "show all" })
@@ -676,7 +688,7 @@ namespace approval_cards {
         for i in 0..20 { try client::add_text{ text = &ev, bytes = if i > 0 { "\\necho step" } else { "echo step" } } }
         try client::add_text{ text = &ev, bytes = "\",\"input\":{},\"patterns\":[]}}]}" }
         try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = list::items{ list = ev } }
-        let mut p = try make_pane{ heap = &h }
+        let mut p = try make_tall_pane{ heap = &h, height = 740 }
         step{ &p, &app, &mailbox, &mem, count = 5 }
         // The card's top near the view's top, its buttons below the view.
         let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 4, .. } } ifnull { return }
@@ -945,6 +957,7 @@ namespace approval_cards {
         try add_followed_4{ &app, &mailbox, &mem, agent = "claude", events = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"#!/bin/sh\\necho hi\",\"input\":{},\"patterns\":[]}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"told\":true}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":2,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"Preamble\\n\\n# Actual plan\",\"input\":{},\"patterns\":[]}},{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"deny\",\"told\":true}}]}" }
         let mut p = try make_pane{ heap = &h }
         step{ &p, &app, &mailbox, &mem, count = 5 }
+        unfold{ &p, &app, &mailbox, &mem }
         // lines: as the card's line shows them, and so copied
         @expect(&t, find_labeled{ ui = p.ui, label = "Denied · #!/bin/sh" } != null)
         @expect(&t, find_labeled{ ui = p.ui, label = "Kept planning · Actual plan" } != null)
@@ -976,6 +989,7 @@ namespace approval_cards {
         // answered, reopened: the same
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"told\":true}}]}" }
         step{ &p, &app, &mailbox, &mem, count = 3 }
+        unfold{ &p, &app, &mailbox, &mem }
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "Denied · Run a script" })
         step{ &p, &app, &mailbox, &mem, count = 2 }
         let answered = copy_all{ &p, &app, &mailbox, &mem, at = "Claude wants to use mcp__sh__run" }
@@ -1008,6 +1022,7 @@ namespace approval_cards {
         try add_followed_4{ &app, &mailbox, &mem, agent = "codex", events = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"make\",\"input\":{\"command\":\"make\",\"cwd\":\"C:/w\",\"actions\":[\"make all\"]},\"patterns\":[]}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}}]}" }
         let mut p = try make_pane{ heap = &h }
         step{ &p, &app, &mailbox, &mem, count = 4 }
+        unfold{ &p, &app, &mailbox, &mem }
         // Opened: all of it, in the order it shows.
         @require(&t, click{ &p, &app, &mailbox, &mem, label = "Cancelled by a Stop · make" })
         step{ &p, &app, &mailbox, &mem, count = 2 }

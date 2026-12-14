@@ -1,0 +1,605 @@
+// An agent's steps as one foldout (transcript.ctx, PLAN.md §6.2): consecutive thinking, tool calls
+// and answered approvals of a turn one foldout, folded at first, its line saying what they did and
+// how many failed and were denied in their colours; the agent's text splitting the runs; a
+// waiting approval and an error in the open, never in a fold; the step in progress said live
+// while the turn runs; folded and unfolded by a click, Enter and Space, its heading held under
+// the pointer; a copy of a folded foldout its line, of an open one its rows; Show the call
+// opening the fold; a run longer than the rows loaded, its heading on the first loaded and moved
+// up as older rows load; the hover's contrast in both palettes; the test language.
+
+use std::{Mem, Test, alloc, heap, json, list, map}
+
+namespace steps {
+    const THREAD: desk::ThreadRef = desk::ThreadRef{ id = 9, .. }
+
+    fn read_tool { item: u32, id: []u8, path: []u8 } -> proto::Event {
+        return proto::Event::tool_started{ item, id, name = "Read", kind = proto::ToolKind::file_read, input = json::Raw{ text = path } }
+    }
+
+    // Claude 1's turn: it thinks, reads a.txt, runs make (exit 2) and ls (exit 0), says "middle",
+    // searches, and is denied rm x; then says "end".
+    fn add_two_runs { mut app: desk::App } -> ! {
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            proto::Event::reasoning{ item = 1, text = "**Plan**\nRead first." },
+            read_tool{ item = 2, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 3, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } },
+            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"bad\"" }, failed = true, exit_code = 2 },
+            proto::Event::tool_started{ item = 4, id = "c", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ls\"}" } },
+            proto::Event::tool_ended{ item = 4, output = json::Raw{ text = "\"x\"" }, failed = false, exit_code = 0 },
+            proto::Event::text{ item = 5, text = "middle" },
+            proto::Event::tool_started{ item = 6, id = "d", name = "Grep", kind = proto::ToolKind::search, input = json::Raw{ text = "{\"pattern\":\"todo\"}" } },
+            proto::Event::tool_ended{ item = 6, output = json::Raw{ text = "\"a:1\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 7, id = "e", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm x\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "e", why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
+            proto::Event::tool_ended{ item = 7, output = json::Raw{ text = "\"denied\"" }, failed = true, exit_code = null },
+            proto::Event::text{ item = 8, text = "end" },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+    }
+
+    // The runs of a transcript's entries, as a view indexes them, its foldouts as `open` says.
+    struct Indexed { of: list::List(u32, heap::Heap), runs: list::List(desk::Run, heap::Heap) }
+
+    fn index_entries { heap: *mut heap::Heap, entries: []client::Entry, open: bool } -> !Indexed {
+        let mut of = list::new(u32){ realloc = heap::alloc, heap }
+        let mut runs = list::new(desk::Run){ realloc = heap::alloc, heap }
+        let mut tally = map::make(u64, u32){ realloc = heap::alloc, heap }
+        let shown = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = entries.len }
+        if open { for &x in shown { x = desk::SHOWN_STEPS } }
+        try desk::index_steps{ entries, shown, &of, &runs, &tally }
+        return Indexed{ of, runs }
+    }
+
+    fn get_index { ix: Indexed } -> desk::StepIndex {
+        return desk::StepIndex{ of = list::items{ list = ix.of }, runs = list::items{ list = ix.runs } }
+    }
+
+    fn get_entries { app: desk::App } -> []client::Entry {
+        let tr = client::find_transcript{ client = desk::get_client{ app, server = 0 }, thread = 9 } ifnull { return [] }
+        return list::items{ list = tr.entries }
+    }
+
+    const FIRST_LINE: []u8 = "Thought, ran 2 commands, read 1 file"
+    const SECOND_LINE: []u8 = "Ran 1 command, searched once, answered 1 approval"
+
+    // The runs: the thinking, the read and the commands one; the text after them ends it; the
+    // search, the call denied and its answered approval the next. Each says what it did, its
+    // failures and denials counted in their colours; the steps' own rows are not drawn; the text
+    // between shows.
+    #test
+    fn runs_are_split_by_the_agents_text_and_count_their_failures { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_runs{ &app }
+        let entries = get_entries{ app }
+        @require(&t, entries.len == 9)
+        // entries: thinking, read, make, ls, "middle", grep, rm x, its approval, "end"
+        let ix = try index_entries{ heap = &h, entries, open = false }
+        let index = get_index{ ix }
+        // folded, a run's first entry heads it, the others have no row
+        let first = desk::find_steps{ index, at = 2, first = 0 } ifnull { return }
+        @expect(&t, first.start == 0 and first.end == 4 and not first.head and not first.open)
+        @expect(&t, (desk::find_steps{ index, at = 0, first = 0 } ifnull first).head)
+        @expect(&t, desk::find_steps{ index, at = 4, first = 0 } == null)
+        let second = desk::find_steps{ index, at = 7, first = 0 } ifnull { return }
+        @expect(&t, second.start == 5 and second.end == 8 and index.runs.len == 2)
+        let sum = index.runs[0].sum
+        @expect(&t, sum.thought == 1 and sum.reads == 1 and sum.commands == 2 and sum.failed == 1 and sum.denied == 0 and sum.live == null)
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        ui::set_theme{ ui = &p.ui, theme = desk::make_zultree_light{} }
+        blocks::settle{ &p, &app }
+        let th = p.ui.theme
+        @expect(&t, has_shape{ ui = p.ui, text = FIRST_LINE } and has_shape{ ui = p.ui, text = SECOND_LINE })
+        // a failure is never hidden: counted, in the danger colour; a denial in the warning colour
+        @expect(&t, blocks::find_text_color{ ui = p.ui, text = "1 failed" } == th.danger)
+        @expect(&t, blocks::find_text_color{ ui = p.ui, text = "1 denied" } == th.warning)
+        // the text between the runs and after them shows; the steps' own rows don't
+        @expect(&t, has_shape{ ui = p.ui, text = "middle" } and has_shape{ ui = p.ui, text = "end" })
+        @expect(&t, not has_shape{ ui = p.ui, text = "exit 2" } and find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } == null)
+        // two foldouts, each closed
+        @expect(&t, find_labeled{ ui = p.ui, label = "Thought, ran 2 commands, read 1 file · 1 failed" } != null)
+        @expect(&t, not blocks::is_open{ ui = p.ui, label = "Thought, ran 2 commands, read 1 file · 1 failed" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // A denial is counted once: a call denied counts, its answered approval not again; an approval
+    // denied with no call in the run counts itself; a plan kept planning is no denial.
+    #test
+    fn a_denial_is_counted_once { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm x\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "a", why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"denied\"" }, failed = true, exit_code = null },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::network, tool = "WebFetch", summary = "example.com", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 2, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
+            proto::Event::approval{ approval = 3, kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 3, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let entries = get_entries{ app }
+        let ix = try index_entries{ heap = &h, entries, open = false }
+        let index = get_index{ ix }
+        @require(&t, entries.len == 4 and index.runs.len == 1 and index.runs[0].end == 4)
+        let sum = index.runs[0].sum
+        // the call and the host denied; the plan kept planning, not counted
+        @expect(&t, sum.denied == 2 and sum.answers == 3 and sum.commands == 1)
+    }
+
+    // A waiting approval is a card in the open, after the foldout its call is in; an error after
+    // it shows too. The foldout says the call waits; the call's row isn't drawn till it opens.
+    #test
+    fn a_waiting_approval_and_an_error_stay_out_of_the_fold { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            read_tool{ item = 1, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm x\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "b", why = null, sub_agent = null, root = null },
+            proto::Event::error{ text = "the model is overloaded" },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let entries = get_entries{ app }
+        // the approval waiting is no step: the run is the read and the call
+        let ix = try index_entries{ heap = &h, entries, open = false }
+        let index = get_index{ ix }
+        @expect(&t, not desk::is_step{ e = entries[2] } and index.runs.len == 1 and index.runs[0].end == 2)
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        blocks::settle{ &p, &app }
+        // the card's buttons and the error, in the open
+        @expect(&t, find_labeled{ ui = p.ui, label = "allow once" } != null and find_labeled{ ui = p.ui, label = "deny" } != null)
+        @expect(&t, has_shape{ ui = p.ui, text = "the model is overloaded" })
+        // the foldout says the step in progress waits; the call's row isn't drawn
+        @expect(&t, has_shape{ ui = p.ui, text = "Waiting for your approval: rm x" })
+        @expect(&t, find_labeled{ ui = p.ui, label = "Command rm x (Running)" } == null)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // While the turn runs: a command running is said live with how long so far (its entry's time
+    // to now), and a frame is asked for at the next second; thinking still coming is said so; the
+    // foldout stays folded.
+    #test
+    fn the_step_in_progress_is_said_live { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::turn_started{ turn = 1 },
+            read_tool{ item = 1, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ctxc test\"}" } },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
+        let es = list::items{ list = tr.entries }
+        @require(&t, es.len == 3)
+        // the command began at 10:00:00, now is 12.4 s on
+        es[2].time = 1797156000000
+        app.now = 1797156012400
+        list::items{ list = desk::find_client{ app = &app, server = 0 }.agents }[0].running = true
+        let mut p = try blocks::make_pane{ heap = &h, height = 600 }
+        blocks::settle{ &p, &app }
+        @expect(&t, has_shape{ ui = p.ui, text = "Running ctxc test…" } and has_shape{ ui = p.ui, text = "12s" })
+        // the next frame asked for when the count turns: 0.6 s on
+        let wake = p.d.requests.wake ifnull 0.0
+        @expect(&t, wake > 0.55 and wake < 0.65)
+        @expect(&t, find_labeled{ ui = p.ui, label = "Running ctxc test… · 12s" } != null and not blocks::is_open{ ui = p.ui, label = "Running ctxc test… · 12s" })
+        // done: the line says what the run did
+        let call = es[2].tool ifnull { return }
+        call.state = client::ToolState::done
+        call.exit_code = 0
+        es[2].version = es[2].version + 1
+        tr.changes = tr.changes + 1
+        blocks::settle{ &p, &app }
+        @expect(&t, has_shape{ ui = p.ui, text = "Ran 1 command, read 1 file" } and not has_shape{ ui = p.ui, text = "Running ctxc test…" })
+        // thinking still coming while the turn runs: "Thinking…"
+        try groups::add_later{ &app, event = proto::Event::reasoning_delta{ item = 3, text = "Hm" } }
+        blocks::settle{ &p, &app }
+        @expect(&t, find_labeled{ ui = p.ui, label = "Thinking…" } != null)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // A click on the foldout opens it, its heading where it was: each step a row (the thinking by
+    // its first line, the read, the commands), the first row under the heading; a click on a step
+    // opens that step; a click on the foldout folds it again. Enter and Space on the focused
+    // heading do the same; it is a tab stop.
+    #test
+    fn a_foldout_opens_and_folds_by_mouse_and_keys { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_runs{ &app }
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        blocks::settle{ &p, &app }
+        let label = "Thought, ran 2 commands, read 1 file · 1 failed"
+        let before = find_labeled{ ui = p.ui, label } ifnull { return }
+        @require(&t, blocks::click{ &p, &app, label })
+        let after = find_labeled{ ui = p.ui, label } ifnull { return }
+        @expect(&t, blocks::is_open{ ui = p.ui, label } and after.rect.y == before.rect.y)
+        let read = find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } ifnull { return }
+        let make = find_labeled{ ui = p.ui, label = "Command make (Failed, exit code 2)" } ifnull { return }
+        let think = find_labeled{ ui = p.ui, label = "Reasoning summary" } ifnull { return }
+        // the steps in order under the heading, the thinking by its first line, quiet
+        @expect(&t, think.rect.y > after.rect.y and read.rect.y > think.rect.y and make.rect.y > read.rect.y)
+        @expect(&t, has_shape{ ui = p.ui, text = "**Plan**" } and has_shape{ ui = p.ui, text = "exit 2" })
+        // the second foldout stays folded
+        @expect(&t, not blocks::is_open{ ui = p.ui, label = "Ran 1 command, searched once, answered 1 approval · 1 denied" })
+        // a step opens to its details
+        @require(&t, blocks::click{ &p, &app, label = "Command make (Failed, exit code 2)" })
+        @expect(&t, blocks::is_open{ ui = p.ui, label = "Command make (Failed, exit code 2)" } and has_shape{ ui = p.ui, text = "bad" })
+        // folded again: no step drawn
+        @require(&t, blocks::click{ &p, &app, label })
+        @expect(&t, not blocks::is_open{ ui = p.ui, label } and find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } == null)
+        // the keys: the heading takes the focus as a tab stop; Enter opens, Space folds
+        let n = find_labeled{ ui = p.ui, label } ifnull { return }
+        ui::set_focus{ ui = &p.ui, id = n.id }
+        blocks::settle{ &p, &app }
+        @expect(&t, ui::is_focused{ ui = p.ui, id = n.id })
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
+        blocks::settle{ &p, &app }
+        @expect(&t, blocks::is_open{ ui = p.ui, label } and find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } != null)
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::space, mods = 0 }
+        blocks::settle{ &p, &app }
+        @expect(&t, not blocks::is_open{ ui = p.ui, label })
+        // the open step's look is kept while folded: opened again, make is still open
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::enter, mods = 0 }
+        blocks::settle{ &p, &app }
+        @expect(&t, blocks::is_open{ ui = p.ui, label = "Command make (Failed, exit code 2)" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Ctrl+A, Ctrl+C after a click on `at`'s text: the transcript as copied.
+    fn copy_all { mut p: blocks::Pane, mut app: desk::App, at: []u8 } -> []u8 {
+        let y = blocks::find_text_y{ ui = p.ui, text = at } ifnull { return "" }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = 200, y = y + 4 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = THREAD, _ } }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = THREAD, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = THREAD, _ } }
+        _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = THREAD, _ } }
+        return ui_test::get_clipboard{ d = p.d }
+    }
+
+    // A copy of a folded foldout has its line (with its failures); of an open one, its rows as
+    // they show, in order, and not its line.
+    #test
+    fn a_copy_has_a_folded_foldouts_line_and_an_open_ones_rows { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_runs{ &app }
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        blocks::settle{ &p, &app }
+        let folded = copy_all{ &p, &app, at = "middle" }
+        @expect(&t, folded == "Claude 1\nThought, ran 2 commands, read 1 file · 1 failed\n\nmiddle\n\nRan 1 command, searched once, answered 1 approval · 1 denied\n\nend")
+        @require(&t, blocks::click{ &p, &app, label = "Thought, ran 2 commands, read 1 file · 1 failed" })
+        let open = copy_all{ &p, &app, at = "middle" }
+        @expect(&t, open == "Claude 1\nReasoning summary\n\nRead a.txt (1 line)\n\nCommand make (exit 2)\n\nCommand ls (exit 0)\n\nmiddle\n\nRan 1 command, searched once, answered 1 approval · 1 denied\n\nend")
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Show the call, on a waiting card, opens the foldout its call is in and the call's row, and
+    // brings it into view.
+    #test
+    fn show_the_call_opens_its_foldout { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            read_tool{ item = 1, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm x\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "b", why = null, sub_agent = null, root = null },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        blocks::settle{ &p, &app }
+        @require(&t, find_labeled{ ui = p.ui, label = "Command rm x (Running)" } == null)
+        @require(&t, blocks::click{ &p, &app, label = "show call" })
+        blocks::settle{ &p, &app }
+        let view = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        // the foldout (its first entry's look) and the call open
+        @expect(&t, list::items{ list = view.shown }[0] & desk::SHOWN_STEPS != 0)
+        @expect(&t, list::items{ list = view.shown }[1] & desk::SHOWN_OPEN != 0)
+        @expect(&t, blocks::is_open{ ui = p.ui, label = "Command rm x (Running)" } and has_shape{ ui = p.ui, text = "waiting for you" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Review #2 and #9: a long run is one row while folded. 30 messages, 300 commands of Codex 2
+    // (more than a row list records at once), 30 messages: 61 rows, the run's its first entry's,
+    // which draws the foldout once, saying all 300. Opened, its heading stays under the pointer
+    // and each step is a row (360); folded again, one row.
+    #test
+    fn a_long_run_is_one_row_while_folded { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try blocks::add_two_agents{ &app }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        for _ in 0..30 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null, pictures = null } }
+            try list::push{ list = &agents, item = 2 }
+        }
+        for k in 0..300 {
+            try list::push{ list = &events, item = proto::Event::tool_started{ item = @as(u32, k) + 1, id = "x", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
+            try list::push{ list = &agents, item = 2 }
+            try list::push{ list = &events, item = proto::Event::tool_ended{ item = @as(u32, k) + 1, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = 0 } }
+            try list::push{ list = &agents, item = 2 }
+        }
+        for _ in 0..30 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "after", by = null, pictures = null } }
+            try list::push{ list = &agents, item = 2 }
+        }
+        try blocks::add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let mut p = try blocks::make_pane{ heap = &h, height = 400 }
+        blocks::settle{ &p, &app }
+        let view = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        // 61 rows: the run one, its first entry's; the last 40 loaded, from the run's row on
+        @expect(&t, view.keys.len == 61 and list::items{ list = view.keys }[30] == 30)
+        @expect(&t, view.first == 21 and ui::count_rows{ rows = view.rows } == 40)
+        // up to the heading: drawn once, saying all 300
+        for _ in 0..30 {
+            _ = ui_test::move_pointer{ ui = &p.ui, x = 100, y = 100 }
+            _ = ui_test::turn_wheel{ ui = &p.ui, dx = 0.0, dy = 3.0 }
+            blocks::settle{ &p, &app }
+            if groups::count_shapes{ ui = p.ui, text = "Ran 300 commands" } > 0 { break }
+        }
+        @require(&t, groups::count_shapes{ ui = p.ui, text = "Ran 300 commands" } == 1)
+        let before = find_labeled{ ui = p.ui, label = "Ran 300 commands" } ifnull { return }
+        @require(&t, blocks::click{ &p, &app, label = "Ran 300 commands" })
+        let after = find_labeled{ ui = p.ui, label = "Ran 300 commands" } ifnull { return }
+        let opened = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        // open: a row a step, the heading where it was
+        @expect(&t, opened.keys.len == 360 and after.rect.y == before.rect.y and blocks::is_open{ ui = p.ui, label = "Ran 300 commands" })
+        @expect(&t, groups::count_shapes{ ui = p.ui, text = "exit 0" } >= 3)
+        @require(&t, blocks::click{ &p, &app, label = "Ran 300 commands" })
+        let folded = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        @expect(&t, folded.keys.len == 61 and not blocks::is_open{ ui = p.ui, label = "Ran 300 commands" })
+        @expect(&t, groups::count_shapes{ ui = p.ui, text = "Ran 300 commands" } == 1)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Review #1: Ctrl+A and Copy have every run, those older than the rows loaded too, a folded
+    // one as its line with its failure: a run of three steps, one failing, then 60 messages.
+    #test
+    fn a_copy_has_folded_runs_not_loaded { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try blocks::add_two_agents{ &app }
+        let mut events = list::new(proto::Event){ realloc = heap::alloc, heap = &h }
+        let mut agents = list::new(u32){ realloc = heap::alloc, heap = &h }
+        try list::push{ list = &events, item = proto::Event::reasoning{ item = 1, text = "hm" } }
+        try list::push{ list = &events, item = proto::Event::tool_started{ item = 2, id = "a", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } } }
+        try list::push{ list = &events, item = proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"bad\"" }, failed = true, exit_code = 2 } }
+        for _ in 0..3 { try list::push{ list = &agents, item = 1 } }
+        for _ in 0..60 {
+            try list::push{ list = &events, item = proto::Event::user_text{ text = "a line", by = null, pictures = null } }
+            try list::push{ list = &agents, item = 1 }
+        }
+        try blocks::add_events{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
+        let mut p = try blocks::make_pane{ heap = &h, height = 300 }
+        blocks::settle{ &p, &app }
+        let view = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        @require(&t, view.first > 0)
+        let copied = copy_all{ &p, &app, at = "a line" }
+        // the run, not loaded, its line first
+        @expect(&t, approval_cards::has_text_part{ text = copied, part = "Claude 1\nThought, ran 1 command · 1 failed\n\nYou → Claude 1\na line" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Review #4: two runs that join keep the later one's look and its focus. A read, a command
+    // waiting for its approval in between, and a command after: two runs; the second opened and
+    // its heading focused; the approval answered from elsewhere joins them: the run is open, and
+    // its heading, on the first row now, has the focus.
+    #test
+    fn runs_that_join_keep_their_open_look_and_focus { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            read_tool{ item = 1, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::network, tool = "WebFetch", summary = "example.com", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ls\"}" } },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"x\"" }, failed = false, exit_code = 0 },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        blocks::settle{ &p, &app }
+        @require(&t, blocks::click{ &p, &app, label = "Ran 1 command" })
+        @require(&t, blocks::is_open{ ui = p.ui, label = "Ran 1 command" } and not blocks::is_open{ ui = p.ui, label = "Read 1 file" })
+        let n = find_labeled{ ui = p.ui, label = "Ran 1 command" } ifnull { return }
+        ui::set_focus{ ui = &p.ui, id = n.id }
+        blocks::settle{ &p, &app }
+        @require(&t, ui::is_focused{ ui = p.ui, id = n.id })
+        try groups::add_later{ &app, event = proto::Event::approval_answered{ approval = 1, answer = proto::Answer::once, message = null, told = true, mode = null, by = null, cancel = null } }
+        blocks::settle{ &p, &app }
+        let joined = "Ran 1 command, read 1 file, answered 1 approval"
+        // one run, open, as the later was; its heading has the focus
+        @expect(&t, blocks::is_open{ ui = p.ui, label = joined } and find_labeled{ ui = p.ui, label = "Command ls (Done)" } != null)
+        let m = find_labeled{ ui = p.ui, label = joined } ifnull { return }
+        @expect(&t, ui::is_focused{ ui = p.ui, id = m.id })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Review #5: Show the call lands though the call's run joins another before it shows: the
+    // call asked into view, then an approval before its run answered, joining the runs: the run
+    // is open and the call's row with it.
+    #test
+    fn show_the_call_lands_across_a_join { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            read_tool{ item = 1, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::network, tool = "WebFetch", summary = "example.com", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"rm x\"}" } },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::command, tool = "Bash", summary = "rm x", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "b", why = null, sub_agent = null, root = null },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let mut p = try blocks::make_pane{ heap = &h, height = 900 }
+        blocks::settle{ &p, &app }
+        let view = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        // Show the call of the card (entry 3, the command at entry 2), then the join
+        desk::ask_reveal{ view, entry = 2, focus = 0, open = true }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_transcript{ &app, thread = THREAD, _ } }
+        try groups::add_later{ &app, event = proto::Event::approval_answered{ approval = 1, answer = proto::Answer::once, message = null, told = true, mode = null, by = null, cancel = null } }
+        blocks::settle{ &p, &app }
+        let done = desk::find_view{ &app, thread = THREAD } ifnull { return }
+        @expect(&t, done.reveal == null and list::items{ list = done.runs }.len == 1)
+        @expect(&t, blocks::is_open{ ui = p.ui, label = "Command rm x (Running)" })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // Review #6 and #7: Claude's plan kept planning (its ExitPlanMode call denied with it) is no
+    // denial; Codex's file change asked for before it started, denied, then declined, is one.
+    #test
+    fn a_plan_kept_planning_is_no_denial_and_a_declined_change_counts_once { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let no_patterns: [0][]u8 = []
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "p", name = "ExitPlanMode", kind = proto::ToolKind::other, input = json::Raw{ text = "{\"plan\":\"# Plan\"}" } },
+            proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = "p", why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 1, answer = proto::Answer::deny, message = null, told = true, mode = null, by = null, cancel = null },
+            proto::Event::text{ item = 2, text = "planning" },
+            proto::Event::approval{ approval = 2, kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = "C:/a.ctx", input = json::Raw{ text = "{}" }, patterns = no_patterns[..], call = null, why = null, sub_agent = null, root = null },
+            proto::Event::approval_answered{ approval = 2, answer = proto::Answer::deny, message = null, told = false, mode = null, by = null, cancel = null },
+            proto::Event::tool_started{ item = 3, id = "c", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"C:/a.ctx\",\"kind\":{\"type\":\"update\"},\"diff\":\"\"}]" } },
+            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"declined\"" }, failed = true, exit_code = null },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let entries = get_entries{ app }
+        let ix = try index_entries{ heap = &h, entries, open = false }
+        let index = get_index{ ix }
+        @require(&t, index.runs.len == 2)
+        // the plan: its call denied with it, kept planning: none
+        @expect(&t, index.runs[0].sum.denied == 0 and index.runs[0].sum.answers == 1)
+        // the change: the approval and the call it never named, one denial
+        @expect(&t, index.runs[1].sum.denied == 1 and index.runs[1].sum.edits == 1)
+    }
+
+    // Review #8: files are counted by the files a change touches, each once a run: one file
+    // change of two files is two; two edits of one file are one.
+    #test
+    fn files_are_counted_by_the_files_touched { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [_]proto::Event = [
+            proto::Event::tool_started{ item = 1, id = "c", name = "fileChange", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "[{\"path\":\"C:/a.ctx\",\"kind\":{\"type\":\"update\"},\"diff\":\"\"},{\"path\":\"C:/b.ctx\",\"kind\":{\"type\":\"add\"},\"diff\":\"\"}]" } },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"completed\"" }, failed = false, exit_code = null },
+            proto::Event::text{ item = 2, text = "then" },
+            proto::Event::tool_started{ item = 3, id = "e", name = "Edit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"a.txt\",\"old_string\":\"a\",\"new_string\":\"b\"}" } },
+            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 4, id = "f", name = "Edit", kind = proto::ToolKind::file_edit, input = json::Raw{ text = "{\"file_path\":\"a.txt\",\"old_string\":\"b\",\"new_string\":\"c\"}" } },
+            proto::Event::tool_ended{ item = 4, output = json::Raw{ text = "\"ok\"" }, failed = false, exit_code = null },
+        ]
+        let agents: [_]u32 = [2, 2, 2, 2, 2, 2, 2]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let entries = get_entries{ app }
+        let ix = try index_entries{ heap = &h, entries, open = false }
+        let index = get_index{ ix }
+        @require(&t, index.runs.len == 2)
+        @expect(&t, index.runs[0].sum.edits == 2 and index.runs[1].sum.edits == 1)
+        let mut p = try blocks::make_pane{ heap = &h, height = 600 }
+        blocks::settle{ &p, &app }
+        @expect(&t, has_shape{ ui = p.ui, text = "Edited 2 files" } and has_shape{ ui = p.ui, text = "Edited 1 file" })
+    }
+
+    // The Latest button, while the transcript is scrolled up, is under the list, never over it.
+    #test
+    fn the_latest_button_covers_nothing { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_runs{ &app }
+        for _ in 0..20 { try groups::add_later{ &app, event = proto::Event::user_text{ text = "a line", by = null, pictures = null } } }
+        let mut p = try blocks::make_pane{ heap = &h, height = 300 }
+        blocks::settle{ &p, &app }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = 100, y = 60 }
+        _ = ui_test::turn_wheel{ ui = &p.ui, dx = 0.0, dy = 3.0 }
+        blocks::settle{ &p, &app }
+        let latest = ui::find_node{ ui = p.ui, path = "latest" } ifnull { return }
+        let list = ui::find_node{ ui = p.ui, path = "transcript" } ifnull { return }
+        @expect(&t, latest.rect.y >= list.rect.y + list.rect.h)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    #test
+    fn the_hovered_foldout_keeps_its_contrast_dark { mut t: Test, mut mem: Mem } -> ! { try check_contrast{ &t, &mem, dark = true } }
+    #test
+    fn the_hovered_foldout_keeps_its_contrast_light { mut t: Test, mut mem: Mem } -> ! { try check_contrast{ &t, &mem, dark = false } }
+
+    // The foldout's line and its counts at rest against the background and hovered against the
+    // hovered fill: a text's contrast (4.5) each, in the palette.
+    fn check_contrast { mut t: Test, mut mem: Mem, dark: bool } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_runs{ &app }
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        ui::set_theme{ ui = &p.ui, theme = if dark { desk::make_zultree_dark{} } else { desk::make_zultree_light{} } }
+        blocks::settle{ &p, &app }
+        let th = p.ui.theme
+        for text in [FIRST_LINE, "1 failed"] {
+            let c = blocks::find_text_color{ ui = p.ui, text } ifnull th.background
+            @expect(&t, ui::get_contrast{ a = c, b = th.background } >= 4.5)
+        }
+        let n = find_labeled{ ui = p.ui, label = "Thought, ran 2 commands, read 1 file · 1 failed" } ifnull { return }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        blocks::settle{ &p, &app }
+        let fill = ui::get_control_hovered{ theme = th }
+        @expect(&t, blocks::has_fill{ ui = p.ui, color = fill })
+        for text in [FIRST_LINE, "1 failed"] {
+            let c = blocks::find_text_color{ ui = p.ui, text } ifnull fill
+            @expect(&t, ui::get_contrast{ a = c, b = fill } >= 4.5)
+        }
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // In the test language: the foldout's words are its, opened and folded.
+    #test
+    fn a_foldout_speaks_the_test_language { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        try add_two_runs{ &app }
+        let mut p = try blocks::make_pane{ heap = &h, height = 700 }
+        p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
+        blocks::settle{ &p, &app }
+        let mut pseudo = 0
+        for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
+            if c is text{ text = span } {
+                let s = ui::get_text{ ui = p.ui, span }
+                if s.len >= 3 and s[..3] == "⟦" { pseudo = pseudo + 1 }
+            }
+        }
+        // the two lines and the two counts
+        @expect(&t, pseudo >= 4)
+        @expect(&t, not has_shape{ ui = p.ui, text = FIRST_LINE })
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+}

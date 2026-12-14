@@ -12,8 +12,9 @@
 //    why it can't be given, over its buttons; Allow once, the primary one, Allow for this agent
 //    (its tooltip says exactly what it allows) and Deny… (a field for the agent's message, which
 //    says when Codex won't be told), one under another on a narrow card; a plan's Approve… (the
-//    mode the agent goes on in) and Keep planning…. Answered: one line, as a tool's row, that
-//    opens to the card: how in a few words, then what it asked; whole, how, and where another
+//    mode the agent goes on in) and Keep planning…. Answered: a step (in its agent's foldout of
+//    steps with the call it answered, transcript.ctx), one line as a tool's row, that opens to
+//    the card: how in a few words, then what it asked; whole, how, and where another
 //    answer came from (a device, the server's computer, another window, or before this app's),
 //    or why it was cancelled (a Stop, the turn or the process ending, the server stopping, the
 //    agent taking it back).
@@ -38,20 +39,20 @@ use std::{list}
 
 namespace desk {
     // A card's texts, as the transcript's selection numbers them: in the order the card shows
-    // them, so a selection and a copy go as they read (its group's heading is PART_LEAD, who asks
-    // PART_HEAD).
+    // them, so a selection and a copy go as they read (its group's heading is PART_LEAD, the
+    // foldout an answered one's row heads PART_STEPS, who asks PART_HEAD).
     // An answered card's line is its PART_HEAD and who asked PART_WHO, shown once it is opened; a
     // waiting card's PART_HEAD is who asks, and what Allow for this agent would allow is
     // PART_COVER and PART_PATTERNS, over its buttons.
-    const PART_WHO: u32 = 2
-    const PART_WHY: u32 = 3
-    const PART_ROOT: u32 = 4
-    const PART_WHAT: u32 = 5
-    const PART_PLACE: u32 = 6
-    const PART_PREVIEW: u32 = 7
-    const PART_COVER: u32 = 8
-    const PART_PATTERNS: u32 = 9
-    const PART_ANSWER: u32 = 10
+    const PART_WHO: u32 = 3
+    const PART_WHY: u32 = 4
+    const PART_ROOT: u32 = 5
+    const PART_WHAT: u32 = 6
+    const PART_PLACE: u32 = 7
+    const PART_PREVIEW: u32 = 8
+    const PART_COVER: u32 = 9
+    const PART_PATTERNS: u32 = 10
+    const PART_ANSWER: u32 = 11
 
     // A waiting card's frame, and its insets' (the command, the files), the warning colour this
     // far towards the warning surface: warm, and quieter than the warning colour itself.
@@ -122,8 +123,8 @@ namespace desk {
     // goes by, is_card_seen is): null while that isn't known yet
     // (no last frame). An entry not loaded into the rows doesn't show.
     fn is_entry_shown { ui: ui::Ui, view: TranscriptView, entry: usize } -> ?bool {
-        if entry < view.from { return false }
-        let place = ui::find_row_place{ ui, id = "transcript", rows = view.rows, index = @as(u32, entry - view.from) } ifnull { return null }
+        let row = find_entry_row{ view, entry } ifnull { return false }
+        let place = ui::find_row_place{ ui, id = "transcript", rows = view.rows, index = row } ifnull { return null }
         if place.view <= 0 { return null }
         if place.top <= 0 and place.bottom >= place.view { return true }
         return place.top >= 0 and place.bottom <= place.view
@@ -136,18 +137,36 @@ namespace desk {
         if focus != 0 { view.focus_card = focus }
     }
 
-    // A reveal asked for, made before the transcript's rows: older entries loaded down to it, a
-    // block opened, the view moved the least that shows it; again in the next frame until it
-    // shows (settle_reveal: its height measured).
-    fn make_reveal { mut ui: ui::Ui, mut view: TranscriptView } {
+    // A reveal asked for that opens its entry's block (Show the call): the block opened at its
+    // first try, and in every frame until the reveal is done, the foldout of steps the entry is in
+    // as the runs are now (two may join meanwhile, as an approval between them is answered).
+    // Whether a foldout was opened (its runs and rows to make again, index_view).
+    fn open_reveal_fold { mut view: TranscriptView, entries: []client::Entry } -> bool {
+        let r = view.reveal ifnull { return false }
+        if not r.open or r.entry >= entries.len or r.entry >= view.shown.len { return false }
+        let shown = list::items{ list = view.shown }
+        if r.tries == 0 { shown[r.entry] = shown[r.entry] | SHOWN_OPEN }
+        let s = find_steps{ index = get_step_index{ view }, at = r.entry, first = view.from } ifnull { return false }
+        if s.open { return false }
+        shown[s.start] = shown[s.start] | SHOWN_STEPS
+        return true
+    }
+
+    // A reveal asked for, made before the transcript's rows (its foldout opened already,
+    // open_reveal_fold): older rows loaded down to its row, the view moved the least that shows
+    // it; again in the next frame until it shows (settle_reveal: its height measured).
+    fn make_reveal { mut ui: ui::Ui, mut view: TranscriptView, entries: []client::Entry } {
         let r = view.reveal ifnull { return }
-        if r.tries >= REVEAL_TRIES or r.entry >= view.shown.len {
+        if r.tries >= REVEAL_TRIES or r.entry >= view.shown.len or r.entry >= entries.len {
             view.reveal = null
             return
         }
-        while r.entry < view.from { add_older_entries{ &view } iferr { return } }
-        if r.open and r.tries == 0 { list::items{ list = view.shown }[r.entry] = list::items{ list = view.shown }[r.entry] | SHOWN_OPEN }
-        ui::reveal_row{ &ui, id = "transcript", rows = &view.rows, index = @as(u32, r.entry - view.from) }
+        while find_entry_row{ view, entry = r.entry } == null and view.first > 0 { add_older_entries{ &view } iferr { return } }
+        let row = find_entry_row{ view, entry = r.entry } ifnull {
+            view.reveal = null
+            return
+        }
+        ui::reveal_row{ &ui, id = "transcript", rows = &view.rows, index = row }
         view.reveal = Reveal{ entry = r.entry, open = r.open, tries = r.tries + 1 }
         ui::set_animating{ &ui }
     }
@@ -156,8 +175,9 @@ namespace desk {
     // shows at its measured height (not the estimate a row out of view has until it is drawn).
     fn settle_reveal { ui: ui::Ui, mut view: TranscriptView } {
         let r = view.reveal ifnull { return }
-        if r.tries == 0 or r.entry < view.from { return }
-        if ui::get_row_height{ rows = view.rows, index = @as(u32, r.entry - view.from) } == null { return }
+        if r.tries == 0 { return }
+        let row = find_entry_row{ view, entry = r.entry } ifnull { return }
+        if ui::get_row_height{ rows = view.rows, index = row } == null { return }
         if is_entry_shown{ ui, view, entry = r.entry } ifnull false { view.reveal = null }
     }
 
@@ -854,22 +874,18 @@ namespace desk {
         return need + ROW_SPARE > width
     }
 
-    // An answered approval's card, row `look.key`: one line, as a tool's row, framed alike (a
-    // click on it, or Enter or Space while it has the focus, opens it): how it was answered, by
-    // its mark, in a few words, then the first line of what it asked for, muted and cut with dots
-    // (part PART_HEAD to a copy, write_answer_line); its tooltip has the answer whole. Open, under a rule, the
-    // card as it waited without its buttons: who asked for what (PART_WHO, with the link to its
-    // call), what it asked (add_card_body), and how it was answered, whole (PART_ANSWER). What
-    // was pressed.
+    // An answered approval's card, row `look.key` (a step: in its steps' foldout): one line, as a
+    // tool's row (a click on it, or Enter or Space while it has the focus, opens it): how it was
+    // answered, by its mark, in a few words, then the first line of what it asked for, muted and
+    // cut with dots (part PART_HEAD to a copy, write_answer_line); its tooltip has the answer
+    // whole. Open, under it, past the chevron, the card as it waited without its buttons and with
+    // no frame: who asked for what (PART_WHO, with the link to its call), what it asked
+    // (add_card_body), and how it was answered, whole (PART_ANSWER). What was pressed.
     fn show_answered_card { mut ui: ui::Ui, e: client::Entry, look: EntryLook, a: client::Approval, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc } -> ?EntryAct {
         let t = ui.theme
         let key = look.key
-        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
-        let small = t.font_size * 0.85
         let mut act: ?EntryAct = null
-        let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, gap = 0.0, fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 6.0 }, clip = true, ..
-        }, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
         let answered = write_answer_text{ &ui, a, device = look.device }
         let short = write_answer_short{ &ui, a, device = look.device }
         let line = write_answer_line{ &ui, e, a, device = look.device }
@@ -878,17 +894,11 @@ namespace desk {
         let what = get_answer_what{ text = all, plan = a.kind == proto::ApprovalKind::plan }
         let head = begin_block_head{ &ui, label = line, shown }
         if head.toggled { act = EntryAct::toggle{ flag = SHOWN_OPEN } }
-        ui::add_icon{ &ui, icon = mark.icon, size = t.font_size * 0.9, color = mark.color }
-        ui::add_text{ &ui, text = short, style = ui::TextStyle{ size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        ui::add_text{ &ui, text = "·", style = ui::TextStyle{ color = get_head_muted{ theme = t, head }, size = small, .. }, box = ui::Box{ .. } }
-        ui::add_text{ &ui, text = what, style = ui::TextStyle{ font = mono, size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        add_step_words{ &ui, head, icon = mark.icon, icon_color = get_head_color{ theme = t, hovered = head.hovered, color = mark.color }, kind = short, target = what, mono = true }
         end_block_head{ &ui, head }
         ui::add_tooltip{ &ui, anchor = head.id, text = answered }
         if head.open {
-            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-                width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 10.0 }, gap = 8.0,
-                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
-            }, .. } }
+            let body = begin_step_body{ &ui, gap = 8.0 }
             if add_card_head{ &ui, e, look, a, waiting = false, part = PART_WHO } {
                 if let call = look.call { act = EntryAct::reveal{ entry = call } }
             }
@@ -896,7 +906,7 @@ namespace desk {
             ui::add_selectable_text{ &ui, key, part = PART_ANSWER, text = answered, style = ui::TextStyle{ color = mark.color, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             ui::end{ &ui, scope = body }
         }
-        ui::end{ &ui, scope = card }
+        ui::end{ &ui, scope = col }
         return act
     }
 

@@ -27,7 +27,8 @@
 // its panel's state (`keep_state`).
 //
 // What the pointer does (the Docking board of the zultree wireframes):
-//  - A click on a tab shows it. A tab drags (ui/widgets/drag.ctx: the ghost at the pointer) once
+//  - A click on a tab shows it; a middle click closes it, as its close button does (nothing for a
+//    tab that is not closable), and a middle press never drags it. A tab drags (ui/widgets/drag.ctx: the ghost at the pointer) once
 //    the pointer has moved `config.drag_start`; Escape puts it back. A tab hovered or pressed keeps
 //    the arrow; while it drags the pointer is the closed hand (`Cursor::grabbing`) where letting go
 //    would move it (a drop place, another window's, outside every window to tear it off) and
@@ -711,7 +712,20 @@ namespace ui {
         for k in 0..count {
             let scope = push_dock_header{ &ui, dock, tab = dock.tabs[k] }
             let hit = press{ &ui, id = make_id{ ui, name = "\x00tab" }, opts = PressOpts{ focusable = false, .. } }
+            let close_id = make_id{ ui, name = ".close" }
             end{ &ui, scope }
+            // The middle button's click closes the tab, as its close button does (a tab the
+            // program said is not closable stays): its press and its release each over the tab,
+            // its close button too, each judged where its event came, so a press over one tab and
+            // a release over another in the same frame's input close neither. It holds no
+            // pointer and starts no drag: the drag is the left button's alone.
+            if is_released{ ui, button = 2 } and dock.labels[k].closable {
+                let a = get_press_point{ ui, button = 2 }
+                let b = get_release_point{ ui, button = 2 }
+                let at_press = get_hit_at{ ui, x = a.x, y = a.y }
+                let at_release = get_hit_at{ ui, x = b.x, y = b.y }
+                if (at_press == hit.id or at_press == close_id) and (at_release == hit.id or at_release == close_id) { dock.action = DockAction::close{ tab = dock.tabs[k] } }
+            }
             hits[k] = hit
             if hit.pressed {
                 claim_focus{ &ui, id = strip_id }

@@ -81,11 +81,14 @@ frames 2
 click "std: json reader"
 frames 8
 shot ui/out/zultree-transcript.png
-# Up to Codex 2's turn 2: its command (Codex's PowerShell wrapper taken off), its denied edit, the
-# divider of the files it changed.
+# Up to Codex 2's turn 2: its command (Codex's PowerShell wrapper taken off), its denied edit and
+# the denial one foldout of steps, which counts the failure and the denial; opened, each a row;
+# the divider of the files it changed.
 move 600 400
 wheel 18
 frames 8
+click "Ran 1 command, edited 1 file, answered 1 approval · 1 failed · 1 denied · 59s"
+frames 6
 expect "Command ctxc test ctxlang/std/tests (Failed, exit code 1)"
 expect "Edit C:/dev/zlang-pool/1/ctxlang/std/json.ctx (Denied)"
 expect "Turn 2 changed 1 file"
@@ -96,7 +99,7 @@ click "Command ctxc test ctxlang/std/tests (Failed, exit code 1)"
 frames 6
 expect "Command ctxc test ctxlang/std/tests (Failed, exit code 1)" open
 move 600 400
-wheel -6
+wheel -9
 frames 6
 expect "show all"
 shot ui/out/zultree-transcript-tool.png
@@ -232,10 +235,11 @@ expect queued
 shot ui/out/zultree-composer-queued.png
 # Its approval cards (PLAN.md §4.9): an edit allowed for this agent on Device 2, a command the
 # agent took back, its command waiting with why it asks (the call above it waiting too), and its
-# sub-agent's command waiting after it. The oldest waiting card has the keys.
+# sub-agent's command waiting after it. The oldest waiting card has the keys; the foldout of the
+# steps before it (the edit's answer, the call, the command taken back) says the call waits.
 frames 4
 expect "#7/card buttons/allow once" focused
-expect "Command ctxc check zultree/server (Running)"
+expect "Waiting for your approval: ctxc check zultree/server"
 shot ui/out/zultree-approvals.png
 # Alt+D: its Deny…, the field focused; closed again.
 key d alt

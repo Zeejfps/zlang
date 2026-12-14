@@ -19,6 +19,20 @@ fn add_transcript { mut app: desk::App, thread: u64, count: usize } -> ! {
     try put_transcript{ &app, tr = client::Transcript{ thread, received = 0, entries, .. } }
 }
 
+// Every foldout of steps of `thread`'s transcript opened, as a click on each would, for a test of
+// what a step shows; its rows looked at again in the next frame. A run that begins later is
+// folded.
+fn open_steps { mut app: desk::App, thread: desk::ThreadRef } {
+    let tr = client::find_transcript{ client = desk::get_client{ app, server = thread.server }, thread = thread.id } ifnull { return }
+    let entries = list::items{ list = tr.entries }
+    let view = desk::find_view{ &app, thread } ifnull { return }
+    let shown = list::items{ list = view.shown }
+    for e at k in entries {
+        if k < shown.len and desk::is_step{ e } and not desk::joins_steps{ entries, at = k } { shown[k] = shown[k] | desk::SHOWN_STEPS }
+    }
+    view.rows_ok = false
+}
+
 fn get_from { mut app: desk::App } -> usize {
     let v = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return 0 }
     return v.from
@@ -198,7 +212,8 @@ fn colours_an_agents_code_blocks { mut t: Test, mut mem: Mem } -> ! {
     ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } }
     // The tool's block open, its output shown.
     let view = desk::find_view{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
-    list::items{ list = view.shown }[1] = desk::SHOWN_OPEN
+    list::items{ list = view.shown }[1] = desk::SHOWN_STEPS | desk::SHOWN_OPEN
+    view.rows_ok = false
     for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = desk::ThreadRef{ id = 9, .. }, _ } } }
     let keyword = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::keyword }
     let string = ui::get_code_color{ theme = ui.theme, role = ui::CodeRole::string }

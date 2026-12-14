@@ -196,6 +196,76 @@ fn clicks_on_the_frame_after_the_release { mut t: Test, mut io: Io, mut mem: Mem
     @expect(&t, d.unclean == 0 and ui.interact.active == ui::NO_ID)
 }
 
+// The middle button (2): a widget that listens for it is pressed, held and clicked by it alone,
+// never by the left button; one that listens for the left is never pressed by the middle, and
+// held by neither while the middle is down.
+#test
+fn clicks_by_the_middle_button_alone { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap }
+    let mut app = make_app{}
+    let mut m = make_spot{ name = "M", x = 10.0, y = 10.0, w = 100.0, h = 40.0 }
+    m.opts = ui::PressOpts{ button = 2, focusable = false, .. }
+    add_spot{ &app, spot = m }
+    add_spot{ &app, spot = make_spot{ name = "L", x = 10.0, y = 60.0, w = 100.0, h = 40.0 } }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
+    // frames 3 and 4: the left button presses nothing on M, which listens for the middle
+    @expect(&t, app.spots[0].clicks == 0 and get_flags{ it = app.spots[0].it } == HOVERED)
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
+    // frame 5: the middle press makes M active, not focused
+    @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | PRESSED | HELD)
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
+    // frame 6: the middle release clicks M, once
+    @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | HELD | CLICKED and app.spots[0].clicks == 1 and app.spots[0].clicked_on == 6)
+    move_to{ &ui, x = 60, y = 80 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 8
+    // frame 8: the middle press over L, which listens for the left, neither presses nor holds it
+    @expect(&t, get_flags{ it = app.spots[1].it } == HOVERED)
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 9
+    // frame 9: no click on L; nothing is active after
+    @expect(&t, app.spots[1].clicks == 0 and ui.interact.active == ui::NO_ID and d.unclean == 0)
+}
+
+// A press and a release in one frame's input each keep their own place (get_press_point,
+// get_release_point), whatever the pointer did after; get_hit_at says what was topmost there.
+#test
+fn keeps_where_a_press_and_a_release_came { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap }
+    let mut app = make_app{}
+    add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
+    add_spot{ &app, spot = make_spot{ name = "B", x = 10.0, y = 60.0, w = 100.0, h = 40.0 } }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+    move_to{ &ui, x = 20, y = 20 }
+    _ = ui_test::push_button{ &ui, button = 2, down = true, clicks = 1 }
+    move_to{ &ui, x = 30, y = 70 }
+    _ = ui_test::push_button{ &ui, button = 2, down = false, clicks = 1 }
+    move_to{ &ui, x = 300, y = 300 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+    let a = ui::get_press_point{ ui, button = 2 }
+    let b = ui::get_release_point{ ui, button = 2 }
+    // each where its event came, not where the pointer ended
+    @expect(&t, a.x == 20 and a.y == 20 and b.x == 30 and b.y == 70)
+    // over A and over B, nothing at the pointer's end
+    @expect(&t, ui::get_hit_at{ ui, x = a.x, y = a.y } == find_id{ ui, name = "A" })
+    @expect(&t, ui::get_hit_at{ ui, x = b.x, y = b.y } == find_id{ ui, name = "B" })
+    @expect(&t, ui::get_hit_at{ ui, x = 300, y = 300 } == ui::NO_ID)
+    @expect(&t, d.unclean == 0)
+}
+
 // A press over A and a release elsewhere clicks nothing; a release after coming back clicks.
 #test
 fn releases_elsewhere_without_a_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
