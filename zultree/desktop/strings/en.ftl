@@ -172,7 +172,7 @@ composer-queue = Queue
 # @arg who: []u8
 composer-queue-tooltip = { $who } is working: the message waits for its next turn
 # The agent's mode (DESIGN.md §4.9): the composer's picker, and its menu.
-composer-mode-tooltip = What the agent asks before it does something. A change applies from its next turn.
+composer-mode-tooltip = What the agent asks before it does something. A change applies at once, to approvals waiting too; Codex made stricter takes it from its next turn.
 # The agent picker, and adding an agent.
 composer-agent-tooltip = Who gets the message
 composer-add-agent = Add agent…
@@ -212,10 +212,10 @@ composer-queued-tip = Your messages that wait for their agents' next turns
 # @arg text: []u8
 composer-queued-item = { $who }: { $text }
 composer-queued-remove-tooltip = Take the message out before the agent has it
-# A model, effort or mode changed while the agent's turn runs.
+# A model or effort changed while the agent's turn runs, or Codex's mode made stricter.
 composer-applies = applies next turn
 # @arg who: []u8
-composer-applies-tip = { $who }'s new model, effort or mode applies from its next turn
+composer-applies-tip = { $who }'s new model or effort, or Codex's stricter mode, applies from its next turn
 composer-queue-hint = Enter queues for the next turn
 # The connection's trouble ($state: connecting, down, refused, absent, starting, start_failed;
 # $seconds: down, until the next try).
@@ -1536,8 +1536,11 @@ approval-answered = { $answer ->
     [cancelled] Cancelled: the turn or the agent ended before an answer
    *[other] Answered
 }
+# Allowed by the server because the agent's mode ($name) doesn't ask for it.
+# @arg name: []u8
+approval-by-mode = Allowed without asking: the agent's mode, { $name }, doesn't ask for this
 # How it was answered in a few words, on an answered card's line ($answer: once, always, rule,
-# deny, plan_approved with the mode's $name, plan_kept, stop, turn_ended, process_ended,
+# mode and plan_approved with the mode's $name, deny, plan_kept, stop, turn_ended, process_ended,
 # server_stopped, withdrawn, cancelled).
 # @arg answer: []u8
 # @arg name: []u8
@@ -1545,6 +1548,7 @@ approval-short = { $answer ->
     [once] Allowed once
     [always] Allowed for this agent
     [rule] Allowed by an earlier allow
+    [mode] Allowed by { $name } mode
     [deny] Denied
     [plan_approved] Approved, then { $name }
     [plan_kept] Kept planning

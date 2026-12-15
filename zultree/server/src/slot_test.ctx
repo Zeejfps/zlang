@@ -1,6 +1,7 @@
 // The pool (slot.ctx, pool.ctx) over git repos made beside this file and removed after: slots
 // made, handed out, reset, archived and unarchived, removed; the pool kept ready, and its most;
-// the scripts, their variables and their failures; links made by setup. Needs git on PATH, and
+// the scripts, their variables and their failures; links made by setup, and the walk for links
+// past a folder gone meanwhile. Needs git on PATH, and
 // skips without it. The scripts are batch files on Windows and sh scripts elsewhere.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, fs, heap, list, proc, sync, task, test, utf8}
@@ -500,6 +501,34 @@ namespace slot_tests {
         @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot, &said } is ok)
     }
 
+    // A slot whose `.git` is aimed at another slot's worktree folder of the same repo isn't the
+    // slot: git would run there on the other's files and branch.
+    #test
+    fn a_slot_aimed_at_another_slots_worktree_is_not_the_slot { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slot_aimed" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let one = try join{ heap = &h, a = scene.pool, b = "1" }
+        let two = try join{ heap = &h, a = scene.pool, b = "2" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, &mem, slot = one, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        try slot::make{ &proc, &fs, &mem, slot = two, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, &said }
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = one, &said } is ok)
+        let dot_one = try join{ heap = &h, a = one, b = ".git" }
+        let dot_two = try join{ heap = &h, a = two, b = ".git" }
+        let kept = read{ &fs, heap = &h, path = dot_one }
+        // Removed first: Windows won't write over a hidden file.
+        try fs::remove{ &fs, path = dot_one }
+        _ = try fs::write_all{ &fs, path = dot_one, bytes = read{ &fs, heap = &h, path = dot_two } }
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = one, &said } is slot::not_this_slot)
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = two, &said } is ok)
+        try fs::remove{ &fs, path = dot_one }
+        _ = try fs::write_all{ &fs, path = dot_one, bytes = kept }
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = one, &said } is ok)
+        // The repo's own folder is no slot.
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = scene.repo, &said } is slot::not_this_slot)
+    }
+
     // On Windows: a junction to an empty folder (which git status doesn't show) must be ignored
     // too; and a pool folder with `&` in its path works, scripts and links alike, and removing
     // its slot leaves what its link points to.
@@ -536,6 +565,77 @@ namespace slot_tests {
         try remove_at{ &proc, &fs, &mem, slot = other, run = make_run{ scene, settings = proto::Settings{ .. }, thread = 0 }, discard = 0, &said }
         @expect(&t, not is_there{ &fs, path = other })
         @expect(&t, read{ &fs, heap = &h, path = precious } == "keep me\n")
+    }
+
+    // The walk for links while the agent builds or tests in the slot: a folder found by its
+    // parent's listing and gone before its own (add_links is given it as the walk would be) is
+    // passed over, as is one a file took the place of, and a link gone before it is removed; the
+    // walk of the rest goes on, a link after the folder gone found. A folder that can't be listed
+    // otherwise fails it, named from the slot with why (on Windows, a name with `|`, which no
+    // Windows folder takes), as does the slot's own folder gone, and one whose name ends in `.`
+    // or a space (Windows finds no such folder though it is there), or whose parent still lists
+    // it. What was a link and is a file now isn't removed; a link gone is passed over.
+    #test
+    fn a_folder_gone_mid_walk_is_passed_over_and_one_unlistable_is_named { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let root = try path_in{ &t, b = &rb, name = "slot_walk" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = root, b = "src" } }
+        let file = try join{ heap = &h, a = root, b = "obj" }
+        _ = try fs::write_all{ &fs, path = file, bytes = "x" }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut said: slot::Said
+        let gone = try join{ heap = &h, a = root, b = "bin" }
+        try slot::add_links{ &fs, &mem, root, dir = gone, &text, &said }
+        try slot::add_links{ &fs, &mem, root, dir = file, &text, &said }
+        try slot::add_links{ &fs, &mem, root, dir = root, &text, &said }
+        @expect(&t, text.len == 0)
+        try slot::remove_link{ &fs, path = gone, &said }
+        // What was a link is a file now: it stays.
+        @expect(&t, slot::remove_link{ &fs, path = file, &said } is slot::not_a_link)
+        @expect(&t, is_there{ &fs, path = file })
+        // The root listed with a folder `a` and a link `z` after it; `a` goes before the walk
+        // reaches it: `z` is still found.
+        let a = try join{ heap = &h, a = root, b = "a" }
+        try fs::make_dir{ &fs, path = a }
+        let z = try join{ heap = &h, a = root, b = "z" }
+        let target = try join{ heap = &h, a = root, b = "t" }
+        try fs::make_dir{ &fs, path = target }
+        if is_windows{ &proc } {
+            @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try approval_tests::backslashed{ heap = &h, path = z }, try approval_tests::backslashed{ heap = &h, path = target }], env = [] } == 0)
+        } else {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", target, z], env = [] } == 0)
+        }
+        let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = root }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        try fs::remove_dir{ &fs, path = a }
+        list::clear{ list = &text }
+        try slot::add_entries{ &fs, &mem, root, dir = root, entries, &text, &said }
+        @expect(&t, has{ text = list::items{ list = text }, part = "z\n" })
+        // Not found, but its parent lists it (a link whose folder is gone): not taken as gone.
+        try fs::remove_dir{ &fs, path = target }
+        @expect(&t, slot::add_links{ &fs, &mem, root, dir = z, &text, &said } is slot::links_unlisted)
+        try slot::remove_link{ &fs, path = z, &said }
+        @expect(&t, not is_there{ &fs, path = z })
+        try slot::remove_link{ &fs, path = z, &said }
+        // A name ending in `.` or a space: not taken as gone.
+        for odd in ["x.", "x "] {
+            @expect(&t, slot::add_links{ &fs, &mem, root, dir = try join{ heap = &h, a = root, b = odd }, &text, &said } is slot::links_unlisted)
+        }
+        @expect(&t, slot::add_links{ &fs, &mem, root = gone, dir = gone, &text, &said } is slot::links_unlisted)
+        let mut wb: [4096]u8
+        let n = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+        @expect(&t, has{ text = wb[..n], part = "can't list a folder of the slot, to find its links: . (" })
+        if is_windows{ &proc } {
+            let bad = try join{ heap = &h, a = root, b = "out|x" }
+            @expect(&t, slot::add_links{ &fs, &mem, root, dir = bad, &text, &said } is slot::links_unlisted)
+            let m = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+            @expect(&t, has{ text = wb[..m], part = "can't list a folder of the slot, to find its links: out|x (" })
+        }
     }
 
     // What an unarchive's conflict says fits, however many files.

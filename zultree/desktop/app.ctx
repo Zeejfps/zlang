@@ -108,9 +108,11 @@ namespace desk {
     struct Toggle { entry: usize, at: usize, flag: u8, top: i32 }
     const NO_DOC: u32 = 4294967295
 
-    // A change of agent `agent`'s model, effort or mode asked in `thread` while its turn `turn`
-    // ran: it applies from its next turn (composer.ctx).
-    struct Applies { thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0, turn: u32 = 0 }
+    // What was changed of agent `agent` in `thread` while its turn `turn` ran (composer.ctx): its
+    // model or effort (`settings`), which apply from its next turn; and, for Codex, the mode its
+    // turn runs in (`mode_from`, the mode before the first change in the turn; unknown for none)
+    // and whether the mode picked is stricter (`mode_later`), which applies from its next turn.
+    struct Applies { thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0, turn: u32 = 0, settings: bool = false, mode_from: proto::Mode = proto::Mode::unknown, mode_later: bool = false }
 
     // The local time's offset from UTC (minutes east) in a quarter hour since 1970 (`quarter`):
     // what ui_sdl::read_utc_offset said for that time (main.ctx asks it of the quarters a frame

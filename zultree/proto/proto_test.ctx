@@ -161,6 +161,7 @@ namespace proto_tests {
             "{\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"you\"}}",
             "{\"type\":\"approval_answered\",\"approval\":6,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}",
             "{\"type\":\"approval_answered\",\"approval\":7,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}",
+            "{\"type\":\"approval_answered\",\"approval\":8,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}",
             "{\"type\":\"agent_added\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\",\"mode\":\"auto_edit\",\"name\":\"\",\"role\":\"\"}",
             "{\"type\":\"agent_changed\",\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\",\"name\":\"Rev\",\"fresh\":true}",
             "{\"type\":\"agent_changed\",\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"name\":\"\",\"fresh\":true,\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":4}",
@@ -250,19 +251,19 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":22,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":23,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":22,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":23,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        // A protocol 20 device's pair, which has no nonce, and a protocol 21 hello: another version.
-        let older_hello = proto::check_first{ text = "{\"type\":\"hello\",\"version\":21,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        // A protocol 20 device's pair, which has no nonce, and a protocol 22 hello: another version.
+        let older_hello = proto::check_first{ text = "{\"type\":\"hello\",\"version\":22,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, older_hello == proto::Refusal::wrong_version)
         let older_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20,\"proof\":\"p\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, older_pair == proto::Refusal::wrong_version)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":23}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":24}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":23,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":24,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

@@ -313,6 +313,8 @@ namespace idle_tests {
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let id = try add_thread{ &t, &fs, &mem, &hub, b = &db, name = "busy_claude", kind = proto::Agent::claude, session = "" }
+        // It asks (Full would ask nothing: DESIGN.md §4.9).
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
@@ -624,6 +626,8 @@ namespace idle_tests {
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let id = try add_thread{ &t, &fs, &mem, &hub, b = &db, name = "deaf_claude", kind = proto::Agent::claude, session = "" }
+        // It asks (Full would ask nothing: DESIGN.md §4.9).
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
@@ -671,6 +675,8 @@ namespace idle_tests {
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let busy = try add_thread{ &t, &fs, &mem, &hub, b = &db, name = "stopping_claude", kind = proto::Agent::claude, session = "" }
+        // It asks (Full would ask nothing: DESIGN.md §4.9).
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = busy, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let busy_dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir = busy_dir }
         let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }

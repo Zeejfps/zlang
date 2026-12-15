@@ -398,7 +398,8 @@ namespace desk {
 
     // How an approval was answered, in the frame's text ("" while it waits): a plan approved into
     // its mode, or kept planning; a deny with its message, and that Codex wasn't told it; allowed
-    // once, for this agent, or by an earlier allow; why it was cancelled; and where another answer
+    // once, for this agent, by an earlier allow, or by the agent's mode; why it was cancelled; and
+    // where another answer
     // than this app's came from (`device`: this client's, 0 for the server's computer).
     fn write_answer_text { mut ui: ui::Ui, a: client::Approval, device: u32 } -> []u8 {
         let lang = ui.lang
@@ -421,6 +422,10 @@ namespace desk {
                 ui::write_fmt{ &ui, text = tr::approval_plan_kept_with{ lang, message, _ } }
                 said = ui::take_text{ &ui }
             }
+        } else if a.answer == proto::Answer::mode {
+            let name = get_mode_name{ &ui, mode = a.mode ifnull proto::Mode::unknown }
+            ui::write_fmt{ &ui, text = tr::approval_by_mode{ lang, name, _ } }
+            said = ui::take_text{ &ui }
         } else if a.answer == proto::Answer::deny and message.len > 0 {
             ui::write_fmt{ &ui, text = tr::approval_denied_with{ lang, message, _ } }
             said = ui::take_text{ &ui }
@@ -466,8 +471,8 @@ namespace desk {
 
     // How an approval was answered, in a few words, in the frame's text: what its line says
     // (write_answer_text says it whole, with a deny's message): allowed once, for this agent or
-    // by an earlier allow; denied; a plan approved into its mode, or kept planning; cancelled and
-    // by what, or withdrawn; with where another answer came from.
+    // by an earlier allow or by the agent's mode; denied; a plan approved into its mode, or kept
+    // planning; cancelled and by what, or withdrawn; with where another answer came from.
     fn write_answer_short { mut ui: ui::Ui, a: client::Approval, device: u32 } -> []u8 {
         let lang = ui.lang
         let plan = a.kind == proto::ApprovalKind::plan
@@ -475,6 +480,7 @@ namespace desk {
             once => if plan { "plan_approved" } else { "once" },
             always => "always",
             rule => "rule",
+            mode => "mode",
             deny => if plan { "plan_kept" } else { "deny" },
             cancelled => if let c = a.cancel { match c { stop => "stop", turn_ended => "turn_ended", process_ended => "process_ended", server_stopped => "server_stopped", withdrawn => "withdrawn", unknown => "cancelled" } } else { "cancelled" },
             else => "",
@@ -545,7 +551,7 @@ namespace desk {
     }
 
     // How an answered approval's line marks its answer: allowed (once, for this agent, by an
-    // earlier allow, a plan approved) a check in the success colour; denied a ban in the danger
+    // earlier allow or by the mode, a plan approved) a check in the success colour; denied a ban in the danger
     // colour; a plan kept planning a pencil, and one cancelled or withdrawn a slashed circle,
     // both muted.
     struct AnswerMark { icon: ui::Icon, color: ui::Color }
@@ -556,6 +562,7 @@ namespace desk {
             once => AnswerMark{ icon = ui::lucide::circle_check, color = theme.success },
             always => AnswerMark{ icon = ui::lucide::shield_check, color = theme.success },
             rule => AnswerMark{ icon = ui::lucide::shield_check, color = theme.success },
+            mode => AnswerMark{ icon = ui::lucide::shield_check, color = theme.success },
             deny => if plan { AnswerMark{ icon = ui::lucide::pencil, color = theme.text_muted } } else { AnswerMark{ icon = ui::lucide::ban, color = theme.danger } },
             else => AnswerMark{ icon = ui::lucide::circle_slash, color = theme.text_muted },
         }

@@ -66,8 +66,12 @@ namespace slot {
     error not_this_slot
     // A base or a head that isn't a commit, or that git would read as an option.
     error bad_base
-    // Links in a slot that couldn't be listed: `said` holds what cmd said.
+    // A folder of the slot couldn't be listed, to find its links: `said` names it, from the slot's
+    // folder (with `/`; `.` the slot's own), and why.
     error links_unlisted
+    // What was a link in the slot is something else now (a file, a folder): it isn't removed.
+    // `said` names it.
+    error not_a_link
 
     // What putting back a thread's saved work came to: there was none; it went back as it was;
     // it went back, unstaged, onto a branch that moved (the ref is kept, its staged state with
@@ -342,25 +346,46 @@ namespace slot {
         return into[..text.len]
     }
 
-    // Checks that `slot` is a worktree of the repo at `repo`, at the folder `slot`:
-    // not_this_slot otherwise.
+    // Checks that `slot` is a worktree of the repo at `repo`, at the folder `slot`, its own:
+    // not_this_slot otherwise. Its git folder is one of the repo's worktrees' (not the repo's
+    // own), whose `gitdir` file names the slot's `.git` back, so a `.git` aimed at another
+    // worktree's folder of the same repo isn't taken.
     fn verify { mut proc: Proc, mut fs: Fs, repo: []u8, slot: []u8, mut said: Said } -> ! {
         try git{ &proc, &fs, dir = repo, args = ["rev-parse", "--path-format=absolute", "--git-common-dir"], &said }
         if said.code != 0 { return not_this_slot }
         let mut cb: [4096]u8
         let common = try copy_output{ said, into = cb[..] }
-        try git{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], &said }
+        try git{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--absolute-git-dir"], &said }
         if said.code != 0 { return not_this_slot }
         let text = said.out[..output_len{ said }]
-        let mut eol: usize = 0
-        while eol < text.len and text[eol] != '\n' { eol = eol + 1 }
-        if eol >= text.len { return not_this_slot }
-        let mut top = text[eol + 1..]
-        if top.len > 0 and top[top.len - 1] == '\r' { top = top[..top.len - 1] }
-        let mut own = text[..eol]
-        if own.len > 0 and own[own.len - 1] == '\r' { own = own[..own.len - 1] }
+        let mut lines: [3][]u8
+        let mut n: usize = 0
+        let mut from: usize = 0
+        for i in 0..text.len + 1 {
+            if i < text.len and text[i] != '\n' { continue }
+            let mut line = text[from..i]
+            if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+            if n == 3 { return not_this_slot }
+            lines[n] = line
+            n = n + 1
+            from = i + 1
+        }
+        if n != 3 { return not_this_slot }
         let windows = proc::os{ &proc } == std::Os::windows
-        if not is_same_path{ a = own, b = common, windows } or not is_same_path{ a = top, b = slot, windows } { return not_this_slot }
+        if not is_same_path{ a = lines[0], b = common, windows } or not is_same_path{ a = lines[1], b = slot, windows } { return not_this_slot }
+        let own = lines[2]
+        if is_same_path{ a = own, b = common, windows } { return not_this_slot }
+        // The worktree's `gitdir` file: the path of the `.git` that leads to it.
+        let mut pb: [4200]u8
+        let back_path = try write_fmt{ into = pb[..], text = @fmt("{}/gitdir", own) }
+        let mut fb: [4200]u8
+        let mut fixed = std::fixed::new{ buf = fb[..] }
+        let back = fs::read_all{ &fs, heap = &fixed, realloc = std::fixed::alloc, path = back_path } iferr { return not_this_slot }
+        let mut end = back.len
+        while end > 0 and (back[end - 1] == '\n' or back[end - 1] == '\r') { end = end - 1 }
+        let mut gb: [4200]u8
+        let dot_git = try write_fmt{ into = gb[..], text = @fmt("{}/.git", slot[..trim_end{ path = slot }]) }
+        if not is_same_path{ a = back[..end], b = dot_git, windows } { return not_this_slot }
     }
 
     // Whether two paths name one folder: separators alike, and on Windows letters of either case.
@@ -755,8 +780,9 @@ namespace slot {
             try run_script{ &proc, &fs, &mem, slot, run, script = "teardown", text = run.settings.teardown, &said }
         }
         torn = true
-        if discard != 0 { try reset{ &proc, &fs, slot, &said } }
+        // The links first, so nothing after can reach what they lead to.
         try unlink_links{ &proc, &fs, &mem, slot, &said }
+        if discard != 0 { try reset{ &proc, &fs, slot, &said } }
         try step{ &proc, &fs, dir = run.repo, args = ["worktree", "remove", "--end-of-options", slot], name = "remove the slot", &said }
     }
 
@@ -885,14 +911,13 @@ namespace slot {
     // The links in `dir` and the folders under it (Windows' junctions and symbolic links; none
     // elsewhere, where git's delete doesn't follow links), each as a path, into `into` (`text`
     // holds them): each folder's entries as std lists them (fs::list_entries), a link as a link,
-    // whose folder isn't gone into. links_unlisted where a folder can't be listed.
-    fn find_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, dir: []u8, mut text: list::List(u8, heap::Heap), mut into: list::List([]u8, heap::Heap) } -> ! {
+    // whose folder isn't gone into. A folder under `dir` that is gone by the time it is listed (the
+    // agent may be building or testing in the slot meanwhile) is passed over; links_unlisted where
+    // any other can't be listed, `said` naming it and why.
+    fn find_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, dir: []u8, mut text: list::List(u8, heap::Heap), mut into: list::List([]u8, heap::Heap), mut said: Said } -> ! {
         if proc::os{ &proc } != std::Os::windows { return }
         list::clear{ list = &text }
-        add_links{ &fs, &mem, dir, &text } iferr err{ error } {
-            if error is alloc::out_of_memory { return error }
-            return links_unlisted
-        }
+        try add_links{ &fs, &mem, root = dir, dir, &text, &said }
         let lines: []u8 = list::items{ list = text }
         let mut from: usize = 0
         for c at i in lines {
@@ -902,11 +927,56 @@ namespace slot {
         }
     }
 
-    // Each link in `dir` and the folders under it, `DIR\NAME` and a line break, added to `text`.
-    fn add_links { mut fs: Fs, mut mem: Mem, dir: []u8, mut text: list::List(u8, heap::Heap) } -> ! {
+    // Each link in `dir` and the folders under it, `DIR\NAME` and a line break, added to `text`;
+    // `dir` is `root` or a folder found under it. A folder found that is gone (not found, or no
+    // folder now) adds nothing; one that can't be listed otherwise, or `root`, is links_unlisted,
+    // `said` naming it from `root` and why.
+    fn add_links { mut fs: Fs, mut mem: Mem, root: []u8, dir: []u8, mut text: list::List(u8, heap::Heap), mut said: Said } -> ! {
         let mut h = heap::new{ &mem }
-        let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr err{ error } {
+            if error is alloc::out_of_memory { return error }
+            // Gone since its parent was listed, or a file now, which has no links under it.
+            if dir.len > root.len and error is fs::not_found and is_gone{ &fs, &mem, dir } { return }
+            if dir.len > root.len and error is fs::not_directory and fs::get_kind{ &fs, path = dir } is ok{ value == fs::Kind::file } { return }
+            let mut rb: [4096]u8
+            let rel = write_relative{ slot = root, link = dir, into = rb[..] } ifnull "."
+            let mut fixed = std::fixed::new{ buf = said.out[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+            utf8::push_fmt{ &b, text = @fmt("{} ({})", rel, error) } iferr {}
+            said.code = 0
+            said.len = utf8::view{ b }.bytes.len
+            said.stdout_len = said.len
+            return links_unlisted
+        }
         defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        try add_entries{ &fs, &mem, root, dir, entries, &text, &said }
+    }
+
+    // The longest path of a folder whose listing failing as not found is taken as the folder gone:
+    // past it Windows may not find one that is there.
+    const LISTED_MOST: usize = 259
+
+    // Whether the folder `dir`, whose listing failed as not found, is gone: the folder it is in,
+    // listed, hasn't its name. Not for a path the system may not find though it is there: one past
+    // LISTED_MOST, or whose name ends in `.` or a space.
+    fn is_gone { mut fs: Fs, mut mem: Mem, dir: []u8 } -> bool {
+        if dir.len > LISTED_MOST { return false }
+        let mut name = dir.len
+        while name > 0 and dir[name - 1] != '/' and dir[name - 1] != '\\' { name = name - 1 }
+        if name == 0 or name == dir.len { return false }
+        let last = dir[dir.len - 1]
+        if last == '.' or last == ' ' { return false }
+        let mut h = heap::new{ &mem }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir[..name - 1] } iferr { return false }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries { if is_same_path{ a = e.name, b = dir[name..], windows = true } { return false } }
+        return true
+    }
+
+    // The links in `entries`, `dir`'s listing, and in the folders among them, as add_links adds
+    // them. Apart from add_links so a test gives it a listing a folder of has gone from since.
+    fn add_entries { mut fs: Fs, mut mem: Mem, root: []u8, dir: []u8, entries: []fs::Entry, mut text: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
         for e in entries {
             if e.kind != fs::Kind::link and e.kind != fs::Kind::directory { continue }
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -914,7 +984,7 @@ namespace slot {
             try utf8::push_fmt{ &b, text = @fmt("{}\\{}", dir, e.name) }
             let path = utf8::view{ b }.bytes
             if e.kind == fs::Kind::directory {
-                try add_links{ &fs, &mem, dir = path, &text }
+                try add_links{ &fs, &mem, root, dir = path, &text, &said }
                 continue
             }
             for c in path { try list::push{ list = &text, item = c } }
@@ -940,7 +1010,7 @@ namespace slot {
         defer list::free{ list = &text }
         let mut links = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &links }
-        try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links }
+        try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links, &said }
         for link in list::items{ list = links } {
             let mut rb: [4096]u8
             let rel = write_relative{ slot, link, into = rb[..] } ifnull { continue }
@@ -958,22 +1028,44 @@ namespace slot {
     // Removes every link in the slot git doesn't track, each as a link (fs::remove_dir removes a
     // junction, not what it points to; fs::remove a file's link), so a delete of the folder after
     // it can't reach what they point to. A tracked link is git's own, which its delete removes as
-    // a link.
+    // a link. One gone meanwhile is passed over.
     fn unlink_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
         let mut h = heap::new{ &mem }
         let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &text }
         let mut links = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &links }
-        try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links }
+        try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links, &said }
         for link in list::items{ list = links } {
             let mut rb: [4096]u8
             if let rel = write_relative{ slot, link, into = rb[..] } {
                 try step{ &proc, &fs, dir = slot, args = ["ls-files", "--", rel], name = "ask whether a link is tracked", &said }
                 if said.stdout_len > 0 { continue }
             }
-            fs::remove_dir{ &fs, path = link } iferr {
-                try fs::remove{ &fs, path = link }
+            try remove_link{ &fs, path = link, &said }
+        }
+    }
+
+    // Removes the link at `path` as a link: a junction as a folder, else as a file. One that is
+    // gone already is passed over; one that is no link now (a file or a folder made where it was)
+    // is not_a_link, and stays, `said` naming it.
+    fn remove_link { mut fs: Fs, path: []u8, mut said: Said } -> ! {
+        let kind = fs::get_kind{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        if kind != fs::Kind::link {
+            let n = @min(path.len, said.out.len)
+            slice::copy(u8){ dst = said.out[..n], src = path[..n] }
+            said.code = 0
+            said.len = n
+            said.stdout_len = n
+            return not_a_link
+        }
+        fs::remove_dir{ &fs, path } iferr {
+            fs::remove{ &fs, path } iferr err{ error } {
+                if error is fs::not_found { return }
+                return error
             }
         }
     }
@@ -996,7 +1088,8 @@ namespace slot {
             has_changes => utf8::push_fmt{ &b, text = @fmt("the slot has changes: {}", text) },
             not_this_slot => utf8::push_fmt{ &b, text = @fmt("the slot's folder isn't a worktree of the project's repo there") },
             bad_base => utf8::push_fmt{ &b, text = @fmt("the branch to start from isn't a commit of the repo") },
-            links_unlisted => utf8::push_fmt{ &b, text = @fmt("can't list the links in the slot") },
+            links_unlisted => utf8::push_fmt{ &b, text = @fmt("can't list a folder of the slot, to find its links: {}", text) },
+            not_a_link => utf8::push_fmt{ &b, text = @fmt("what was a link in the slot is no link now, and was left: {}", text) },
             else => utf8::push_fmt{ &b, text = @fmt("{}", error) },
         }
         _ = r iferr {}

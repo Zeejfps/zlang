@@ -540,4 +540,64 @@ namespace groups {
         @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
         @expect(&t, is_clean{ r })
     }
+
+    // A mode picked while the agent's turn runs applies at once, with no "applies next turn":
+    // Claude's made stricter, Codex's made freer. Codex's made stricter keeps the policy its turn
+    // started with: it applies next turn, until a mode no stricter than that is picked again.
+    #test
+    fn a_mode_applies_at_once_but_codex_made_stricter_next_turn { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [3]proto::Event = [proto::Event::user_text{ text = "start", by = null, pictures = null }, proto::Event::turn_started{ turn = 1 }, proto::Event::turn_started{ turn = 2 }]
+        let agents: [3]u32 = [2, 2, 1]
+        try make_two{ &app, running = true, events = events[..], agents = agents[..] }
+        desk::find_client{ app = &app, server = 0 }.state = client::State::connected
+        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[0].running = true
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut r = try make_rig{ heap = &h }
+        let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        // Claude 1, working, made Ask.
+        draft.agent = 1
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Ask" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, asked == "{\"type\":\"set_mode\",\"request\":1,\"thread\":9,\"agent\":1,\"mode\":\"ask\"}\n")
+        @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
+        // Codex 2, working, made Full: at once too.
+        draft.agent = 2
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Full" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null)
+        // The server lists it Full; then made Ask: from its next turn.
+        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[1].mode = proto::Mode::full
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Ask" })
+        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        let stricter: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, has_part{ text = stricter, part = "\"agent\":2,\"mode\":\"ask\"" })
+        @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } != null and count_text_with{ ui = r.ui, part = "applies next turn" } == 1)
+        // Back to Full, then to Auto-edit, the mode the turn runs in: neither is stricter than it,
+        // so nothing applies next turn.
+        for back in [proto::Mode::full, proto::Mode::auto_edit] {
+            list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[1].mode = if back == proto::Mode::full { proto::Mode::ask } else { proto::Mode::full }
+            step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+            @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
+            step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+            @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = if back == proto::Mode::full { "Full" } else { "Auto-edit" } })
+            step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+            _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+            @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
+        }
+        @expect(&t, is_clean{ r })
+    }
 }

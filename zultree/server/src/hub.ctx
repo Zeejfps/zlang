@@ -49,10 +49,11 @@ namespace hub {
     // once), or its input can't be written (`broken`), or it is closed (`closing`: idle, archived,
     // reverted, taken out, changed, or the server stopping; its input is closed once the writing
     // task has ended, `fed`, and it is killed if it hasn't ended soon after); and the mode the
-    // process runs in (Claude's is changed ahead of your next message, when the agent's has
-    // changed: agent.ctx), with the id of Claude's request for a mode whose answer hasn't come
-    // (`mode_request`, empty for none; no message goes while one waits) and the mode it asks for.
-    // `sent`: your messages written to the agent whose turns haven't started, oldest first;
+    // process runs in (Claude's is changed as soon as the agent's has changed, even in a turn:
+    // agent.ctx), with the id of Claude's request for a mode whose answer hasn't come
+    // (`mode_request`, empty for none; no message goes while one waits) and the mode it asks for;
+    // `mode_moved`: Claude may have changed its own mode (a plan allowed), so it is asked for the
+    // agent's again, as for a change, once no answer waits. `sent`: your messages written to the agent whose turns haven't started, oldest first;
     // `lost`: the agent couldn't resume its session, and those went back to the inbox (agent.ctx);
     // `noted`: a message this process was given carried the agent's notes (a revert, a session
     // lost), which no other message of it repeats until another revert or loss; `writing`: a line
@@ -76,6 +77,7 @@ namespace hub {
         mode: proto::Mode,
         mode_request: list::List(u8, heap::Heap),
         mode_wanted: proto::Mode,
+        mode_moved: bool = false,
         sent: list::List(Message, heap::Heap),
         closing: bool,
         fed: bool,
@@ -550,6 +552,7 @@ namespace hub {
             mode,
             mode_request = new_bytes{ heap },
             mode_wanted = mode,
+            mode_moved = false,
             sent = list::new(Message){ realloc = heap::alloc, heap },
             closing = false,
             fed = false,
@@ -1092,13 +1095,16 @@ namespace hub {
     }
 
     // Changes the mode of the thread's agent `agent` (DESIGN.md §4.9): its `mode` event, if it is
-    // another; the agent takes it at its next turn (agent.ctx).
+    // another, and its approvals waiting that the mode doesn't ask for allowed
+    // (approval::allow_by_mode), the mode the same too, so a change whose answers failed part way
+    // finishes when asked again. Claude's process is asked for it at once (agent.ctx); Codex's
+    // takes its policy from its next turn.
     fn set_mode { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, mode: proto::Mode, time: u64 } -> ! {
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
         let a = try take_live{ t, agent }
         if mode == proto::Mode::unknown { return bad_mode }
-        if a.mode == mode { return }
-        _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::mode{ mode } }
+        if a.mode != mode { _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::mode{ mode } } }
+        try approval::allow_by_mode{ &value, &fs, &mem, thread, agent, time }
     }
 
     // A new agent's mode: `mode`, or its project's settings' when null; bad_mode where it is none

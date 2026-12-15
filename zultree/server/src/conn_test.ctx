@@ -13,6 +13,20 @@
 use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, clock, fs, heap, http, json, list, mem, net, slice, sync, task, test, utf8, websocket}
 
 namespace conn_tests {
+    // A connection accepted after the reaper read the clock, before it took the hub's lock: its
+    // `since` is later than the reaper's `now`. Not due, and no overflow (it panicked the reaper).
+    #test
+    fn a_connection_newer_than_the_reapers_clock_is_not_due { mut t: Test, mut net: Net, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut value = hub::new{ heap = &h }
+        value.unproven.pending[0] = conn::Pending{ socket = net::Socket{ id = 0 }, peer = net::ANY_V4, since = 1000, used = true, shut = false }
+        value.unproven.count = 1
+        conn::shut_expired{ &net, &value, now = 500, within_ns = 10 }
+        @expect(&t, not value.unproven.pending[0].shut)
+        conn::shut_expired{ &net, &value, now = 2000, within_ns = 10_000 }
+        @expect(&t, not value.unproven.pending[0].shut)
+    }
+
     const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     // A pairing's nonce (proto::write_nonce of bytes 0 to 15).
     const NONCE: []u8 = "AAECAwQFBgcICQoLDA0ODw"

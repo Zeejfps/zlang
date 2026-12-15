@@ -19,8 +19,8 @@
 //   them, whichever agents they are for. Claude takes its own next message at once, Codex when
 //   no turn runs; in a project's slot both only when no turn runs and the last turn's checkpoint
 //   is in (ckpt.ctx). A message goes in the agent's mode (DESIGN.md §4.9): Codex's turn/start says
-//   it, and the agent's model and effort; Claude's mode, where the agent's has changed since, is
-//   set just before it. A message is kept (hub::Link's `sent`) until its turn starts.
+//   it, and the agent's model and effort; Claude's mode is set as soon as the agent's changes,
+//   in a turn too, and a message waits for Claude's answer. A message is kept (hub::Link's `sent`) until its turn starts.
 // - read_output reads its standard output a line at a time, keeps each line in raw.jsonl, and
 //   records the events it stands for (claude::convert, codex::convert, hub::record), telling the
 //   others what they need through the agent's hub::Link (`Said`). When the output ends, a turn
@@ -471,6 +471,7 @@ namespace agent {
         link.close = false
         link.broken = false
         list::clear{ list = &link.mode_request }
+        link.mode_moved = false
         hub::free_messages{ heap, list = &link.sent }
         link.closing = false
         link.fed = false
@@ -505,6 +506,10 @@ namespace agent {
         // Changed since its claim (another program, or Claude's model): it doesn't start, and the
         // next starts at once, as the agent is now.
         if is_stale{ a = a.* } { a.link.closing = true }
+        // The process starts in the mode Start says: what the link says it runs in is that one,
+        // taken under this lock, whatever changed since its claim.
+        a.link.mode = a.mode
+        a.link.mode_wanted = a.mode
         // Its role's brief, of the version it has.
         let mut brief: ?[]u8 = null
         let mut brief_text = try copy{ &heap, bytes = "" }
@@ -799,7 +804,7 @@ namespace agent {
     fn is_quiet { t: hub::Thread, a: hub::Agent } -> bool {
         if a.busy or a.link.asked or a.link.writing or a.link.sent.len > 0 or hub::has_approval{ t, agent = a.number } { return false }
         if not a.link.open or a.link.stop != hub::Stop::none { return false }
-        return a.link.outbox.len == 0 and a.link.requests.len == 0 and a.link.mode_request.len == 0
+        return a.link.outbox.len == 0 and a.link.requests.len == 0 and a.link.mode_request.len == 0 and not a.link.mode_moved
     }
 
     // Whether the agent has nothing to do: quiet, no message waits for it, its thread's slot
@@ -813,7 +818,7 @@ namespace agent {
 
     // What the writing task does next: nothing yet, end (the agent's output has ended, or it is
     // to end), write a line the agent's output asked for, write the agent's stop, ask Claude for
-    // the agent's mode before your next message, or write your message.
+    // the agent's mode (as soon as it changes), or write your message.
     enum Next: u8 { nothing, quit, outbox, stop, mode, message }
 
     // What the writing task writes next: its line, from std's heap (the caller frees it). Your
@@ -923,7 +928,7 @@ namespace agent {
             if a.kind != proto::Agent::codex or (a.link.turn.len > 0 and a.link.turn_number == a.turn) { return Next::stop }
         }
         if ending { return Next::nothing }
-        if a.inbox.len > 0 and needs_mode{ t, a, held } { return Next::mode }
+        if needs_mode{ a } { return Next::mode }
         if a.inbox.len > 0 and takes_message{ t, a, held } { return Next::message }
         return Next::nothing
     }
@@ -935,8 +940,8 @@ namespace agent {
     // of the running turn waits (the message stays the inbox's until that turn has ended, killed
     // or not). In a project's slot only when no turn of its runs or was asked, so each turn's
     // checkpoint is the files as that turn left them. Elsewhere Claude whenever it runs (it runs
-    // them in order, a turn each) but while its mode is to change (the change is its next
-    // turn's); Codex once its thread is open and no turn runs or was asked.
+    // them in order, a turn each) but while its mode is to change (it is asked first); Codex once
+    // its thread is open and no turn runs or was asked.
     fn takes_message { t: hub::Thread, a: hub::Agent, held: bool } -> bool {
         if not a.link.open or held or t.saving or a.link.stop != hub::Stop::none or is_stale{ a } { return false }
         let first = list::items{ list = a.inbox }[0].n
@@ -948,17 +953,19 @@ namespace agent {
             if b.inbox.len > 0 and list::items{ list = b.inbox }[0].n < first { return false }
         }
         // Claude takes none in a mode not the agent's, nor while its answer to a mode waits.
-        if a.kind != proto::Agent::codex and (a.link.mode != a.mode or a.link.mode_request.len > 0) { return false }
+        if a.kind != proto::Agent::codex and (a.link.mode != a.mode or a.link.mode_moved or a.link.mode_request.len > 0) { return false }
         if a.kind != proto::Agent::codex and t.project == 0 { return true }
         return not a.busy and not a.link.asked
     }
 
-    // Whether Claude is to be asked for the agent's mode before your next message: its process's
-    // isn't the agent's, none was asked whose answer waits, and no turn of its runs or was asked
-    // (the change is the next turn's).
-    fn needs_mode { t: hub::Thread, a: hub::Agent, held: bool } -> bool {
-        if a.kind == proto::Agent::codex or not a.link.open or held or t.saving or a.link.stop != hub::Stop::none or is_stale{ a } { return false }
-        return a.link.mode != a.mode and a.link.mode_request.len == 0 and not a.busy and not a.link.asked
+    // Whether Claude is to be asked for the agent's mode now (DESIGN.md §4.9): its process's isn't
+    // the agent's, or Claude may have changed its own (`mode_moved`: a plan allowed), and none
+    // was asked whose answer waits; in a turn too, which goes on in it. Not while a Stop waits,
+    // nor for a process of the program before a switch. A Claude whose model or effort changed
+    // runs its turn to its end, so it is asked.
+    fn needs_mode { a: hub::Agent } -> bool {
+        if a.kind == proto::Agent::codex or not a.link.open or a.link.stop != hub::Stop::none or is_old{ a } { return false }
+        return (a.link.mode != a.mode or a.link.mode_moved) and a.link.mode_request.len == 0
     }
 
     fn has_next { value: hub::Hub, thread: u64, agent: u32 } -> bool {
@@ -1006,13 +1013,14 @@ namespace agent {
                 a.link.stop = hub::Stop::sent
             }
             mode => {
-                // Your message waits for Claude's answer (apply_told).
+                // Your next message waits for Claude's answer (apply_told).
                 count = count +% 1
                 let id = try claude::write_request_id{ into = ib[..], prefix = "mode-", n = count }
                 try claude::write_mode{ &writer, mode = a.mode, id }
                 list::clear{ list = &a.link.mode_request }
                 for c in id { try list::push{ list = &a.link.mode_request, item = c } }
                 a.link.mode_wanted = a.mode
+                a.link.mode_moved = false
             }
             message => {
                 let first = list::items{ list = a.inbox }[0]

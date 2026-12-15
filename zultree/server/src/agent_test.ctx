@@ -292,6 +292,8 @@ namespace agent_tests {
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let id = try add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "codex_thread", kind = proto::Agent::codex }
+        // In Ask, as it was recorded (Full would ask nothing: DESIGN.md §4.9).
+        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
@@ -346,7 +348,7 @@ namespace agent_tests {
         try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/1", data) }
         let dir = utf8::view{ b = tb }.bytes
         try client::make_dirs{ &fs, dir }
-        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::full, parent = 0, host = 0, branch = "" }
+        try store::write_meta{ &threads, &fs, &mem, dir, id = 1, project = 0, agent = proto::Agent::codex, cwd = dir, mode = proto::Mode::ask, parent = 0, host = 0, branch = "" }
 
         {
             let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }

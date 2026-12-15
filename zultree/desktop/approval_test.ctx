@@ -407,7 +407,8 @@ namespace approval_cards {
     const COMMAND_LATER: []u8 = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git status --short\",\"input\":{\"command\":\"git status --short\"},\"patterns\":[\"git status\"]}}]}"
 
     // How each ended, said: allowed on another device; by a rule; withdrawn; cancelled by a Stop;
-    // this app's answer that came after another; one that came live from another window.
+    // this app's answer that came after another; one that came live from another window; one
+    // the agent's mode allowed.
     #test
     fn answers_from_elsewhere_rules_and_cancels_say_so { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -453,6 +454,12 @@ namespace approval_cards {
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, has_shape{ ui = p.ui, text = "Allowed once (another answer came first)" })
         @expect(&t, has_shape{ ui = p.ui, text = "Denied (in another window)" })
+        // 7, allowed by the server because the agent's mode doesn't ask for it: said, with the mode.
+        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":14,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":7,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"c7\",\"input\":{},\"patterns\":[]}},{\"n\":15,\"time\":4,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":7,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}}]}" }
+        step{ &p, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, has_shape{ ui = p.ui, text = "Allowed by Full mode" })
+        let mode_tip = hover_tip{ &p, &app, &mailbox, &mem, label = "Allowed by Full mode · c7" } ifnull ""
+        @expect(&t, mode_tip == "Allowed without asking: the agent's mode, Full, doesn't ask for this")
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
     }
 

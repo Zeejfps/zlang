@@ -687,7 +687,7 @@ namespace codex {
             let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
             for path at i in paths { try utf8::push_fmt{ &b, text = @fmt("{}{}", if i > 0 { "\n" } else { "" }, path) } }
             let own = is_own{ state, thread = p.threadId, turn = p.turnId }
-            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null, call = p.itemId ifnull "", why = p.reason ifnull "", sub_agent = is_sub_agent{ state, thread = p.threadId }, root = p.grantRoot ifnull "" }
+            let ask = approval::Ask{ kind = proto::ApprovalKind::file_edit, tool = "fileChange", summary = utf8::view{ b }.bytes, input, paths, request = id.text, reply = approval::Reply::codex_decision, rule = own and p.grantRoot == null, call = p.itemId ifnull "", why = p.reason ifnull "", sub_agent = is_sub_agent{ state, thread = p.threadId }, root = p.grantRoot ifnull "", .. }
             return tell{ said = agent::Said::approval{ ask } }
         }
         let mut writer = json::new_writer{ realloc = arena::alloc, heap = &scratch }

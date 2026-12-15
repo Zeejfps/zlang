@@ -6,7 +6,20 @@
 // (mcpServer/elicitation/request). `take_ask` records it as the thread's `approval` event, with
 // what allowing it for this agent allows (`patterns`), and keeps it waiting (hub::Thread's
 // `approvals`), with what its answer is written with; unless an earlier allow for this agent
-// takes it, when the server answers it at once (`rule`).
+// takes it, when the server answers it at once (`rule`), or the agent's mode doesn't ask for
+// it, when the server allows it at once (`mode`).
+//
+// What a mode doesn't ask for (`is_mode_allowing`), decided as it is answered, the files as they
+// are then: Full, any approval; Auto-edit, a file edit whose every file is inside the thread's
+// slot (as a rule's files are taken, below); Ask and Plan, none. Never by a mode: an ask that
+// names a root (Codex's grantRoot, which outlives the mode), an edit of a file of the programs'
+// own settings or git's (a part `.git`, `.claude`, `.codex` or `.mcp.json`, as written or as the
+// part of the path that is there really is: is_own_config), a Claude edit that names two files
+// (`by_mode`), and, by Auto-edit, a Claude edit asked while Claude runs `acceptEdits` (its own
+// rules asked for it: `hold_auto`). A change of the agent's mode (hub::set_mode, a plan
+// approved) allows at once its approvals waiting that the new mode doesn't ask for
+// (`allow_by_mode`), and any that comes after is allowed as it comes: Codex keeps the policy its
+// turn started with, so it may still ask in that turn.
 //
 // What "allow for this agent" allows, the same agent of the same thread, from then on, until a
 // stricter mode is set for that agent (Plan, then Ask, then Auto-edit, then Full: setting one
@@ -22,9 +35,11 @@
 //   rename's both paths): any edit, by any of those tools, whose every file is in the same folder
 //   as an approved file and has the same extension: `C:\work\a\notes.txt` gives
 //   `C:/work/a/*.txt`; a file without an extension gives `DIR/*`. Only files the server can place
-//   are taken: inside the thread's folder (its slot), named with no `.`, `..` or empty part and
-//   no `:` past it, `\` read as `/` on Windows only (elsewhere a path with `\` isn't taken), the
-//   folder compared without case on Windows. Nor is one that a link leads out of the slot: the
+//   are taken: inside the thread's folder (its slot), named with no `.`, `..` or empty part, no
+//   part ending in `.` or a space and no `:` past it, shorter than PATH_MOST, `\` read as `/` on
+//   Windows only (elsewhere a path with `\` isn't taken), the folder compared without case on
+//   Windows. A start of the path counts as not there yet only where its folder, listed, hasn't
+//   its name (resolve_there). Nor is one that a link leads out of the slot: the
 //   part of its path that is there, and the slot, are taken as they really are, every link on the
 //   way followed (fs::resolve), so a file in a folder that is a link made in the slot to one
 //   outside it, or a file that is itself a link, is outside where it leads. An edit with any
@@ -59,7 +74,7 @@
 // server_stopped, withdrawn); the server's own answers (a rule's, a cancel's) name no `by`. A thread's approvals are numbered to 4294967295; past it,
 // the agent is refused and an `error` says so.
 
-use std::{Fs, Mem, alloc, arena, fs, heap, json, list, utf8}
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem, utf8}
 
 namespace approval {
     // How an approval's answer is written to its agent: Claude's control response to can_use_tool
@@ -76,9 +91,10 @@ namespace approval {
     // `why`: why the agent asks, in its words (empty: it says nothing); `sub_agent`: a sub-agent
     // of the agent asks (Claude's `agent_id`, another Codex thread), not the agent itself; `root`:
     // a folder allowing it lets the agent write anywhere under from then on (Codex's grantRoot;
-    // empty: none).
+    // empty: none). `by_mode`: whether a mode may allow it (not a Claude edit that names two
+    // files: the header).
     #json_gen::codec
-    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool, call: []u8 = "", why: []u8 = "", sub_agent: bool = false, root: []u8 = "" }
+    struct Ask { kind: proto::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool, call: []u8 = "", why: []u8 = "", sub_agent: bool = false, root: []u8 = "", by_mode: bool = true }
 
     // What allowing an approval for this agent allows (the header): its agent, its kind and tool,
     // and its pattern, a command's start or a files' pattern (none for another tool's: its name
@@ -89,7 +105,10 @@ namespace approval {
     // it for this agent makes, and what its answer is written with: the agent's id of the request
     // (empty for one a loaded log has: no agent waits for it), how, and the tool's input (Claude's
     // allow gives it back).
-    struct Pending { id: u32, agent: u32, kind: proto::ApprovalKind, rules: list::List(Rule, heap::Heap), request: list::List(u8, heap::Heap), reply: Reply, input: list::List(u8, heap::Heap) }
+    // What a mode's allowing it is decided by (is_mode_allowing): its files (`paths`, each ending
+    // with a line feed) and its root (empty: none) as asked, `hold`: no mode allows it, and
+    // `hold_auto`: Auto-edit doesn't (the header).
+    struct Pending { id: u32, agent: u32, kind: proto::ApprovalKind, rules: list::List(Rule, heap::Heap), request: list::List(u8, heap::Heap), reply: Reply, input: list::List(u8, heap::Heap), paths: list::List(u8, heap::Heap), root: list::List(u8, heap::Heap), hold: bool = false, hold_auto: bool = false }
 
     error no_approval{ approval: u32 }          // no approval of the thread has that number
     error already_answered{ approval: u32 }     // answered, or cancelled, before
@@ -163,6 +182,54 @@ namespace approval {
         return false
     }
 
+    // The longest path the server tells the place of: Windows writes a longer one where a path as
+    // written can't be resolved (a `\\?\\` path), so where it is isn't what the server sees.
+    const PATH_MOST: usize = 247
+
+    // Whether the server can tell where `path` is: shorter than PATH_MOST, and no part of it ends in
+    // `.` or a space (Windows drops them, and resolving such a path fails as if it weren't there),
+    // `.` and `..` aside, which write_path_pattern refuses.
+    fn is_plain_path { path: []u8, windows: bool } -> bool {
+        if path.len > PATH_MOST { return false }
+        let mut from: usize = 0
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' and not (windows and path[i] == '\\') { continue }
+            let part = path[from..i]
+            from = i + 1
+            if part.len == 0 or part == "." or part == ".." { continue }
+            let last = part[part.len - 1]
+            if last == '.' or last == ' ' { return false }
+        }
+        return true
+    }
+
+    // Whether `name`, a part of a path, is one of the programs' own settings or git's: `.git`,
+    // `.claude`, `.codex` or `.mcp.json`, letters of either case, trailing dots and spaces aside.
+    fn is_own_config { name: []u8 } -> bool {
+        let mut end = name.len
+        while end > 0 and (name[end - 1] == '.' or name[end - 1] == ' ') { end = end - 1 }
+        let n = name[..end]
+        for own in [".git", ".claude", ".codex", ".mcp.json"] {
+            if n.len != own.len { continue }
+            let mut same = true
+            for c at i in n { if std::ascii::to_lower{ c } != own[i] { same = false } }
+            if same { return true }
+        }
+        return false
+    }
+
+    // Whether a part of `path` past its first `from` bytes is one (is_own_config); `\` parts it on
+    // Windows.
+    fn has_own_config { path: []u8, from: usize, windows: bool } -> bool {
+        let mut start = from
+        for i in from..path.len + 1 {
+            if i < path.len and path[i] != '/' and not (windows and path[i] == '\\') { continue }
+            if is_own_config{ name = path[start..i] } { return true }
+            start = i + 1
+        }
+        return false
+    }
+
     // The pattern of the files like `path` (the header), if the server takes it: inside `cwd`,
     // no `.`, `..` or empty part, no `:` past `cwd`, `\` a separator only on Windows (`windows`,
     // where case doesn't tell folders apart: is_same_pattern). Its folder, `/` between parts, then
@@ -170,7 +237,7 @@ namespace approval {
     fn write_path_pattern(S) { mut b: utf8::Builder(S), path: []u8, cwd: []u8, windows: bool } -> !bool {
         let mut base = cwd.len
         while base > 0 and (cwd[base - 1] == '/' or (windows and cwd[base - 1] == '\\')) { base = base - 1 }
-        if base == 0 or path.len <= base + 1 { return false }
+        if base == 0 or path.len <= base + 1 or not is_plain_path{ path, windows } { return false }
         for c at i in path {
             if c == '\\' and not windows { return false }
             let p = if c == '\\' { '/' } else if windows { std::ascii::to_lower{ c } } else { c }
@@ -205,32 +272,64 @@ namespace approval {
     // Whether every file of `paths` is inside `cwd` as the two really are (the header): for each,
     // the part of its path that is there, with every link on the way followed (fs::resolve), is
     // in the folder `cwd` really is. The paths are inside `cwd` as written (write_path_pattern).
-    fn are_really_inside { mut fs: Fs, mut mem: Mem, paths: [][]u8, cwd: []u8, windows: bool } -> bool {
+    // `own`: and no part of that past the folder is the programs' own settings or git's
+    // (is_own_config).
+    fn are_really_inside { mut fs: Fs, mut mem: Mem, paths: [][]u8, cwd: []u8, windows: bool, own: bool } -> bool {
         let mut h = heap::new{ &mem }
         let root = fs::resolve{ &fs, heap = &h, realloc = heap::alloc, path = cwd } iferr { return false }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = root, count = 0 }
         for path in paths {
-            if not is_really_inside{ &fs, heap = &h, path, root, windows } { return false }
+            let real = resolve_there{ &fs, heap = &h, path, windows } ifnull { return false }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = real, count = 0 }
+            if not is_within{ real, root, windows } { return false }
+            if own and has_own_config{ path = real, from = root.len, windows } { return false }
         }
         return true
     }
 
-    // Whether `path` is in the folder `root` (resolved) as it really is: the longest start of it
-    // that is there, resolved, a file that isn't there yet being in the folder it is to be in.
-    fn is_really_inside { mut fs: Fs, mut heap: heap::Heap, path: []u8, root: []u8, windows: bool } -> bool {
+    // Whether no file of `paths` is the programs' own settings or git's, as the part of its path
+    // that is there really is (resolve_there).
+    fn are_none_own_config { mut fs: Fs, mut mem: Mem, paths: [][]u8, windows: bool } -> bool {
+        let mut h = heap::new{ &mem }
+        for path in paths {
+            let real = resolve_there{ &fs, heap = &h, path, windows } ifnull { return false }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = real, count = 0 }
+            if has_own_config{ path = real, from = 0, windows } { return false }
+        }
+        return true
+    }
+
+    // The longest start of `path` that is there, resolved (fs::resolve: every link followed), from
+    // `heap`: a file that isn't there yet is in the folder it is to be in. A start counts as not
+    // there only where the folder it is in, listed, hasn't its name (a path Windows can't resolve
+    // as written fails as not found too); null where it can't be told.
+    fn resolve_there { mut fs: Fs, mut heap: heap::Heap, path: []u8, windows: bool } -> ?[]mut u8 {
         let mut end = path.len
         while end > 0 {
             let real = fs::resolve{ &fs, &heap, realloc = heap::alloc, path = path[..end] } iferr err{ error } {
-                if not (error is fs::not_found | fs::not_directory) { return false }
-                // Not there: the folder it is in.
-                while end > 0 and path[end - 1] != '/' and not (windows and path[end - 1] == '\\') { end = end - 1 }
-                while end > 0 and (path[end - 1] == '/' or (windows and path[end - 1] == '\\')) { end = end - 1 }
+                if not (error is fs::not_found | fs::not_directory) { return null }
+                // Not there: the folder it is in, which must list no such name.
+                let mut name = end
+                while name > 0 and path[name - 1] != '/' and not (windows and path[name - 1] == '\\') { name = name - 1 }
+                let mut parent = name
+                while parent > 0 and (path[parent - 1] == '/' or (windows and path[parent - 1] == '\\')) { parent = parent - 1 }
+                if parent == 0 or not is_unlisted{ &fs, &heap, dir = path[..parent], name = path[name..end], windows } { return null }
+                end = parent
                 continue
             }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = real, count = 0 }
-            return is_within{ real, root, windows }
+            return real
         }
-        return false
+        return null
+    }
+
+    // Whether folder `dir` has no entry `name` (case aside on Windows), or isn't there itself.
+    fn is_unlisted { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8, windows: bool } -> bool {
+        let entries = fs::list_entries{ &fs, &heap, realloc = heap::alloc, path = dir } iferr err{ error } {
+            return error is fs::not_found | fs::not_directory
+        }
+        defer fs::free_entries{ &heap, realloc = heap::alloc, entries }
+        for e in entries { if is_same_pattern{ a = e.name, b = name, windows } { return false } }
+        return true
     }
 
     // Whether the resolved path `real` is the folder `root` or in it: `/` between their parts, as
@@ -283,6 +382,40 @@ namespace approval {
         return try list::take{ list = &out }
     }
 
+    // Whether the edit of `paths` is inside `cwd` (the header): it names its files, each inside
+    // `cwd` as written (write_path_pattern) and as it really is (are_really_inside), none of them
+    // the programs' own settings or git's.
+    fn is_inside_edit { mut fs: Fs, mut mem: Mem, paths: [][]u8, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> !bool {
+        if paths.len == 0 { return false }
+        for path in paths {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            if not try write_path_pattern{ &b, path, cwd, windows } { return false }
+            if has_own_config{ path, from = cwd.len, windows } { return false }
+        }
+        return are_really_inside{ &fs, &mem, paths, cwd, windows, own = true }
+    }
+
+    // Whether `mode` doesn't ask for an approval of `kind` with `paths` and `root` (the header),
+    // the files as they are now: never one that names a root or is held (`hold`); Full any other
+    // but an edit of the programs' own settings or git's; Auto-edit a file edit inside `cwd`
+    // (is_inside_edit), unless held from it (`hold_auto`); Ask and Plan none.
+    fn is_mode_allowing { mut fs: Fs, mut mem: Mem, mode: proto::Mode, kind: proto::ApprovalKind, paths: [][]u8, root: []u8, hold: bool, hold_auto: bool, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> !bool {
+        if hold or root.len > 0 { return false }
+        match mode {
+            full => {
+                if kind != proto::ApprovalKind::file_edit { return true }
+                if paths.len == 0 { return false }
+                for path in paths { if not is_plain_path{ path, windows } or has_own_config{ path, from = 0, windows } { return false } }
+                return are_none_own_config{ &fs, &mem, paths, windows }
+            }
+            auto_edit => {
+                if kind != proto::ApprovalKind::file_edit or hold_auto { return false }
+                return try is_inside_edit{ &fs, &mem, paths, cwd, windows, &scratch }
+            }
+            else => { return false }
+        }
+    }
+
     // Whether an earlier allow for this agent (`rules`) allows `ask`, whose patterns are
     // `patterns` (none for an ask that may make no rule, or whose files aren't all taken).
     fn is_allowed { rules: []Rule, agent: u32, ask: Ask, patterns: [][]u8, windows: bool } -> bool {
@@ -328,6 +461,7 @@ namespace approval {
         let mut p = Pending{
             id = approval, agent, kind, rules = list::new(Rule){ realloc = heap::alloc, heap },
             request = list::new(u8){ realloc = heap::alloc, heap }, reply = Reply::unknown, input = list::new(u8){ realloc = heap::alloc, heap },
+            paths = list::new(u8){ realloc = heap::alloc, heap }, root = list::new(u8){ realloc = heap::alloc, heap }, hold = true, ..
         }
         for pattern in patterns {
             try list::push{ list = &p.rules, item = Rule{ agent, kind, tool = try copy_list{ heap, bytes = tool }, pattern = try copy_list{ heap, bytes = pattern } } }
@@ -383,6 +517,8 @@ namespace approval {
         list::free{ list = &p.rules }
         list::free{ list = &p.request }
         list::free{ list = &p.input }
+        list::free{ list = &p.paths }
+        list::free{ list = &p.root }
     }
 
     fn free_rule { mut r: Rule } {
@@ -430,8 +566,15 @@ namespace approval {
             return
         }
         let mut patterns = try make_patterns{ ask, cwd = t.cwd, windows = value.windows, &scratch }
-        if ask.kind == proto::ApprovalKind::file_edit and patterns.len > 0 and not are_really_inside{ &fs, &mem, paths = ask.paths, cwd = t.cwd, windows = value.windows } { patterns = patterns[..0] }
+        if ask.kind == proto::ApprovalKind::file_edit and patterns.len > 0 and not are_really_inside{ &fs, &mem, paths = ask.paths, cwd = t.cwd, windows = value.windows, own = false } { patterns = patterns[..0] }
         let ruled = is_allowed{ rules = list::items{ list = t.rules }, agent, ask, patterns, windows = value.windows }
+        // Claude asks for an edit while it runs acceptEdits (or is being set to it) only where its
+        // own rules ask: Auto-edit doesn't allow it (the header).
+        let hold_auto = a.kind == proto::Agent::claude and ask.kind == proto::ApprovalKind::file_edit
+            and (a.link.mode == proto::Mode::auto_edit or (a.link.mode_request.len > 0 and a.link.mode_wanted == proto::Mode::auto_edit))
+        let hold = not ask.by_mode
+        let mode = a.mode
+        let moded = try is_mode_allowing{ &fs, &mem, mode, kind = ask.kind, paths = ask.paths, root = ask.root, hold, hold_auto, cwd = t.cwd, windows = value.windows, &scratch }
         let stopping = a.link.stop != hub::Stop::none
         let id = t.last_approval + 1
         _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval{
@@ -443,13 +586,69 @@ namespace approval {
         for c in ask.request { try list::push{ list = &p.request, item = c } }
         for c in ask.input.text { try list::push{ list = &p.input, item = c } }
         p.reply = ask.reply
+        p.hold = hold
+        p.hold_auto = hold_auto
+        for path in ask.paths {
+            for c in path { try list::push{ list = &p.paths, item = c } }
+            try list::push{ list = &p.paths, item = '\n' }
+        }
+        for c in ask.root { try list::push{ list = &p.root, item = c } }
         if stopping {
             // The Stop is the server's own as it stops, or a person's.
             let cause = if value.ending { proto::Cancel::server_stopped } else { proto::Cancel::stop }
             try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::cancelled, message = STOPPED, mode = null, time, write = true, by = null, cancel = cause }
         } else if ruled {
             try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::rule, message = "", mode = null, time, write = true, by = null, cancel = null }
+        } else if moded {
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::mode, message = "", mode, time, write = true, by = null, cancel = null }
         }
+    }
+
+    // Agent `agent`'s mode changed: its approvals waiting that its mode now doesn't ask for, as
+    // their files are now (is_mode_allowing), are allowed by the server (`mode`; the header). None
+    // while a Stop of its turn waits, which cancels them.
+    fn allow_by_mode { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, time: u64 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut ids = list::new(u32){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &ids }
+        {
+            let t = hub::find{ value, id = thread } ifnull { return }
+            for p in list::items{ list = t.approvals } { if p.agent == agent and p.request.len > 0 { try list::push{ list = &ids, item = p.id } } }
+        }
+        if ids.len == 0 { return }
+        let pages = mem::reserve{ &mem, size = MODE_SCRATCH } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        for id in list::items{ list = ids } {
+            arena::reset{ heap = &scratch }
+            let t = hub::find{ value, id = thread } ifnull { return }
+            let a = hub::get_agent{ t, agent } ifnull { return }
+            if a.link.stop != hub::Stop::none { return }
+            let mode = a.mode
+            let p = find_pending{ t, approval = id } ifnull { continue }
+            let paths = try split_lines{ text = list::items{ list = p.paths }, &scratch }
+            if not try is_mode_allowing{ &fs, &mem, mode, kind = p.kind, paths, root = list::items{ list = p.root }, hold = p.hold, hold_auto = p.hold_auto, cwd = t.cwd, windows = value.windows, &scratch } { continue }
+            try answer_pending{ &value, &fs, &mem, thread, approval = id, answer = proto::Answer::mode, message = "", mode, time, write = true, by = null, cancel = null }
+        }
+    }
+
+    // The scratch memory allow_by_mode decides in.
+    const MODE_SCRATCH: usize = 16777216
+
+    // The lines of `text`, each ending with a line feed, without it, in `scratch`.
+    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 from text and scratch {
+        let mut count: usize = 0
+        for c in text { if c == '\n' { count = count + 1 } }
+        let out = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count }
+        let mut k: usize = 0
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            out[k] = text[from..i]
+            k = k + 1
+            from = i + 1
+        }
+        return out
     }
 
     // Agent `agent` took back its request `request` (or made another with its id): the approval
@@ -482,8 +681,10 @@ namespace approval {
     // Answers waiting approval `approval` (`write`: to the agent too, ahead of your messages): its
     // line made and room for it kept, then its `approval_answered` event (with a plan approved,
     // the mode it goes on in, then the `mode` event), then the line in the outbox; so a failed
-    // event's write sends nothing. A plan approved asks Claude for the mode and waits for its
-    // answer (hub::Link's `mode_request`). Its agent is the approval's. `by`: the client that
+    // event's write sends nothing. A plan approved has Claude asked for the mode after it, as any
+    // change is (hub::Link's `mode_moved`), and allows what the new mode doesn't ask for
+    // (allow_by_mode). Allowed by the mode (`mode`), `mode` is the agent's, which its event names
+    // (a plan's, the mode it goes on in). Its agent is the approval's. `by`: the client that
     // answered (null: the server itself); `cancel`: why it was cancelled.
     fn answer_pending { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, approval: u32, answer: proto::Answer, message: []u8, mode: ?proto::Mode, time: u64, write: bool, by: ?proto::By, cancel: ?proto::Cancel } -> ! {
         let t = hub::find{ value, id = thread } ifnull { return }
@@ -496,24 +697,22 @@ namespace approval {
             _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = false, mode = null, by, cancel } }
             return
         }
-        let allow = answer == proto::Answer::once or answer == proto::Answer::always or answer == proto::Answer::rule
+        let allow = answer == proto::Answer::once or answer == proto::Answer::always or answer == proto::Answer::rule or answer == proto::Answer::mode
         let plan = p.kind == proto::ApprovalKind::plan and allow
         let now = if plan { mode ifnull proto::Mode::ask } else { a.mode }
+        let changed = plan and now != a.mode
         let send = write and p.request.len > 0
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         let told = try write_answer_line{ &writer, reply = p.reply, request = list::items{ list = p.request }, input = list::items{ list = p.input }, allow, message }
-        let mut ib: [24]u8
-        let request: []u8 = if plan { try claude::write_request_id{ into = ib[..], prefix = "mode-a", n = approval } } else { "" }
-        if plan { try claude::write_mode{ &writer, mode = now, id = request } }
         let line = if send { try hub::copy{ value, bytes = json::view{ writer } } } else { try hub::copy{ value, bytes = "" } }
         list::reserve{ list = &a.link.outbox, extra = 1 } iferr err{ error } {
             hub::free_bytes{ heap = value.heap, bytes = line }
             return error
         }
         let said: ?[]u8 = if answer == proto::Answer::deny and message.len > 0 { message } else { null }
-        let recorded = hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan { now } else { null }, by, cancel } }
+        let recorded = hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != proto::Answer::deny, mode = if plan or answer == proto::Answer::mode { now } else { null }, by, cancel } }
         if recorded is err{ error } {
             hub::free_bytes{ heap = value.heap, bytes = line }
             return error
@@ -525,10 +724,13 @@ namespace approval {
             hub::free_bytes{ heap = value.heap, bytes = line }
         }
         if plan {
-            list::clear{ list = &u.link.mode_request }
-            for c in request { try list::push{ list = &u.link.mode_request, item = c } }
-            u.link.mode_wanted = now
-            _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::mode{ mode = now } }
+            // Claude may have left plan mode itself: it is asked for the agent's after this answer,
+            // once an answer to a mode it was asked for has come (agent.ctx's needs_mode).
+            u.link.mode_moved = true
+            if changed {
+                _ = try hub::record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::mode{ mode = now } }
+                try allow_by_mode{ &value, &fs, &mem, thread, agent, time }
+            }
         }
     }
 

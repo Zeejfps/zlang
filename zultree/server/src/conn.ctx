@@ -138,10 +138,11 @@ namespace conn {
     // Shuts the socket of each connection without a token shown that was accepted `within_ns`
     // or longer before `now`, once: whatever it waits for (a handshake, a head, a send to a peer
     // that doesn't read) then fails, and it ends. Under the hub's lock, so a socket is shut only
-    // while its connection still holds it open.
+    // while its connection still holds it open. One accepted after `now` was read (its `since`
+    // later than `now`) isn't due yet.
     fn shut_expired { mut net: Net, mut value: hub::Hub, now: u64, within_ns: u64 } {
         for &p in value.unproven.pending {
-            if not p.used or p.shut or now - p.since < within_ns { continue }
+            if not p.used or p.shut or now < p.since or now - p.since < within_ns { continue }
             p.shut = true
             net::shutdown{ &net, socket = p.socket, how = net::Shutdown::both } iferr {}
         }

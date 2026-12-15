@@ -634,7 +634,9 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   `ZULTREE_THREAD`: on Windows as a batch file (`cmd /d /c`, echo off, which first changes to the
   slot), elsewhere with `sh`. Their output goes to `server.log`; a failure shows its exit code and
   the end of its output. A script running over 30 minutes is stopped.
-- zultree checks that a slot's folder is a worktree of the project's repo before it changes it.
+- zultree checks that a slot's folder is a worktree of the project's repo before it changes it,
+  its own: its git folder is one of the repo's worktrees', whose `gitdir` names the slot's `.git`
+  back.
   A slot is reset only after its work is saved, or when the user agreed to throw it away; a slot
   that couldn't be given back clean is broken, its changes kept.
 - A slot whose setup fails is broken: it is never handed out, the error is shown, and no more
@@ -671,9 +673,13 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   any thread, across its agents: §4.2). A
   checkpoint that fails says why and the messages go on; a log entry that can't be written is
   tried three times, then the turn goes on without it. A link in the slot that git doesn't ignore
-  fails a checkpoint. If the server stops between a checkpoint's ref and its log entry, the ref is
-  used when the log loads, if its message names that turn. Archive and revert wait for a
-  checkpoint that is due.
+  fails a checkpoint. The server finds the links by listing the slot's folders; a folder gone
+  before it is listed (an agent's build or test may delete it meanwhile: its folder, listed
+  again, hasn't its name), or a file now, is passed over, and a folder that can't be listed
+  otherwise (a name ending in `.` or a space, a path past 259 bytes, one its folder still lists)
+  fails the checkpoint, named (from the slot) with why.
+  If the server stops between a checkpoint's ref and its log entry, the ref is used when the log
+  loads, if its message names that turn. Archive and revert wait for a checkpoint that is due.
 - **Revert to turn N:** refused while a turn runs or messages wait; the client asks first. The
   agent's process is ended and waited for, as for archive. The files to change are worked out from
   the files now and N's: the files now, and any ignored file N would write over, are saved to
@@ -703,12 +709,14 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
 - Removing a slot (a free or broken one, from Project settings) never uses `--force`; if it has
   changes, zultree says what they are and asks before throwing them away (only those: changes that
   came since are asked about again). Its teardown script runs, then every link in it that git
-  doesn't track is removed (`rmdir`), then `git worktree remove`. A slot whose removal fails after
+  doesn't track is removed (`rmdir`; one gone meanwhile passed over, one that is no link now
+  left, and the removal fails), then its changes thrown away where asked, then
+  `git worktree remove`. A slot whose removal fails after
   its teardown is broken. Deleting a branch uses `git branch -d`, never `-D`.
 
 ### 4.9 Approvals
 
-Every agent has a mode, and the mode can change between turns:
+Every agent has a mode, and the mode can change at any time:
 
 | Mode | What asks | Claude | Codex |
 |---|---|---|---|
@@ -721,13 +729,28 @@ Every agent has a mode, and the mode can change between turns:
   thread from before several agents has its `mode` event first). A new thread's agent, and an
   agent added, starts in the mode the request names, else the project's setting (Auto-edit
   unless changed). A thread from before modes ran in Full and stays so until changed.
-- A change of mode applies from the agent's next turn. Claude is asked before your next message
-  (its control request `set_permission_mode`, which it takes while it runs; it is started with
-  `--allow-dangerously-skip-permissions`, without which it refuses a change to
-  `bypassPermissions`), and the message waits for its answer; if it refuses, its process ends and
-  starts again in the new mode. Codex gets the mode's policy and sandbox on every `turn/start`
-  (`approvalPolicy`, `sandboxPolicy`), which it keeps from that turn on. A new thread's mode is in
-  its `meta.json` too, for a stop before its log says it.
+- A change of mode applies at once, in a running turn too:
+  - Claude is asked for it at once (its control request `set_permission_mode`, which it takes
+    while it runs; it is started with `--allow-dangerously-skip-permissions`, without which it
+    refuses a change to `bypassPermissions`), and your next message waits for its answer; if it
+    refuses, its process ends and starts again in the new mode.
+  - Codex gets the mode's policy and sandbox on every `turn/start` (`approvalPolicy`,
+    `sandboxPolicy`), and keeps a turn's to its end.
+  - What the new mode doesn't ask for, the server allows (`mode`, protocol 23): the agent's
+    approvals waiting when the mode changes, and any that come later, each decided as its files
+    are then. Full doesn't ask for any; Auto-edit for a file edit whose every file (a rename's
+    both) is inside the thread's slot, as an allow for this agent takes them (below); Ask and Plan
+    for none. So a running Codex turn made Full or Auto-edit asks no more for what that mode
+    allows.
+  - No mode allows: an ask that names a root (Codex's `grantRoot`, which outlives the mode); an
+    edit of the programs' own settings or git's (a part of the path, as written or as the part
+    that is there really is, `.git`, `.claude`, `.codex` or `.mcp.json`, case and trailing dots
+    and spaces aside); a Claude edit that names two files (`file_path` and `notebook_path`;
+    Claude's file is its tool's key's: NotebookEdit's `notebook_path`, the others' `file_path`).
+    Auto-edit doesn't allow a Claude edit asked while Claude runs `acceptEdits`: its own rules
+    asked for it.
+  - A stricter mode: Claude takes it at once; Codex from its next turn.
+  - A new thread's mode is in its `meta.json` too, for a stop before its log says it.
 - What asks: Claude's `can_use_tool` control requests; Codex's
   `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` (the files are the
   fileChange item's, from its `item/started`) and an MCP server's form that asks for nothing
@@ -749,8 +772,9 @@ Every agent has a mode, and the mode can change between turns:
   `. _ / : @ + = -`, whose first word is no `NAME=value` nor an option (any other allows only
   itself; Codex's is its shell's whole line); an edit, by any edit tool, whose every file (a
   rename's both) is in an approved file's folder with its extension (`DIR/*.EXT`, or `DIR/*`),
-  and only for files inside the thread's slot with no `.`, `..` or empty part (`\` a separator
-  on Windows only, case ignored there); an MCP or other tool, by its name. These are once only:
+  and only for files inside the thread's slot with no `.`, `..` or empty part, no part ending in
+  `.` or a space, and a path shorter than 248 bytes (`\` a separator on Windows only, case
+  ignored there); an MCP or other tool, by its name. These are once only:
   a plan, a sub-agent's request (Claude's `agent_id`, another Codex thread or turn), an MCP form
   that names no tool, Codex's input to a running command, its `humanCommand`, a network host, and
   a file change asking for a root. The server answers what a rule allows itself (`rule`). The
@@ -761,8 +785,8 @@ Every agent has a mode, and the mode can change between turns:
 - A deny's message goes to Claude with its deny. Codex's `decline` takes no message: the event
   says it wasn't told.
 - **Plan:** Claude's `ExitPlanMode` asks as a plan, whose card shows it. Approve, which names the
-  mode (Auto-edit, Ask or Full), allows it and asks Claude for that mode at once: the agent goes on
-  in it in the same turn.
+  mode (Auto-edit, Ask or Full), allows it and asks Claude for that mode at once, after an answer
+  to a mode it was asked for before: the agent goes on in it in the same turn.
   Keep planning denies it, with the message. Codex has no plan to approve: its plan is its text,
   and the mode picker moves it on.
 - zultree never sends back Claude's suggested permission rules or Codex's "for session" answers.
@@ -772,7 +796,7 @@ Every agent has a mode, and the mode can change between turns:
 - An approval waits until someone answers. Any connected client can answer; the first answer counts
   and the others are told it was already answered. Its `approval_answered` event says who answered
   (`by`: you, with the local token, or a paired device; none for the server's own answer, a
-  rule's or a cancel's).
+  rule's, a mode's or a cancel's). One the mode allowed names the mode.
 - A Stop cancels the approvals waiting: the agent is answered no, then stopped; one that comes
   while the Stop waits is refused. A turn or an agent's process that ends cancels them too, and an
   agent that takes back its request (Codex's `serverRequest/resolved`, Claude's
@@ -1802,14 +1826,14 @@ as one foldout.
   - Once answered, the card is a step: one line in its agent's foldout, a row as a tool's, opened
     the same way (a click, Enter or Space): its answer's mark (a check in the success colour for allowed, a ban in the
     danger colour for denied, a pencil for a plan kept planning, a slashed circle for cancelled),
-    its answer in a few words ("Allowed once", "Allowed by an earlier allow", "Denied", "Approved,
-    then Auto-edit", "Cancelled by a Stop", "Withdrawn", with where it came from), then the first
-    line of what it asked as it is, muted (a plan's first markdown heading, else its first
+    its answer in a few words ("Allowed once", "Allowed by an earlier allow", "Allowed by Full
+    mode", "Denied", "Approved, then Auto-edit", "Cancelled by a Stop", "Withdrawn", with where it
+    came from), then the first line of what it asked as it is, muted (a plan's first markdown heading, else its first
     words). Its tooltip says the answer whole. Opened, under it with no frame, the card as it
     waited without its buttons, then its answer whole. A copy has the line, and the card's parts while
     it is open, each only as much as shows (a long command's, preview's or patterns' start until
     its Show all). The answer, whole, says how: allowed once, for this agent, or without asking by an earlier
-    allow for this agent; denied, with the message, and that Codex wasn't told it; a plan approved
+    allow for this agent or by the agent's mode; denied, with the message, and that Codex wasn't told it; a plan approved
     into its mode, or kept planning; cancelled, and why (the turn was stopped, the agent's turn or
     process ended, the server stopped); or withdrawn, the agent having taken its request back. An
     answer from elsewhere says where: "(on Device 2)", "(on the server's computer)", "(in another
@@ -1932,9 +1956,9 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
     by its agent's dot and name and its first line (its first 200 bytes), an item taking it out
     before the agent has it (`remove_message`); the menu closes when what waits changes while it is
     open. The transcript says the same under each message.
-  - "applies next turn" after a model, effort or mode was changed (by its menu or Other…)
-    while the agent's turn ran, until that turn is no longer the one running; each thread its
-    own; its tooltip says whose.
+  - "applies next turn" after a model or effort was changed (by its menu or Other…), or Codex's
+    mode made stricter, while the agent's turn ran, until that turn is no longer the one running;
+    each thread its own; its tooltip says whose.
   - "Enter queues for the next turn" while the picked agent works and nothing else shows.
 - **Who gets it.** The pick is the thread's draft's, kept with it; with none picked, or one taken
   out since, the message goes to the thread's first agent not taken out. A failed turn's Reuse
@@ -1978,8 +2002,10 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   is kept by its name: one the model doesn't take goes back to Default.
 - **The agent's model, effort and mode.** Their menus are for the picked agent: its model (the
   model picker); its effort (the program's own, then the efforts its model takes, the program's
-  own model's for Default, else `low` to `max`); its mode (§4.9). A change applies from the
-  agent's next turn. A failed turn's Pick a model opens the model menu of that turn's agent.
+  own model's for Default, else `low` to `max`); its mode (§4.9). A change of model or effort
+  applies from the agent's next turn; of mode at once, approvals waiting included, but Codex made
+  stricter from its next turn (the mode's tooltip says so). A failed turn's Pick a model opens
+  the model menu of that turn's agent.
 - **Pictures.** Ctrl+V pastes the clipboard's picture before its text (Ctrl+Shift+V the text), and
   files dropped anywhere on the thread's tab are read; each shows as a chip in the status row. A
   picture is kept in the form it is sent in: a PNG, JPEG, GIF

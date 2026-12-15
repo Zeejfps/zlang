@@ -8,7 +8,8 @@
 //    model's is the model picker's list, model_picker.ctx, its Other… a dialog for any model the
 //    server takes).
 //    While the picked agent's turn runs, "● running turn 10" and Stop before them. A change of
-//    model, effort or mode applies from the agent's next turn.
+//    model or effort applies from the agent's next turn; of mode at once, but Codex's made
+//    stricter, from its next turn.
 //  - The middle: a multi-line editor of the thread's own draft (ui/PLAN.md §12.13), four lines,
 //    scrolled past them: Enter sends it (its pictures with it), Shift+Enter starts a new line. Up
 //    on its first line recalls your earlier prompts in this thread, newest first, and Down on its
@@ -19,9 +20,9 @@
 //  - The status row: while the client isn't connected, what stands with the connection first; then
 //    the draft's pictures as chips (attach.ctx), a note of what went wrong, your messages that
 //    wait for an agent's next turn ("2 queued ▾", a menu whose item takes one out before the agent
-//    has it), "applies next turn" after a change asked while the agent's turn runs, or that Enter
-//    queues; Send on the right, which says Queue while the picked agent's turn runs (the message
-//    then waits for its next turn).
+//    has it), "applies next turn" after a change of model or effort asked while the agent's turn
+//    runs (or Codex's mode made stricter), or that Enter queues; Send on the right, which says
+//    Queue while the picked agent's turn runs (the message then waits for its next turn).
 //
 // The agent picked is the draft's, kept with it (drafts.ctx); with none picked, or one taken out
 // since, the message goes to the thread's first agent not taken out.
@@ -119,14 +120,15 @@ namespace desk {
             // The agent's mode as the thread list gives it; a thread listed without its agents
             // (from before several agents) has its first agent's.
             let known = picked != null or th != null
+            let codex = (if let a = picked { a.agent } else { kind }) == proto::Agent::codex
             if fit.collapse {
-                show_settings_menu{ &ui, &app, &mailbox, &mem, thread, picked, number, mode, known, running }
+                show_settings_menu{ &ui, &app, &mailbox, &mem, thread, picked, number, mode, known, running, codex }
             } else {
                 if let a = picked {
                     show_model_picker{ &ui, &app, &mailbox, &mem, thread, a }
                     show_effort_picker{ &ui, &app, &mailbox, &mem, thread, a }
                 }
-                show_mode_picker{ &ui, &app, &mailbox, &mem, thread, number, mode, known, running }
+                show_mode_picker{ &ui, &app, &mailbox, &mem, thread, number, mode, known, running, codex }
             }
             ui::end{ &ui, scope = row }
         }
@@ -294,7 +296,7 @@ namespace desk {
     // The settings menu, where the top row is short (fit_top_row): an icon button whose menu holds
     // the model, the effort and the mode, each a submenu named with what it is now. A failed turn's
     // Pick a model opens it.
-    fn show_settings_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, picked: ?client::Agent, number: u32, mode: proto::Mode, known: bool, running: bool } {
+    fn show_settings_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, picked: ?client::Agent, number: u32, mode: proto::Mode, known: bool, running: bool, codex: bool } {
         let t = ui.theme
         let lang = ui.lang
         let id = ui::make_id{ ui, name = "settings" }
@@ -330,7 +332,7 @@ namespace desk {
             ui::write_fmt{ &ui, text = tr::composer_mode_menu{ lang, mode = get_mode_name{ &ui, mode }, _ } }
             let mode_label = ui::take_text{ &ui }
             let md = ui::begin_menu{ &ui, label = mode_label, opts = ui::Opts{ id = "mode menu", icon = ui::lucide::shield, enabled = known, .. } }
-            if md.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running } }
+            if md.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running, codex } }
             ui::end{ &ui, scope = md }
         }
         ui::end{ &ui, scope = menu }
@@ -684,36 +686,62 @@ namespace desk {
         ui::end{ &ui, scope = menu }
     }
 
-    // A change of agent `agent`'s model, effort or mode asked: while its turn runs (`running`), the
+    // A change of agent `agent`'s model or effort asked: while its turn runs (`running`), the
     // composer says it applies from its next turn, until the turn it was asked in (the one the
     // transcript says it runs) is no longer running; one a thread's agent, each thread its own.
     fn note_change { mut app: App, thread: ThreadRef, agent: u32, running: bool } {
         if not running { return }
-        let turn = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { client::find_running_turn{ entries = tr.entries, agent } } else { 0 }
-        for &x in list::items{ list = app.applies } {
-            if x.thread == thread and x.agent == agent {
-                x.turn = turn
-                return
-            }
-        }
-        list::push{ list = &app.applies, item = Applies{ thread, agent, turn } } iferr {}
+        let x = find_turn_changes{ &app, thread, agent } ifnull { return }
+        x.settings = true
     }
 
-    // Whether a change noted for agent `x.agent` still applies next turn: its agent works, in the
-    // turn the change was asked in.
-    fn is_applying { app: App, x: Applies } -> bool {
+    // A change of Codex's mode from `from` to `to` asked while its turn runs (`running`): it
+    // applies from its next turn where `to` is stricter than the mode the turn runs in (the mode
+    // before the first change in the turn); not once it is that or freer again.
+    fn note_mode { mut app: App, thread: ThreadRef, agent: u32, running: bool, from: proto::Mode, to: proto::Mode } {
+        if not running { return }
+        let x = find_turn_changes{ &app, thread, agent } ifnull { return }
+        if x.mode_from == proto::Mode::unknown { x.mode_from = from }
+        x.mode_later = rank_mode{ mode = to } < rank_mode{ mode = x.mode_from }
+    }
+
+    // What was changed of agent `agent` in the turn it runs now: noted already, made new where it
+    // was noted for an earlier turn, or added; null where it can't be kept.
+    fn find_turn_changes { mut app: App, thread: ThreadRef, agent: u32 } -> ?*mut Applies from app {
+        let turn = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { client::find_running_turn{ entries = tr.entries, agent } } else { 0 }
+        let noted = list::items{ list = app.applies }
+        for i in 0..noted.len {
+            if noted[i].thread == thread and noted[i].agent == agent {
+                if noted[i].turn != turn { noted[i] = Applies{ thread, agent, turn, .. } }
+                return &noted[i]
+            }
+        }
+        list::push{ list = &app.applies, item = Applies{ thread, agent, turn, .. } } iferr { return null }
+        let items = list::items{ list = app.applies }
+        return &items[items.len - 1]
+    }
+
+    // Whether agent `x.agent` still runs the turn its changes were noted in.
+    fn is_in_turn { app: App, x: Applies } -> bool {
         let a = find_agent{ agents = list::items{ list = get_client{ app, server = x.thread.server }.agents }, thread = x.thread.id, number = x.agent } ifnull { return false }
         if not a.running { return false }
         let turn = if let tr = client::find_transcript{ client = get_client{ app, server = x.thread.server }, thread = x.thread.id } { client::find_running_turn{ entries = tr.entries, agent = x.agent } } else { 0 }
         return turn == x.turn
     }
 
-    // The thread's changes that apply no more, taken out.
+    // Whether a change noted for agent `x.agent` still applies next turn: its agent works, in the
+    // turn the change was asked in, and a model or effort changed, or a mode stricter than the
+    // turn's is picked.
+    fn is_applying { app: App, x: Applies } -> bool {
+        return (x.settings or x.mode_later) and is_in_turn{ app, x }
+    }
+
+    // The thread's changes of turns no longer running, taken out.
     fn prune_applies { mut app: App, thread: ThreadRef } {
         let mut i: usize = 0
         while i < app.applies.len {
             let x = list::items{ list = app.applies }[i]
-            if x.thread != thread or is_applying{ app, x } {
+            if x.thread != thread or is_in_turn{ app, x } {
                 i = i + 1
                 continue
             }
@@ -843,26 +871,33 @@ namespace desk {
     }
 
     // The picker of the picked agent's mode (DESIGN.md §4.9): the mode as the server lists it; one
-    // picked is asked for, and applies from the agent's next turn (`running`: its turn runs now).
-    fn show_mode_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, known: bool, running: bool } {
+    // picked is asked for, and applies at once, but for Codex (`codex`) made stricter while its
+    // turn runs (`running`), which takes it from its next turn.
+    fn show_mode_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, known: bool, running: bool, codex: bool } {
         let lang = ui.lang
         let open = add_menu_button{ &ui, name = "mode", label = get_mode_name{ &ui, mode }, icon = ui::lucide::shield, tip = tr::composer_mode_tooltip{ lang }, enabled = known, most = 120.0 }
         ui::write_fmt{ &ui, text = @fmt("mode {} {}", thread.server, thread.id) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
-        if menu.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running } }
+        if menu.open { take_mode_item{ &ui, &app, &mailbox, &mem, thread, number, mode, running, codex } }
         ui::end{ &ui, scope = menu }
     }
 
     // The mode menu's items (its picker's, and the settings menu's Mode submenu), the one picked
-    // asked for.
-    fn take_mode_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, running: bool } {
+    // asked for. It applies next turn only where Codex (`codex`) is made stricter while its turn
+    // runs: Codex keeps the policy a turn started with.
+    fn take_mode_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, running: bool, codex: bool } {
         if let m = add_mode_items{ &ui, now = mode } {
             if m != mode {
                 client::ask_set_mode{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = number, mode = m } iferr {}
-                note_change{ &app, thread, agent = number, running }
+                if codex { note_mode{ &app, thread, agent = number, running, from = mode, to = m } }
             }
         }
+    }
+
+    // How much a mode lets the agent do unasked: Plan, Ask, Auto-edit, Full (DESIGN.md §4.9).
+    fn rank_mode { mode: proto::Mode } -> u32 {
+        return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
     }
 
     // ---- Other model…

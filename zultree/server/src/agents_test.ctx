@@ -292,6 +292,8 @@ namespace agents_tests {
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
         _ = try add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        // Both in Auto-edit, which asks before commands (Full would ask nothing: DESIGN.md §4.9).
+        for agent in [1, 2] { try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent, mode = proto::Mode::auto_edit, time = 0, _ } } }
         let pages = mem::reserve{ &mem, size = 1 << 24 } ifnull { return std::alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -342,7 +344,7 @@ namespace agents_tests {
         // Agent 2 in Plan: agent 1 keeps its rule.
         try hub::set_mode{ &value, &fs, &mem, thread, agent = 2, mode = proto::Mode::plan, time = 0 }
         @expect(&t, (hub::find_agent{ value, thread, agent = 2 } ifnull { return }).mode == proto::Mode::plan)
-        @expect(&t, (hub::find_agent{ value, thread, agent = 1 } ifnull { return }).mode == proto::Mode::full)
+        @expect(&t, (hub::find_agent{ value, thread, agent = 1 } ifnull { return }).mode == proto::Mode::auto_edit)
         try approval::take_ask{ &value, &fs, &mem, thread, agent = 1, time = 0, ask = approval_tests::new_command{ request = "r3", command = "git status" }, &scratch }
         @expect(&t, not approval_tests::is_waiting{ value, thread, number = 4 })
         // Cancelling agent 1's leaves agent 2's waiting.

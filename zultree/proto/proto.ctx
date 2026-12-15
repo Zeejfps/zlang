@@ -43,7 +43,8 @@ namespace proto {
     // answer carries the server's certificate's fingerprint (pair_code's `pin`). 21: a pair carries
     // the device's nonce, which both proofs cover (proof.ctx). 22: Claude's models come from the
     // server too, and an agent's models name the model it runs unless told (models' `default`).
-    const VERSION: u32 = 22
+    // 23: an approval the agent's mode doesn't ask for is allowed by the server (answer `mode`).
+    const VERSION: u32 = 23
 
     // A message's pictures (DESIGN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -558,10 +559,11 @@ namespace proto {
     enum ApprovalKind: u8 { command, file_edit, mcp, plan, other, network, command_input, unknown }
 
     // How an approval was answered: allowed once, allowed for this agent (its `patterns` from then
-    // on), denied, allowed by the server itself (it matched an earlier allow for this agent), or
-    // cancelled (Cancel says why).
+    // on), denied, allowed by the server itself (it matched an earlier allow for this agent:
+    // `rule`; the agent's mode doesn't ask for it: `mode`, protocol 23), or cancelled (Cancel says
+    // why).
     #json_gen::codec
-    enum Answer: u8 { once, always, deny, rule, cancelled, unknown }
+    enum Answer: u8 { once, always, deny, rule, mode, cancelled, unknown }
 
     // Why an approval was cancelled: a Stop of its agent's turn, its turn ended, its agent's
     // process ended, the server stopped (or stopped without saying so, and found it waiting as it
@@ -671,8 +673,9 @@ namespace proto {
         approval{ approval: u32, kind: ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, patterns: [][]u8, call: ?[]u8, why: ?[]u8, sub_agent: ?bool, root: ?[]u8 },
         // Approval `approval` was answered: how, the message the agent was given with a deny,
         // whether the agent could be given it (`told`; Codex takes no message with a refusal),
-        // for a plan approved, the mode its agent is in now; who answered (`by`: you with the local
-        // token, or a device; null for the server's own answer, a rule's or a cancel's), and why it
+        // for a plan approved, the mode its agent is in now, and for one the mode allowed, that
+        // mode; who answered (`by`: you with the local token, or a device; null for the server's
+        // own answer, a rule's, a mode's or a cancel's), and why it
         // was cancelled (`cancel`, for `cancelled` only).
         approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode, by: ?By, cancel: ?Cancel },
         // An agent was added to the thread, its number the record's `agent`: its program, model,

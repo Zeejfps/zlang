@@ -483,10 +483,14 @@ namespace claude {
             return approval::Ask{ kind = proto::ApprovalKind::command, tool, summary = command, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, why, sub_agent, .. }
         }
         if tool_kind == proto::ToolKind::file_edit {
-            let path = fields.file_path ifnull (fields.notebook_path ifnull "")
+            // The file is the tool's own key's: NotebookEdit's notebook_path, the others' file_path.
+            // One that names both is never allowed by a rule or a mode: which it writes isn't sure.
+            let notebook = tool == "NotebookEdit"
+            let path = (if notebook { fields.notebook_path } else { fields.file_path }) ifnull ""
+            let both = fields.file_path != null and fields.notebook_path != null
             let paths = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = if path.len > 0 { 1 } else { 0 } }
             if path.len > 0 { paths[0] = path }
-            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, sub_agent, .. }
+            return approval::Ask{ kind = proto::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own and not both, call, sub_agent, by_mode = not both, .. }
         }
         let kind = if tool_kind == proto::ToolKind::mcp or tool_kind == proto::ToolKind::zultree { proto::ApprovalKind::mcp } else { proto::ApprovalKind::other }
         return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, sub_agent, .. }
