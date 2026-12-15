@@ -1,0 +1,26 @@
+// Trust::deferred (docs/todo/net.md, TLS, Deferred checks): a client that takes any certificate
+// and checks it itself after the handshake, by its fingerprint. Two made certificates served by
+// ctxlang, each taken, the peer's certificate the one served; Python's servers (tests/helpers/
+// tls_peer.py) of the test certificates that are expired, for another name and from a CA nobody
+// trusts, each taken, the peer's certificate the served one (its PEM's fingerprint): on Windows,
+// Windows' verifier, which refuses all three, isn't asked. A server whose `clients` is deferred:
+// a client with a made certificate taken, the server seeing its fingerprint; a client with none
+// refused, its first read failing with the server's alert (TLS 1.3), the server's handshake with
+// untrusted.
+//# needs: python
+//# build program: main.ctx
+//# $ {program} {home}/tests/helpers/tls_peer.py {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| a made certificate: TLS 1.3, the peer's certificate is the one served: true, read ctxlang got: ping
+//| another made certificate: TLS 1.3, the peer's certificate is the one served: true, read ctxlang got: ping
+//| expired: TLS 1.3, the peer's certificate is the one served: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| for another name: TLS 1.3, the peer's certificate is the one served: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| from a CA nobody trusts: TLS 1.3, the peer's certificate is the one served: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| a client's made certificate: the server saw it: true, read ctxlang got: ping
+//| a client without a certificate: the first read: std::tls::alert{ code = 116 }
+//| its server: std::tls::untrusted

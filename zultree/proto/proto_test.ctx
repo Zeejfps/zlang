@@ -51,7 +51,7 @@ namespace proto_tests {
             "{\"type\":\"change_agent\",\"request\":24,\"thread\":4,\"agent\":2,\"kind\":\"claude\"}",
             "{\"type\":\"change_agent\",\"request\":24,\"thread\":4,\"agent\":1,\"model\":\"opus\",\"effort\":\"high\",\"name\":\"\"}",
             "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}",
-            "{\"type\":\"pair\",\"version\":3,\"proof\":\"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\",\"name\":\"phone\"}",
+            "{\"type\":\"pair\",\"version\":3,\"proof\":\"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"name\":\"phone\"}",
             "{\"type\":\"new_pair_code\",\"request\":5}",
             "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":0,\"first\":1000}",
             "{\"type\":\"file_diff\",\"request\":13,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"src/new.ctx\",\"old\":\"src/old.ctx\"}",
@@ -249,14 +249,17 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":20,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":21,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20,\"proof\":\"p\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":21,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":21}", &heap, realloc = arena::alloc }
+        // A protocol 20 device's pair, which has no nonce: another version.
+        let older_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20,\"proof\":\"p\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        @expect(&t, older_pair == proto::Refusal::wrong_version)
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":22}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":21,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":22,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)
@@ -331,8 +334,9 @@ namespace proto_tests {
     }
 
     // Pairing's proofs (proof.ctx) against Python's hashlib and hmac: a code as typed, its key
-    // (PBKDF2-HMAC-SHA256, "zultree pair", 200,000 rounds), a fingerprint's text, and each side's
-    // proof over a certificate's fingerprint and over none (a plain connection).
+    // (PBKDF2-HMAC-SHA256, "zultree pair", 200,000 rounds), a fingerprint's text, a nonce's (bytes
+    // 0 to 15), and each side's proof over a certificate's fingerprint and over none (a plain
+    // connection), then `/` and the nonce (protocol 21). Another nonce, another proof.
     #test
     fn proofs_are_hmacs_of_the_codes_key { mut t: Test } {
         let mut buf: [10]u8
@@ -343,13 +347,35 @@ namespace proto_tests {
         @expect(&t, proto::write_fingerprint{ fingerprint = key } == "uRAR7QOhLd20ng0ISwRVtC-Goy8Gh81Eu1_dN9DbFqM")
         let fingerprint = proto::write_fingerprint{ fingerprint = std::sha256::hash{ bytes = "certificate" } }
         @expect(&t, fingerprint == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
-        let device = proto::make_device_proof{ key, fingerprint = fingerprint[..] }
-        @expect(&t, device == "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmLI")
-        @expect(&t, proto::make_server_proof{ key, fingerprint = fingerprint[..] } == "RGs8jxsw5oMKgnsXtO5Ma9DfZzML0JkvdWXFXTFdQFQ")
-        @expect(&t, proto::make_device_proof{ key, fingerprint = "" } == "q5gBksaSI2z8aVOU1MDTyr5EQ3PUrAwI3ggoqPWFEDE")
-        @expect(&t, proto::make_server_proof{ key, fingerprint = "" } == "jT8gRxEhw76EP1vDTg3uEqPdSoXIl2w6Ze1V_nNpT-4")
-        @expect(&t, proto::is_proof{ proof = "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmLI", made = device })
-        @expect(&t, not proto::is_proof{ proof = "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmLJ", made = device })
-        @expect(&t, not proto::is_proof{ proof = "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmL", made = device })
+        let nonce = proto::write_nonce{ bytes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }
+        @expect(&t, nonce == "AAECAwQFBgcICQoLDA0ODw" and proto::is_nonce{ text = nonce[..] })
+        let device = proto::make_device_proof{ key, fingerprint = fingerprint[..], nonce = nonce[..] }
+        @expect(&t, device == "jlAgxozkOn-YZyRv1GqQw2gywZKcN1M3_eFgwaKjwAQ")
+        @expect(&t, proto::make_server_proof{ key, fingerprint = fingerprint[..], nonce = nonce[..] } == "GISzMpVlHmempRxqaS1AXQRnBXzKG-RdsYA0iGngTUs")
+        @expect(&t, proto::make_device_proof{ key, fingerprint = "", nonce = nonce[..] } == "TGlryr7brnkNL9fl6DU7tcMycjy9_J7u_Q1XwwaYugM")
+        @expect(&t, proto::make_server_proof{ key, fingerprint = "", nonce = nonce[..] } == "8txduGzQN5wz46ywS3Es0WxRFbnNUKGgM2uAI0an0Og")
+        let other = proto::write_nonce{ bytes = [255; 16] }
+        @expect(&t, other == "_____________________w")
+        @expect(&t, proto::make_device_proof{ key, fingerprint = fingerprint[..], nonce = other[..] } == "Fi20MJ69-A3t_aKTFXPmx7AjAHM-LRh_6LTBeB_3Iqk")
+        @expect(&t, proto::is_proof{ proof = "jlAgxozkOn-YZyRv1GqQw2gywZKcN1M3_eFgwaKjwAQ", made = device })
+        @expect(&t, not proto::is_proof{ proof = "jlAgxozkOn-YZyRv1GqQw2gywZKcN1M3_eFgwaKjwAR", made = device })
+        @expect(&t, not proto::is_proof{ proof = "jlAgxozkOn-YZyRv1GqQw2gywZKcN1M3_eFgwaKjwA", made = device })
+        // A nonce's text: 22 characters, URL-safe, written as write_nonce writes it.
+        @expect(&t, not proto::is_nonce{ text = "AAECAwQFBgcICQoLDA0OD" } and not proto::is_nonce{ text = "AAECAwQFBgcICQoLDA0ODx" } and not proto::is_nonce{ text = "AAECAwQFBgcICQoLDA0OD/" })
+    }
+
+    // A pin's text read back to its SHA-256, and only the text write_fingerprint writes: not
+    // another length, not standard base64's `+` or `/`, not padded, not one whose last
+    // character's unused bits aren't zero (another text of the same bytes).
+    #test
+    fn reads_a_pins_text { mut t: Test } {
+        let digest = std::sha256::hash{ bytes = "certificate" }
+        @expect(&t, proto::read_fingerprint{ text = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" } == digest)
+        @expect(&t, proto::is_fingerprint{ text = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" })
+        @expect(&t, proto::read_fingerprint{ text = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLX" } == null)
+        @expect(&t, proto::read_fingerprint{ text = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI=" } == null)
+        @expect(&t, proto::read_fingerprint{ text = "A9Zt0Ig1wco/EozOrNHzGslBYwlrIPRFroQoW8CDLXI" } == null)
+        @expect(&t, proto::read_fingerprint{ text = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXJ" } == null)
+        @expect(&t, proto::read_fingerprint{ text = "" } == null)
     }
 }

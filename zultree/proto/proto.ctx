@@ -40,8 +40,9 @@ namespace proto {
     // devices are sent unasked once a connection is welcomed and when they change (`devices` of
     // request 0), each list numbered by its `version`. 20: a pair carries the device's proof of
     // the code, not the code, and paired the server's proof (proof.ctx, PLAN.md §5.4); a code's
-    // answer carries the server's certificate's fingerprint (pair_code's `pin`).
-    const VERSION: u32 = 20
+    // answer carries the server's certificate's fingerprint (pair_code's `pin`). 21: a pair carries
+    // the device's nonce, which both proofs cover (proof.ctx).
+    const VERSION: u32 = 21
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -89,9 +90,10 @@ namespace proto {
         // The first message: the protocol version the client speaks and its device's token.
         hello{ version: u32, token: []u8 },
         // The first message of a device that pairs (PLAN.md §5.2): instead of a token, its proof
-        // of a code from `zultree-server pair` (make_device_proof, protocol 20), and the device's
-        // name. Answered `paired`, with its token.
-        pair{ version: u32, proof: []u8, name: []u8 },
+        // of a code from `zultree-server pair` (make_device_proof, protocol 20), the nonce it
+        // chose for this pairing, which both proofs cover (protocol 21), and the device's name.
+        // Answered `paired`, with its token.
+        pair{ version: u32, proof: []u8, nonce: []u8, name: []u8 },
         // Asks for a code another device pairs with, valid for 10 minutes and once. Only a client
         // with the local token, the server's own machine, may: a paired device is refused.
         new_pair_code{ request: u32 },

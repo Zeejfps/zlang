@@ -707,7 +707,9 @@ Out of scope, each with its reason:
   been dropped by browsers and by Let's Encrypt (2025). So on Linux a revoked certificate isn't
   noticed, as with curl's defaults.
 - **Skipping verification.** No option turns it off: a test or a private network gives its own roots
-  (`Trust::roots`), which is what such a program means.
+  (`Trust::roots`), which is what such a program means. `Trust::deferred` (Deferred checks) moves
+  the check to the program, after the handshake, for a certificate it learns to trust from the
+  connection itself; it is not a way not to check.
 - **DTLS and QUIC**: TLS over datagrams; nothing in `net` or `http` needs them (http.md, HTTP/3).
 
 ### The engine
@@ -897,6 +899,7 @@ namespace tls {
         system,                         // the operating system's trust store and verifier
         roots{ pem: []u8 },             // only these CA certificates, PEM: a private CA, or a test's
         pinned{ fingerprint: [32]u8 },  // only this certificate, by its SHA-256 (Pinned certificates)
+        deferred,                       // any certificate, which the program checks itself (Deferred checks)
     }
 
     // A certificate chain, leaf first, and its private key, loaded for the engine. PEM.
@@ -1143,6 +1146,39 @@ namespace tls {
   and a hash takes at most 2^61 - 1 bytes (`MOST_BYTES`), whose length in bits its padding writes
   as a u64: more panics rather than wrap.
 
+### Deferred checks
+
+A pin is learned once, and a program may have to learn it over the connection it will pin: zultree's
+device pairing with a code typed by hand (zultree/PLAN.md, 5.4) knows no fingerprint before it
+connects. It takes the certificate it is shown, proves the code over that certificate's
+fingerprint, checks the server's proof over the same, and only then keeps the fingerprint as its
+pin: a certificate a machine in the middle shows fails the proofs, since the proofs name it. So:
+
+```
+namespace tls {
+    // In Trust: any certificate the peer holds the key of; the program checks it after the
+    // handshake, by get_peer_certificate, before it trusts the peer.
+    deferred
+}
+```
+
+- **What it checks**: that the peer sent a certificate and holds its key (the handshake's
+  CertificateVerify), and nothing else: no chain, signer, name, date, key usage or revocation. It is
+  OpenSSL's verify callback in place of any verification, as a pin's is, so on Windows and macOS the
+  operating system's verifier is never asked. A peer that sends no certificate is `untrusted`; a
+  server asking clients for one with it (`clients`) requires one, as with any trust.
+- **The program's check comes after**: until the program has checked the certificate
+  `get_peer_certificate` gives (zultree: its fingerprint, through the proofs), the peer is anyone.
+  Nothing in `tls` holds the stream back until then, since what the program checks it with may
+  itself be what it sends and reads over the stream (zultree's proofs); a program sends nothing
+  secret before it has checked. Once it has, it pins the fingerprint (`Trust::pinned`) for every
+  later connection.
+- **Why not an option to skip checking**: a program that turns verification off and never checks
+  is the mistake that "no option turns it off" stops. `deferred` names the program's duty in the
+  trust it chooses, and gives it what it needs to do it: the peer's certificate, the one whose key
+  the handshake proved.
+- **`host`** is as with a pin: sent as SNI for a name, never checked against the certificate.
+
 ### Built
 
 Order of work 9 to 11, as declared above but for what building settled:
@@ -1306,6 +1342,11 @@ tests/data/tls/make.sh made with the `openssl` command (3.4 or later) and which 
   for another name and from a CA nobody trusts, each taken; a pinned config freed during its
   handshake; a server that takes clients by a pin, the pinned one, another, and another with the
   pinned one after it. `tls_python_peers` has TLS 1.2 resumption with and without `clients`.
+- `tls_deferred` (Deferred checks): a client of `Trust::deferred` taking two made certificates,
+  served by ctxlang, and Python's test certificates that are expired, for another name and from a
+  CA nobody trusts, the peer's certificate in each the one served (its fingerprint); a server whose
+  `clients` is `deferred` taking a made client certificate, whose fingerprint it sees, and
+  refusing a client without one.
   Run on Windows (where the OS's verifier, which would refuse all three, isn't asked) and Linux.
   tests/cases/StdLib/sha256 (compiled and interpreted) and pbkdf2_many_rounds (compiled) hold
   `sha256`'s known answers, and `compute_fingerprint_pem`'s, against Python's.

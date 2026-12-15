@@ -20,17 +20,25 @@
 // queues while it is not connected wait for the next connection. A `refused` that comes on a
 // welcomed connection (a device revoked) ends it the same way.
 //
+// A connection to a loopback address is plain WebSocket (`ws://`); one to any other address is
+// TLS (`wss://`), PLAN.md §5.4: which, by the address connected to, never by a name. Over TLS the
+// server's certificate must be the one pinned when this device paired (the server's `pin`): the
+// handshake checks it before anything is sent, and any other fails the connection, which isn't
+// tried again until the window asks (`changed`). A server with no pin at an address that
+// encrypts isn't connected to at all (`unpinned`): it was paired before the server encrypted.
+//
 // A client on the server's machine runs `run_local` instead: it reads the local token from the
 // data folder before each connection, says the server is `absent` while nothing answers on this
 // machine (and keeps trying, quietly), and starts one when the window asks (`ask_start`), with
-// the `start` it is given (launch.ctx's start_server, as the desktop app binds it).
+// the `start` it is given (launch.ctx's start_server, as the desktop app binds it). The local
+// token goes to a loopback address alone: This machine is reached on loopback only.
 //
 // The desktop app runs a task for every link (`run_slot`) that waits for the window to give it a
 // job (`give_job`): a server to link to with a token, This machine with the local token, or a
 // pairing (`run_pair`: a device's code sent to a server for this device's token). A new job
 // cancels the one before.
 
-use std::{Fs, Mem, Net, Proc, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, utf8, websocket}
+use std::{Fs, Mem, Net, Proc, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, tls, utf8, websocket}
 
 namespace client {
     const SECOND: u64 = 1000000000
@@ -39,6 +47,8 @@ namespace client {
     const RETRY_MOST_MS: u64 = 30000
     // How long a pairing waits for the server's answer, from its start.
     const PAIR_NS: u64 = 10 * SECOND
+    // How long a TLS handshake may take.
+    const HANDSHAKE_NS: u64 = 10 * SECOND
     // The links of a mailbox: the most servers a client links to at once.
     const LINKS_MOST: usize = 32
     // The longest message the client takes from a server.
@@ -57,6 +67,8 @@ namespace client {
         absent,         // run_local: nothing answers on this machine, or no server has made a token; trying again
         starting,       // run_local: starting a server, as the window asked
         start_failed,   // run_local: the server didn't start (`why`); not tried again until the window asks
+        changed,        // the server's certificate isn't the one pinned: not tried again until the window asks
+        unpinned,       // the server encrypts this address's connections and no pin was kept (paired before it did): not connected to
     }
 
     // What a link's task is to do (give_job): nothing; link to a server with a token (`remote`);
@@ -65,33 +77,43 @@ namespace client {
     enum JobKind: u8 { none, remote, local, pair }
 
     // A job, as the window gives it: its kind, the server's address and its name in the
-    // handshake (`host`), and a remote's token, or a pairing's code, this device's name and how
-    // long it waits for the server (`within_ns`). `version` counts the jobs given the link: a new
-    // one cancels the one before.
+    // handshake (`host`), and a remote's token and pin (the fingerprint's text of the certificate
+    // it pinned; empty: none), or a pairing's code, the pin its link gave (empty: none, a code
+    // typed), this device's name and how long it waits for the server (`within_ns`). `version`
+    // counts the jobs given the link: a new one cancels the one before. `encrypt_loopback`: TLS
+    // on loopback too, for tests, which listen on loopback alone (the server's own, conn.ctx).
+    // `config_fails`: for tests, the first this many TLS configs a link makes fail, as one
+    // OpenSSL couldn't make.
     struct Job {
         kind: JobKind = JobKind::none, version: u32 = 0,
         address: net::Address = net::Address{ ip = net::LOOPBACK_V4, port = 0 },
         host: [80]u8 = [0; 80], host_len: usize = 0,
         token: [64]u8 = [0; 64], token_len: usize = 0,
+        pin: [43]u8 = [0; 43], pin_len: usize = 0,
         code: [64]u8 = [0; 64], code_len: usize = 0,
         name: [128]u8 = [0; 128], name_len: usize = 0, within_ns: u64 = PAIR_NS,
+        encrypt_loopback: bool = false, config_fails: u32 = 0,
     }
 
     // How a pairing failed: not at all; the server turned the code down (used, old or wrong;
     // it waits a fixed time before it says so); no answer within PAIR_NS (or nothing to connect
     // to); the server speaks another version of the protocol (`version`, its); the server's
     // `paired` didn't carry its proof of the code (`unproven`: nothing is kept, `why` says so);
-    // anything else (`why`).
-    enum PairFailure: u8 { none, turned_down, no_answer, version, unproven, other }
+    // the server's certificate isn't the one the link's pin names (`pin_mismatch`: nothing was
+    // sent); anything else (`why`).
+    enum PairFailure: u8 { none, turned_down, no_answer, version, unproven, pin_mismatch, other }
 
     // A pairing as it goes (run_pair), for the job `job`: its step (1 connecting, 2 sending the
     // code, 3 getting this device's token; 0 not begun), whether it ended, and how: the token
-    // the server gave, the device this is, the server's machine's name; or why it failed.
+    // the server gave, the device this is, the server's machine's name, and the pin to keep (the
+    // fingerprint's text of the certificate the proofs were made over; empty over a plain
+    // connection); or why it failed.
     struct Pairing {
         job: u32 = 0, step: u8 = 0, done: bool = false, failure: PairFailure = PairFailure::none, version: u32 = 0,
         why: [240]u8 = [0; 240], why_len: usize = 0,
         token: [64]u8 = [0; 64], token_len: usize = 0, device: u32 = 0,
         machine: [128]u8 = [0; 128], machine_len: usize = 0,
+        pin: [43]u8 = [0; 43], pin_len: usize = 0,
     }
 
     // A link: one server's part of the mailbox. A binary message (a picture: proto::PictureHead)
@@ -151,17 +173,86 @@ namespace client {
         return list::items{ list = value.links }[link]
     }
 
-    // Where a client connects, and with what.
-    struct Server { address: net::Address, host: []u8, token: []u8 }
+    // Where a client connects, and with what: the server's address, its name in the handshake,
+    // the token, the pin (a fingerprint's text; empty: none), and whether loopback is encrypted
+    // too (Job's `encrypt_loopback`, tests).
+    struct Server { address: net::Address, host: []u8, token: []u8, pin: []u8 = "", encrypt_loopback: bool = false, config_fails: u32 = 0 }
 
     error refused{ reason: proto::Refusal, version: u32 }
     error not_welcomed
     // A pairing's `paired` whose proof isn't the server's proof of the code (PLAN.md §5.4).
     error unproven
+    // A pairing's link names a certificate the server's isn't, or its pin isn't a fingerprint's
+    // text.
+    error pin_mismatch
+
+    // What a link says where it isn't tried again: the server's certificate isn't the one pinned,
+    // and a server with no pin at an address that encrypts.
+    const SAID_CHANGED: []u8 = "the server's certificate changed: pair again"
+    const SAID_UNPINNED: []u8 = "this server now encrypts its connections: pair again"
+    const SAID_NOT_LOOPBACK: []u8 = "This machine is reached on a loopback address only: the local token goes nowhere else"
+
+    // Whether a connection to `address` is TLS (PLAN.md §5.4): one to an address that isn't
+    // loopback is, and one to loopback only where `encrypt_loopback` (tests) says so.
+    fn is_secure { address: net::Address, encrypt_loopback: bool } -> bool {
+        return encrypt_loopback or not net::is_loopback{ ip = address.ip }
+    }
+
+    // The text of `ip`, as a TLS handshake names the server it connects to, into `into`: how
+    // many bytes.
+    fn write_ip { ip: net::Ip, into: []mut u8 } -> usize {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text = @fmt("{}", net::push_ip{ ip, _ }) } iferr {}
+        return utf8::view{ b }.bytes.len
+    }
 
     // Runs link `link` until the task is cancelled, waking the window with `wake` when the
     // mailbox has something for it.
     fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, wake: &thread fn{} } -> ! {
+        if not is_secure{ address = server.address, encrypt_loopback = server.encrypt_loopback } {
+            return try_link{ &net, &threads, &random, &mem, &mailbox, link, server, config = null, wake }
+        }
+        // Over TLS, only the certificate pinned; with no pin, not at all.
+        let pin = proto::read_fingerprint{ text = server.pin } ifnull {
+            tell_state{ &mailbox, link, state = State::unpinned, why = SAID_UNPINNED, wake }
+            return
+        }
+        let config = try make_config{ &net, &threads, &mailbox, link, pin, fails = server.config_fails, wake }
+        defer tls::free_client_config{ &net, config }
+        return try_link{ &net, &threads, &random, &mem, &mailbox, link, server, config, wake }
+    }
+
+    // A config that couldn't be made (make_config's `fails`, tests).
+    fn fail_config {} -> tls::Error!tls::ClientConfig { return tls::other{ code = 0 } }
+
+    // The pinned config a link's connections are made with. One that can't be made is a failure
+    // as a connection's is: told (`down`, why), and made again after the link's waits, from
+    // RETRY_FIRST_MS doubling, or at once where the window asks. `fails`: for tests, the first
+    // this many tries fail. Fails only with task::cancelled.
+    fn make_config { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), link: u32, pin: [32]u8, fails: u32, wake: &fn{} } -> error(task::cancelled)!tls::ClientConfig {
+        let mut wait = RETRY_FIRST_MS
+        let mut tried: u32 = 0
+        while true {
+            tell_state{ &mailbox, link, state = State::connecting, why = "", wake }
+            let made = if tried < fails { fail_config{} } else { tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } }
+            tried = tried + 1
+            let error = match made {
+                ok{ value } => { return value }
+                err{ error } => error,
+            }
+            let mut buf: [240]u8
+            let mut f = fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+            utf8::push_fmt{ &b, text = @fmt("can't set up the encrypted connection: {}", error) } iferr {}
+            tell_state{ &mailbox, link, state = State::down, why = utf8::view{ b }.bytes, wake }
+            try wait_retry{ &threads, &mailbox, link, ms = wait, wake }
+            wait = @min(wait * 2, RETRY_MOST_MS)
+        }
+    }
+
+    // run_link's tries, over TLS with `config` where it is given.
+    fn try_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
         let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
@@ -169,8 +260,8 @@ namespace client {
         while true {
             tell_state{ &mailbox, link, state = State::connecting, why = "", wake }
             let before = sync::with{ guarded = &mailbox, run = count_connections{ link, _ } }
-            let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server, into, wake }
-            if ended == State::refused { return }
+            let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server, config, into, wake }
+            if ended == State::refused or ended == State::changed { return }
             // Nothing answers yet: tried again, as after any other failure.
             if ended == State::absent { tell_state{ &mailbox, link, state = State::down, why = "nothing answers on the server's address", wake } }
             // Welcomed meanwhile: the waits start again from the first.
@@ -216,11 +307,13 @@ namespace client {
 
     fn set_retry_now { mut value: Mailbox, link: u32 } { find_link{ &value, link }.retry_now = true }
 
-    // One connection (talk), and the state it left, told to the window: `down` after a failure
-    // or the server's end, `refused` after a refusal, `absent` where nothing answers on the
-    // server's address (told only where `absent` is). Fails only with task::cancelled.
-    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
-        let r = talk{ &net, &threads, &random, &mem, &mailbox, link, server, into, wake }
+    // One connection (talk), over TLS with `config` where it is given, and the state it left,
+    // told to the window: `down` after a failure or the server's end, `refused` after a refusal,
+    // `changed` where the server's certificate isn't the one pinned, `absent` where nothing
+    // answers on the server's address (told only where `absent` is). Fails only with
+    // task::cancelled.
+    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
+        let r = talk{ &net, &threads, &random, &mem, &mailbox, link, server, config, into, wake }
         let error = match r {
             ok => {
                 tell_state{ &mailbox, link, state = State::down, why = "the server closed the connection", wake }
@@ -246,6 +339,12 @@ namespace client {
             return State::refused
         }
         if error is net::refused { return State::absent }
+        // Another certificate than the pinned one: the handshake refused it before anything
+        // was sent.
+        if error is tls::untrusted {
+            tell_state{ &mailbox, link, state = State::changed, why = SAID_CHANGED, wake }
+            return State::changed
+        }
         tell_state{ &mailbox, link, state = State::down, why, wake }
         return State::down
     }
@@ -274,6 +373,11 @@ namespace client {
         mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut mailbox: sync::Guarded(Mailbox), link: u32,
         address: net::Address, host: []u8, data: []u8, start: &thread fn{ service: bool, mut why: Why } -> !, wake: &thread fn{},
     } -> ! {
+        // The local token goes to loopback alone: anywhere else is encrypted, and refuses it.
+        if not net::is_loopback{ ip = address.ip } {
+            tell_state{ &mailbox, link, state = State::refused, why = SAID_NOT_LOOPBACK, wake }
+            return
+        }
         let mut h = heap::new{ &mem }
         let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
@@ -303,7 +407,7 @@ namespace client {
             } else {
                 if not quiet { tell_state{ &mailbox, link, state = State::connecting, why = "", wake } }
                 let before = sync::with{ guarded = &mailbox, run = count_connections{ link, _ } }
-                let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address, host, token = token[..] }, into, wake }
+                let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address, host, token = token[..], .. }, config = null, into, wake }
                 if ended == State::refused { return }
                 if ended == State::absent {
                     if not quiet { tell_state{ &mailbox, link, state = State::absent, why = "", wake } }
@@ -389,12 +493,25 @@ namespace client {
         return first
     }
 
-    // One connection, from connecting to its end.
-    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, into: []mut u8, wake: &fn{} } -> ! {
+    // One connection, from connecting to its end: over TLS with `config` (its handshake within
+    // HANDSHAKE_NS, the server named by its address), else plain.
+    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, into: []mut u8, wake: &fn{} } -> ! {
         let tcp = try net::connect{ &net, address = server.address }
         defer net::close{ &net, socket = tcp }
+        let c = config ifnull { return talk_over{ &net, &threads, &random, &mem, &mailbox, link, server, stream = http::Stream::plain{ socket = tcp }, into, wake } }
+        let mut ib: [64]u8
+        let mut tb: [tls::BUFFER]u8
+        let mut session: tls::Stream
+        try task::run_within{ cancel = &net, nanoseconds = HANDSHAKE_NS, run = tls::begin_client{ &net, stream = &session, socket = tcp, config = c, host = ib[..write_ip{ ip = server.address.ip, into = ib[..] }], buffer = tb[..], _ } }
+        let shared: *mut tls::Stream = &session
+        defer tls::free{ &net, stream = shared }
+        return talk_over{ &net, &threads, &random, &mem, &mailbox, link, server, stream = http::Stream::secure{ tls = shared }, into, wake }
+    }
+
+    // talk's WebSocket over `stream`: the hello, the welcome, then run_welcomed.
+    fn talk_over { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, stream: http::Stream, into: []mut u8, wake: &fn{} } -> ! {
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = server.host, target = "/", protocols = [], headers = [] }
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream, buffer = buffer[..], host = server.host, target = "/", protocols = [], headers = [] }
         try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::hello{ version = proto::VERSION, token = server.token } }
         let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
         let text{ text } = first else { return not_welcomed }
@@ -575,7 +692,7 @@ namespace client {
     } -> ! {
         let host = job.host[..job.host_len]
         match job.kind {
-            remote => { return try run_link{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address = job.address, host, token = job.token[..job.token_len] }, wake } }
+            remote => { return try run_link{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address = job.address, host, token = job.token[..job.token_len], pin = job.pin[..job.pin_len], encrypt_loopback = job.encrypt_loopback, config_fails = job.config_fails }, wake } }
             local => { return try run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link, address = job.address, host, data, start = launch_server{ &proc, &fs, exe, data, address = job.address, _ }, wake } }
             pair => { return try run_pair{ &net, &threads, &random, &mem, &mailbox, link, job, wake } }
             none => {}
@@ -587,10 +704,15 @@ namespace client {
     // A pairing (PLAN.md §5.2), as the Add a server dialog asks for it: connect to the job's
     // address, send its proof of the code (PLAN.md §5.4, proto/proof.ctx) and this device's name,
     // and take this device's token once the server's proof of the code is checked, each step told
-    // to the window (Pairing), within the job's time (PAIR_NS unless it says). The connection is
-    // plain, so the proofs are made over no fingerprint. The connection is closed once the token
-    // came; the link's next job uses it. A code that isn't ten letters and digits is turned down
-    // here, without connecting.
+    // to the window (Pairing), within the job's time (PAIR_NS unless it says). To a loopback
+    // address the connection is plain, and the proofs are made over no fingerprint. To any other
+    // it is TLS: with the link's pin, the handshake takes only that certificate, so another
+    // stops it before anything is sent (`pin_mismatch`); with a code typed (no pin), it takes
+    // the certificate it is shown (std's Trust::deferred) and the proofs are made over that
+    // certificate's fingerprint, which is kept as the pin only once the server's proof over it
+    // is checked: a machine in the middle shows a certificate of its own, which the server's
+    // proof doesn't name. The connection is closed once the token came; the link's next job uses
+    // it. A code that isn't ten letters and digits is turned down here, without connecting.
     fn run_pair { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &thread fn{} } -> ! {
         tell_pairing{ &mailbox, link, job = job.version, step = 1, wake }
         let r = task::run_within{ cancel = &threads, nanoseconds = job.within_ns, run = pair_once{ &net, &threads, &random, &mem, &mailbox, link, job, wake, _ } }
@@ -604,6 +726,8 @@ namespace client {
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
         if error is unproven {
             utf8::push_fmt{ &b, text = @fmt("the server didn't prove it knows the code: nothing was kept") } iferr {}
+        } else if error is pin_mismatch {
+            utf8::push_fmt{ &b, text = @fmt("the server's certificate isn't the one the link names: nothing was sent") } iferr {}
         } else {
             utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
         }
@@ -612,6 +736,8 @@ namespace client {
             match reason { wrong_code => PairFailure::turned_down, wrong_version => PairFailure::version, else => PairFailure::other }
         } else if error is unproven {
             PairFailure::unproven
+        } else if error is pin_mismatch {
+            PairFailure::pin_mismatch
         } else if error is task::deadline_passed or error is net::refused or error is net::unreachable or error is net::timed_out {
             PairFailure::no_answer
         } else { PairFailure::other }
@@ -622,17 +748,48 @@ namespace client {
     fn pair_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &fn{} } -> ! {
         let mut cb: [10]u8
         let code = proto::read_pair_code{ text = job.code[..job.code_len], into = &cb } ifnull { return refused{ reason = proto::Refusal::wrong_code, version = proto::VERSION } }
-        // The code's key (about 230 ms), and the proofs over the fingerprint the device sees:
-        // none, over a plain connection.
+        // The code's key (about 230 ms), before connecting.
         let key = proto::derive_pair_key{ code }
-        let fingerprint: []u8 = ""
-        let proof = proto::make_device_proof{ key, fingerprint }
+        let secure = is_secure{ address = job.address, encrypt_loopback = job.encrypt_loopback }
+        // TLS: the link's pin, or any certificate, checked by the proofs over its fingerprint. A
+        // pin that isn't a fingerprint's text stops it before anything is connected to.
+        let trust = if job.pin_len > 0 {
+            let pin = proto::read_fingerprint{ text = job.pin[..job.pin_len] } ifnull { if secure { return pin_mismatch } else { [0; 32] } }
+            tls::Trust::pinned{ fingerprint = pin }
+        } else { tls::Trust::deferred }
         let tcp = try net::connect{ &net, address = job.address }
         defer net::close{ &net, socket = tcp }
+        // Plain: the proofs over no fingerprint.
+        if not secure {
+            return pair_over{ &net, &threads, &random, &mem, &mailbox, link, job, key, stream = http::Stream::plain{ socket = tcp }, fingerprint = "", wake }
+        }
+        let config = try tls::make_client_config{ &net, options = tls::ClientOptions{ trust, .. } }
+        defer tls::free_client_config{ &net, config }
+        let mut ib: [64]u8
+        let mut tb: [tls::BUFFER]u8
+        let mut session: tls::Stream
+        tls::begin_client{ &net, stream = &session, socket = tcp, config, host = ib[..write_ip{ ip = job.address.ip, into = ib[..] }], buffer = tb[..] } iferr err{ error } {
+            if error is tls::untrusted { return pin_mismatch }
+            return error
+        }
+        let shared: *mut tls::Stream = &session
+        defer tls::free{ &net, stream = shared }
+        let seen = proto::write_fingerprint{ fingerprint = tls::compute_fingerprint{ der = tls::get_peer_certificate{ stream = session } } }
+        return pair_over{ &net, &threads, &random, &mem, &mailbox, link, job, key, stream = http::Stream::secure{ tls = shared }, fingerprint = seen[..], wake }
+    }
+
+    // pair_once's WebSocket over `stream`: the proofs made over `fingerprint` (the text of the
+    // certificate's the device sees; empty over a plain connection), which is the pin kept.
+    fn pair_over { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, key: [32]u8, stream: http::Stream, fingerprint: []u8, wake: &fn{} } -> ! {
+        // A nonce of this pairing's own, which both proofs cover (protocol 21).
+        let mut bytes: [16]u8
+        std::random::fill{ &random, into = bytes[..] }
+        let nonce = proto::write_nonce{ bytes }
+        let proof = proto::make_device_proof{ key, fingerprint, nonce = nonce[..] }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = job.host[..job.host_len], target = "/", protocols = [], headers = [] }
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream, buffer = buffer[..], host = job.host[..job.host_len], target = "/", protocols = [], headers = [] }
         tell_pairing{ &mailbox, link, job = job.version, step = 2, wake }
-        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], name = job.name[..job.name_len] } }
+        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce = nonce[..], name = job.name[..job.name_len] } }
         let mut into: [16384]u8
         let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
         tell_pairing{ &mailbox, link, job = job.version, step = 3, wake }
@@ -644,9 +801,9 @@ namespace client {
         if answer is refused{ reason, version } { return refused{ reason, version } }
         let paired{ device, token, machine, proof = proven } = answer else { return not_welcomed }
         // The server knows the code too: else nothing is kept.
-        if not proto::is_proof{ proof = proven, made = proto::make_server_proof{ key, fingerprint } } { return unproven }
+        if not proto::is_proof{ proof = proven, made = proto::make_server_proof{ key, fingerprint, nonce = nonce[..] } } { return unproven }
         _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "paired" } } iferr {}
-        if sync::with{ guarded = &mailbox, run = end_pairing{ link, job = job.version, device, token, machine = machine ifnull "", _ } } { wake{} }
+        if sync::with{ guarded = &mailbox, run = end_pairing{ link, job = job.version, device, token, machine = machine ifnull "", pin = fingerprint, _ } } { wake{} }
     }
 
     fn tell_pairing { mut mailbox: sync::Guarded(Mailbox), link: u32, job: u32, step: u8, wake: &fn{} } {
@@ -664,7 +821,7 @@ namespace client {
     }
 
     // Whether the window is to be woken.
-    fn end_pairing { mut value: Mailbox, link: u32, job: u32, device: u32, token: []u8, machine: []u8 } -> bool {
+    fn end_pairing { mut value: Mailbox, link: u32, job: u32, device: u32, token: []u8, machine: []u8, pin: []u8 } -> bool {
         let p = &find_link{ &value, link }.pairing
         if p.job != job or p.done { return false }
         p.done = true
@@ -672,6 +829,9 @@ namespace client {
         let n = @min(token.len, p.token.len)
         slice::copy(u8){ dst = p.token[..n], src = token[..n] }
         p.token_len = n
+        let k = @min(pin.len, p.pin.len)
+        slice::copy(u8){ dst = p.pin[..k], src = pin[..k] }
+        p.pin_len = k
         p.machine_len = clean_name{ text = machine, into = p.machine[..] }.len
         return mark_waiting{ &value }
     }
@@ -711,11 +871,12 @@ namespace client {
         return n == 10
     }
 
-    // What a pairing link or code says (PLAN.md §5.2): `zultree://HOST:PORT/pair?code=CODE` (or
-    // `/pair/CODE`), as `zultree-server pair` shows it, gives the address and the code, which ends
-    // at a `&` (the pin after it, `&pin=PIN`, a client takes in M9's step 4); anything else is a
-    // code alone, without spaces at its ends.
-    struct PairLink { address: []u8 = "", code: []u8 = "" }
+    // What a pairing link or code says (PLAN.md §5.2): `zultree://HOST:PORT/pair?code=CODE&pin=PIN`
+    // (or `/pair/CODE?pin=PIN`), as `zultree-server pair` shows it, gives the address, the code,
+    // which ends at a `&` or `?`, and the pin, the server's certificate's fingerprint as text,
+    // which ends at a `&` (empty: none given); anything else is a code alone, without spaces at
+    // its ends.
+    struct PairLink { address: []u8 = "", code: []u8 = "", pin: []u8 = "" }
 
     fn read_pair_link { text: []u8 } -> PairLink from text {
         let mut a: usize = 0
@@ -743,12 +904,38 @@ namespace client {
         } else if path.len >= tail.len and path[..tail.len] == tail {
             code = path[tail.len..]
         }
+        // The query's parameters after the code: `pin`, of them.
+        let mut rest_query: []u8 = ""
         for c at i in code {
-            if c == '&' {
+            if c == '&' or c == '?' {
+                rest_query = code[i + 1..]
                 code = code[..i]
                 break
             }
         }
-        return PairLink{ address, code }
+        let mut pin: []u8 = ""
+        while rest_query.len > 0 {
+            let mut end = rest_query.len
+            for c at i in rest_query {
+                if c == '&' {
+                    end = i
+                    break
+                }
+            }
+            let part = rest_query[..end]
+            let key: []u8 = "pin="
+            if part.len >= key.len and part[..key.len] == key { pin = part[key.len..] }
+            rest_query = if end < rest_query.len { rest_query[end + 1..] } else { "" }
+        }
+        return PairLink{ address, code, pin }
+    }
+
+    // Whether a pairing link to `address` (its HOST:PORT) must carry a pin: one to an address that
+    // isn't loopback (PLAN.md §5.4), whose connection is encrypted; a server of protocol 20 always
+    // gives one. An address that isn't an IP address and a port isn't judged here (the dialog
+    // says what is wrong with it).
+    fn needs_pin { address: []u8 } -> bool {
+        let a = net::parse_address{ text = address } iferr { return false }
+        return not net::is_loopback{ ip = a.ip }
     }
 }

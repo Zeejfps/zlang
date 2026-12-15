@@ -49,8 +49,7 @@
 // shows it, with a link and the link's QR code. HOST is where the device reaches the server,
 // for the link: unless it is given, where the server says a device reaches it (pair.ctx). The
 // link carries the server's certificate's fingerprint. These commands send the local token only
-// to this machine's addresses
-// (client::is_own_address). `devices`
+// to loopback addresses (client::is_local_address). `devices`
 // lists the paired devices, and `revoke` removes one, DEVICE its number or its name: through
 // the server running on DIR and port N, which closes its connections at once, or in DIR itself
 // where no server runs.
@@ -567,7 +566,7 @@ fn say_ask_failure { mut io: Io, error: error, address: net::Address } {
     if error is net::refused {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: no server answers on {} (give the server's --port and --bind)\n", net::push_address{ address, _ }) }
     } else if error is client::not_this_machine {
-        io::eprint_fmt{ &io, text = @fmt("zultree-server: {} isn't this machine's address: the local token goes only to this machine's server\n", net::push_address{ address, _ }) }
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: {} isn't a loopback address: the local token goes only to this machine's server, on loopback\n", net::push_address{ address, _ }) }
     } else if error is pair::refused{ reason } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: the server on {} refused the local token ({:?}): is it another data folder's?\n", net::push_address{ address, _ }, reason) }
     } else {
@@ -950,12 +949,16 @@ fn try_token { mut fs: Fs, dir: []u8, mut into: [64]u8 } {
 }
 
 // The token in the data folder's file `token` (client::read_local_token). Where there is none, a
-// new one from the system's random source (pair::make_token) if `make`, else fs::not_found.
+// new one from the system's random source (pair::make_token) if `make`, else fs::not_found. With
+// `make`, the file is one only its owner may open: made so, and one found that others may open
+// (an older server's) written so again, the same token.
 fn read_token { mut fs: Fs, mut random: Random, dir: []u8, make: bool, mut into: [64]u8 } -> ! {
+    let mut pb: [4096]u8
+    let path = try data::join{ into = pb[..], dir, name = "token" }
     client::read_local_token{ &fs, data = dir, &into } iferr err{ error } {
         if not (error is fs::not_found) or not make { return error }
         into = pair::make_token{ &random }
-        let mut pb: [4096]u8
-        _ = try fs::write_all{ &fs, path = try data::join{ into = pb[..], dir, name = "token" }, bytes = into[..] }
+        return store::write_private_file{ &fs, path, bytes = into[..] }
     }
+    if make and try store::is_exposed{ &fs, path } { try store::write_private_file{ &fs, path, bytes = into[..] } }
 }

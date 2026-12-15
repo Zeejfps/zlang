@@ -115,8 +115,9 @@ namespace tools_e2e_tests {
         // Its proof of the code, over no fingerprint: the connection is plain (loopback).
         let mut cb: [10]u8
         let key = proto::derive_pair_key{ code = proto::read_pair_code{ text = code[..], into = &cb } ifnull { return not_paired } }
-        let proof = proto::make_device_proof{ key, fingerprint = "" }
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], name = "laptop" } }
+        let nonce: []u8 = "AAECAwQFBgcICQoLDA0ODw"
+        let proof = proto::make_device_proof{ key, fingerprint = "", nonce }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce, name = "laptop" } }
         let paired{ token = given } = try hear{ &net, &threads, &socket, &heap, into } else { return not_paired }
         if given.len != into_token.len { return not_paired }
         for c at i in given { into_token[i] = c }
@@ -183,7 +184,7 @@ namespace tools_e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = local[..] }, wake = e2e_tests::count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = local[..], .. }, wake = e2e_tests::count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
         @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = e2e_tests::has_project })

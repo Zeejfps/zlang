@@ -73,7 +73,7 @@ namespace links_tests {
         let address = try find_free_address{ &net }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 3, server = client::Server{ address, host = "127.0.0.1", token = "t" }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 3, server = client::Server{ address, host = "127.0.0.1", token = "t", .. }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         let want: [7]u64 = [1000, 2000, 4000, 8000, 16000, 30000, 30000]
         for ms at i in want {
@@ -98,9 +98,18 @@ namespace links_tests {
         @expect(&t, c.address == "" and c.code == "abcde-fghjk")
         let d = client::read_pair_link{ text = "zultree://10.0.0.5:7421/devices" }
         @expect(&t, d.address == "10.0.0.5:7421" and d.code == "")
-        // The code ends where the pin begins.
+        // The code ends where the pin begins; the pin is read.
         let e = client::read_pair_link{ text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
-        @expect(&t, e.address == "100.64.0.7:7421" and e.code == "ABCDE-FGHJK")
+        @expect(&t, e.address == "100.64.0.7:7421" and e.code == "ABCDE-FGHJK" and e.pin == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
+        let f = client::read_pair_link{ text = "zultree://[fd7a:115c:a1e0::7]:7421/pair/K7Q2M-ABCDE?pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
+        @expect(&t, f.code == "K7Q2M-ABCDE" and f.pin == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
+        // Other parameters are passed over; a code alone has no pin.
+        let g = client::read_pair_link{ text = "zultree://10.0.0.5:7421/pair?code=ABCDE-FGHJK&x=1&pin=PIN&y=2" }
+        @expect(&t, g.code == "ABCDE-FGHJK" and g.pin == "PIN")
+        @expect(&t, a.pin == "" and c.pin == "")
+        // A link to an address that isn't loopback must carry one.
+        @expect(&t, client::needs_pin{ address = "100.64.0.7:7421" } and client::needs_pin{ address = "[fd7a:115c:a1e0::7]:7421" })
+        @expect(&t, not client::needs_pin{ address = "127.0.0.1:7421" } and not client::needs_pin{ address = "[::1]:7421" } and not client::needs_pin{ address = "box:7421" })
     }
 
     // ---- a link's task on its jobs, with a fake server
@@ -108,16 +117,25 @@ namespace links_tests {
     const CODE: []u8 = "ABCDE-FGHJK"
     const GIVEN: []u8 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
+    // CODE's key.
+    fn get_key {} -> [32]u8 {
+        let mut cb: [10]u8
+        return proto::derive_pair_key{ code = proto::read_pair_code{ text = CODE, into = &cb } ifnull [0; 10] }
+    }
+
+    // What a fake server takes and answers: the device's proof of CODE made over `seen` (the
+    // fingerprint the device sees) and the nonce it sent, and its own made with `key` over `over`
+    // and that nonce.
+    struct Proving { key: [32]u8, seen: []u8, over: []u8 }
+
     // A server that pairs a device's proof of CODE (over no fingerprint: plain), giving GIVEN with
     // its own proof, and welcomes a hello with GIVEN, naming its machine "fakebox"; a wrong proof
     // it refuses after a second, as the server does. `version`: the protocol it says it speaks
     // (another: every first message refused so); `mute`: it takes connections and never answers;
     // `liar`: its `paired` carries a proof made with another key.
     fn serve_pairing { mut net: Net, mut threads: Threads, listener: net::Listener, version: u32, mute: bool, liar: bool } -> ! {
-        let mut cb: [10]u8
-        let key = proto::derive_pair_key{ code = proto::read_pair_code{ text = CODE, into = &cb } ifnull [0; 10] }
-        let device = proto::make_device_proof{ key, fingerprint = "" }
-        let server = proto::make_server_proof{ key = if liar { [9; 32] } else { key }, fingerprint = "" }
+        let key = get_key{}
+        let proving = Proving{ key = if liar { [9; 32] } else { key }, seen = "", over = "" }
         while true {
             let socket = try net::accept{ &net, listener }
             defer net::close{ &net, socket }
@@ -129,11 +147,11 @@ namespace links_tests {
             let mut fields: [100]http::Header
             let mut headers = fields[..]
             let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_pairing{ &threads, version, device = device[..], server = server[..], _ } } iferr {}
+            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_pairing{ &threads, version, proving, _ } } iferr {}
         }
     }
 
-    fn answer_pairing { mut threads: Threads, version: u32, device: []u8, server: []u8, mut net: Net, exchange: http::Exchange } -> ! {
+    fn answer_pairing { mut threads: Threads, version: u32, proving: Proving, mut net: Net, exchange: http::Exchange } -> ! {
         let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
         let mut into: [4096]u8
         let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
@@ -145,9 +163,16 @@ namespace links_tests {
         if version != proto::VERSION {
             try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":{}}}", version) }
         } else if has_part{ text = said, part = "\"type\":\"pair\"" } {
-            // The code itself never comes: its proof does.
-            if has_part{ text = said, part = device } and not has_part{ text = said, part = CODE } and has_part{ text = said, part = "\"name\":\"my laptop\"" } {
-                try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"paired\",\"version\":{},\"device\":4,\"token\":\"{}\",\"machine\":\"fakebox\",\"proof\":\"{}\"}}", version, GIVEN, server) }
+            // The code itself never comes: its proof does, over the device's nonce.
+            let mut rb: [4096]u8
+            let mut rf = std::fixed::new{ buf = rb[..] }
+            let mut reader = std::json::Reader{ input = said, .. }
+            let message = try proto::read_to_server{ &reader, heap = &rf, realloc = std::fixed::alloc }
+            let pair{ proof, nonce, name } = message else { return }
+            let device = proto::make_device_proof{ key = get_key{}, fingerprint = proving.seen, nonce }
+            let server = proto::make_server_proof{ key = proving.key, fingerprint = proving.over, nonce }
+            if proto::is_nonce{ text = nonce } and proto::is_proof{ proof, made = device } and not has_part{ text = said, part = CODE } and name == "my laptop" {
+                try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"paired\",\"version\":{},\"device\":4,\"token\":\"{}\",\"machine\":\"fakebox\",\"proof\":\"{}\"}}", version, GIVEN, server[..]) }
             } else {
                 std::thread::sleep{ &threads, nanoseconds = 1000000000 }
                 try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":{}}}", version) }
@@ -294,7 +319,7 @@ namespace links_review_tests {
     fn end_old { mut value: client::Mailbox, job: u32 } -> [3]bool {
         let token: []u8 = "old"
         let a = client::set_pair_step{ &value, link = 0, job, step = 3 }
-        let b = client::end_pairing{ &value, link = 0, job, device = 1, token, machine = "old" }
+        let b = client::end_pairing{ &value, link = 0, job, device = 1, token, machine = "old", pin = "" }
         let c = client::fail_pairing{ &value, link = 0, job, failure = client::PairFailure::turned_down, version = 0, why = "" }
         return [a, b, c]
     }

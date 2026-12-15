@@ -3,9 +3,10 @@
 // server for a code (new_pair_code), and shows it, as a link and a QR code. The device's first
 // message is a pair with that code and its name; the server answers with a token of the
 // device's own, which its hellos give from then on. The code itself never goes over the
-// connection: the device sends its proof of it, and the server answers with its own (protocol
-// 20, proto/proof.ctx, PLAN.md §5.4), each made over the fingerprint of the server's certificate
-// where the connection is encrypted, and over none where it is plain. A device is named by what
+// connection: the device sends its proof of it, and the server answers with its own (protocols
+// 20 and 21, proto/proof.ctx, PLAN.md §5.4), each made over the fingerprint of the server's
+// certificate where the connection is encrypted (over none where it is plain) and the nonce the
+// device sent. A device is named by what
 // it sent ("device N" where it sent nothing), and its last hello is kept. `zultree-server devices` lists the devices
 // and `zultree-server revoke DEVICE` removes one (main.ctx): through the running server, which
 // closes the device's connections at once (conn.ctx), or in the data folder when none runs.
@@ -18,8 +19,8 @@
 // is, outside the hub's lock. A proof that no live code's key makes is refused after a delay
 // (conn.ctx). The server keeps
 // at most CODES_MOST codes at once, dropping the oldest. The devices are saved in the data
-// folder's devices.json, tokens and all: whoever reads the data folder has the local token
-// anyway.
+// folder's devices.json, tokens and all, a file only its owner may open, as the local token's
+// is (store.ctx, main.ctx).
 
 use std::{Io, Mem, Net, Random, Threads, alloc, fixed, fmt, heap, io, list, net, random, utf8}
 
@@ -80,11 +81,12 @@ namespace pair {
     }
 
     // The key of the code the device's `proof` was made with, over `fingerprint` (the server's
-    // certificate's, as text, for an encrypted connection; empty for a plain one), among the
+    // certificate's, as text, for an encrypted connection; empty for a plain one) and the
+    // device's `nonce` (its text), among the
     // codes that still work at `now`; that code works no more. Null where none's key makes it.
     // Every code's proof is made and compared (proto::is_proof), whichever matches. Codes that
     // have stopped working are dropped.
-    fn take_proof { mut value: hub::Hub, proof: []u8, fingerprint: []u8, now: u64 } -> ?[32]u8 {
+    fn take_proof { mut value: hub::Hub, proof: []u8, fingerprint: []u8, nonce: []u8, now: u64 } -> ?[32]u8 {
         let mut i: usize = 0
         while i < value.codes.len {
             if list::items{ list = value.codes }[i].expires <= now {
@@ -95,7 +97,7 @@ namespace pair {
         }
         let mut found: ?usize = null
         for c at k in list::items{ list = value.codes } {
-            if proto::is_proof{ proof, made = proto::make_device_proof{ key = c.key, fingerprint } } { found = k }
+            if proto::is_proof{ proof, made = proto::make_device_proof{ key = c.key, fingerprint, nonce } } { found = k }
         }
         let at = found ifnull { return null }
         let key = list::items{ list = value.codes }[at].key

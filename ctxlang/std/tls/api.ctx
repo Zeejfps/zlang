@@ -10,6 +10,7 @@ namespace std {
             system,                         // the operating system's trust store and verifier
             roots{ pem: []u8 },             // only these CA certificates, PEM: a private CA, or a test's
             pinned{ fingerprint: [32]u8 },  // only the certificate with this SHA-256 (of its DER): no signer, name or date checked
+            deferred,                       // any certificate whose key the peer holds: the caller checks it after the handshake (get_peer_certificate) before it trusts the peer
         }
 
         // A certificate chain, leaf first, and its private key, loaded for the engine. Zero is

@@ -64,6 +64,9 @@ server-reconnecting = reconnecting in { $seconds } s
 # Refused for its token (revoked, or one it doesn't know), or for the protocol's version.
 server-revoked = token refused
 server-mismatch = other version
+# Its certificate isn't the one pinned when the app paired; or it encrypts and no pin was kept.
+server-changed = certificate changed
+server-unpinned = encrypted now
 # A line under a server's row in Threads: more of how it stands. $time: when it was lost, as
 # 10:42.
 server-more-lost = Lost at { $time } · showing what arrived before
@@ -71,6 +74,8 @@ server-more-lost = Lost at { $time } · showing what arrived before
 # @arg seconds: i64
 server-more-offline = Not reached since the app started · trying again every { $seconds } s
 server-more-revoked = This device's token was revoked or is unknown: pair again
+server-more-changed = The server's certificate changed: pair again
+server-more-unpinned = This server now encrypts its connections: pair again
 # @arg server: i64
 # @arg app: i64
 server-more-mismatch = The server speaks protocol { $server }; this app speaks { $app }. Update one of them.
@@ -1048,9 +1053,14 @@ add-server-name-hint = The server's machine's name
 add-server-hint = On that machine run zultree-server pair and paste the link it shows. The code works once, for 10 minutes.
 # Pair again: the hint, $server the server paired again.
 # @arg server: []u8
-add-server-again-hint = On { $server }'s machine run zultree-server pair and paste the link it shows. The new token takes the old one's place; until then this app keeps the old one.
+add-server-again-hint = On { $server }'s machine run zultree-server pair and paste the link it shows. The new token and certificate take the old ones' place; until then this app keeps the old ones.
+# Pair again, of a server whose certificate this app pinned: a link is the safer way.
+# @arg server: []u8
+add-server-again-pinned-hint = Paste the link zultree-server pair shows on { $server }'s machine: a code alone takes any certificate, and one that changed can mean someone is in between.
 add-server-bad-code = That isn't a pairing code: ten letters and digits, as ABCDE-FGHJK.
 add-server-bad-address = The address is an IP address and a port, as 100.64.0.7:7421.
+add-server-no-pin = This link has no pin=, the server's certificate. Copy the whole link zultree-server pair shows, or type the code alone.
+add-server-bad-pin = This link's pin= isn't a certificate's fingerprint. Copy the whole link zultree-server pair shows.
 # @arg server: []u8
 add-server-have = This app has { $server } at that address already.
 add-server-full = This app has as many servers as it takes.
@@ -1060,14 +1070,18 @@ add-server-connecting = Connecting…
 # @arg step: i64
 add-server-step = { $step } of 3 · { $doing }
 add-server-step-connect = connecting
-add-server-step-code = sending the code
+add-server-step-code = proving the code
 add-server-step-token = getting this device's token
 add-server-turned-down = The server turned the code down. It may be used or over 10 minutes old. Run zultree-server pair again for a new one.
-add-server-no-answer = No answer from { $address } in 10 s. Is the tunnel up? The server listens only on loopback and Tailscale unless started with --insecure-bind.
+add-server-no-answer = No answer from { $address } in 10 s. Is the server running there, and listening on that address (--bind)? Through a tunnel, is the tunnel up?
 # @arg server: i64
 # @arg app: i64
 add-server-version = The server speaks protocol { $server }; this app speaks { $app }. Update one of them.
 add-server-failed = Can't pair: { $why }
+add-server-pin-mismatch = The server's certificate isn't the one the link names, so nothing was sent. Run zultree-server pair there again and paste its link.
+add-server-unproven = The server didn't prove it knows the code: nothing was kept. Pair with the link instead; someone may be posing as the server.
+# The same, after a link: its certificate was the one it names, but the code wasn't proven.
+add-server-unproven-link = The server didn't prove it knows the code: nothing was kept. Run zultree-server pair there again and paste its new link.
 rename-server-title = Rename server
 rename-server-empty = Empty: the server is named by its machine's name, else its address.
 rename-server-hint = The name this app shows for it, kept in this app's settings; the server keeps its own.
@@ -1185,9 +1199,6 @@ devices-no-link = No link or QR code for this server: see why below. The code wo
 # @arg waiting: []u8
 # @arg warning: []u8
 devices-waiting-warned = { $waiting }. { $warning }
-# A link to an address neither loopback nor Tailscale's: the code and token go unencrypted.
-# @arg host: []u8
-devices-exposed = The link names { $host }, which is neither this machine nor a Tailscale address: the code, and the token the device gets for it, go there unencrypted.
 
 about-title = About zultree
 about-what = zultree runs Claude Code and Codex agents for you, on a server that starts them and keeps their history.

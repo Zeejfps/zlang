@@ -1,0 +1,288 @@
+// A server's pin (PLAN.md §5.4, §6.1): the fingerprint of its certificate, kept in tokens.json
+// beside its token (owner-only, merged with other runs' writes, a bad pin unpinning its server
+// alone), read back, given to its link; a server's row when its certificate changed
+// or it encrypts with no pin kept, each saying to pair again, with Pair again…; Add a server
+// taking a link's pin (one without, to an address that isn't loopback, or with one that isn't a
+// fingerprint, said so before Connect; a loopback link or a code typed taken without), keeping
+// the pin a pairing ends with, and Pair again replacing it; a pairing stopped by the pin, or by a
+// server that didn't prove it knows the code, said plainly.
+
+use std::{Fs, Io, Mem, Test, Threads, fs, heap, list, sync, test, utf8}
+
+namespace pins_tests {
+    const PIN: []u8 = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
+    const OTHER_PIN: []u8 = "uRAR7QOhLd20ng0ISwRVtC-Goy8Gh81Eu1_dN9DbFqM"
+
+    fn get_job { value: client::Mailbox, link: u32 } -> client::Job { return client::get_link{ value, link }.job }
+
+    fn end_with_pin { mut value: client::Mailbox, link: u32, pin: []u8 } {
+        let token: []u8 = "9f9f"
+        let job = client::get_link{ value, link }.pairing.job
+        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox", pin }
+    }
+
+    fn set_step { mut value: client::Mailbox, link: u32, step: u8 } {
+        let job = client::get_link{ value, link }.pairing.job
+        _ = client::set_pair_step{ &value, link, job, step }
+    }
+
+    fn fail_with { mut value: client::Mailbox, link: u32, failure: client::PairFailure } {
+        let job = client::get_link{ value, link }.pairing.job
+        _ = client::fail_pairing{ &value, link, job, failure, version = 0, why = "" }
+    }
+
+    fn get_pin { app: desk::App, server: u32 } -> []u8 from app {
+        let s = &list::items{ list = app.servers }[server]
+        return s.pin[..s.pin_len]
+    }
+
+    // `dir`, a folder of the test's own, emptied.
+    fn make_dir { mut t: Test, mut fs: Fs, mut h: heap::Heap, name: []u8 } -> ![]u8 {
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        let dir = utf8::view{ b = db }.bytes
+        servers_tests::remove_tokens{ &fs, &h, dir }
+        try desk::make_folders{ &fs, dir }
+        return dir
+    }
+
+    fn get_tokens_path { mut h: heap::Heap, dir: []u8 } -> ![]u8 {
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}/tokens.json", dir) }
+        return utf8::view{ b = pb }.bytes
+    }
+
+    // The pin in tokens.json beside its server's token (R3 of the review): written owner-only,
+    // read back, and none of it in settings.json; the link given its job with it; a pin given that
+    // isn't a fingerprint's text is none.
+    #test
+    fn keeps_a_servers_pin_with_its_token { mut t: Test, mut io: Io, mut fs: Fs, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, &h, name = "pins_kept" }
+        defer servers_tests::remove_tokens{ &fs, &h, dir }
+        let mut app = try servers_tests::make_reader{ heap = &h }
+        desk::set_token{ &app, server = 1, token = "b0", pin = PIN }
+        try desk::save_tokens{ &fs, &mem, &app, dir, tag = "t" }
+        @expect(&t, try fs::is_private{ &fs, path = try get_tokens_path{ &h, dir } })
+        let mut back = try servers_tests::make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &back, dir }
+        @expect(&t, servers_tests::get_token{ app = back, server = 1 } == "b0" and get_pin{ app = back, server = 1 } == PIN)
+        @expect(&t, not back.tokens_exposed and not back.tokens_frozen)
+        // settings.json says nothing of it.
+        _ = desk::note_remembered{ app = &back }
+        let text = try write_text{ &h, settings = back.settings, layouts = back.layouts }
+        @expect(&t, not links_tests::has_part{ text, part = "pin" } and not links_tests::has_part{ text, part = PIN })
+        // The link's job carries it.
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        desk::link_server{ app = &back, &mailbox, server = 1 }
+        let job = sync::with{ guarded = &mailbox, run = get_job{ link = 1, _ } }
+        @expect(&t, job.kind == client::JobKind::remote and job.pin[..job.pin_len] == PIN)
+        // A server added with a pin that isn't one has none.
+        let k = desk::add_server{ &app, new = desk::NewServer{ address = "100.64.0.20:7421", token = "x", pin = "short", .. }, link = 3 } ifnull { return std::alloc::out_of_memory }
+        @expect(&t, get_pin{ app, server = k } == "")
+    }
+
+    // Two runs on one folder (Codex's C1): both had the build box with pin A; one pairs again
+    // (token and pin B), the other then writes a change of its own: the pin B and its token stay.
+    #test
+    fn another_run_keeps_a_new_pin { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, &h, name = "pins_two_runs" }
+        defer servers_tests::remove_tokens{ &fs, &h, dir }
+        let mut first = try servers_tests::make_reader{ heap = &h }
+        desk::set_token{ app = &first, server = 1, token = "a0", pin = PIN }
+        try desk::save_tokens{ &fs, &mem, app = &first, dir, tag = "f" }
+        let mut a = try servers_tests::make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &a, dir }
+        let mut b = try servers_tests::make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &b, dir }
+        @expect(&t, get_pin{ app = a, server = 1 } == PIN and get_pin{ app = b, server = 1 } == PIN)
+        desk::set_token{ app = &b, server = 1, token = "b1", pin = OTHER_PIN }
+        try desk::save_tokens{ &fs, &mem, app = &b, dir, tag = "b" }
+        desk::set_token{ app = &a, server = 2, token = "a2", pin = "" }
+        try desk::save_tokens{ &fs, &mem, app = &a, dir, tag = "a" }
+        let mut c = try servers_tests::make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &c, dir }
+        @expect(&t, servers_tests::get_token{ app = c, server = 1 } == "b1" and get_pin{ app = c, server = 1 } == OTHER_PIN)
+        @expect(&t, servers_tests::get_token{ app = c, server = 2 } == "a2" and get_pin{ app = c, server = 2 } == "")
+    }
+
+    // A pin that isn't a fingerprint's text, of any JSON type (Codex's C3): that server unpinned,
+    // its token kept, its neighbours as they were, nothing frozen. A version 1 file (no pins)
+    // reads. A file others may open is written owner-only at the first write, changes or none.
+    #test
+    fn a_bad_pin_unpins_its_server_alone { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, &h, name = "pins_bad" }
+        defer servers_tests::remove_tokens{ &fs, &h, dir }
+        let path = try get_tokens_path{ &h, dir }
+        for bad in ["[]", "{\"a\":[1,{}]}", "5", "null", "\"A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXJ\"", "\"A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLX\\u0049\""] {
+            let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try utf8::push_fmt{ b = &tb, text = @fmt("{{\"version\":2,\"tokens\":[{{\"address\":\"100.64.0.7:7421\",\"pin\":{},\"token\":\"b0\"}},{{\"address\":\"100.64.0.9:7421\",\"token\":\"c0\",\"pin\":\"{}\"}}]}}", bad, PIN) }
+            _ = fs::remove{ &fs, path } iferr {}
+            _ = try fs::write_all{ &fs, path, bytes = utf8::view{ b = tb }.bytes }
+            let mut app = try servers_tests::make_reader{ heap = &h }
+            desk::load_tokens{ &io, &fs, &mem, &app, dir }
+            @expect(&t, not app.tokens_frozen)
+            @expect(&t, servers_tests::get_token{ app, server = 1 } == "b0" and get_pin{ app, server = 1 } == "")
+            @expect(&t, servers_tests::get_token{ app, server = 2 } == "c0" and get_pin{ app, server = 2 } == PIN)
+        }
+        // Version 1's, as an older app wrote it (others may open it): read, then written owner-only
+        // with nothing changed.
+        _ = fs::remove{ &fs, path } iferr {}
+        _ = try fs::write_all{ &fs, path, bytes = "{\"version\":1,\"tokens\":[{\"address\":\"100.64.0.7:7421\",\"token\":\"b0\"}]}" }
+        let mut old = try servers_tests::make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &old, dir }
+        @expect(&t, servers_tests::get_token{ app = old, server = 1 } == "b0" and get_pin{ app = old, server = 1 } == "")
+        @expect(&t, old.tokens_exposed and old.tokens_dirty)
+        try desk::save_tokens{ &fs, &mem, app = &old, dir, tag = "t" }
+        @expect(&t, try fs::is_private{ &fs, path } and not old.tokens_exposed)
+        let mut again = try servers_tests::make_reader{ heap = &h }
+        desk::load_tokens{ &io, &fs, &mem, app = &again, dir }
+        @expect(&t, servers_tests::get_token{ app = again, server = 1 } == "b0" and not again.tokens_exposed)
+    }
+
+    // A server's row whose certificate changed, and one that encrypts with no pin kept: its word
+    // and line say so, in the danger's colour, and Pair again… opens the dialog on it.
+    #test
+    fn a_servers_row_says_to_pair_again { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try servers_tests::make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut f = try servers_tests::make_frame{ heap = &h }
+        desk::find_client{ &app, server = 1 }.state = client::State::changed
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "certificate changed" } and has_shape{ ui = f.ui, text = "The server's certificate changed: pair again" })
+        @expect(&t, desk::get_standing{ s = list::items{ list = app.servers }[1] } == desk::Standing::changed and not desk::can_retry{ s = list::items{ list = app.servers }[1] })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "Pair again…" })
+        @expect(&t, app.pair.open and app.pair.again == 1)
+        app.pair.open = false
+        desk::find_client{ &app, server = 1 }.state = client::State::unpinned
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, has_shape{ ui = f.ui, text = "encrypted now" } and has_shape{ ui = f.ui, text = "This server now encrypts its connections: pair again" })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "Pair again…" })
+        @expect(&t, app.pair.open and app.pair.again == 1)
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
+
+    // What the link or code field holds, typed over what it held.
+    fn type_code { mut f: servers_tests::Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } {
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::type_text{ ui = &f.ui, text }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+    }
+
+    // Add a server and a link's pin: none, to an address that isn't loopback, or one that isn't a
+    // fingerprint, said so and Connect off; a loopback link, and a code typed with its address,
+    // taken without. Connect gives the pairing the pin; its end adds the server with the pin the
+    // pairing kept, its link given it. Pair again with another link: the new pin in the old one's
+    // place. A pin that stopped the pairing, and a server that didn't prove it knows the code,
+    // said so.
+    #test
+    fn the_add_server_dialog_takes_a_links_pin { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try servers_tests::make_two{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut f = try servers_tests::make_frame{ heap = &h }
+        desk::open_add_server{ &app }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "pairing code" })
+        type_code{ &f, &app, &mailbox, &mem, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "This link has no pin=" } and not is_enabled{ ui = f.ui, label = "connect" })
+        type_code{ &f, &app, &mailbox, &mem, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK&pin=nope" }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "This link's pin= isn't a certificate's fingerprint." } and not is_enabled{ ui = f.ui, label = "connect" })
+        type_code{ &f, &app, &mailbox, &mem, text = "zultree://127.0.0.1:7500/pair?code=ABCDE-FGHJK" }
+        @expect(&t, is_enabled{ ui = f.ui, label = "connect" })
+        // A code alone, an address that isn't loopback typed (Codex's C5): no pin needed (the
+        // certificate is pinned as it pairs); the job goes to that address with none, its second
+        // step proving the code (C4).
+        type_code{ &f, &app, &mailbox, &mem, text = "ABCDE-FGHJK" }
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "server address" })
+        type_code{ &f, &app, &mailbox, &mem, text = "100.64.0.12:7421" }
+        @expect(&t, is_enabled{ ui = f.ui, label = "connect" })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
+        let typed = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @expect(&t, typed.kind == client::JobKind::pair and typed.pin_len == 0 and typed.code[..typed.code_len] == "ABCDE-FGHJK")
+        @expect(&t, typed.address == try std::net::parse_address{ text = "100.64.0.12:7421" } and not app.pair.linked)
+        sync::with{ guarded = &mailbox, run = set_step{ link = 2, step = 2, _ } }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "2 of 3 · proving the code" })
+        // The code typed, unproven: the advice is the link.
+        sync::with{ guarded = &mailbox, run = fail_with{ link = 2, failure = client::PairFailure::unproven, _ } }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, devices_tests::has_joined{ ui = f.ui, text = "Pair with the link instead", sep = " " })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "pairing code" })
+        let mut tl: [256]u8
+        let link = write_link{ into = tl[..], address = "100.64.0.12:7421", pin = PIN }
+        type_code{ &f, &app, &mailbox, &mem, text = link }
+        @expect(&t, is_enabled{ ui = f.ui, label = "connect" })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
+        let job = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @expect(&t, job.kind == client::JobKind::pair and job.pin[..job.pin_len] == PIN)
+        // The pin a pairing failed on, said so; then one paired.
+        sync::with{ guarded = &mailbox, run = fail_with{ link = 2, failure = client::PairFailure::pin_mismatch, _ } }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The server's certificate isn't the one" })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
+        sync::with{ guarded = &mailbox, run = fail_with{ link = 2, failure = client::PairFailure::unproven, _ } }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        // After a link, the advice isn't the link again.
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "The server didn't prove it knows" })
+        @expect(&t, devices_tests::has_joined{ ui = f.ui, text = "paste its new link", sep = " " } and not devices_tests::has_joined{ ui = f.ui, text = "Pair with the link instead", sep = " " })
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
+        sync::with{ guarded = &mailbox, run = end_with_pin{ link = 2, pin = PIN, _ } }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, not app.pair.open and app.servers.len == 3 and get_pin{ app, server = 2 } == PIN)
+        let linked = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @expect(&t, linked.kind == client::JobKind::remote and linked.pin[..linked.pin_len] == PIN)
+        // Its pin goes to tokens.json with its token.
+        let change = std::list::items{ list = app.token_changes }[0]
+        @expect(&t, app.token_changes.len == 1 and change.pin[..change.pin_len] == PIN and change.token[..change.token_len] == "9f9f")
+
+        // Pair again, with the server's new certificate's link: the new pin takes the old one's
+        // place.
+        // The build box has no pin: its Pair again's line as before, the dialog's size to compare.
+        desk::open_pair_again{ &app, server = 1 }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 3 }
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "On build box's machine run zultree-server pair" })
+        let first = devices_tests::get_dialog_rect{ ui = f.ui }
+        app.pair.open = false
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        desk::open_pair_again{ &app, server = 2 }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 3 }
+        // Its certificate pinned (the review's R2): the line says a link is the safer way, and
+        // that a certificate that changed can mean someone in between; the dialog its size.
+        @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Paste the link zultree-server pair" })
+        @expect(&t, devices_tests::has_joined{ ui = f.ui, text = "a code alone takes any certificate", sep = " " })
+        @expect(&t, devices_tests::get_dialog_rect{ ui = f.ui } == first)
+        let again = write_link{ into = tl[..], address = "100.64.0.12:7421", pin = OTHER_PIN }
+        type_code{ &f, &app, &mailbox, &mem, text = again }
+        @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "connect" })
+        let asked = sync::with{ guarded = &mailbox, run = get_job{ link = 2, _ } }
+        @expect(&t, asked.kind == client::JobKind::pair and asked.pin[..asked.pin_len] == OTHER_PIN)
+        sync::with{ guarded = &mailbox, run = end_with_pin{ link = 2, pin = OTHER_PIN, _ } }
+        servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, not app.pair.open and app.servers.len == 3 and get_pin{ app, server = 2 } == OTHER_PIN)
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
+
+    // `zultree://ADDRESS/pair?code=ABCDE-FGHJK&pin=PIN`, into `into`.
+    fn write_link { into: []mut u8, address: []u8, pin: []u8 } -> []u8 from into {
+        let head: []u8 = "zultree://"
+        let middle: []u8 = "/pair?code=ABCDE-FGHJK&pin="
+        let mut n: usize = 0
+        for part in [head, address, middle, pin] {
+            for c in part {
+                into[n] = c
+                n = n + 1
+            }
+        }
+        return into[..n]
+    }
+
+    fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return (n.flags & ui::NODE_DISABLED) == 0
+    }
+}

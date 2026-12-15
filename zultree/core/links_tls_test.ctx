@@ -1,0 +1,324 @@
+// A link's encryption (link.ctx, PLAN.md §5.4), with a fake server over TLS on loopback (the
+// jobs' `encrypt_loopback`, as tests never listen beyond loopback) of a made certificate: a link
+// pinning its certificate connects; one pinning another is refused before anything is sent and
+// isn't tried again until it is given its job again; a server with no pin where connections are
+// encrypted isn't connected to (on loopback made to encrypt, and at an address that isn't
+// loopback, where nothing is connected to at all). Pairing over TLS: with a link's pin, the pin
+// kept; with another pin, stopped before anything is sent; with a code typed, the certificate
+// shown pinned once the proofs over its fingerprint pass; through a machine in the middle, whose
+// certificate the server's proof doesn't name, nothing kept. The local token goes to loopback
+// alone: This machine's link at another address and a greet there connect to nothing.
+
+use std::{Fs, Mem, Net, Proc, Random, Test, Threads, heap, http, net, sync, task, thread, tls}
+
+namespace links_tls_tests {
+    const SECOND: u64 = 1000000000
+
+    // What the fake server saw: connections taken, and requests that came over them (anything
+    // sent past the TLS handshake).
+    struct Counts { accepted: u32 = 0, requests: u32 = 0 }
+
+    fn count_accepted { mut value: Counts } { value.accepted = value.accepted + 1 }
+    fn count_request { mut value: Counts } { value.requests = value.requests + 1 }
+    fn read_counts { value: Counts } -> Counts { return value }
+
+    // A server over TLS of `config`, as links_tests::serve_pairing is plain: it pairs a device
+    // whose `pair` carries `device`, answering with `server` as its proof, and welcomes a hello
+    // with GIVEN.
+    fn serve_tls { mut net: Net, mut threads: Threads, mut counts: sync::Guarded(Counts), listener: net::Listener, config: tls::ServerConfig, proving: links_tests::Proving } -> ! {
+        while true {
+            let socket = try net::accept{ &net, listener }
+            defer net::close{ &net, socket }
+            sync::with{ guarded = &counts, run = count_accepted{ _ } }
+            let mut tb: [tls::BUFFER]u8
+            let mut session: tls::Stream
+            if tls::begin_server{ &net, stream = &session, socket, config, buffer = tb[..] } is err { continue }
+            let shared: *mut tls::Stream = &session
+            let mut buffer: [16384]u8
+            let mut fields: [100]http::Header
+            let mut headers = fields[..]
+            let mut conn = http::open{ stream = http::Stream::secure{ tls = shared }, buffer = buffer[..] }
+            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_counted{ &threads, &counts, proving, _ } } iferr {}
+            tls::free{ &net, stream = shared }
+        }
+    }
+
+    fn answer_counted { mut threads: Threads, mut counts: sync::Guarded(Counts), proving: links_tests::Proving, mut net: Net, exchange: http::Exchange } -> ! {
+        sync::with{ guarded = &counts, run = count_request{ _ } }
+        return links_tests::answer_pairing{ &threads, version = proto::VERSION, proving, &net, exchange }
+    }
+
+    // A made certificate's identity and its fingerprint's text.
+    struct Made { config: tls::ServerConfig, pin: [43]u8 }
+
+    fn make_server { mut net: Net, name: []u8 } -> !Made {
+        let mut cb: [tls::MADE_CERTIFICATE]u8
+        let mut kb: [tls::MADE_KEY]u8
+        let made = try tls::make_certificate{ &net, name, days = 1, certificate = cb[..], key = kb[..] }
+        let identity = try tls::load_identity{ &net, chain_pem = cb[..made.certificate], key_pem = kb[..made.key] }
+        defer tls::free_identity{ &net, identity }
+        let fingerprint = try tls::compute_identity_fingerprint{ &net, identity }
+        let config = try tls::make_server_config{ &net, options = tls::ServerOptions{ identity, .. } }
+        return Made{ config, pin = proto::write_fingerprint{ fingerprint } }
+    }
+
+    // A job on loopback, encrypted.
+    fn make_job { kind: client::JobKind, address: net::Address, token: []u8, pin: []u8, code: []u8 } -> client::Job {
+        let mut job = client::Job{ kind, address, encrypt_loopback = true, within_ns = 10 * SECOND, .. }
+        for c at i in "127.0.0.1" { job.host[i] = c }
+        job.host_len = 9
+        for c at i in token { job.token[i] = c }
+        job.token_len = token.len
+        for c at i in pin { job.pin[i] = c }
+        job.pin_len = pin.len
+        for c at i in code { job.code[i] = c }
+        job.code_len = code.len
+        for c at i in "my laptop" { job.name[i] = c }
+        job.name_len = 9
+        return job
+    }
+
+    fn get_state { value: client::Mailbox, link: u32 } -> client::State { return client::get_link{ value, link }.state }
+    fn get_why { value: client::Mailbox, link: u32 } -> [240]u8 { return client::get_link{ value, link }.why }
+    fn get_why_len { value: client::Mailbox, link: u32 } -> usize { return client::get_link{ value, link }.why_len }
+    fn is_state { value: client::Mailbox, link: u32, state: client::State } -> bool { return client::get_link{ value, link }.state == state }
+    fn take_nothing { mut value: client::Mailbox } -> ! {}
+
+    // Link `link` in `state`, waited for (at most 20 s).
+    fn wait_state { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32, state: client::State } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_state{ link, state, _ }, run = take_nothing{ _ }, _ } }
+    }
+
+    fn has_why { mut mailbox: sync::Guarded(client::Mailbox), link: u32, why: []u8 } -> bool {
+        let w = sync::with{ guarded = &mailbox, run = get_why{ link, _ } }
+        let n = sync::with{ guarded = &mailbox, run = get_why_len{ link, _ } }
+        return w[..n] == why
+    }
+
+    // A link pinning the server's certificate connects over TLS; one pinning another is refused
+    // before anything is sent, says the certificate changed, and isn't tried again until it is
+    // given its job again (the window's Reconnect), which tries once more.
+    #test
+    fn a_link_over_tls_takes_only_its_pin { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let a = try make_server{ &net, name = "server" }
+        defer tls::free_server_config{ &net, config = a.config }
+        let b = try make_server{ &net, name = "another" }
+        defer tls::free_server_config{ &net, config = b.config }
+        let key = links_tests::get_key{}
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key, seen = a.pin[..], over = a.pin[..] }, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 1, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+
+        // Pinned: connected, welcomed as the device its token is.
+        _ = client::give_job{ &mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = a.pin[..], code = "" } }
+        try wait_state{ &threads, &mailbox, link = 1, state = client::State::connected }
+        let mut c = client::new_client{ heap = &h }
+        c.link = 1
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let machine: []u8 = std::list::items{ list = c.machine }
+        @expect(&t, c.device == 4 and machine == "fakebox")
+
+        // Another pin: refused before anything was sent, said so, not tried again.
+        let before = sync::with{ guarded = &counts, run = read_counts{ _ } }
+        _ = client::give_job{ &mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = b.pin[..], code = "" } }
+        try wait_state{ &threads, &mailbox, link = 1, state = client::State::changed }
+        @expect(&t, has_why{ &mailbox, link = 1, why = "the server's certificate changed: pair again" })
+        thread::sleep{ &threads, nanoseconds = 2 * SECOND }
+        let after = sync::with{ guarded = &counts, run = read_counts{ _ } }
+        @expect(&t, after.accepted == before.accepted + 1 and after.requests == before.requests)
+        @expect(&t, sync::with{ guarded = &mailbox, run = get_state{ link = 1, _ } } == client::State::changed)
+        // Given its job again: one more try, refused the same.
+        _ = client::give_job{ &mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = b.pin[..], code = "" } }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_accepted{ &threads, &counts, n = before.accepted + 2, _ } }
+        try wait_state{ &threads, &mailbox, link = 1, state = client::State::changed }
+        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.requests == before.requests)
+    }
+
+    fn wait_accepted { mut threads: Threads, mut counts: sync::Guarded(Counts), n: u32 } -> ! {
+        while sync::with{ guarded = &counts, run = read_counts{ _ } }.accepted < n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    }
+
+    // A server with no pin kept, where connections are encrypted, isn't connected to: on loopback
+    // made to encrypt (the server sees nothing), and at an address that isn't loopback (TEST-NET's,
+    // never connected to); a pin that isn't a fingerprint's text is none.
+    #test
+    fn a_pinless_server_that_encrypts_isnt_connected_to { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let a = try make_server{ &net, name = "server" }
+        defer tls::free_server_config{ &net, config = a.config }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key = [0; 32], seen = "", over = "" }, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 0, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+
+        _ = client::give_job{ &mailbox, link = 0, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = "", code = "" } }
+        try wait_state{ &threads, &mailbox, link = 0, state = client::State::unpinned }
+        @expect(&t, has_why{ &mailbox, link = 0, why = "this server now encrypts its connections: pair again" })
+        client::tell_state{ &mailbox, link = 0, state = client::State::down, why = "", wake = links_tests::ignore_wake }
+        _ = client::give_job{ &mailbox, link = 0, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = "not a pin", code = "" } }
+        try wait_state{ &threads, &mailbox, link = 0, state = client::State::unpinned }
+        thread::sleep{ &threads, nanoseconds = SECOND / 2 }
+        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.accepted == 0)
+
+        // At an address that isn't loopback, as every stored server paired before M9 is.
+        let far = try net::parse_address{ text = "192.0.2.1:7421" }
+        let mut job = make_job{ kind = client::JobKind::remote, address = far, token = links_tests::GIVEN, pin = "", code = "" }
+        job.encrypt_loopback = false
+        client::tell_state{ &mailbox, link = 0, state = client::State::down, why = "", wake = links_tests::ignore_wake }
+        _ = client::give_job{ &mailbox, link = 0, job }
+        try wait_state{ &threads, &mailbox, link = 0, state = client::State::unpinned }
+        @expect(&t, client::is_secure{ address = far, encrypt_loopback = false } and not client::is_secure{ address = address, encrypt_loopback = false })
+    }
+
+    fn is_paired { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.pairing.done }
+
+    // Link `link`'s pairing given `job`, and its end (at most 20 s).
+    fn pair { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32, job: client::Job } -> !client::Pairing {
+        let version = client::give_job{ &mailbox, link, job }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
+        let p = client::get_pairing{ &mailbox, link }
+        if p.job != version { return task::deadline_passed }
+        return p
+    }
+
+    // Pairing over TLS: by a link with the server's pin (kept), with another pin (stopped before
+    // anything was sent), by a code typed with no pin (the certificate shown, kept once the
+    // proofs over it pass), and through a machine in the middle, which shows a certificate of
+    // its own and passes on the server's proof (made over the server's certificate): the proof
+    // doesn't check over the certificate the device saw, and nothing is kept.
+    #test
+    fn pairing_over_tls_pins_the_certificate { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let a = try make_server{ &net, name = "server" }
+        defer tls::free_server_config{ &net, config = a.config }
+        let m = try make_server{ &net, name = "middle" }
+        defer tls::free_server_config{ &net, config = m.config }
+        let key = links_tests::get_key{}
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key, seen = a.pin[..], over = a.pin[..] }, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        // The middle: the device's proof over the middle's certificate is what it sees come, and
+        // what it answers with is the server's proof, over the server's.
+        let middle_listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener = middle_listener }
+        let middle_at = try net::listener_address{ &net, listener = middle_listener }
+        let mut middle_counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let mut middling: task::Task(!)
+        try task::start_concurrent{ &threads, task = &middling, run = serve_tls{ &net, &threads, counts = &middle_counts, listener = middle_listener, config = m.config, proving = links_tests::Proving{ key, seen = m.pin[..], over = a.pin[..] }, _ } }
+        defer _ = task::cancel{ &threads, task = &middling }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 2, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+
+        // A link with the server's pin: paired, the pin kept.
+        let linked = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = a.pin[..], code = links_tests::CODE } }
+        @expect(&t, linked.failure == client::PairFailure::none and linked.token[..linked.token_len] == links_tests::GIVEN)
+        @expect(&t, linked.pin[..linked.pin_len] == a.pin[..])
+        // A link with another pin: stopped at the handshake, nothing sent.
+        let before = sync::with{ guarded = &counts, run = read_counts{ _ } }
+        let wrong = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = m.pin[..], code = links_tests::CODE } }
+        @expect(&t, wrong.failure == client::PairFailure::pin_mismatch and wrong.token_len == 0 and wrong.pin_len == 0)
+        @expect(&t, wrong.why[..wrong.why_len] == "the server's certificate isn't the one the link names: nothing was sent")
+        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.requests == before.requests)
+        // A link whose pin isn't a fingerprint's text: the same, without connecting.
+        let unbad = sync::with{ guarded = &counts, run = read_counts{ _ } }
+        let bad = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = "short", code = links_tests::CODE } }
+        @expect(&t, bad.failure == client::PairFailure::pin_mismatch and bad.token_len == 0)
+        thread::sleep{ &threads, nanoseconds = SECOND / 4 }
+        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.accepted == unbad.accepted)
+        // A code typed: the certificate shown, pinned once the proofs pass.
+        let typed = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = "", code = links_tests::CODE } }
+        @expect(&t, typed.failure == client::PairFailure::none and typed.token[..typed.token_len] == links_tests::GIVEN)
+        @expect(&t, typed.pin[..typed.pin_len] == a.pin[..])
+        // A code typed, through the middle: it took the device's proof and answered with the
+        // server's, which doesn't check over the middle's certificate: nothing kept.
+        let middled = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address = middle_at, token = "", pin = "", code = links_tests::CODE } }
+        @expect(&t, middled.failure == client::PairFailure::unproven and middled.token_len == 0 and middled.pin_len == 0 and middled.device == 0)
+        @expect(&t, sync::with{ guarded = &middle_counts, run = read_counts{ _ } }.requests == 1)
+        // Over a plain connection (loopback, not made to encrypt) no pin: the plain fake server.
+        let plain_listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener = plain_listener }
+        let plain_at = try net::listener_address{ &net, listener = plain_listener }
+        let mut plain: task::Task(!)
+        try task::start_concurrent{ &threads, task = &plain, run = links_tests::serve_pairing{ &net, &threads, listener = plain_listener, version = proto::VERSION, mute = false, liar = false, _ } }
+        defer _ = task::cancel{ &threads, task = &plain }
+        let mut job = make_job{ kind = client::JobKind::pair, address = plain_at, token = "", pin = a.pin[..], code = links_tests::CODE }
+        job.encrypt_loopback = false
+        let loopback = try pair{ &threads, &mailbox, link = 2, job }
+        @expect(&t, loopback.failure == client::PairFailure::none and loopback.pin_len == 0)
+    }
+
+    // The local token goes to loopback alone: This machine's link at another address is refused
+    // without connecting, and so is a greet there.
+    #test
+    fn the_local_token_goes_to_loopback_only { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 0, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+        let far = try net::parse_address{ text = "192.0.2.1:7421" }
+        _ = client::give_job{ &mailbox, link = 0, job = client::Job{ kind = client::JobKind::local, address = far, .. } }
+        try wait_state{ &threads, &mailbox, link = 0, state = client::State::refused }
+        @expect(&t, has_why{ &mailbox, link = 0, why = "This machine is reached on a loopback address only: the local token goes nowhere else" })
+        @expect(&t, not client::greet{ &net, &threads, &random, address = far, token = "local" })
+        @expect(&t, client::is_local_address{ address = try net::parse_address{ text = "127.0.0.1:7421" } } and not client::is_local_address{ address = far })
+    }
+
+    // A link whose TLS config can't be made (Codex's C2): told down, with why, and tried again
+    // after its wait (cut short here, as Retry does), then connected; not stuck connecting.
+    #test
+    fn a_config_that_fails_is_tried_again { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let a = try make_server{ &net, name = "server" }
+        defer tls::free_server_config{ &net, config = a.config }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let address = try net::listener_address{ &net, listener }
+        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key = [0; 32], seen = "", over = "" }, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut slot: task::Task(!)
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 4, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        defer _ = task::cancel{ &threads, task = &slot }
+        let mut job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = a.pin[..], code = "" }
+        job.config_fails = 2
+        _ = client::give_job{ &mailbox, link = 4, job }
+        try wait_state{ &threads, &mailbox, link = 4, state = client::State::down }
+        @expect(&t, has_why{ &mailbox, link = 4, why = "can't set up the encrypted connection: std::tls::other{ code = 0 }" })
+        @expect(&t, sync::with{ guarded = &mailbox, run = get_tries{ link = 4, _ } } >= 1)
+        client::ask_retry{ &mailbox, link = 4 }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, &mailbox, link = 4, n = 2, _ } }
+        client::ask_retry{ &mailbox, link = 4 }
+        try wait_state{ &threads, &mailbox, link = 4, state = client::State::connected }
+    }
+
+    fn get_tries { value: client::Mailbox, link: u32 } -> u64 { return client::get_link{ value, link }.tries }
+
+    fn wait_tries { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32, n: u64 } -> ! {
+        while sync::with{ guarded = &mailbox, run = get_tries{ link, _ } } < n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    }
+}

@@ -357,7 +357,7 @@ frames 2
 click "add server"
 frames 3
 click "pairing code"
-type "zultree://100.64.0.7:7421/pair?code=WRONG-WRONG"
+type "zultree://100.64.0.7:7421/pair?code=WRONG-WRONG&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
 frames 2
 text "server address" "100.64.0.7:7421"
 click connect

@@ -216,7 +216,7 @@ namespace servers_tests {
         let read = try desk::read_settings{ text, heap = &h }
         @expect(&t, read.settings.remembered_count == 1 and read.settings.remembered[0] == r)
         // tokens.json: the build box's alone, as paired this run.
-        desk::set_token{ &app, server = 1, token = "b0" }
+        desk::set_token{ &app, server = 1, token = "b0", pin = "" }
         try desk::save_tokens{ &fs, &mem, &app, dir, tag = "t" }
         @expect(&t, app.token_changes.len == 0)
         let mut back = try make_reader{ heap = &h }
@@ -263,18 +263,18 @@ namespace servers_tests {
         // Run A pairs with the build box; run B, started before, with the other.
         let mut a = try make_reader{ heap = &h }
         let mut b = try make_reader{ heap = &h }
-        desk::set_token{ app = &a, server = 1, token = "from a" }
+        desk::set_token{ app = &a, server = 1, token = "from a", pin = "" }
         try desk::save_tokens{ &fs, &mem, app = &a, dir, tag = "a" }
-        desk::set_token{ app = &b, server = 2, token = "from b" }
+        desk::set_token{ app = &b, server = 2, token = "from b", pin = "" }
         try desk::save_tokens{ &fs, &mem, app = &b, dir, tag = "b" }
         let mut c = try make_reader{ heap = &h }
         desk::load_tokens{ &io, &fs, &mem, app = &c, dir }
         @expect(&t, get_token{ app = c, server = 1 } == "from a" and get_token{ app = c, server = 2 } == "from b")
         // A removes the build box; B, which still has it, changes only its own: the build box's
         // token stays gone.
-        desk::note_token{ app = &a, address = "100.64.0.7:7421", token = "" }
+        desk::note_token{ app = &a, address = "100.64.0.7:7421", token = "", pin = "" }
         try desk::save_tokens{ &fs, &mem, app = &a, dir, tag = "a" }
-        desk::set_token{ app = &b, server = 2, token = "again from b" }
+        desk::set_token{ app = &b, server = 2, token = "again from b", pin = "" }
         try desk::save_tokens{ &fs, &mem, app = &b, dir, tag = "b" }
         let mut d = try make_reader{ heap = &h }
         desk::load_tokens{ &io, &fs, &mem, app = &d, dir }
@@ -299,7 +299,7 @@ namespace servers_tests {
         let mut app = try make_reader{ heap = &h }
         desk::load_tokens{ &io, &fs, &mem, &app, dir }
         @expect(&t, app.tokens_frozen and get_token{ app, server = 1 } == "")
-        desk::set_token{ &app, server = 2, token = "new" }
+        desk::set_token{ &app, server = 2, token = "new", pin = "" }
         try desk::save_tokens{ &fs, &mem, &app, dir, tag = "t" }
         let after = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
         let kept: []u8 = after
@@ -309,7 +309,7 @@ namespace servers_tests {
         _ = fs::remove{ &fs, path } iferr {}
         desk::load_tokens{ &io, &fs, &mem, app = &fresh, dir }
         _ = try fs::write_all{ &fs, path, bytes = broken }
-        desk::set_token{ app = &fresh, server = 2, token = "new" }
+        desk::set_token{ app = &fresh, server = 2, token = "new", pin = "" }
         @expect(&t, desk::save_tokens{ &fs, &mem, app = &fresh, dir, tag = "t" } is err)
         @expect(&t, fresh.tokens_frozen and fresh.token_changes.len == 1)
         let still = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
@@ -350,7 +350,7 @@ namespace servers_tests {
     fn finish_pairing { mut value: client::Mailbox, link: u32 } {
         let token: []u8 = "9f9f"
         let job = client::get_link{ value, link }.pairing.job
-        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox" }
+        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox", pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
     }
 
     fn fail_code { mut value: client::Mailbox, link: u32 } {
@@ -371,7 +371,7 @@ namespace servers_tests {
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "On that machine run zultree-server pair" })
         @expect(&t, not is_enabled{ ui = f.ui, label = "connect" })
         @require(&t, click{ &f, &app, &mailbox, &mem, label = "pairing code" })
-        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         let typed: []u8 = app.pair.address[..app.pair.address_len]
         @expect(&t, typed == "100.64.0.12:7421" and is_enabled{ ui = f.ui, label = "connect" })
@@ -395,7 +395,7 @@ namespace servers_tests {
         desk::open_add_server{ &app }
         step{ &f, &app, &mailbox, &mem, count = 1 }
         @require(&t, click{ &f, &app, &mailbox, &mem, label = "pairing code" })
-        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK" }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "This app has build box at that address already." } and not is_enabled{ ui = f.ui, label = "connect" })
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
@@ -473,7 +473,7 @@ namespace servers_tests {
         @expect(&t, is_focused{ ui = f.ui, label = "pairing code" })
         @expect(&t, get_status_tone{ ui = f.ui, label = "pair status" } == 0.0)
         let first = devices_tests::get_dialog_rect{ ui = f.ui }
-        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK" }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         // Enter in the field connects: its steps, busy, the dialog as it was.
         _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::enter, mods = 0 }
@@ -527,7 +527,7 @@ namespace servers_review_tests {
 
     fn end_job { mut value: client::Mailbox, link: u32, job: u32 } {
         let token: []u8 = "9f9f"
-        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox" }
+        _ = client::end_pairing{ &value, link, job, device = 7, token, machine = "zbox", pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
     }
 
     // #2: a pairing's end is taken at the loop's turn, with no frame drawn: the turn asks for one.
@@ -537,13 +537,13 @@ namespace servers_review_tests {
         let mut app = try servers_tests::make_two{ heap = &h }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         desk::open_add_server{ &app }
-        let code: []u8 = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK"
+        let code: []u8 = "zultree://100.64.0.12:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
         for c at i in code { app.pair.code[i] = c }
         app.pair.code_len = code.len
         let address: []u8 = "100.64.0.12:7421"
         for c at i in address { app.pair.address[i] = c }
         app.pair.address_len = address.len
-        desk::start_pairing{ &app, &mailbox, address = try std::net::parse_address{ text = address }, code = "ABCDE-FGHJK" }
+        desk::start_pairing{ &app, &mailbox, address = try std::net::parse_address{ text = address }, code = "ABCDE-FGHJK", pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         _ = desk::follow_pairing{ &app, &mailbox, lang = l10n::Lang{ .. } }
         // Nothing new: nothing to draw.
         @expect(&t, not desk::follow_pairing{ &app, &mailbox, lang = l10n::Lang{ .. } })
@@ -642,12 +642,12 @@ namespace servers_review_tests {
         desk::open_add_server{ &app }
         servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
         @require(&t, servers_tests::click{ &f, &app, &mailbox, &mem, label = "pairing code" })
-        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.8:7421/pair?code=ABCDE-FGHJK" }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.8:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
         // All of it selected, the same length pasted over.
         _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
         servers_tests::step{ &f, &app, &mailbox, &mem, count = 1 }
-        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.9:7421/pair?code=ABCDE-FGHJK" }
+        _ = ui_test::type_text{ ui = &f.ui, text = "zultree://100.64.0.9:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         servers_tests::step{ &f, &app, &mailbox, &mem, count = 2 }
         let first: []u8 = app.pair.address[..app.pair.address_len]
         @expect(&t, first == "100.64.0.9:7421" and is_enabled{ ui = f.ui, label = "connect" })

@@ -9,32 +9,36 @@ namespace pair_tests {
     const CODE: [10]u8 = "ABCDEFGH23"
     const PIN: []u8 = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
     const OTHER_PIN: []u8 = "jT8gRxEhw76EP1vDTg3uEqPdSoXIl2w6Ze1V_nNpT-4"
+    const NONCE: []u8 = "AAECAwQFBgcICQoLDA0ODw"
+    const OTHER_NONCE: []u8 = "_____________________w"
 
     #test
     fn a_code_works_once_until_it_expires { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut value = hub::new{ heap = &h }
         let key = proto::derive_pair_key{ code = CODE }
-        let proof = proto::make_device_proof{ key, fingerprint = PIN }
+        let proof = proto::make_device_proof{ key, fingerprint = PIN, nonce = NONCE }
         try pair::add_code{ &value, key, expires = 1000 }
-        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, now = 1000 } == null)
+        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, nonce = NONCE, now = 1000 } == null)
         @expect(&t, value.codes.len == 0)
         try pair::add_code{ &value, key, expires = 2000 }
         // Another code's proof; the right code's over another fingerprint (what a device sees
         // through a machine in the middle), or over none; the code's own proof, as text cut short.
-        let other = proto::make_device_proof{ key = [7; 32], fingerprint = PIN }
-        @expect(&t, pair::take_proof{ &value, proof = other[..], fingerprint = PIN, now = 1999 } == null)
-        let middle = proto::make_device_proof{ key, fingerprint = OTHER_PIN }
-        @expect(&t, pair::take_proof{ &value, proof = middle[..], fingerprint = PIN, now = 1999 } == null)
-        let plain = proto::make_device_proof{ key, fingerprint = "" }
-        @expect(&t, pair::take_proof{ &value, proof = plain[..], fingerprint = PIN, now = 1999 } == null)
-        @expect(&t, pair::take_proof{ &value, proof = proof[..42], fingerprint = PIN, now = 1999 } == null)
-        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, now = 1999 } == key)
-        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, now = 1999 } == null)
+        let other = proto::make_device_proof{ key = [7; 32], fingerprint = PIN, nonce = NONCE }
+        @expect(&t, pair::take_proof{ &value, proof = other[..], fingerprint = PIN, nonce = NONCE, now = 1999 } == null)
+        let middle = proto::make_device_proof{ key, fingerprint = OTHER_PIN, nonce = NONCE }
+        @expect(&t, pair::take_proof{ &value, proof = middle[..], fingerprint = PIN, nonce = NONCE, now = 1999 } == null)
+        let plain = proto::make_device_proof{ key, fingerprint = "", nonce = NONCE }
+        @expect(&t, pair::take_proof{ &value, proof = plain[..], fingerprint = PIN, nonce = NONCE, now = 1999 } == null)
+        @expect(&t, pair::take_proof{ &value, proof = proof[..42], fingerprint = PIN, nonce = NONCE, now = 1999 } == null)
+        // The right code's proof, but over another nonce than the one sent (protocol 21).
+        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, nonce = OTHER_NONCE, now = 1999 } == null)
+        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, nonce = NONCE, now = 1999 } == key)
+        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = PIN, nonce = NONCE, now = 1999 } == null)
         // Over a plain connection, the proof over no fingerprint.
         try pair::add_code{ &value, key, expires = 2000 }
-        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = "", now = 1999 } == null)
-        @expect(&t, pair::take_proof{ &value, proof = plain[..], fingerprint = "", now = 1999 } == key)
+        @expect(&t, pair::take_proof{ &value, proof = proof[..], fingerprint = "", nonce = NONCE, now = 1999 } == null)
+        @expect(&t, pair::take_proof{ &value, proof = plain[..], fingerprint = "", nonce = NONCE, now = 1999 } == key)
     }
 
     #test
@@ -52,10 +56,10 @@ namespace pair_tests {
         try pair::add_code{ &value, key = [200; 32], expires = 5000 }
         for i in 0..pair::CODES_MOST { try pair::add_code{ &value, key = [@trunc(u8, i); 32], expires = 5000 } }
         @expect(&t, value.codes.len == pair::CODES_MOST)
-        let oldest = proto::make_device_proof{ key = [200; 32], fingerprint = "" }
-        @expect(&t, pair::take_proof{ &value, proof = oldest[..], fingerprint = "", now = 0 } == null)
-        let first = proto::make_device_proof{ key = [0; 32], fingerprint = "" }
-        @expect(&t, pair::take_proof{ &value, proof = first[..], fingerprint = "", now = 0 } == [0; 32])
+        let oldest = proto::make_device_proof{ key = [200; 32], fingerprint = "", nonce = NONCE }
+        @expect(&t, pair::take_proof{ &value, proof = oldest[..], fingerprint = "", nonce = NONCE, now = 0 } == null)
+        let first = proto::make_device_proof{ key = [0; 32], fingerprint = "", nonce = NONCE }
+        @expect(&t, pair::take_proof{ &value, proof = first[..], fingerprint = "", nonce = NONCE, now = 0 } == [0; 32])
     }
 
     // `zultree-server pair`'s link (M8 step 8's review): --host where given, else the address the

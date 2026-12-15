@@ -1,6 +1,6 @@
 // Pairing a second device for real (PLAN.md §5.2, M7 step 6): the real zultree-server, as a
 // process, on a data folder of the test's own; `zultree-server pair` asked for a code, its link
-// read as the Add a server dialog reads it (client::read_pair_link), its pin the fingerprint of
+// read as the Add a server dialog reads it (client::read_pair_link), its pin, read too, the fingerprint of
 // the certificate the server made in the data folder, which it says as it starts; a link's task
 // (run_slot) given the pairing, as the dialog gives it, turned down with a wrong code, then
 // given this device's token, its device's number and the server's machine's name, the proofs
@@ -110,6 +110,8 @@ namespace pairing_e2e_tests {
         let pin = proto::write_fingerprint{ fingerprint = try tls::compute_fingerprint_pem{ pem } }
         let mark: []u8 = "&pin="
         @expect(&t, text.len > mark.len + pin.len and text[text.len - pin.len - mark.len..text.len - pin.len] == mark and text[text.len - pin.len..] == pin[..])
+        // As the Add a server dialog reads it: a fingerprint's text, the certificate's.
+        @expect(&t, link.pin == pin[..] and proto::is_fingerprint{ text = link.pin })
 
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut slot: task::Task(!)

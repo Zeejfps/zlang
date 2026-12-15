@@ -14,10 +14,10 @@
 //    comes); a refusal says why.
 //  - Pair a device… (This machine only: the server makes a code for the local token alone, and
 //    refuses a paired device's ask) shows a code in the same place: its QR code, the code, the
-//    link (`zultree://HOST:PORT/pair?code=…`, HOST where another device reaches the server, as
-//    the server says), Copy link; the status line counts down the code's 10 minutes, then offers
-//    a New code. A server listening on this machine alone, or a link to an address neither
-//    loopback nor Tailscale's, is said so. A device that pairs meanwhile takes the dialog back to
+//    link (`zultree://HOST:PORT/pair?code=…&pin=…`, HOST where another device reaches the
+//    server, as the server says, the pin its certificate's fingerprint, PLAN.md §5.4), Copy link;
+//    the status line counts down the code's 10 minutes, then offers a New code. A server
+//    listening on this machine alone is said so. A device that pairs meanwhile takes the dialog back to
 //    the list, the new device at its top and marked: one newer than every device of the list
 //    the dialog had when the code was asked (Pair a device… waits for that list). Where the
 //    server names no address (it listens on every address, and can't tell which one another
@@ -402,13 +402,14 @@ namespace desk {
         let left: u64 = if have and p.expires > app.now { p.expires - app.now } else { 0 }
         let code: []u8 = if have { list::items{ list = p.code } } else { "" }
         let host: []u8 = if have { list::items{ list = p.host } } else { "" }
+        let pin: []u8 = if have { list::items{ list = p.pin } } else { "" }
         // The link, to the address the server named, on the port the app reaches it at; none
         // where it names none (loopback alone, or every address: it can't tell which one).
         let address = get_server_address{ app, server }
         let parsed = net::parse_address{ text = address } iferr { null }
         let port: u16 = if let a = parsed { a.port } else { 0 }
         let linked_code = have and left > 0 and host.len > 0
-        let link = if linked_code { write_pair_link{ &ui, host, port, code } } else { "" }
+        let link = if linked_code { write_pair_link{ &ui, host, port, code, pin } } else { "" }
         if linked_code { set_device_qr{ &app, link } }
         if have and left == 0 { app.devices.expired_shown = true }
 
@@ -436,8 +437,7 @@ namespace desk {
             app.devices.copied = app.devices.code_request
         }
         // The status line: the wait and its count down, the code run out, a refusal; with the
-        // count down, why there is no link or that the link goes past this machine and Tailscale
-        // unencrypted.
+        // count down, why there is no link, or that the server is reached here alone.
         let mut status: []u8 = tr::devices_asking_code{ lang }
         let mut tone = Tone::busy
         if not linked {
@@ -462,9 +462,6 @@ namespace desk {
                 warning = tr::devices_every{ lang }
             } else if p.reach == proto::PairReach::loopback {
                 warning = tr::devices_loopback{ lang }
-            } else if is_exposed_host{ host } {
-                ui::write_fmt{ &ui, text = tr::devices_exposed{ lang, host, _ } }
-                warning = ui::take_text{ &ui }
             }
             if warning.len > 0 {
                 ui::write_fmt{ &ui, text = tr::devices_waiting_warned{ lang, waiting, warning, _ } }
@@ -534,11 +531,13 @@ namespace desk {
         ui::describe{ &ui, id = ui::make_id{ ui, name = "pairing qr" }, role = ui::Role::label, label = "pairing qr", value = if shown { 1.0 } else { 0.0 }, flags = 0 }
     }
 
-    // A pairing link, as `zultree-server pair` writes it: an IPv6 host in brackets.
-    fn write_pair_link { mut ui: ui::Ui, host: []u8, port: u16, code: []u8 } -> []u8 {
+    // A pairing link, as `zultree-server pair` writes it: an IPv6 host in brackets, and the
+    // server's certificate's fingerprint after the code (`&pin=`; none where the server gave
+    // none).
+    fn write_pair_link { mut ui: ui::Ui, host: []u8, port: u16, code: []u8, pin: []u8 } -> []u8 {
         let mut colon = false
         for ch in host { if ch == ':' { colon = true } }
-        ui::write_fmt{ &ui, text = @fmt("zultree://{}{}{}:{}/pair?code={}", if colon { "[" } else { "" }, host, if colon { "]" } else { "" }, port, code) }
+        ui::write_fmt{ &ui, text = @fmt("zultree://{}{}{}:{}/pair?code={}{}{}", if colon { "[" } else { "" }, host, if colon { "]" } else { "" }, port, code, if pin.len > 0 { "&pin=" } else { "" }, pin) }
         return ui::take_text{ &ui }
     }
 
@@ -550,18 +549,6 @@ namespace desk {
         let host = address[..end - 1]
         if host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']' { return host[1..host.len - 1] }
         return host
-    }
-
-    // Whether a link to `host` sends a code and its token past this machine and Tailscale
-    // unencrypted: an IP address neither loopback nor in Tailscale's ranges (100.64.0.0/10,
-    // fd7a:115c:a1e0::/48). A name isn't judged.
-    fn is_exposed_host { host: []u8 } -> bool {
-        let ip = net::parse_ip{ text = host } iferr { return false }
-        if net::is_loopback{ ip } { return false }
-        return match ip {
-            v4{ octets } => not (octets[0] == 100 and (octets[1] & 0xC0) == 64),
-            v6{ octets } => not (octets[0] == 0xFD and octets[1] == 0x7A and octets[2] == 0x11 and octets[3] == 0x5C and octets[4] == 0xA1 and octets[5] == 0xE0),
-        }
     }
 
     // Milliseconds until the code's count down shows another second: null while none shows.

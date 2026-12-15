@@ -1,50 +1,57 @@
-// The tokens of the servers the app paired with (PLAN.md §5.2, §6.1), kept apart from the
-// settings: `tokens.json` in the app's folder, beside settings.json, so the settings, which hold
-// nothing secret, can be read, copied or shared without them.
+// The tokens of the servers the app paired with (PLAN.md §5.2, §6.1), and the pins of their
+// certificates (§5.4), kept apart from the settings: `tokens.json` in the app's folder, beside
+// settings.json, so the settings, which hold nothing secret, can be read, copied or shared without
+// them, and a settings file from elsewhere can't join a token of this app's to a pin of another's.
 //
-//   {"version":1,"tokens":[{"address":"100.64.0.7:7421","token":"9f2c…"}]}
+//   {"version":2,"tokens":[{"address":"100.64.0.7:7421","token":"9f2c…","pin":"A9Zt…"}]}
 //
-// One a remembered server (servers.ctx), by its address; This machine's local token is read from
-// the server's data folder instead, and a --token's is the run's alone. A token is never in a
-// log, an error or settings.json.
+// One a remembered server (servers.ctx), by its address, its token and pin paired together (the
+// pin empty for a server paired on loopback); This machine's local token is read from the
+// server's data folder instead, and a --token's and a --pin's are the run's alone. A token is
+// never in a log, an error or settings.json. Version 1's files have no pins. A pin that isn't a
+// fingerprint's text, whatever JSON it is, is none: that server is unpinned, the rest read.
 //
 // Several runs of the app may share the folder, so a run writes only what it changed: each token
 // it was given (a server paired, paired again) or let go of (a server removed) is a change
-// (`App.token_changes`), and a write reads the file as it is then, puts this run's changes in it,
-// and writes it whole to `tokens.json.TAG.new` (TAG the run's own), renamed over the old. A write
-// that fails is tried again (main.ctx) until it succeeds; its changes wait meanwhile. A file that
-// is there but can't be read (an error, JSON it can't take, a later version's) is kept as it is:
-// the run says so, reads none of it and writes nothing over it (`App.tokens_frozen`).
+// (`App.token_changes`), with its pin, and a write reads the file as it is then, puts this run's
+// changes in it, and writes it whole to `tokens.json.TAG.new` (TAG the run's own), renamed over
+// the old. A write that fails is tried again (main.ctx) until it succeeds; its changes wait
+// meanwhile. A file that is there but can't be read (an error, JSON it can't take, a later
+// version's) is kept as it is: the run says so, reads none of it and writes nothing over it
+// (`App.tokens_frozen`).
 //
-// The file is in the user's own folder (%LOCALAPPDATA%, ~/.local/share), as the server's local
-// token and its devices.json are: std can't make a file only its owner may read (its files are
-// made 0666 less the umask), so tokens.json has no permissions of its own.
+// The file is one only its owner may open (fs::write_private: 0600 on POSIX, an owner-only DACL
+// on Windows), as the server's local token and its devices.json are. One found that others may
+// open (an older app's) is written again so at the run's first write, changes or none
+// (`App.tokens_exposed`).
 
 use std::{Fs, Io, Mem, alloc, arena, fs, heap, io, json, list, mem, slice}
 
 namespace desk {
     const TOKENS_FILE: []u8 = "tokens.json"
-    const TOKENS_VERSION: u32 = 1
+    const TOKENS_VERSION: u32 = 2
     const TOKENS_READ_MOST: usize = 1048576
 
     #json_gen::codec
     struct StoredTokens { version: u32, tokens: []StoredToken }
 
     #json_gen::codec
-    struct StoredToken { address: []u8, token: []u8 }
+    struct StoredToken { address: []u8, token: []u8, pin: []u8 }
 
-    // A change this run made to the tokens: the server at `address` has `token` now (empty: none,
-    // the server removed).
-    struct TokenChange { address: [80]u8 = [0; 80], address_len: usize = 0, token: [64]u8 = [0; 64], token_len: usize = 0 }
+    // A change this run made to the tokens: the server at `address` has `token` and `pin` now
+    // (an empty token: none, the server removed).
+    struct TokenChange { address: [80]u8 = [0; 80], address_len: usize = 0, token: [64]u8 = [0; 64], token_len: usize = 0, pin: [43]u8 = [0; 43], pin_len: usize = 0 }
 
     error newer_tokens
     error bad_tokens
 
-    // A token of the server at `address` given (or, empty, let go of) this run: to be written.
-    fn note_token { mut app: App, address: []u8, token: []u8 } {
+    // A token of the server at `address`, and its pin, given (or, empty, let go of) this run: to
+    // be written.
+    fn note_token { mut app: App, address: []u8, token: []u8, pin: []u8 } {
         let mut c = TokenChange{ .. }
         c.address_len = copy_into{ into = c.address[..], text = address }
         c.token_len = copy_into{ into = c.token[..], text = token }
+        c.pin_len = copy_pin{ into = &c.pin, text = pin }
         // A later change of the same server's takes the place of an earlier one.
         let items = list::items{ list = app.token_changes }
         for i in 0..items.len {
@@ -61,9 +68,10 @@ namespace desk {
     // tokens.json's path in `dir`, into `into`.
     fn find_tokens_path { into: []mut u8, dir: []u8 } -> ![]u8 from into { return try join_path{ into, dir, name = TOKENS_FILE } }
 
-    // The tokens in the app's folder `dir`, each given to the remembered server of its address. A
-    // file that isn't there gives none; one there that can't be read, or a later version's, is
-    // kept: the run says so on `io` and freezes the tokens (`app.tokens_frozen`: none written).
+    // The tokens and pins in the app's folder `dir`, each given to the remembered server of its
+    // address. A file that isn't there gives none; one there that can't be read, or a later
+    // version's, is kept: the run says so on `io` and freezes the tokens (`app.tokens_frozen`:
+    // none written). One others may open is to be written owner-only (`app.tokens_exposed`).
     fn load_tokens { mut io: Io, mut fs: Fs, mut mem: Mem, mut app: App, dir: []u8 } {
         let mut h = heap::new{ &mem }
         let mut kept = list::new(StoredToken){ realloc = heap::alloc, heap = &h }
@@ -85,8 +93,13 @@ namespace desk {
                 if s.address[..s.address_len] != t.address { continue }
                 s.token_len = copy_into{ into = s.token[..], text = t.token }
                 s.stored_len = copy_into{ into = s.stored[..], text = t.token }
+                s.pin_len = copy_pin{ into = &s.pin, text = t.pin }
             }
         }
+        let mut pb: [4096]u8
+        let path = find_tokens_path{ into = pb[..], dir } iferr { return }
+        app.tokens_exposed = fs::is_private{ &fs, path } is ok{ value == false }
+        if app.tokens_exposed { app.tokens_dirty = true }
     }
 
     // tokens.json as it is in `dir`, into `kept` (from `scratch`): nothing where there is no file;
@@ -101,16 +114,91 @@ namespace desk {
         if size > @as(u64, TOKENS_READ_MOST) { return bad_tokens }
         let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path }
         let mut reader = json::Reader{ input = text, .. }
-        let stored = read_stored_tokens{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_tokens }
-        if stored.version > TOKENS_VERSION { return newer_tokens }
-        for t in stored.tokens { try list::push{ list = &kept, item = t } }
+        read_tokens{ &reader, &scratch, &kept } iferr err{ error } {
+            if error is newer_tokens { return error }
+            return bad_tokens
+        }
+    }
+
+    // tokens.json's text (`reader`'s), its entries into `kept`, their strings in `scratch`: an
+    // object of `version` and `tokens`, each an object with `address` and `token` strings (else
+    // bad_tokens) and a `pin` kept only where it is a fingerprint's text (anything else, of any
+    // JSON type, is no pin). Other keys are passed over.
+    fn read_tokens { mut reader: json::Reader, mut scratch: arena::Arena, mut kept: list::List(StoredToken, heap::Heap) } -> ! {
+        if not (try json::read_token{ &reader } is begin_object) { return bad_tokens }
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_tokens }
+            if json::match_string{ text = name, s = "version" } {
+                let number{ text = digits } = try json::read_token{ &reader } else { return bad_tokens }
+                let v = try json::decode_u64{ text = digits }
+                if v > @as(u64, TOKENS_VERSION) { return newer_tokens }
+            } else if json::match_string{ text = name, s = "tokens" } {
+                if not (try json::read_token{ &reader } is begin_array) { return bad_tokens }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if not (item is begin_object) { return bad_tokens }
+                    try list::push{ list = &kept, item = try read_stored{ &reader, &scratch } }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        if not (try json::read_token{ &reader } is end) { return bad_tokens }
+    }
+
+    // An entry, its object's opening read.
+    fn read_stored { mut reader: json::Reader, mut scratch: arena::Arena } -> !StoredToken {
+        let mut address: ?[]u8 = null
+        let mut token: ?[]u8 = null
+        let mut pin: []u8 = ""
+        while true {
+            let t = try json::read_token{ &reader }
+            if t is end_object { break }
+            let key{ text = name } = t else { return bad_tokens }
+            if json::match_string{ text = name, s = "address" } {
+                address = try read_text{ &reader, &scratch }
+            } else if json::match_string{ text = name, s = "token" } {
+                token = try read_text{ &reader, &scratch }
+            } else if json::match_string{ text = name, s = "pin" } {
+                // A fingerprint needs no escapes: a string of exactly its characters, else none.
+                let raw = try json::read_raw{ &reader }
+                let r = raw.text
+                if r.len == proto::FINGERPRINT_LEN + 2 and r[0] == '"' and r[r.len - 1] == '"' and proto::is_fingerprint{ text = r[1..r.len - 1] } {
+                    pin = try read_copy{ &scratch, text = r[1..r.len - 1] }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        let a = address ifnull { return bad_tokens }
+        let k = token ifnull { return bad_tokens }
+        return StoredToken{ address = a, token = k, pin }
+    }
+
+    // A string value, decoded into `scratch`; anything else is bad_tokens.
+    fn read_text { mut reader: json::Reader, mut scratch: arena::Arena } -> ![]u8 {
+        let string{ text } = try json::read_token{ &reader } else { return bad_tokens }
+        let into = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = text.len }
+        let decoded = try json::decode_string{ text, into }
+        return into[..decoded.bytes.len]
+    }
+
+    // `text` copied into `scratch`.
+    fn read_copy { mut scratch: arena::Arena, text: []u8 } -> ![]u8 {
+        let copy = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = text.len }
+        slice::copy(u8){ dst = copy, src = text }
+        return copy
     }
 
     // This run's token changes written to the app's folder `dir` (the header): the file read
-    // again, the changes put in it, written whole and renamed over, `tag` this run's own. The
-    // changes go once written; a failure keeps them, to try again.
+    // again, the changes put in it, written whole, owner-only, and renamed over, `tag` this run's
+    // own. The changes go once written; a failure keeps them, to try again. A file others may open
+    // is written so with no changes too.
     fn save_tokens { mut fs: Fs, mut mem: Mem, mut app: App, dir: []u8, tag: []u8 } -> ! {
-        if app.tokens_frozen or app.token_changes.len == 0 { return }
+        if app.tokens_frozen or (app.token_changes.len == 0 and not app.tokens_exposed) { return }
         try make_folders{ &fs, dir }
         let mut h = heap::new{ &mem }
         let mut kept = list::new(StoredToken){ realloc = heap::alloc, heap = &h }
@@ -123,7 +211,7 @@ namespace desk {
             if error is bad_tokens or error is newer_tokens { app.tokens_frozen = true }
             return error
         }
-        // Each change: the server's token in place of what the file has, or none.
+        // Each change: the server's token and pin in place of what the file has, or none.
         for c in list::items{ list = app.token_changes } {
             let address = c.address[..c.address_len]
             let items = list::items{ list = kept }
@@ -139,7 +227,7 @@ namespace desk {
         for k in 0..changes.len {
             let c = &changes[k]
             if c.token_len == 0 { continue }
-            try list::push{ list = &kept, item = StoredToken{ address = c.address[..c.address_len], token = c.token[..c.token_len] } }
+            try list::push{ list = &kept, item = StoredToken{ address = c.address[..c.address_len], token = c.token[..c.token_len], pin = c.pin[..c.pin_len] } }
         }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
@@ -155,12 +243,15 @@ namespace desk {
         let mut pb: [4096]u8
         let temp = try join_path{ into = ab[..], dir, name = nb[..n] }
         let path = try find_tokens_path{ into = pb[..], dir }
-        _ = try fs::write_all{ &fs, path = temp, bytes = json::view{ writer } }
+        // Owner-only, made new: one a failed write left goes first.
+        fs::remove{ &fs, path = temp } iferr err{ error } { if not (error is fs::not_found) { return error } }
+        _ = try fs::write_private{ &fs, path = temp, bytes = json::view{ writer } }
         fs::rename{ &fs, from = temp, to = path } iferr err{ error } {
             _ = fs::remove{ &fs, path = temp } iferr {}
             return error
         }
         list::clear{ list = &app.token_changes }
+        app.tokens_exposed = false
     }
 
     // The servers the settings remember (settings.json's `servers`), from the app's: those it

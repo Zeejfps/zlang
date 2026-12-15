@@ -157,3 +157,42 @@ namespace devices_tests {
         @expect(&t, m is reply{ request == 1 })
     }
 }
+
+// R3 of the M9 step 4 review: the files of tokens are ones only their owner may open.
+namespace private_files_tests {
+    // devices.json, as save_devices writes it, and one an older server wrote (others may open it),
+    // written owner-only as the server loads; the local token's file, made owner-only, and one
+    // others may open written so again, the same token.
+    #test
+    fn the_token_files_are_owner_only { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem, mut random: std::Random } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try devices_tests::make_data{ &t, &fs, &mem, b = &db, name = "private_files_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut pb: [4096]u8
+        let devices = try data::join{ into = pb[..], dir = data, name = "devices.json" }
+        let mut value = hub::new{ heap = &h }
+        _ = try pair::add_device{ &value, name = "phone", token = devices_tests::PHONE, added = 1 }
+        try store::save_devices{ &threads, &value, &fs, &mem, data }
+        @expect(&t, try fs::is_private{ &fs, path = devices })
+        // As an older server wrote it.
+        try fs::remove{ &fs, path = devices }
+        try devices_tests::write_devices{ &fs, &h, data, text = "{\"devices\":[{\"id\":1,\"name\":\"phone\",\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"added\":1,\"seen\":0}],\"next\":2}\n" }
+        @expect(&t, not (try fs::is_private{ &fs, path = devices }))
+        let mut again = hub::new{ heap = &h }
+        try store::load{ &threads, value = &again, &fs, &mem, data }
+        @expect(&t, try fs::is_private{ &fs, path = devices } and again.devices.len == 1)
+        // The local token: made owner-only.
+        let mut tb: [4096]u8
+        let token_path = try data::join{ into = tb[..], dir = data, name = "token" }
+        let mut token: [64]u8
+        try read_token{ &fs, &random, dir = data, make = true, into = &token }
+        @expect(&t, try fs::is_private{ &fs, path = token_path })
+        // One others may open: written owner-only, the same token.
+        try fs::remove{ &fs, path = token_path }
+        _ = try fs::write_all{ &fs, path = token_path, bytes = devices_tests::LOCAL }
+        @expect(&t, not (try fs::is_private{ &fs, path = token_path }))
+        try read_token{ &fs, &random, dir = data, make = true, into = &token }
+        @expect(&t, try fs::is_private{ &fs, path = token_path } and token[..] == devices_tests::LOCAL)
+    }
+}

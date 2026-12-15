@@ -5,7 +5,9 @@
 // projects/<id>/roles.json (role.ctx); and each
 // thread's meta.json in its folder (its project, its agent, Claude or Codex, and where it
 // works), written when the thread is made and when it is unarchived. Each is written whole to a
-// new file, then renamed over the old.
+// new file, then renamed over the old. devices.json holds every device's token, so it is written
+// as a file only its owner may open (fs::write_private), and one found that others may open is
+// written so again as the server starts (as main.ctx does the local token's file).
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
 // rest: its title, its agents (agent 1 the one meta.json names, until the log says), each one's
@@ -60,6 +62,15 @@ namespace store {
 
     // Writes `bytes` to `path` whole: to `path`.new, then renamed over `path`.
     fn replace { mut threads: Threads, mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
+        return replace_as{ &threads, &fs, path, bytes, private = false }
+    }
+
+    // replace, as a file only its owner may open (a secret's: the devices' tokens).
+    fn replace_private { mut threads: Threads, mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
+        return replace_as{ &threads, &fs, path, bytes, private = true }
+    }
+
+    fn replace_as { mut threads: Threads, mut fs: Fs, path: []u8, bytes: []u8, private: bool } -> ! {
         let mut buf: [4096]u8
         if path.len + 4 > buf.len { return data::too_long }
         slice::copy(u8){ dst = buf[..path.len], src = path }
@@ -71,7 +82,7 @@ namespace store {
         let mut wait: u64 = REPLACE_WAIT_NS
         for k in 0..REPLACE_TRIES {
             let last = k + 1 == REPLACE_TRIES
-            let r = write_and_rename{ &fs, fresh, path, bytes }
+            let r = write_and_rename{ &fs, fresh, path, bytes, private }
             if r is ok { return }
             if r is err{ error } {
                 if last or not (error is fs::permission_denied) { return error }
@@ -81,9 +92,32 @@ namespace store {
         }
     }
 
-    fn write_and_rename { mut fs: Fs, fresh: []u8, path: []u8, bytes: []u8 } -> ! {
-        _ = try fs::write_all{ &fs, path = fresh, bytes }
+    // A private file is made new (write_private refuses one there): one a failed write left goes
+    // first.
+    fn write_and_rename { mut fs: Fs, fresh: []u8, path: []u8, bytes: []u8, private: bool } -> ! {
+        if private {
+            fs::remove{ &fs, path = fresh } iferr err{ error } { if not (error is fs::not_found) { return error } }
+            _ = try fs::write_private{ &fs, path = fresh, bytes }
+        } else {
+            _ = try fs::write_all{ &fs, path = fresh, bytes }
+        }
         try fs::rename{ &fs, from = fresh, to = path }
+    }
+
+    // `bytes` written to `path` as a file only its owner may open: to `path`.new, then renamed
+    // over `path`, once (no retry: for what is written before anything else holds the folder).
+    fn write_private_file { mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
+        let mut buf: [4096]u8
+        if path.len + 4 > buf.len { return data::too_long }
+        slice::copy(u8){ dst = buf[..path.len], src = path }
+        slice::copy(u8){ dst = buf[path.len..path.len + 4], src = ".new" }
+        return write_and_rename{ &fs, fresh = buf[..path.len + 4], path, bytes, private = true }
+    }
+
+    // Whether the file at `path` is there and others than its owner may open it.
+    fn is_exposed { mut fs: Fs, path: []u8 } -> !bool {
+        if fs::size{ &fs, path } is fs::not_found { return false }
+        return not (try fs::is_private{ &fs, path })
     }
 
     // Saves the projects to the data folder's state.json.
@@ -132,7 +166,7 @@ namespace store {
         try write_saved_devices{ &writer, value = SavedDevices{ devices = saved, next } }
         try json::end_line{ &writer }
         let mut buf: [4096]u8
-        try replace{ &threads, &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
+        try replace_private{ &threads, &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
     }
 
     // Reads the paired devices from the data folder's devices.json into the hub, if there is one.
@@ -230,6 +264,9 @@ namespace store {
         arena::reset{ heap = &scratch }
         try load_devices{ &value, &fs, &scratch, data }
         arena::reset{ heap = &scratch }
+        // A devices.json others may open (one an older server wrote): written owner-only.
+        let mut db: [4096]u8
+        if try is_exposed{ &fs, path = try data::join{ into = db[..], dir = data, name = "devices.json" } } { try save_devices{ &threads, &value, &fs, &mem, data } }
 
         let mut tb: [4096]u8
         let threads_dir = try data::join{ into = tb[..], dir = data, name = "threads" }

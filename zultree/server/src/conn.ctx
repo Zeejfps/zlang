@@ -313,13 +313,15 @@ namespace conn {
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
                 }
             }
-            pair{ proof, name } => {
+            pair{ proof, nonce, name } => {
                 let now = agent::read_time{ &clock }
-                let key = sync::with{ guarded = &hub, run = pair::take_proof{ proof, fingerprint, now, _ } } ifnull {
+                // A nonce that isn't one is a proof nothing makes: refused as a wrong code.
+                let key = if proto::is_nonce{ text = nonce } { sync::with{ guarded = &hub, run = pair::take_proof{ proof, fingerprint, nonce, now, _ } } } else { null }
+                let k = key ifnull {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_code }
                 }
-                proven = proto::make_server_proof{ key, fingerprint }
+                proven = proto::make_server_proof{ key = k, fingerprint, nonce }
                 token = pair::make_token{ &random }
                 joined = try sync::with{ guarded = &hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
             }

@@ -858,9 +858,9 @@ Every agent has a mode, and the mode can change between turns:
     (§4.5): a Tailscale address by its IP, not its MagicDNS name. Agents are given the tools at a
     loopback address the server listens on (the loopback address of `0.0.0.0` or `::`).
   - `start`, `stop`, `pair`, `devices` and `revoke` take the same `--bind`s, and reach the server
-    through the same address the agents do, with the local token, which the server takes at any
-    address it listens on. The local token is sent only to this machine: a loopback address, or
-    one the connection comes from; to any other, the command refuses before the hello.
+    through the same address the agents do, with the local token, which the server takes on
+    loopback only. The local token is sent only to a loopback address; to any other, the command
+    refuses before it connects.
   - `start` finds the folder's server running only where it answers on every address asked;
     where it answers on some only, `start` refuses, and says to stop it first. It asks at the
     loopback addresses; at another, which is encrypted, a connection taken is its answer.
@@ -897,7 +897,8 @@ Every agent has a mode, and the mode can change between turns:
   delay. The server keeps a list of devices.
 - `zultree-server devices` lists them; `zultree-server revoke <device>` removes one. A device is
   named by what it sent with the code (`device N` where it sent nothing), and its last hello is
-  kept (`devices.json`). Both commands go through the running server, with the local token, or
+  kept (`devices.json`, a file only its owner may open, as the local token's `token` is: a server
+  that finds either open to others writes it again so as it starts). Both commands go through the running server, with the local token, or
   work on the data folder itself where none runs; `<device>` is its number or its name. A revoked
   device's token stops working at once, for the zultree tools too (§4.5), and its open
   connections are told so (`refused`, the reason `revoked`) and closed; the client doesn't try
@@ -925,14 +926,21 @@ Every agent has a mode, and the mode can change between turns:
   connects again has the list as it is. Device names are cleaned as every name shown (§6.1).
 - The desktop app pairs with Add a server… (the Threads panel, the File menu; a server's Pair
   again…): the link or the code, the address (filled in from a link), and a name. Connect runs
-  the pairing on a link of the app's (§6.6): connect, send the code, get this device's token, each
-  step shown. The device's name is this machine's (`COMPUTERNAME` on Windows; else `HOSTNAME`,
-  `/etc/hostname`, `/proc/sys/kernel/hostname`). A code is ten letters and digits, an address an
-  IP address and a port other than 0: anything else is said so before Connect. A pairing's steps
-  and its end are tied to its job: a cancelled one's late answer changes nothing. A code turned down, no answer within 10 seconds,
-  and another protocol version each say so. Paired, the server is added, named as typed, else by
-  its machine's name, else by its address, and remembered (§6.1).
-- The desktop app on the same machine reads its token from the data folder; no pairing needed.
+  the pairing on a link of the app's (§6.6): connect, send the proof of the code, get this
+  device's token, each step shown. The device's name is this machine's (`COMPUTERNAME` on Windows;
+  else `HOSTNAME`, `/etc/hostname`, `/proc/sys/kernel/hostname`). A code is ten letters and
+  digits, an address an IP address and a port other than 0, a link's `pin` 43 characters of
+  URL-safe base64; a link to an address that isn't loopback must have one: anything else is said
+  so before Connect. A pairing's steps and its end are tied to its job: a cancelled one's late
+  answer changes nothing. A code turned down, no answer within 10 seconds, another protocol
+  version, a certificate the link's pin doesn't name, and a server that didn't prove it knows the
+  code each say so (that last, after a code typed, to pair with the link instead; after a link,
+  to make a new one). Paired, the server is added, named as typed, else by its machine's name, else
+  by its address, and remembered with its pin (§6.1); paired again, its new token and pin take the
+  old ones' place.
+- The desktop app on the same machine reads its token from the data folder; no pairing needed. It
+  reaches that server on loopback only (This machine), and sends the local token nowhere else;
+  `zultree-server`'s commands (`pair`, `devices`, `revoke`) the same.
 - The token is sent in the first message after connecting, never in the URL.
 - A wrong token closes the connection after a fixed delay.
 - The server's welcome and its `paired` name its machine (protocol 16): the name a client shows.
@@ -1024,34 +1032,47 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   address whose handshake fails or doesn't end in time is closed. HTTP and WebSocket then run
   over TLS unchanged (std's `http::Stream` has a `secure` kind beside the plain socket).
 - **A client** connects with `ws://` to a loopback address (This machine, and a device through
-  `ssh -L`) and with `wss://` to any other. Over `wss://` it takes only the certificate whose
-  fingerprint it pinned when it paired: any other fails the connection before anything is sent,
-  isn't tried again until the user asks, and the server's row says that the server's certificate
-  has changed and to pair again. A server's pin is kept in `settings.json` with its address.
-- **Pairing pins the certificate.** With a link, the device checks the certificate's fingerprint
-  against the link's `pin` before it sends anything, and stops if they differ. With a code typed
-  by hand, it pins the certificate it is shown, once the proofs below have passed. Over `ws://`
-  (loopback) there is no certificate, and the proofs are made with an empty fingerprint.
-- **The proofs** (protocol 20), for every pairing, link or typed code:
+  `ssh -L`) and with `wss://` to any other, by the address it connects to (an IP address, never a
+  name). Over `wss://` it takes only the certificate whose fingerprint it pinned when it paired
+  (std's `Trust::pinned`): any other fails the handshake before anything is sent, the connection
+  isn't tried again until the user asks (Retry, Reconnect now, Pair again…), and the server's row
+  says "The server's certificate changed: pair again". The TLS handshake names the server by its
+  address and has 10 seconds. A server's pin is kept in `settings.json` with its address (§6.1).
+  The local token goes to a loopback address only: This machine is reached on loopback, and a
+  local link given another address connects to nothing.
+- **Pairing pins the certificate.** With a link, the device's handshake takes only the
+  certificate the link's `pin` names (`Trust::pinned`), so another stops it before anything is
+  sent. With a code typed by hand, the handshake takes the certificate it is shown (std's
+  `Trust::deferred`, which leaves the check to the program), the proofs below are made over that
+  certificate's fingerprint, and the device keeps it as the pin only once the server's proof has
+  passed. Over `ws://` (loopback) there is no certificate, the proofs are made with an empty
+  fingerprint, and no pin is kept.
+- **The proofs** (protocols 20 and 21), for every pairing, link or typed code:
   - The code (its ten letters and digits, without the dash, in capitals) is made into a key
     with PBKDF2-HMAC-SHA256, the salt `zultree pair`, 200,000 rounds: once by the server when it
     makes the code (outside the lock others wait on; it keeps the key, not the code), once by
     the device (`proto/proof.ctx`).
+  - Each pairing has a nonce of its own: 16 random bytes the device draws, sent in `pair` (its
+    `nonce`) as 22 characters of URL-safe base64 without padding (protocol 21). So no table made
+    once can turn a proof seen back into its code.
   - The device's proof, sent in `pair` (its `proof`) instead of the code, is HMAC-SHA256 of that
-    key over the bytes `device ` followed by the fingerprint's 43 characters of text (only
-    `device ` over a plain connection), written as 43 characters of URL-safe base64 without
-    padding. The server makes each live code's proof with its own certificate's fingerprint on an
-    encrypted connection, and with none on a plain one, and compares each in constant time; the
-    code that matches is used, and none is `wrong_code`, after the fixed delay, as before.
-  - `paired` carries the server's proof (its `proof`): the same, over `server ` and the
-    fingerprint. The device checks it before it keeps the token or the pin; a wrong one keeps
+    key over the bytes `device `, the fingerprint's 43 characters of text (none over a plain
+    connection), `/`, and the nonce's 22 characters: `device A9Zt…DLXI/AAECAwQF…ODw`, or
+    `device /AAECAwQF…ODw` over a plain connection. It is written as 43 characters of URL-safe
+    base64 without padding. The server makes each live code's proof with its own certificate's
+    fingerprint on an encrypted connection (with none on a plain one) and the nonce sent, and
+    compares each in constant time; the code that matches is used, and none is `wrong_code`,
+    after the fixed delay, as before. A nonce that isn't 22 such characters (16 bytes) is
+    `wrong_code` the same way.
+  - `paired` carries the server's proof (its `proof`): the same, over `server `, the
+    fingerprint, `/` and the nonce. The device checks it before it keeps the token or the pin; a wrong one keeps
     nothing, and the device says that the server didn't prove it knows the code.
   - So a machine in the middle, with a certificate of its own, sees neither the code nor a proof
     it can pass on: the device's proof names the middle's certificate, which the server doesn't
     take, and the middle can't make the server's proof.
 - **Devices paired before M9** have no pin. One whose server is at an address that isn't loopback
-  isn't connected to; its row says that the server now encrypts its connections and to pair
-  again, with Pair again…. One at a loopback address connects as before.
+  isn't connected to; its row says "This server now encrypts its connections: pair again", with
+  Pair again…. One at a loopback address connects as before.
 
 ---
 
@@ -1087,12 +1108,16 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   - This machine is there when the app has a data folder (the local token); the servers paired
     with are remembered in `settings.json` (address, name, whether the name was typed; at most 30,
     so they, This machine and a `--server`'s fit in a run's 32), their tokens in `tokens.json`
-    beside it, apart from the settings (std makes no file only its owner may read: both are in the
-    user's own folder, as the server's token is). A run writes only the tokens it changed (a
-    pairing, a server removed): the file read again as it is then, the changes put in, written
-    whole and renamed over, so two runs keep each other's; a write that fails is tried again until
-    it works. A `tokens.json` that is there but can't be read is kept as it is, said so, and not
-    written that run. Nothing of a server's data is kept on disk but drafts (§6.3); a server
+    beside it, apart from the settings, each with the pin of its server's certificate (§5.4;
+    empty for one paired on loopback), so a settings file can be shared and never joins a token
+    to another's pin. `tokens.json` (version 2; version 1's have no pins) is a file only its owner
+    may open, as the server's token is; one found open to others is written so again at the run's
+    first write. A run writes only the tokens and pins it changed (a pairing, a pairing again, a
+    server removed): the file read again as it is then, the changes put in, written whole and
+    renamed over, so two runs keep each other's; a write that fails is tried again until it
+    works. A `tokens.json` that is there but can't be read is kept as it is, said so, and not
+    written that run; a pin in it that isn't a fingerprint's text is none, its server unpinned,
+    the rest read. Nothing of a server's data is kept on disk but drafts (§6.3); a server
     removed takes its drafts and their pictures out of the file too.
   - A name shown (a server's as typed, its machine's, a device's) has no control or invisible
     characters and at most 64 characters.
@@ -1100,13 +1125,17 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
     machine at that port; one with `--token` at This machine's address takes its place, with that
     token; another is the server the app remembers at that address, `--token` giving its token for
     the run alone, or, unremembered, the run's own with `--token`. Neither the server nor the
-    token is remembered.
+    token is remembered. `--pin PIN` gives the pin of a `--server` with `--token` the app doesn't
+    remember, for the run.
   - A server's row: a plug in the colour of how it stands (connected; connecting; reconnecting in
     N s, after it was connected; offline, never reached this run; no server, for This machine;
-    token refused; another protocol version), its name, a word saying so, Retry, Start… or Pair
-    again… where they help (Retry and Reconnect now give its link its job again: whatever it was
+    token refused; another protocol version; certificate changed; encrypted now, with no pin
+    kept), its name, a word saying so, Retry, Start… or Pair again… where they help (Pair again…
+    for a token refused, a certificate changed and no pin) (Retry and Reconnect now give its link its job again: whatever it was
     doing ends, and it connects at once), and a line under it for what more there is to say (lost at 10:42,
-    showing what arrived before; not reached since the app started; the versions; why). A server
+    showing what arrived before; not reached since the app started; the versions; "The server's
+    certificate changed: pair again"; "This server now encrypts its connections: pair again";
+    why). A server
     that drops keeps its projects and threads, greyed.
   - The root is hidden for This machine alone; a sole server of another machine keeps it, and its
     menu.
@@ -1167,7 +1196,7 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   changes as you use it; "Reset this layout" puts it back as it was saved (Default: the default
   layout).
 - Settings (Edit, Settings…): theme (dark, light, system) and language (the system's, or one
-  picked). They, the layouts and the servers remembered are `settings.json` (version 3) in the
+  picked). They, the layouts and the servers remembered are `settings.json` (version 4) in the
   app's folder, `desktop` beside the server's data (`%LOCALAPPDATA%\zultree\desktop`), written
   when what it holds changed (never over a later version's file).
 - A thread tab whose thread the server no longer lists closes.
@@ -1419,10 +1448,14 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
     status line of fixed lines, Cancel and the main action (ui's primary button, Enter), each as
     wide as its widest label in the language shown. **Add a server** and **Pair again**: the link
     or code has the keys as it opens; the line is the hint (Pair again's names its server and
-    says the new token takes the old one's place, its address held), the steps with a bar under
-    them inside the line's lines (form.ctx's `add_form_progress`, so the dialog keeps its
-    height), a code turned down, no answer or another version in red, or what is wrong with what
-    was typed; Connect (Connecting…, Retry after no answer). **Rename…**: the name, with the keys,
+    says the new token and certificate take the old ones' place, its address held; for a server
+    whose certificate is pinned, that a link is the safer way: a code alone takes any
+    certificate, and one that changed can mean someone is in between), the steps
+    with a bar under them inside the line's lines (form.ctx's `add_form_progress`, so the dialog
+    keeps its height), a code turned down, no answer, another version, a certificate the link's
+    pin doesn't name or a server that didn't prove the code in red, or what is wrong with what was
+    typed (a link to an address that isn't loopback without its pin among it); Connect
+    (Connecting…, Retry after no answer). **Rename…**: the name, with the keys,
     under its label; the line says what an empty name does, else that the name is this app's
     own; Save (Enter). **Remove from this app…**: its title names the server, the question in
     the line (a warning), Cancel and Remove (the danger's, not Enter). **Start server** (§5.1):
@@ -1491,8 +1524,9 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   the FNV hash of its address, a project by that and its id, at most 256.
 - The tour (`desktop/tour.txt`, `--demo 3`) ends on the servers; `desktop/servers.txt` makes M7
   step 6's pictures (`ui/out/zultree-servers-*.png`): the tree of five servers, a thread tab's bar,
-  a server's menu, Rename and Remove, Pair again (M8 step 8), and Add a server in each state (the
-  demo answers its pairings itself); `desktop/devices.txt` the Devices dialog's (M8 step 8).
+  a server's menu, Rename and Remove, Pair again (M8 step 8), and Add a server in each state, a
+  link without its pin, a pin the certificate isn't and a server unproven among them (M9 step 4;
+  the demo answers its pairings itself); `desktop/devices.txt` the Devices dialog's (M8 step 8).
 - The Android app is a separate app with its own design, built in M10. Both share `proto/` and
   `core/`.
 
@@ -2133,7 +2167,7 @@ at the end.
 - Only the window's thread changes the client's data.
 - The window only redraws when something changed. Idle, it waits with no end and uses no CPU.
 - The app stores on disk only: drafts (§6.3), the layouts and their windows, the settings and the
-  servers remembered (`settings.json`), and those servers' tokens (`tokens.json`).
+  servers remembered (`settings.json`), and those servers' tokens and pins (`tokens.json`).
 
 ### 6.7 What `ui/` gains
 
@@ -2363,7 +2397,7 @@ it looks.
 - [x] 3. The server (§5.4): its certificate and `new-certificate`, encryption by the address a
   connection came to, 127.0.0.1 always listened on, `--insecure-bind` taken and ignored, the
   proofs, protocol 20.
-- [ ] 4. The clients (§5.4): `core/`'s link over `wss://` with the pin, pairing with the proofs,
+- [x] 4. The clients (§5.4): `core/`'s link over `wss://` with the pin, pairing with the proofs,
   the pin in the link, the QR code and `settings.json`, devices paired before M9 told to pair
   again, and the desktop app's Add a server, server rows and Devices dialog.
 

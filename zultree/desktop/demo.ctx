@@ -187,8 +187,10 @@ namespace desk {
 
     // A pairing the demo answers itself (add_server.ctx's dialog, its pictures): a code
     // WRONG-WRONG is turned down, QUIET-QUIET gets no answer, OLDER-OLDER meets a server of the
-    // protocol before this one's, PAIRS-PAIRS is paired with a machine "workstation"; any other
-    // stays at its second step, sending the code.
+    // protocol before this one's, PINNO-PINNO meets a certificate the link's pin doesn't name,
+    // PROOF-PROOF a server that doesn't prove it knows the code, PAIRS-PAIRS is paired with a
+    // machine "workstation", its certificate pinned; any other stays at its second step, sending
+    // the code.
     fn answer_demo_pairing { app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
         let code = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }.code
         sync::with{ guarded = &mailbox, run = put_demo_pairing{ link = app.pair.link, code, _ } }
@@ -205,16 +207,21 @@ namespace desk {
             _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::no_answer, version = 0, why = "deadline passed" }
         } else if code == "OLDER-OLDER" {
             _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::version, version = proto::VERSION - 1, why = "" }
+        } else if code == "PINNO-PINNO" {
+            _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::pin_mismatch, version = 0, why = "" }
+        } else if code == "PROOF-PROOF" {
+            _ = client::fail_pairing{ &value, link, job, failure = client::PairFailure::unproven, version = 0, why = "" }
         } else if code == "PAIRS-PAIRS" {
             let token: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            _ = client::end_pairing{ &value, link, job, device = 3, token, machine = "workstation" }
+            _ = client::end_pairing{ &value, link, job, device = 3, token, machine = "workstation", pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
         }
     }
 
-    // A demo server of `name` at `address`, its link's state `state` (why: `why`), remembered.
+    // A demo server of `name` at `address`, its link's state `state` (why: `why`), remembered,
+    // its certificate pinned (as every server paired since M9 at an address that isn't loopback).
     fn add_demo_server { mut app: App, address: []u8, name: []u8, state: client::State, why: []u8 } -> !u32 {
         let link = @as(u32, app.servers.len)
-        let server = add_server{ &app, new = NewServer{ address, name, named = true, remembered = true, .. }, link } ifnull { return alloc::out_of_memory }
+        let server = add_server{ &app, new = NewServer{ address, name, named = true, remembered = true, pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", .. }, link } ifnull { return alloc::out_of_memory }
         let c = find_client{ &app, server }
         c.state = state
         try client::add_text{ text = &c.why, bytes = why }

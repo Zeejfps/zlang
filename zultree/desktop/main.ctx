@@ -25,6 +25,10 @@
 //   --server-exe PATH    the server's program, to start one on this machine (default: beside this
 //                        program, else zultree-server on PATH)
 //   --token TOKEN        the token to say hello with to --server, for this run (not remembered)
+//   --pin PIN            with --server and --token, of a server the app doesn't remember: its
+//                        certificate's fingerprint (as a pairing link's pin=), for this run (not
+//                        remembered); a server that isn't on loopback is reached over TLS, and only
+//                        with the certificate its pin names (PLAN.md §5.4)
 //   --thread ID          a thread of the first server (This machine, else the first listed) whose
 //                        tab opens at the start
 //   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 5:
@@ -97,7 +101,7 @@ const DOCK_UIS: usize = 10
 
 struct Options {
     host: ui_desk::Options,
-    server: ?[]u8, data: ?[]u8, token: ?[]u8, thread: u64, server_exe: ?[]u8,
+    server: ?[]u8, data: ?[]u8, token: ?[]u8, pin: ?[]u8, thread: u64, server_exe: ?[]u8,
     demo: u32,                      // --demo's servers; 0: the real server
     demo_notice: f32,               // --demo-notice's seconds; 0: none
     demo_down: bool,                // --demo-link down: the demo's connection lost
@@ -113,7 +117,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--demo-approvals] [--demo-long] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--server-exe PATH] [--token TOKEN] [--pin PIN] [--thread ID] [--demo N] [--demo-notice S] [--demo-link down] [--demo-approvals] [--demo-long] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     // --server: This machine at a loopback address without --token; else a server of the run's.
@@ -252,7 +256,8 @@ fn main {
         if let text = opts.server {
             if not local_given {
                 if let k = desk::find_server_at{ app, address = text } {
-                    // A remembered server: its token for this run, where --token gives one.
+                    // A remembered server: its token for this run, where --token gives one; its
+                    // pin its own.
                     if let token = opts.token { desk::use_token{ &app, server = k, token } }
                 } else {
                     let token = opts.token ifnull {
@@ -261,7 +266,7 @@ fn main {
                         return 2
                     }
                     let link = @as(u32, app.servers.len)
-                    if desk::add_server{ &app, new = desk::NewServer{ address = text, token, .. }, link } == null {
+                    if desk::add_server{ &app, new = desk::NewServer{ address = text, token, pin = opts.pin ifnull "", .. }, link } == null {
                         io::eprint_fmt{ &io, text = @fmt("zultree: no room for {}: the app takes {} servers, and has as many\n", text, desk::SERVERS_MOST) }
                         task::cancel_all{ &threads, group = &links }
                         return 2
@@ -312,7 +317,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = null, data = null, token = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, demo_approvals = false, demo_long = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = null, data = null, token = null, pin = null, thread = 0, server_exe = null, demo = 0, demo_notice = 0.0, demo_down = false, demo_approvals = false, demo_long = false, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -345,6 +350,12 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.data = v
         } else if slice::eq_bytes{ a, b = "--token" } {
             o.token = v
+        } else if slice::eq_bytes{ a, b = "--pin" } {
+            if not proto::is_fingerprint{ text = v } {
+                io::eprint_fmt{ &io, text = @fmt("{}: --pin takes a certificate's fingerprint, 43 characters of URL-safe base64, as a pairing link's pin=\n", PROGRAM) }
+                return null
+            }
+            o.pin = v
         } else if slice::eq_bytes{ a, b = "--server-exe" } {
             o.server_exe = v
         } else if slice::eq_bytes{ a, b = "--app-data" } {

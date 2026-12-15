@@ -25,7 +25,8 @@
 // verifier of its own (os::TLS_VERIFIER false, Linux), and the operating system's elsewhere: a
 // verify callback hands the chain the peer sent to os::tls_verify, with the name it must be for.
 // Trust::pinned is a verify callback of its own, on every platform, in place of any verification:
-// the leaf's SHA-256 is the pin, or the chain is refused.
+// the leaf's SHA-256 is the pin, or the chain is refused. Trust::deferred is one too, which takes
+// any leaf: the program checks it after the handshake.
 
 namespace std {
     namespace openssl {
@@ -349,12 +350,15 @@ namespace std {
 
             // Whom ctx's peers must be vouched for by, and how it asks: SSL_VERIFY_PEER, and for a
             // server SSL_VERIFY_FAIL_IF_NO_PEER_CERT too. Trust::pinned's check is verify_pinned's,
-            // which reads the pin in `shared`: neither OpenSSL's verification nor the operating
-            // system's is asked.
+            // which reads the pin in `shared`, and Trust::deferred's verify_deferred's, which
+            // takes any leaf: neither OpenSSL's verification nor the operating system's is asked.
             fn set_trust { mut tls: os::Tls, ctx: *mut u8, trust: tls::Trust, mode: i32, shared: ?*mut u8 } -> tls::Error! {
                 match trust {
                     pinned => {
                         openssl::SSL_CTX_set_cert_verify_callback{ &tls, ctx, callback = verify_pinned, arg = shared }
+                    }
+                    deferred => {
+                        openssl::SSL_CTX_set_cert_verify_callback{ &tls, ctx, callback = verify_deferred, arg = null }
                     }
                     system => {
                         if os::TLS_VERIFIER {
@@ -488,6 +492,18 @@ namespace std {
                 let fingerprint = sha256::hash{ bytes = der }
                 openssl::CRYPTO_free{ &tls, p = der.ptr, file = null, line = 0 }
                 if fingerprint != shared.pin { return reject{ &tls, store } }
+                openssl::X509_STORE_CTX_set_error{ &tls, store, error = openssl::X509_V_OK }
+                return 1
+            }
+
+            // Trust::deferred's check, in place of any verification of a chain: whatever leaf
+            // the peer sent is taken, its signer, names and dates unchecked, for the program to
+            // check after the handshake (by its fingerprint, get_peer_certificate's). A chain
+            // without one is refused. The handshake still checks that the peer has the leaf's key
+            // (its CertificateVerify), so the leaf the program checks is the peer's own.
+            #c_callback
+            fn verify_deferred { mut tls: os::Tls, store: *mut u8, arg: ?*mut u8 } -> i32 {
+                if openssl::X509_STORE_CTX_get0_cert{ &tls, store } == null { return reject{ &tls, store } }
                 openssl::X509_STORE_CTX_set_error{ &tls, store, error = openssl::X509_V_OK }
                 return 1
             }

@@ -218,9 +218,10 @@ namespace desk {
         renaming_open: bool = false, renaming: u32 = 0, rename: [128]u8 = [0; 128], rename_len: usize = 0, renaming_focus: bool = false,
         removing_open: bool = false, removing: u32 = 0,
         device_name: [128]u8 = [0; 128], device_name_len: usize = 0,
-        // tokens.json (tokens.ctx): a token changed, to be written; the file is a later version's.
-        // `token_changes`: what this run gave or let go of, until written.
-        tokens_dirty: bool = false, tokens_frozen: bool = false, token_changes: list::List(TokenChange, heap::Heap),
+        // tokens.json (tokens.ctx): a token changed, to be written; the file is a later version's;
+        // the file is one others may open, to be written owner-only. `token_changes`: what this
+        // run gave or let go of, until written.
+        tokens_dirty: bool = false, tokens_frozen: bool = false, tokens_exposed: bool = false, token_changes: list::List(TokenChange, heap::Heap),
         question: QuestionShown = QuestionShown{ .. },     // the question dialog's (pool.ctx)
         next_asking: bool,                  // the status bar's approvals asked for the next thread waiting
         todos: TodoPanel,                   // the Todos panel (todo_panel.ctx)

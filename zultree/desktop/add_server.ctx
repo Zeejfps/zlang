@@ -2,18 +2,23 @@
 // Threads panel's Add a server…, the File menu, or a server's Pair again….
 //
 //  - Its fields: the pairing link or code (`zultree-server pair` shows both), the server's address
-//    (HOST:PORT, an IP address), and a name for it. A link pasted fills in the address; a code
-//    alone needs the address typed. The name is optional: empty, the server is named by its
-//    machine's name once it says it, else by its address.
-//  - Connect gives the server's link a pairing job (client::run_pair): connect, send the code and
-//    this machine's name (the device's name on the server), get this device's token. Each step
+//    (HOST:PORT, an IP address), and a name for it. A link pasted fills in the address, and
+//    carries the server's certificate's fingerprint (`pin`, PLAN.md §5.4); a code alone needs the
+//    address typed. A link to an address that isn't loopback without a pin, or with one that
+//    isn't a fingerprint, is said so before Connect. The name is optional: empty, the server is
+//    named by its machine's name once it says it, else by its address.
+//  - Connect gives the server's link a pairing job (client::run_pair): connect, send the proof
+//    of the code and this machine's name (the device's name on the server), get this device's
+//    token. To an address that isn't loopback it is TLS: with a link's pin, only that
+//    certificate; with a code typed, the certificate shown, kept once the proofs pass. Each step
 //    shows in the status area, with a bar. Done, the dialog closes and the server is in Threads,
-//    remembered, its token in tokens.json (tokens.ctx).
+//    its token and pin in tokens.json (tokens.ctx).
 //  - What fails says why there: a code turned down (the server waits a fixed time before it says
-//    so), no answer within 10 seconds ("Is the tunnel up?"), another protocol version.
+//    so), no answer within 10 seconds, another protocol version, a certificate that isn't the
+//    link's, a server that didn't prove it knows the code.
 //  - Pair again… is the same dialog for a server the app has: its address and name filled in,
-//    a new code; the new token takes the old one's place. Cancelled or failed, its link goes on
-//    with the token it had.
+//    a new code; the new token and pin take the old ones' place. Cancelled or failed, its link
+//    goes on with the token and pin it had.
 //
 // The dialog is of form.ctx's kind (M8 step 8), one size in every state: each field's label above
 // it, the link or code with the keys as it opens, the status line of fixed lines (the steps with a
@@ -32,7 +37,7 @@ namespace desk {
         address: [80]u8 = [0; 80], address_len: usize = 0,
         name: [128]u8 = [0; 128], name_len: usize = 0,
         code_hash: u64 = 0, address_hash: u64 = 0,     // what the code and address fields held at the last frame
-        link: u32 = 0, job: u32 = 0, step: u8 = 0,
+        link: u32 = 0, job: u32 = 0, step: u8 = 0, linked: bool = false,     // linked: the pairing ran on a link's pin
         failure: client::PairFailure = client::PairFailure::none, version: u32 = 0,
         why: [240]u8 = [0; 240], why_len: usize = 0,
     }
@@ -55,13 +60,14 @@ namespace desk {
     }
 
     // What the dialog's fields come to: the address read (null: none, or not HOST:PORT), the code
-    // (the link's, or the field's whole text), and why Connect can't go (empty: it can).
-    struct PairAsk { address: ?net::Address = null, code: []u8 = "", trouble: []u8 = "" }
+    // (the link's, or the field's whole text), the link's pin (empty: none), and why Connect
+    // can't go (empty: it can).
+    struct PairAsk { address: ?net::Address = null, code: []u8 = "", pin: []u8 = "", trouble: []u8 = "" }
 
     fn read_pair_ask { mut ui: ui::Ui, mut app: App } -> PairAsk from &app and ui {
         let lang = ui.lang
         let link = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }
-        let mut ask = PairAsk{ code = link.code, .. }
+        let mut ask = PairAsk{ code = link.code, pin = link.pin, .. }
         // A new server takes the next link: none past the most, and none remembered past theirs.
         if app.pair.again == null and (app.servers.len >= SERVERS_MOST or count_remembered{ app } >= REMEMBERED_MOST) {
             ask.trouble = tr::add_server_full{ lang }
@@ -85,7 +91,18 @@ namespace desk {
             }
         }
         // A code is ten letters and digits; anything else is said so before Connect.
-        if ask.code.len > 0 and not client::is_pair_code{ code = ask.code } { ask.trouble = tr::add_server_bad_code{ lang } }
+        if ask.code.len > 0 and not client::is_pair_code{ code = ask.code } {
+            ask.trouble = tr::add_server_bad_code{ lang }
+            return ask
+        }
+        // A link's pin is a fingerprint's text; a link to an address that isn't loopback has one
+        // (every server that encrypts gives one): one without was cut short, or is an older
+        // server's.
+        if ask.pin.len > 0 and not proto::is_fingerprint{ text = ask.pin } {
+            ask.trouble = tr::add_server_bad_pin{ lang }
+        } else if ask.pin.len == 0 and link.address.len > 0 and client::needs_pin{ address = link.address } {
+            ask.trouble = tr::add_server_no_pin{ lang }
+        }
         return ask
     }
 
@@ -97,13 +114,15 @@ namespace desk {
     }
 
     // Connect: the pairing given to its link. A new server's is the link its place will have.
-    fn start_pairing { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), address: net::Address, code: []u8 } {
+    fn start_pairing { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), address: net::Address, code: []u8, pin: []u8 } {
         let link = if let k = app.pair.again { list::items{ list = app.servers }[k].link } else { @as(u32, app.servers.len) }
         let mut job = client::Job{ kind = client::JobKind::pair, address, .. }
         job.host_len = copy_into{ into = job.host[..], text = trim{ text = app.pair.address[..app.pair.address_len] } }
         job.code_len = copy_into{ into = job.code[..], text = code }
+        job.pin_len = copy_into{ into = job.pin[..], text = pin }
         job.name_len = copy_into{ into = job.name[..], text = app.device_name[..app.device_name_len] }
         app.pair.link = link
+        app.pair.linked = pin.len > 0
         app.pair.job = client::give_job{ &mailbox, link, job }
         app.pair.step = 1
         app.pair.failure = client::PairFailure::none
@@ -133,8 +152,9 @@ namespace desk {
         let address = trim{ text = app.pair.address[..app.pair.address_len] }
         let typed = trim{ text = app.pair.name[..app.pair.name_len] }
         let machine = p.machine[..p.machine_len]
+        let pin = p.pin[..p.pin_len]
         let server = if let k = app.pair.again {
-            set_token{ &app, server = k, token = p.token[..p.token_len] }
+            set_token{ &app, server = k, token = p.token[..p.token_len], pin }
             let s = find_server{ &app, server = k }
             if typed.len > 0 {
                 s.name_len = client::clean_name{ text = typed, into = s.name[..] }.len
@@ -143,13 +163,13 @@ namespace desk {
             k
         } else {
             let name = if typed.len > 0 { typed } else if machine.len > 0 { machine } else { address }
-            add_server{ &app, new = NewServer{ address, name, named = typed.len > 0, token = p.token[..p.token_len], remembered = true, .. }, link = app.pair.link } ifnull {
+            add_server{ &app, new = NewServer{ address, name, named = typed.len > 0, token = p.token[..p.token_len], pin, remembered = true, .. }, link = app.pair.link } ifnull {
                 app.pair.failure = client::PairFailure::other
                 app.pair.why_len = copy_into{ into = app.pair.why[..], text = tr::add_server_full{ lang } }
                 return true
             }
         }
-        if app.pair.again == null { note_token{ &app, address, token = p.token[..p.token_len] } }
+        if app.pair.again == null { note_token{ &app, address, token = p.token[..p.token_len], pin } }
         link_server{ &app, &mailbox, server }
         app.dirty = true
         app.pair.open = false
@@ -215,7 +235,7 @@ namespace desk {
             let go = add_go_button{ &ui, label = go_label, id = "connect", width, enabled = can }
             ui::end{ &ui, scope = buttons }
             if (go or entered_code or entered_address or entered_name) and can {
-                if let a = ask.address { start_pairing{ &app, &mailbox, address = a, code = ask.code } }
+                if let a = ask.address { start_pairing{ &app, &mailbox, address = a, code = ask.code, pin = ask.pin } }
             }
         }
         ui::end{ &ui, scope = d }
@@ -242,7 +262,11 @@ namespace desk {
         }
         let mut text: []u8 = tr::add_server_hint{ lang }
         if let k = d.again {
-            ui::write_fmt{ &ui, text = tr::add_server_again_hint{ lang, server = get_server_name{ app, server = k, lang }, _ } }
+            // A server whose certificate is pinned: a link is the safer way, and a certificate
+            // that changed can mean something is in between (PLAN.md §5.4).
+            let pinned = list::items{ list = app.servers }[k].pin_len > 0
+            let server = get_server_name{ app, server = k, lang }
+            if pinned { ui::write_fmt{ &ui, text = tr::add_server_again_pinned_hint{ lang, server, _ } } } else { ui::write_fmt{ &ui, text = tr::add_server_again_hint{ lang, server, _ } } }
             text = ui::take_text{ &ui }
         }
         let mut tone = Tone::hint
@@ -252,6 +276,8 @@ namespace desk {
                 turned_down => { ui::write_fmt{ &ui, text = @fmt("{}", tr::add_server_turned_down{ lang }) } }
                 no_answer => { ui::write_fmt{ &ui, text = tr::add_server_no_answer{ lang, address, _ } } }
                 version => { ui::write_fmt{ &ui, text = tr::add_server_version{ lang, server = @as(i64, d.version), app = @as(i64, proto::VERSION), _ } } }
+                pin_mismatch => { ui::write_fmt{ &ui, text = @fmt("{}", tr::add_server_pin_mismatch{ lang }) } }
+                unproven => { ui::write_fmt{ &ui, text = @fmt("{}", if d.linked { tr::add_server_unproven_link{ lang } } else { tr::add_server_unproven{ lang } }) } }
                 else => { ui::write_fmt{ &ui, text = tr::add_server_failed{ lang, why = d.why[..d.why_len], _ } } }
             }
             text = ui::take_text{ &ui }

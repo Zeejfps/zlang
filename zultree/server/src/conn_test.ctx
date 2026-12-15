@@ -14,6 +14,8 @@ use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, clock,
 
 namespace conn_tests {
     const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    // A pairing's nonce (proto::write_nonce of bytes 0 to 15).
+    const NONCE: []u8 = "AAECAwQFBgcICQoLDA0ODw"
 
     // The next message the server sends whose type is `kind`, or any if `kind` is empty, read
     // into `into`; those before it are skipped.
@@ -265,8 +267,8 @@ namespace conn_tests {
     // device's token into it, and the server's proof, made over `seen` too, checked.
     fn pair_seeing { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []u8, seen: []u8, token: ?[]mut u8, mut socket: websocket::Socket } -> ! {
         let key = key_of{ code }
-        let proof = proto::make_device_proof{ key, fingerprint = seen }
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], name = "phone" } }
+        let proof = proto::make_device_proof{ key, fingerprint = seen, nonce = NONCE }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce = NONCE, name = "phone" } }
         let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "" }
         let out = token ifnull {
             @expect(&t, m is refused{ reason == proto::Refusal::wrong_code })
@@ -276,7 +278,7 @@ namespace conn_tests {
             @expect(&t, false)
             return
         }
-        @expect(&t, proto::is_proof{ proof = proven, made = proto::make_server_proof{ key, fingerprint = seen } })
+        @expect(&t, proto::is_proof{ proof = proven, made = proto::make_server_proof{ key, fingerprint = seen, nonce = NONCE } })
         @expect(&t, device == 1)
         @require(&t, got.len == out.len)
         for c at i in got { out[i] = c }
@@ -287,6 +289,15 @@ namespace conn_tests {
     // pair_seeing over a plain connection.
     fn pair_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []u8, token: ?[]mut u8, mut socket: websocket::Socket } -> ! {
         return pair_seeing{ &t, &net, &threads, &mem, &heap, into, code, seen = "", token, &socket }
+    }
+
+    // A pair with a proof of `code` made right, over a nonce that isn't one (protocol 21: 22
+    // characters of URL-safe base64): refused as a wrong code, the code still live.
+    fn pair_bad_nonce { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []u8, mut socket: websocket::Socket } -> ! {
+        let nonce: []u8 = "AAECAwQFBgcICQoLDA0OD"
+        let proof = proto::make_device_proof{ key = key_of{ code }, fingerprint = "", nonce }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce, name = "phone" } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is refused{ reason == proto::Refusal::wrong_code })
     }
 
     fn hello_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, token: []u8, mut socket: websocket::Socket } -> ! {
@@ -324,6 +335,7 @@ namespace conn_tests {
         for c at i in code[..5] { typed[i] = if c is 'A'..='Z' { c - 'A' + 'a' } else { c } }
         for c at i in code[6..] { typed[5 + i] = c }
         try connect_and{ &net, &threads, &random, at, run = pair_with{ &t, &net, &threads, &mem, heap = &scratch, into, code = "AAAAA-AAAAA", token = null, _ } }
+        try connect_and{ &net, &threads, &random, at, run = pair_bad_nonce{ &t, &net, &threads, &mem, heap = &scratch, into, code = typed, _ } }
         let device = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 64 }
         try connect_and{ &net, &threads, &random, at, run = pair_with{ &t, &net, &threads, &mem, heap = &scratch, into, code = typed, token = device, _ } }
         try connect_and{ &net, &threads, &random, at, run = hello_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = device, _ } }
@@ -352,8 +364,8 @@ namespace conn_tests {
 
     // A pair with `code` and `name`: the device's token into `out`, and its number.
     fn pair_named { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []u8, name: []u8, out: []mut u8, mut device: u32, mut socket: websocket::Socket } -> ! {
-        let proof = proto::make_device_proof{ key = key_of{ code }, fingerprint = "" }
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], name } }
+        let proof = proto::make_device_proof{ key = key_of{ code }, fingerprint = "", nonce = NONCE }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce = NONCE, name } }
         let paired{ device = id, token = got } = try next_of{ &net, &threads, &socket, &heap, into, kind = "paired" } else { return proto_closed }
         @require(&t, got.len == out.len)
         for c at i in got { out[i] = c }

@@ -245,17 +245,26 @@ namespace devices_tests {
         try pool_tests::apply{ &app, &mailbox, &mem, text = code_text }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "ABCDE-FGHJK" })
-        @expect(&t, has_shape{ ui = f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK" })
+        // The link carries the server's certificate's fingerprint (PLAN.md §5.4).
+        @expect(&t, has_joined{ ui = f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
         @expect(&t, has_shape{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left" })
         let qr = find_labeled{ ui = f.ui, label = "pairing qr" } ifnull { return alloc::out_of_memory }
         @expect(&t, qr.value == 1.0 and app.devices.qr.size > 0)
+        // The QR code is the whole link's, its pin too (Codex's C7): the same modules as the
+        // link written out here, and not as the link without its pin.
+        let mut want = qr::Code{ version = 0, size = 0, mask = 0, modules = [0; 31329] }
+        try qr::encode{ text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", options = qr::Options{ ecc = qr::Ecc::medium, .. }, code = &want }
+        @expect(&t, app.devices.qr.size == want.size and app.devices.qr.modules == want.modules)
+        let mut bare = qr::Code{ version = 0, size = 0, mask = 0, modules = [0; 31329] }
+        try qr::encode{ text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK", options = qr::Options{ ecc = qr::Ecc::medium, .. }, code = &bare }
+        @expect(&t, app.devices.qr.modules != bare.modules)
         @expect(&t, get_dialog_rect{ ui = f.ui } == list_rect)
         // The next second's tick.
         @expect(&t, desk::find_code_change{ app } == 1)
         // Copy link: the link on the clipboard, the button saying so.
         @require(&t, click{ &f, &app, &mailbox, &mem, label = "copy link" })
         let copied: []u8 = f.d.clipboard[..f.d.clip_len]
-        @expect(&t, copied == "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK" and has_shape{ ui = f.ui, text = "Link copied" })
+        @expect(&t, copied == "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" and has_shape{ ui = f.ui, text = "Link copied" })
         // Run out: said so, the code no more shown; New code asks again.
         app.now = expires
         // Its end asks for a frame (the review's #6): 0 until one has shown it so.
@@ -272,7 +281,7 @@ namespace devices_tests {
         try pool_tests::apply{ &app, &mailbox, &mem, text = loopback }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_joined{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left. The server listens on this machine only", sep = " " } and get_tone{ ui = f.ui } == 2.0)
-        @expect(&t, has_joined{ ui = f.ui, text = "zultree://127.0.0.1:7421/pair?code=ABCDE-FGHJK", sep = "" })
+        @expect(&t, has_joined{ ui = f.ui, text = "zultree://127.0.0.1:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
         // A tablet pairs: the list again, the tablet at its top, the line says so.
         try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true},{\"id\":4,\"name\":\"tablet\",\"added\":259100000,\"seen\":259100000}],\"version\":3}" }
         step{ &f, &app, &mailbox, &mem, count = 3 }
@@ -310,23 +319,25 @@ namespace devices_tests {
         @expect(&t, has_shape{ ui = f.ui, text = "Devices of build box" })
     }
 
-    // The link's pieces: an IPv6 host in brackets, a host from HOST:PORT, and which hosts a code
-    // and its token reach unencrypted.
+    // The link's pieces: an IPv6 host in brackets, the pin after the code (none where the server
+    // gave none), a host from HOST:PORT.
     #test
     fn a_link_is_written_as_the_server_writes_it { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut ui = try make_transcript_ui{ heap = &h }
-        let v6 = desk::write_pair_link{ &ui, host = "fd7a:115c:a1e0::7", port = 7421, code = "ABCDE-FGHJK" }
-        @expect(&t, v6 == "zultree://[fd7a:115c:a1e0::7]:7421/pair?code=ABCDE-FGHJK")
+        let v6 = desk::write_pair_link{ &ui, host = "fd7a:115c:a1e0::7", port = 7421, code = "ABCDE-FGHJK", pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
+        @expect(&t, v6 == "zultree://[fd7a:115c:a1e0::7]:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
+        // As the dialog reads it back.
+        let read = client::read_pair_link{ text = v6 }
+        @expect(&t, read.address == "[fd7a:115c:a1e0::7]:7421" and read.code == "ABCDE-FGHJK" and read.pin == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
+        let bare = desk::write_pair_link{ &ui, host = "100.64.0.7", port = 7421, code = "ABCDE-FGHJK", pin = "" }
+        @expect(&t, bare == "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK")
         @expect(&t, desk::get_address_host{ address = "[::1]:7421" } == "::1" and desk::get_address_host{ address = "127.0.0.1:7421" } == "127.0.0.1")
-        @expect(&t, not desk::is_exposed_host{ host = "100.64.0.7" } and not desk::is_exposed_host{ host = "100.127.255.1" } and not desk::is_exposed_host{ host = "127.0.0.1" })
-        @expect(&t, not desk::is_exposed_host{ host = "fd7a:115c:a1e0::7" } and not desk::is_exposed_host{ host = "box.tailnet.ts.net" })
-        @expect(&t, desk::is_exposed_host{ host = "192.168.1.20" } and desk::is_exposed_host{ host = "100.128.0.1" } and desk::is_exposed_host{ host = "fd7a:115c:a1e1::7" })
     }
 
     // Every address, with an allowed LAN address too (the review's #8 and #7): every address
     // names none, so no link, and the line says why beside the count down; a LAN address gets
-    // its link, the count down and the warning that it goes unencrypted.
+    // its link and the count down, with no warning (it is encrypted there).
     #test
     fn a_code_says_where_no_link_goes_beside_its_count_down { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -349,8 +360,9 @@ namespace devices_tests {
         let lan = try write_code_answer{ into = cb[..], request = 3, expires = app.now + 581000, host = "192.168.1.20", reach = "host" }
         try pool_tests::apply{ &app, &mailbox, &mem, text = lan }
         step{ &f, &app, &mailbox, &mem, count = 2 }
-        @expect(&t, has_joined{ ui = f.ui, text = "zultree://192.168.1.20:7421/pair?code=ABCDE-FGHJK", sep = "" })
-        @expect(&t, has_joined{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left. The link names 192.168.1.20", sep = " " })
+        @expect(&t, has_joined{ ui = f.ui, text = "zultree://192.168.1.20:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
+        // Encrypted there (PLAN.md §5.4): no warning beside the count down.
+        @expect(&t, has_shape{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left" })
     }
 
     // Pair a device… waits for the list (the review's #3): a device listed then is no new one.

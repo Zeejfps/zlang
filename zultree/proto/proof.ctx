@@ -1,10 +1,12 @@
-// Pairing's proofs (PLAN.md §5.4, protocol 20): a device and the server each show that they know
-// the pairing code without sending it. The code is made into a key (derive_pair_key); the device's
-// `pair` carries its proof, and the server's `paired` its own, each an HMAC of that key over the
-// side's word and the fingerprint of the certificate the device sees (empty over a plain
-// connection). A fingerprint, and a proof, are written as 43 characters of URL-safe base64 without
-// padding, and the HMAC is made over the fingerprint's text: `device ` or `server `, then those
-// 43 characters, or nothing more.
+// Pairing's proofs (PLAN.md §5.4, protocols 20 and 21): a device and the server each show that
+// they know the pairing code without sending it. The code is made into a key (derive_pair_key);
+// the device's `pair` carries its proof and a nonce it chose for this pairing, and the server's
+// `paired` its own proof, each an HMAC of that key over the side's word, the fingerprint of the
+// certificate the device sees (empty over a plain connection), a `/` and the nonce. A
+// fingerprint, and a proof, are written as 43 characters of URL-safe base64 without padding, a
+// nonce (16 random bytes) as 22, and the HMAC is made over their text: `device ` or `server `,
+// the fingerprint's 43 characters or nothing, `/`, the nonce's 22 characters. The nonce makes
+// each pairing's proofs its own: one table made once can't turn a proof seen back into its code.
 
 use std::{base64, sha256}
 
@@ -17,6 +19,8 @@ namespace proto {
     // A fingerprint's text, and a proof's.
     const FINGERPRINT_LEN: usize = 43
     const PROOF_LEN: usize = 43
+    // A nonce's text: 16 bytes.
+    const NONCE_LEN: usize = 22
 
     // A code as typed, without its dashes and spaces and in capitals, into `into`: null where
     // that isn't PAIR_CODE_LEN characters.
@@ -45,15 +49,55 @@ namespace proto {
         return write_digest{ digest = fingerprint }
     }
 
+    // A fingerprint's text (a pin, as a link or the settings carry it) as its SHA-256: null where
+    // it isn't FINGERPRINT_LEN characters of URL-safe base64 without padding, written as
+    // write_fingerprint writes it (its last character's unused bits zero), so one pin has one
+    // text.
+    fn read_fingerprint { text: []u8 } -> ?[32]u8 {
+        if text.len != FINGERPRINT_LEN { return null }
+        let mut bytes: [33]u8
+        let n = base64::decode{ text, into = bytes[..], alphabet = base64::Alphabet::url } iferr { return null }
+        if n != 32 { return null }
+        let mut digest: [32]u8
+        for b at i in bytes[..32] { digest[i] = b }
+        let written = write_digest{ digest }
+        if written[..] != text { return null }
+        return digest
+    }
+
+    // Whether `text` is a fingerprint's text (read_fingerprint's).
+    fn is_fingerprint { text: []u8 } -> bool { return read_fingerprint{ text } != null }
+
+    // A nonce's text: 16 bytes (a device's random ones, for one pairing) as NONCE_LEN characters
+    // of URL-safe base64 without padding.
+    fn write_nonce { bytes: [16]u8 } -> [22]u8 {
+        let mut text: [22]u8
+        _ = base64::encode{ bytes = bytes[..], into = text[..], alphabet = base64::Alphabet::url, pad = false }
+        return text
+    }
+
+    // Whether `text` is a nonce's text, as write_nonce writes one (its last character's unused
+    // bits zero).
+    fn is_nonce { text: []u8 } -> bool {
+        if text.len != NONCE_LEN { return false }
+        let mut bytes: [17]u8
+        let n = base64::decode{ text, into = bytes[..], alphabet = base64::Alphabet::url } iferr { return false }
+        if n != 16 { return false }
+        let mut b: [16]u8
+        for x at i in bytes[..16] { b[i] = x }
+        let written = write_nonce{ bytes = b }
+        return written[..] == text
+    }
+
     // The device's proof of the code whose key is `key`, seeing the certificate whose fingerprint's
-    // text is `fingerprint` (empty over a plain connection).
-    fn make_device_proof { key: [32]u8, fingerprint: []u8 } -> [43]u8 {
-        return make_proof{ key, side = "device ", fingerprint }
+    // text is `fingerprint` (empty over a plain connection), for the pairing of `nonce` (its text).
+    fn make_device_proof { key: [32]u8, fingerprint: []u8, nonce: []u8 } -> [43]u8 {
+        return make_proof{ key, side = "device ", fingerprint, nonce }
     }
 
     // The server's proof, as the device's is made.
-    fn make_server_proof { key: [32]u8, fingerprint: []u8 } -> [43]u8 {
-        return make_proof{ key, side = "server ", fingerprint }
+    fn make_server_proof { key: [32]u8, fingerprint: []u8, nonce: []u8 } -> [43]u8 {
+        return make_proof{ key, side = "server ", fingerprint, nonce }
     }
 
     // Whether `proof`, as sent, is `made`, compared in a time that depends on their lengths alone.
@@ -61,10 +105,12 @@ namespace proto {
         return sha256::equal_secret{ a = proof, b = made[..] }
     }
 
-    fn make_proof { key: [32]u8, side: []u8, fingerprint: []u8 } -> [43]u8 {
+    fn make_proof { key: [32]u8, side: []u8, fingerprint: []u8, nonce: []u8 } -> [43]u8 {
         let mut hmac = sha256::new_hmac{ key = key[..] }
         sha256::update_hmac{ &hmac, bytes = side }
         sha256::update_hmac{ &hmac, bytes = fingerprint }
+        sha256::update_hmac{ &hmac, bytes = "/" }
+        sha256::update_hmac{ &hmac, bytes = nonce }
         return write_digest{ digest = sha256::finish_hmac{ hmac } }
     }
 

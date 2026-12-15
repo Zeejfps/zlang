@@ -8,8 +8,12 @@
 //    each server's own.
 //  - This machine is there when the app has a data folder for the local token: the server on this
 //    machine's loopback address, reached with the local token, read before each connection. The
-//    others are remembered in settings.json (name, address) and their tokens in tokens.json
-//    (tokens.ctx); `--server` and `--token` add one for the run alone, unremembered.
+//    others are remembered in settings.json (name, address) and their tokens and pins in
+//    tokens.json (tokens.ctx); `--server`, `--token` and `--pin` add one for the run alone, unremembered.
+//  - A server's link is plain WebSocket to a loopback address and TLS to any other (PLAN.md
+//    §5.4), where it takes only the certificate pinned when the app paired with it: another
+//    stops it (the certificate changed), and a server with no pin (paired before the server
+//    encrypted) isn't connected to; both say to pair again.
 //  - A server that drops keeps what it had: its projects and threads stay, greyed, and its link
 //    tries again, after 1 s, then twice as long each time up to 30 s (client::run_link), at once
 //    on Retry.
@@ -35,7 +39,8 @@ namespace desk {
     // A server the app knows: its client's data and its link in the mailbox (`link`); its name, as
     // the user gave it (`named`) or as the server's machine says it, else its address (HOST:PORT);
     // a paired server's token (tokens.ctx: `stored` is what tokens.json keeps of it, which a
-    // --token for the run leaves as it was); This machine's (`local`: the local token, which the
+    // --token for the run leaves as it was) and pin (its certificate's fingerprint as text, kept
+    // in tokens.json with the token; empty: none); This machine's (`local`: the local token, which the
     // link reads itself). `remembered`: kept in settings.json (not a --server's for the run);
     // `gone`: removed from this app. What the app follows of its link: the list the tabs were
     // last matched to and the approvals last looked at (notices.ctx); the client's tries (a wait
@@ -47,6 +52,7 @@ namespace desk {
         name: [128]u8 = [0; 128], name_len: usize = 0, named: bool = false,
         address: [80]u8 = [0; 80], address_len: usize = 0,
         token: [64]u8 = [0; 64], token_len: usize = 0, stored: [64]u8 = [0; 64], stored_len: usize = 0,
+        pin: [43]u8 = [0; 43], pin_len: usize = 0,
         local: bool = false, remembered: bool = false, gone: bool = false,
         listings: u64 = 0, asked_listings: u64 = 0,
         tries: u64 = 0, retry_at: u64 = 0, reached: bool = false, lost_at: u64 = 0, was: client::State = client::State::connecting,
@@ -54,8 +60,8 @@ namespace desk {
     }
 
     // A server as it is added: its address, name (empty: none yet), token (empty for This
-    // machine's), whether it is This machine's and whether it is remembered.
-    struct NewServer { address: []u8, name: []u8 = "", named: bool = false, token: []u8 = "", local: bool = false, remembered: bool = false }
+    // machine's), pin (empty: none), whether it is This machine's and whether it is remembered.
+    struct NewServer { address: []u8, name: []u8 = "", named: bool = false, token: []u8 = "", pin: []u8 = "", local: bool = false, remembered: bool = false }
 
     // Adds a server with a client of its own on the app's heap and link `link`: its place, or
     // null when there is no room (SERVERS_MOST) or no memory.
@@ -69,6 +75,7 @@ namespace desk {
         s.named = new.named and s.name_len > 0
         s.token_len = copy_into{ into = s.token[..], text = new.token }
         s.stored_len = copy_into{ into = s.stored[..], text = new.token }
+        s.pin_len = copy_pin{ into = &s.pin, text = new.pin }
         list::push{ list = &app.servers, item = s } iferr { return null }
         return @as(u32, app.servers.len - 1)
     }
@@ -81,20 +88,30 @@ namespace desk {
         return n
     }
 
+    // A pin into `into`: its length, 0 where `text` isn't a fingerprint's text (none: a server
+    // without one at an address that encrypts isn't connected to).
+    fn copy_pin { mut into: [43]u8, text: []u8 } -> usize {
+        if not proto::is_fingerprint{ text } { return 0 }
+        for c at i in text { into[i] = c }
+        return text.len
+    }
+
     // `token` used for `server` this run (--token): tokens.json keeps what it had.
     fn use_token { mut app: App, server: u32, token: []u8 } {
         let s = find_server{ &app, server }
         s.token_len = copy_into{ into = s.token[..], text = token }
     }
 
-    // A new token of `server`'s (paired again), kept in tokens.json too.
-    fn set_token { mut app: App, server: u32, token: []u8 } {
+    // A new token of `server`'s and its pin (paired again: the pin empty where it paired over a
+    // plain connection), kept in tokens.json too.
+    fn set_token { mut app: App, server: u32, token: []u8, pin: []u8 } {
         let s = find_server{ &app, server }
         s.token_len = copy_into{ into = s.token[..], text = token }
         s.stored_len = copy_into{ into = s.stored[..], text = token }
+        s.pin_len = copy_pin{ into = &s.pin, text = pin }
         let address = s.address
         let address_len = s.address_len
-        note_token{ &app, address = address[..address_len], token }
+        note_token{ &app, address = address[..address_len], token, pin }
     }
 
     // Server `server`, to change.
@@ -228,6 +245,7 @@ namespace desk {
             job.address = address
             job.host_len = copy_into{ into = job.host[..], text = s.address[..s.address_len] }
             job.token_len = copy_into{ into = job.token[..], text = s.token[..s.token_len] }
+            job.pin_len = copy_into{ into = job.pin[..], text = s.pin[..s.pin_len] }
         }
         s.job = client::give_job{ &mailbox, link = s.link, job }
     }
@@ -284,8 +302,9 @@ namespace desk {
     // How a server stands, as the app tells it: connected; connecting; down after it was reached
     // (`reconnecting`, a countdown) or never reached this run (`offline`); This machine with no
     // server (`absent`), starting one, or one that didn't start; refused for its token (revoked or
-    // unknown), for the protocol's version, or for another reason.
-    enum Standing: u8 { connected, connecting, reconnecting, offline, absent, starting, start_failed, revoked, mismatch, refused }
+    // unknown), for the protocol's version, or for another reason; its certificate not the one
+    // pinned (`changed`); encrypted with no pin kept (`unpinned`, paired before it encrypted).
+    enum Standing: u8 { connected, connecting, reconnecting, offline, absent, starting, start_failed, revoked, mismatch, refused, changed, unpinned }
 
     fn get_standing { s: Server } -> Standing {
         return match s.client.state {
@@ -295,6 +314,8 @@ namespace desk {
             absent => Standing::absent,
             starting => Standing::starting,
             start_failed => Standing::start_failed,
+            changed => Standing::changed,
+            unpinned => Standing::unpinned,
             refused => match s.client.refusal ifnull proto::Refusal::unknown {
                 wrong_token | revoked => Standing::revoked,
                 wrong_version => Standing::mismatch,
@@ -331,7 +352,7 @@ namespace desk {
             connecting | starting => t.info,
             reconnecting => t.warning,
             offline | absent => t.text_muted,
-            start_failed | revoked | mismatch | refused => t.danger,
+            start_failed | revoked | mismatch | refused | changed | unpinned => t.danger,
         }
     }
 
@@ -353,6 +374,8 @@ namespace desk {
             revoked => tr::server_revoked{ lang },
             mismatch => tr::server_mismatch{ lang },
             refused => tr::server_refused{ lang },
+            changed => tr::server_changed{ lang },
+            unpinned => tr::server_unpinned{ lang },
         }
     }
 
@@ -370,6 +393,8 @@ namespace desk {
                 ui::write_fmt{ &ui, text = tr::server_more_offline{ lang, seconds = @as(i64, s.client.retry_ms / 1000), _ } }
             }
             revoked => { return tr::server_more_revoked{ lang } }
+            changed => { return tr::server_more_changed{ lang } }
+            unpinned => { return tr::server_more_unpinned{ lang } }
             mismatch => {
                 ui::write_fmt{ &ui, text = tr::server_more_mismatch{ lang, server = @as(i64, s.client.server_version), app = @as(i64, proto::VERSION), _ } }
             }
@@ -436,7 +461,7 @@ namespace desk {
         let mut pair = false
         if s.local and (standing == Standing::absent or standing == Standing::start_failed) and app.can_start {
             start = add_link_button{ &ui, name = "start", label = tr::server_start{ lang }, tip = tr::status_start_tooltip{ lang } }
-        } else if standing == Standing::revoked and not s.local {
+        } else if needs_pairing{ standing } and not s.local {
             pair = add_link_button{ &ui, name = "pair again", label = tr::server_pair_again{ lang }, tip = tr::server_pair_again_tip{ lang } }
         } else if can_retry{ s } {
             retry = add_link_button{ &ui, name = "retry", label = tr::server_retry{ lang }, tip = tr::server_retry_tip{ lang } }
@@ -445,7 +470,7 @@ namespace desk {
         let more = write_standing_more{ &ui, app, s }
         if more.len > 0 {
             let line = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. }, .. } }
-            let danger = standing == Standing::revoked or standing == Standing::mismatch or standing == Standing::refused or standing == Standing::start_failed
+            let danger = needs_pairing{ standing } or standing == Standing::mismatch or standing == Standing::refused or standing == Standing::start_failed
             ui::add_text{ &ui, text = more, style = ui::TextStyle{ color = if danger { t.danger } else { t.text_muted }, size = t.font_size * 0.8, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
             ui::end{ &ui, scope = line }
         }
@@ -460,6 +485,12 @@ namespace desk {
         if touch.menu { app.tree_menu = r }
         move_tree_focus{ &app, index, key = touch.key }
         return touch.menu
+    }
+
+    // Whether a server standing so is reached again only once it pairs anew: its token refused,
+    // its certificate changed, or no pin kept where it encrypts.
+    fn needs_pairing { standing: Standing } -> bool {
+        return standing == Standing::revoked or standing == Standing::changed or standing == Standing::unpinned
     }
 
     // A small button of a row that looks like a link, in the link colour; whether it was clicked.
@@ -642,7 +673,7 @@ namespace desk {
         drop_unlisted_views{ &app }
         app.dirty = true
         app.drafts_dirty = true
-        if remembered { note_token{ &app, address = address[..address_len], token = "" } }
+        if remembered { note_token{ &app, address = address[..address_len], token = "", pin = "" } }
     }
 
     // Every thread tab of `server` closed.
@@ -716,7 +747,7 @@ namespace desk {
     fn rank_standing { standing: Standing } -> u8 {
         return match standing {
             connected => 0, connecting | starting => 1, reconnecting => 2, offline | absent => 3,
-            start_failed | refused | revoked | mismatch => 4,
+            start_failed | refused | revoked | mismatch | changed | unpinned => 4,
         }
     }
 }

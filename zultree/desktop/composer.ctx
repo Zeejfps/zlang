@@ -358,7 +358,7 @@ namespace desk {
         let t = ui.theme
         let lang = ui.lang
         let s = list::items{ list = app.servers }[server]
-        let state: []u8 = match s.client.state { connected => "connected", connecting => "connecting", down => "down", refused => "refused", absent => "absent", starting => "starting", start_failed => "start_failed" }
+        let state: []u8 = match s.client.state { connected => "connected", connecting => "connecting", down => "down", refused => "refused", absent => "absent", starting => "starting", start_failed => "start_failed", changed => "changed", unpinned => "unpinned" }
         let id = ui::make_id{ ui, name = "link trouble" }
         let bar = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             height = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, fill = ui::get_warning_surface{ theme = t }, radius = ui::round{ radius = 4.0 }, ..

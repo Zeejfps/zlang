@@ -4,7 +4,8 @@
 # window at its default size (1440 by 900 units) at scale 1, headless: the Threads tree with each
 # server's state, the laptop's thread's tab with the bar over it, a server's menu, Rename and
 # Remove, Pair again, and the Add a server dialog in each of its states (empty, a link pasted,
-# connecting, a code turned down, no answer, another protocol); the dialogs are form.ctx's
+# connecting, a code turned down, no answer, another protocol, a link without its pin, a
+# certificate the pin doesn't name, a server that didn't prove the code); the dialogs are form.ctx's
 # (M8 step 8). devices.txt photographs the Devices dialog. The demo answers the pairings itself
 # (demo.ctx's answer_demo_pairing). It names no node by its words, so it runs in every language
 # and palette; run it once each, renaming the pictures after each run:
@@ -78,7 +79,7 @@ shot ui/out/zultree-servers-add-empty.png
 
 # A link pasted: the address filled in.
 click "pairing code"
-type "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK"
+type "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
 frames 3
 shot ui/out/zultree-servers-add-link.png
 
@@ -93,7 +94,7 @@ frames 3
 click "add server"
 frames 3
 click "pairing code"
-type "zultree://100.64.0.7:7421/pair?code=WRONG-WRONG"
+type "zultree://100.64.0.7:7421/pair?code=WRONG-WRONG&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
 frames 2
 click connect
 frames 4
@@ -105,7 +106,7 @@ frames 3
 click "add server"
 frames 3
 click "pairing code"
-type "zultree://100.64.0.7:7421/pair?code=QUIET-QUIET"
+type "zultree://100.64.0.7:7421/pair?code=QUIET-QUIET&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
 frames 2
 click connect
 frames 4
@@ -117,10 +118,44 @@ frames 3
 click "add server"
 frames 3
 click "pairing code"
-type "zultree://100.64.0.20:7421/pair?code=OLDER-OLDER"
+type "zultree://100.64.0.20:7421/pair?code=OLDER-OLDER&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
 frames 2
 click connect
 frames 4
 shot ui/out/zultree-servers-add-version.png
+click cancel
+frames 3
+
+# A link to an address that isn't loopback without its pin: said so before Connect.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK"
+frames 3
+shot ui/out/zultree-servers-add-no-pin.png
+click cancel
+frames 3
+
+# A certificate the link's pin doesn't name: nothing sent.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=PINNO-PINNO&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
+frames 2
+click connect
+frames 4
+shot ui/out/zultree-servers-add-pin-mismatch.png
+click cancel
+frames 3
+
+# A server that didn't prove it knows the code: nothing kept.
+click "add server"
+frames 3
+click "pairing code"
+type "zultree://100.64.0.7:7421/pair?code=PROOF-PROOF&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI"
+frames 2
+click connect
+frames 4
+shot ui/out/zultree-servers-add-unproven.png
 click cancel
 frames 3

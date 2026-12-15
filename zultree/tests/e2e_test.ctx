@@ -265,7 +265,7 @@ namespace e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -283,7 +283,7 @@ namespace e2e_tests {
             let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
             let mut c2 = client::new_client{ heap = &h }
             let mut link2: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link2 }
             try client::follow{ client = &c2, mailbox = &mailbox2, &mem, thread }
             @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_asked })
@@ -579,7 +579,7 @@ namespace e2e_tests {
             let mut c = client::new_client{ heap = &h }
             let mut wakes = sync::atomic(u32){ value = 0 }
             let mut link: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link }
             try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
             try client::ask_send{ client = &c, &mailbox, &mem, thread = 1, agent = 1, text = "work" }
@@ -613,7 +613,7 @@ namespace e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
         @expect(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_interrupted_turn })
@@ -727,7 +727,7 @@ namespace e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -879,7 +879,7 @@ namespace e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -1001,7 +1001,7 @@ namespace e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -1128,12 +1128,12 @@ namespace e2e_tests {
             let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
             let mut c = client::new_client{ heap = &h }
             let mut link: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link }
             let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
             let mut c2 = client::new_client{ heap = &h }
             let mut link2: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+            try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
             defer _ = task::cancel{ &threads, task = &link2 }
 
             try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -1206,7 +1206,7 @@ namespace e2e_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_todos })
         let p = todos_of{ c } ifnull { return no_ready_line }
@@ -1303,12 +1303,12 @@ namespace e2e_tests {
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         let mut mailbox2 = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c2 = client::new_client{ heap = &h }
         let mut link2: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link2, run = client::run_link{ &net, &threads, &random, &mem, mailbox = &mailbox2, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link2 }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -1435,7 +1435,7 @@ namespace e2e_tests {
         let mut c = client::new_client{ heap = &h }
         let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = token[..], .. }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
