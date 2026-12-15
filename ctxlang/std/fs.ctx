@@ -234,11 +234,12 @@ namespace std {
         }
 
         // `path` as an absolute path, in memory from `realloc`: a copy if it is one, or else the
-        // working directory and `path` joined by a `/`. On Windows a path from the working drive's
-        // root (`\x`) gets that drive (`C:\x`; a share's root for a working directory on one),
-        // and a path from a drive's working directory (`C:x`) gets that directory, as Windows
-        // keeps one for each drive (GetFullPathNameW; a drive's root where it has none). It
-        // neither removes `.` and `..` nor looks at whether `path` exists.
+        // working directory and `path` joined by a `/` (by a `\` on Windows where the working
+        // directory is a verbatim path, whose `/`s in `path` become `\`s too). On Windows a path
+        // from the working drive's root (`\x`) gets that drive (`C:\x`; a share's root for a
+        // working directory on one), and a path from a drive's working directory (`C:x`) gets that
+        // directory, as Windows keeps one for each drive (GetFullPathNameW; a drive's root where it
+        // has none). It neither removes `.` and `..` nor looks at whether `path` exists.
         //
         // The working directory is read into a small buffer on the stack, and only if it doesn't
         // fit there into one from `realloc` with room for the longest any system gives: a thread's
@@ -262,8 +263,15 @@ namespace std {
             let sep: usize = if n > 0 and rest.len > 0 and not is_separator{ c = dir[n - 1] } and not is_separator{ c = rest[0] } { 1 } else { 0 }
             let out = try alloc::make(u8, S){ realloc, &heap, count = n + sep + rest.len }
             slice::copy(u8){ dst = out[..n], src = dir[..n] }
-            if sep == 1 { out[n] = '/' }
+            // A working directory Windows keeps verbatim (`\\?\Volume{...}\x`, which has no plain
+            // spelling), whose path takes no `/` for a separator: joined with `\`, and the path's
+            // `/`s made `\`s.
+            let verbatim = os::OS == Os::windows and n >= 4 and dir[0] == '\\' and dir[1] == '\\' and dir[2] == '?' and dir[3] == '\\'
+            if sep == 1 { out[n] = if verbatim { '\\' } else { '/' } }
             slice::copy(u8){ dst = out[n + sep..], src = rest }
+            if verbatim {
+                for &c in out[n + sep..] { if c == '/' { c = '\\' } }
+            }
             return out
         }
 

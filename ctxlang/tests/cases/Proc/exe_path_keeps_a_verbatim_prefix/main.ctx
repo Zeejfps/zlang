@@ -1,0 +1,24 @@
+use std::{Io, Proc, io}
+
+// `s`, ASCII, as UTF-16 into `into`: how many units.
+fn wide { s: []u8, into: []mut u16 } -> usize {
+    for c at i in s { into[i] = @as(u16, c) }
+    return s.len
+}
+
+fn main { mut io: Io, mut proc: Proc } -> i32 {
+    let paths: [6][]u8 = [
+        "\\\\?\\Volume{43a7f562-faa8-4899-a7ad-00f867023f6a}\\x\\y.exe",
+        "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\x\\y.exe",
+        "\\\\?\\C:\\x\\y.exe",
+        "\\\\?\\UNC\\host\\share\\y.exe",
+        "C:\\x\\y.exe",
+        "\\\\?\\C:\\x\\y.exe.",
+    ]
+    let mut buf: [256]u16
+    for p in paths[..] {
+        let n = wide{ s = p, into = buf[..] }
+        io::print_fmt{ &io, text = @fmt("{}\n", std::os::exe_path_of{ &proc, full = buf[..n] }) }
+    }
+    return 0
+}

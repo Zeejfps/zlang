@@ -724,6 +724,66 @@ quote inside quotes, and `\"` would end its quoting there while the program's re
 inside, exposing what follows to cmd.exe. No encoding of a quote keeps both cmd.exe's quoting and
 `CommandLineToArgvW`'s, so the one that keeps cmd.exe's, and the UCRT's, wins.
 
+## Long paths on Windows
+
+Win32 refuses a path of MAX_PATH (260) units or more, and a directory to create of 248 or more,
+unless the program is long-path aware: a manifest that says so, and the machine's
+`LongPathsEnabled` key. std counts on neither. A verbatim path (`\\?\C:\x`,
+`\\?\UNC\host\share\x`) reaches 32767 units from any program, but Win32 hands it to the kernel
+as it is, unnormalized. So `wide_path` (std/os/windows/os.ctx), which turns every path std gives
+Win32 into UTF-16, does what Win32 would have done first:
+
+1. **Left alone**: a path that starts with `\\?\`, `\\.\` (either separator) or `\??\`, the
+   caller's own device or verbatim path; and an absolute path (`C:\`, `\\host`) shorter than 248
+   units, which nothing Win32 does to it can make longer. These go as written, as they always
+   have.
+2. **Made full** otherwise, by `GetFullPathNameW`, the function Win32 itself makes a path full
+   with before the kernel sees it: `/` becomes `\`, `.` and `..` go, separators collapse, a
+   relative or drive-relative path is joined to its working directory, a part's trailing dots and
+   spaces are dropped (`f.txt.` is `f.txt`), and a device's name is a device (`\\.\NUL`) where
+   Win32 takes it for one. It takes input of any length.
+3. **The threshold**: a full form of 248 units or more goes as the verbatim path of that full
+   form, `\\?\` before a drive's and `\\?\UNC\` in place of a share's `\\`. 248 is
+   CreateDirectoryW's limit and leaves `dir_open`'s `\*` under MAX_PATH, so one threshold serves
+   every call. Shorter, the path goes as the caller wrote it, unless only its written form was
+   long (a `..` that shortened it), which then goes as its full form, plain.
+4. **A folder's listing** (`dir_open`) makes the whole search full, the path with `\*` after
+   it (`wide_search`), not the path alone: Win32 drops a trailing space only from a path's last
+   part, so `x\bar \*` lists `bar `, where `bar ` made full and `\*` put after would list `bar`.
+   (A trailing dot it drops from any part: `bar.\*` lists `bar`, long or short.)
+5. **What keeps today's behaviour**: anything short; and a long path whose full form is a
+   device's (`...\NUL`), which goes as written and fails as it always has rather than reach the
+   device. Since the verbatim path is Win32's own full form, a trailing dot or space or a device
+   name never makes it name another file than the plain path would.
+
+Paths std gives back don't gain a prefix the caller didn't give: `resolve`
+(`GetFinalPathNameByHandleW`), `working_dir` (a working directory a parent set as `\\?\C:\x`)
+and `exe_path` (`GetModuleFileNameW` of a program started by its verbatim path) leave the prefix
+out (`plain_of`), but only where `GetFullPathNameW` makes the plain path itself, so that it names
+the same file; a file named `dot.`, which only a verbatim path can make, keeps it, and `resolve`
+then gives it as Windows does, `\` and all, since `//?/` isn't a verbatim path. So does a prefix that
+can't go at all (`\\?\Volume{...}\`, `\\?\GLOBALROOT\`). `make_absolute` from a working
+directory kept verbatim joins with `\`, and makes the path's `/`s `\`s, since a verbatim path
+takes no `/` (it doesn't remove `.` and `..`, here or anywhere).
+
+`proc::spawn` starts a program whose full path is long by its verbatim path (lpApplicationName),
+which `CreateProcessW` takes. A program the caller names by a verbatim or device path is found as
+spelled, not made full, so `\\?\C:\x\t.exe.` is never `t.exe`: that file's attributes are asked,
+and it is what runs (its own GetModuleFileNameW then says `t.exe`: Windows' doing). A program
+by a volume's path (`\\?\Volume{...}\`) `CreateProcessW` refuses (ERROR_INVALID_PARAMETER); a
+working directory by one it takes. A batch file's long path isn't: cmd.exe runs it, and cmd.exe isn't
+long-path aware. A working directory (`Options.dir`) of MAX_PATH or more can't be had at all:
+Windows keeps a process's working directory under MAX_PATH unless the process is long-path
+aware, verbatim or not (`ERROR_DIRECTORY`); std passes it as given and reports that error.
+
+Tests: std/tests/long_paths.ctx (lengths either side of 248 and 260 and past 300, a junction
+below a long path, `/`, `\`, `.` and `..`, trailing dots and spaces, `NUL`, a share through
+`//localhost/C$`), cases/Fs/long_paths (the caller's own verbatim paths) and
+cases/Fs/long_paths_relative (a relative path a working directory makes long, a program started
+from a long path, a verbatim working directory, `t.exe.` beside `t.exe`, a volume's working
+directory) and cases/Proc/exe_path_keeps_a_verbatim_prefix (exe_path of paths no program can be
+started by).
+
 ## Modules
 
 The language's side is spec §10, Modules and Re-exports. This section is how ctxc builds them,

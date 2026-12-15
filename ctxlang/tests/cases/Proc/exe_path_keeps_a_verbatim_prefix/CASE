@@ -1,0 +1,14 @@
+// exe_path's form of the path Windows gives for this program's file (std/os/windows/os.ctx,
+// exe_path_of), given paths no program can be started by, as a Volume GUID's or GLOBALROOT's
+// (CreateProcessW refuses them, ERROR_INVALID_PARAMETER): a prefix that can't go is kept, `\`
+// and all, never `//?/`; one that can goes, `\\?\UNC\` as `//`; a plain one gets `/`.
+//# only: windows: verbatim paths are Windows'
+//# program: main.ctx
+//# interp: off: the interpreter's layer has no exe_path_of, the Windows layer's own
+//# stdout:
+//| \\?\Volume{43a7f562-faa8-4899-a7ad-00f867023f6a}\x\y.exe
+//| \\?\GLOBALROOT\Device\HarddiskVolume3\x\y.exe
+//| C:/x/y.exe
+//| //host/share/y.exe
+//| C:/x/y.exe
+//| \\?\C:\x\y.exe.

@@ -408,7 +408,9 @@ namespace std {
         // The working directory's path, as UTF-8, into `into`. Returns its length. It is read into a
         // small buffer on the stack or, when it is longer, into memory from malloc of the size
         // GetCurrentDirectoryW asks for, and again until it fits, since another thread may change
-        // the directory between the calls.
+        // the directory between the calls. One set as a verbatim path (`\\?\C:\x`, by a program
+        // that started this one) is given plain (`C:\x`) where that names the same directory
+        // (plain_of).
         fn working_dir { mut fs: Fs, into: []mut u8 } -> fs::Error!usize {
             let mut small: [SMALL_PATH]u16
             let mut wide = small[..]
@@ -420,10 +422,12 @@ namespace std {
                 let n = GetCurrentDirectoryW{ &fs, size = @as(u32, wide.len), buf = wide.ptr }
                 if n == 0 { return failed{ code = GetLastError{ &fs } } }
                 if @as(usize, n) < wide.len {
-                    let cap = @min(into.len, 2147483647)
-                    let m = WideCharToMultiByte{ &fs, page = UTF8, flags = 0, text = wide.ptr, n = @as(i32, n), out = into.ptr, cap = @as(i32, cap), fallback = null, used = null }
-                    if m <= 0 { return too_long{} }
-                    return @as(usize, m)
+                    let plain = plain_of{ &fs, path = wide[..@as(usize, n)] }
+                    let lead: usize = if plain.unc { 2 } else { 0 }
+                    if into.len < lead { return too_long{} }
+                    for i in 0..lead { into[i] = '\\' }
+                    let m = try narrow_into{ &fs, wide = wide[plain.skip..@as(usize, n)], into = into[lead..] }
+                    return lead + m
                 }
                 // Too small: n is the size it needs, its zero included.
                 if let b = big { fs_free{ &fs, p = b } }
@@ -640,7 +644,8 @@ namespace std {
 
         // `path` as it really is (fs::resolve), into `into`: how many bytes it has, which it
         // writes only where they fit. GetFinalPathNameByHandleW of a handle to what the path leads
-        // to, which gives `\\?\C:\x` or `\\?\UNC\host\share\x`: as `C:/x` and `//host/share/x`.
+        // to, which gives `\\?\C:\x` or `\\?\UNC\host\share\x`: as `C:/x` and `//host/share/x`; as
+        // Windows gave it, `\` and all, where the plain path would name something else (plain_of).
         fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize {
             let mut small: [SMALL_PATH]u16
             let p = try wide_path{ &fs, path, small = small[..] }
@@ -670,17 +675,13 @@ namespace std {
                 wide = @slice(@cast(*mut u16, b), @as(usize, k))
             }
             let full = wide[..n]
-            // `\\?\UNC\` becomes `\\`, and `\\?\` nothing.
-            let unc: [8]u16 = [92, 92, 63, 92, 85, 78, 67, 92]
-            let plain: [4]u16 = [92, 92, 63, 92]
-            let mut from: usize = 0
-            let mut lead: usize = 0
-            if n >= 8 and wide_starts{ s = full, with = unc[..] } {
-                from = 8
-                lead = 2
-            } else if n >= 4 and wide_starts{ s = full, with = plain[..] } {
-                from = 4
-            }
+            // `\\?\UNC\` becomes `\\`, and `\\?\` nothing, unless the plain path would name
+            // something else (plain_of), or there is none (a volume's `\\?\Volume{...}\`): then it
+            // stays as Windows gave it, `\` and all, since `//?/` isn't a verbatim path.
+            let plain = plain_of{ &fs, path = full }
+            let keep = plain.skip == 0 and n >= 4 and full[0] == 92 and full[1] == 92 and full[2] == 63 and full[3] == 92
+            let from = plain.skip
+            let lead: usize = if plain.unc { 2 } else { 0 }
             let rest = full[from..]
             let size = if rest.len == 0 { 0 } else { narrow{ text = rest.ptr, n = @as(i32, rest.len), out = null, cap = 0, fallback = null, used = null } }
             if rest.len > 0 and size <= 0 { return too_long{} }
@@ -688,7 +689,9 @@ namespace std {
             if total > into.len { return total }
             for i in 0..lead { into[i] = '/' }
             if rest.len > 0 { _ = narrow{ text = rest.ptr, n = @as(i32, rest.len), out = into[lead..].ptr, cap = @as(i32, @min(into.len - lead, 2147483647)), fallback = null, used = null } }
-            for &c in into[..total] { if c == '\\' { c = '/' } }
+            if not keep {
+                for &c in into[..total] { if c == '\\' { c = '/' } }
+            }
             return total
         }
 
@@ -701,19 +704,9 @@ namespace std {
 
         fn dir_open { mut fs: Fs, path: []u8 } -> fs::Error!Dir {
             let mut small: [SMALL_PATH]u16
-            let p = try wide_path{ &fs, path, small = small[..] }
+            // The search, the path with `\*` after it (wide_search).
+            let p = try wide_search{ &fs, path, small = small[..] }
             defer free_wide{ &fs, wide = p }
-            // The path and `\*`, or `*` after a separator it ends in: a `\\?\` path takes neither `/`
-            // nor two separators in a row as one. A drive alone (`C:`) is its working directory,
-            // whose entries `C:*` names: `C:\*` would be its root's.
-            let mut n: usize = 0
-            while p[n] != 0 { n = n + 1 }
-            if p[n - 1] != 47 and p[n - 1] != 92 and p[n - 1] != 58 {
-                p[n] = 92
-                n = n + 1
-            }
-            p[n] = 42
-            p[n + 1] = 0
             let mut d = Dir{
                 find = 0,
                 data = FindData{ attributes = 0, times = [0; 6], size_high = 0, size_low = 0, reserved = [0; 2], name = [0; 260], short_name = [0; 14] },
@@ -1089,6 +1082,20 @@ namespace std {
             let cmd = @slice(@cast(*mut u16, paths) + PATH_UNITS, PATH_UNITS)
             let found = try find_program{ &proc, name = argv[0], into = program }
             let mut app: *u16 = program.ptr
+            // A long path to the program goes as a verbatim one, as fs's do (wide_path), which
+            // CreateProcessW starts; the program sees it as its own path (exe_path gives it plain).
+            let mut verbatim: ?*mut u8 = null
+            defer {
+                if let v = verbatim { c_free{ &proc, p = v } }
+            }
+            if found >= VERBATIM_FROM and not is_batch_path{ path = program[..found] } {
+                let size = found + VERBATIM_EXTRA + 1
+                let v = c_malloc{ &proc, size = size * 2 } ifnull { return out_of_memory(proc::Child){} }
+                verbatim = v
+                let w = @slice(@cast(*mut u16, v), size)
+                w[verbatim_into{ full = program[..found], into = w }] = 0
+                app = w.ptr
+            }
             let mut wide = slice::empty(u16){}
             if is_batch_path{ path = program[..found] } {
                 // A batch file, which CreateProcessW would run through cmd.exe with the command
@@ -1618,21 +1625,55 @@ namespace std {
                 if not extension {
                     let at = @as(usize, k)
                     slice::copy(u16){ dst = wname[at..at + 5], src = exe[..] }
-                    n = full_path_name{ &proc, name = wname.ptr, size = @as(u32, into.len), buf = into.ptr, file_part = null }
+                    n = program_path{ &proc, name = wname[..at + 4], into }
                     if n > 0 and @as(usize, n) < into.len {
-                        let a = file_attributes{ &proc, name = into.ptr }
-                        if a != INVALID_ATTRIBUTES and a & ATTRIBUTE_DIRECTORY == 0 { return @as(usize, n) }
+                        let a = try program_attributes{ &proc, full = into[..@as(usize, n)] }
+                        if a.attributes != INVALID_ATTRIBUTES and a.attributes & ATTRIBUTE_DIRECTORY == 0 { return @as(usize, n) }
                     }
                     wname[at] = 0
                 }
-                n = full_path_name{ &proc, name = wname.ptr, size = @as(u32, into.len), buf = into.ptr, file_part = null }
+                n = program_path{ &proc, name = wname[..@as(usize, k)], into }
             }
             if n == 0 { return proc_failed{ code = last_error{ &proc } } }
             if @as(usize, n) >= into.len { return proc::other{ code = 206 } }
-            let attributes = file_attributes{ &proc, name = into.ptr }
-            if attributes == INVALID_ATTRIBUTES { return proc_failed{ code = last_error{ &proc } } }
-            if attributes & ATTRIBUTE_DIRECTORY != 0 { return proc::permission_denied }
+            let a = try program_attributes{ &proc, full = into[..@as(usize, n)] }
+            if a.attributes == INVALID_ATTRIBUTES { return proc_failed{ code = a.error } }
+            if a.attributes & ATTRIBUTE_DIRECTORY != 0 { return proc::permission_denied }
             return @as(usize, n)
+        }
+
+        // A program's path, `name` with a zero after it, made full and normal in `into` with a zero
+        // after it (GetFullPathNameW), as find_program says; one the caller gave as a verbatim or
+        // device path (`\\?\`, `\\.\`), which Win32 doesn't normalize, as it is, so that
+        // `\\?\C:\x\t.exe.` is never `t.exe`. GetFullPathNameW's count: the units it wrote, or the
+        // size it needs, its zero included, where `into` is too small; 0 if it failed.
+        fn program_path { mut proc: Proc, name: []u16, into: []mut u16 } -> u32 {
+            if not is_device_path{ path = name } { return full_path_name{ &proc, name = name.ptr, size = @as(u32, into.len), buf = into.ptr, file_part = null } }
+            if name.len >= into.len { return @as(u32, name.len + 1) }
+            into[copy_wide{ from = name, into }] = 0
+            return @as(u32, name.len)
+        }
+
+        // What GetFileAttributesW said of a program's file, and its error where it said
+        // INVALID_ATTRIBUTES (GetLastError, read before anything else could change it).
+        struct Attributes { attributes: u32, error: u32 }
+
+        // The attributes of the file at `full`, a full path with a zero after it
+        // (GetFileAttributesW), asked by its verbatim path where it is long, as fs asks (wide_path).
+        // Fails with out_of_memory where there is no room for that path, rather than say no file is
+        // there.
+        fn program_attributes { mut proc: Proc, full: []u16 } -> proc::Error!Attributes {
+            if full.len < VERBATIM_FROM or is_device_path{ path = full } {
+                let a = file_attributes{ &proc, name = full.ptr }
+                return Attributes{ attributes = a, error = if a == INVALID_ATTRIBUTES { last_error{ &proc } } else { 0 } }
+            }
+            let size = full.len + VERBATIM_EXTRA + 1
+            let mem = c_malloc{ &proc, size = size * 2 } ifnull { return out_of_memory(Attributes){} }
+            defer c_free{ &proc, p = mem }
+            let v = @slice(@cast(*mut u16, mem), size)
+            v[verbatim_into{ full, into = v }] = 0
+            let a = file_attributes{ &proc, name = v.ptr }
+            return Attributes{ attributes = a, error = if a == INVALID_ATTRIBUTES { last_error{ &proc } } else { 0 } }
         }
 
         // After a directory of `n` units that GetSystemDirectoryW wrote at list[at..], a `;`:
@@ -2060,13 +2101,64 @@ namespace std {
             let w = @cast(*mut u16, wide)
             let n = GetModuleFileNameW{ &proc, module = 0, buf = w, size = 32768 }
             if n == 0 or n >= 32768 { return "" }
-            let path = utf8_of{ &proc, s = @slice(w, @as(usize, n)) }
+            return exe_path_of{ &proc, full = @slice(w, @as(usize, n)) }
+        }
+
+        // exe_path of `full`, the path GetModuleFileNameW gave, in memory from malloc. Apart so that
+        // std's tests give it paths no program can be started by (`\\?\Volume{...}\`).
+        fn exe_path_of { mut proc: Proc, full: []u16 } -> []u8 {
+            // Started by a verbatim path (a long one, as spawn starts it), Windows gives that:
+            // it is given plain where that names the same file (plain_of), and else as it is, `\`
+            // and all.
+            let plain = plain_prefix{ path = full }
+            let mut lead: usize = 0
+            let mut from: usize = 0
+            if plain.skip != 0 {
+                if same_plain{ &proc, path = full, plain } {
+                    from = plain.skip
+                    if plain.unc { lead = 2 }
+                } else {
+                    return utf8_of{ &proc, s = full }
+                }
+            } else if is_device_path{ path = full } {
+                // A prefix that can't go (`\\?\Volume{...}\`, `\\?\GLOBALROOT\`): as Windows gave
+                // it, `\` and all, since `//?/` isn't a verbatim path.
+                return utf8_of{ &proc, s = full }
+            }
+            let rest = utf8_of{ &proc, s = full[from..] }
+            if rest.len == 0 { return "" }
+            let mut path = rest
+            if lead != 0 {
+                let p = c_malloc{ &proc, size = rest.len + 2 } ifnull { return "" }
+                path = @slice(p, rest.len + 2)
+                path[0] = '/'
+                path[1] = '/'
+                slice::copy(u8){ dst = path[2..], src = rest }
+                c_free{ &proc, p = rest.ptr }
+            }
             let mut i: usize = 0
             while i < path.len {
                 if path[i] == '\\' { path[i] = '/' }
                 i = i + 1
             }
             return path
+        }
+
+        // Whether `path`, which Win32 gave back with the prefix `plain` says it has, names the same
+        // file without it (plain_of, for proc).
+        fn same_plain { mut proc: Proc, path: []u16, plain: Plain } -> bool {
+            let lead: usize = if plain.unc { 2 } else { 0 }
+            let len = lead + path.len - plain.skip
+            let mem = c_malloc{ &proc, size = (2 * len + 2) * 2 } ifnull { return false }
+            defer c_free{ &proc, p = mem }
+            let all = @slice(@cast(*mut u16, mem), 2 * len + 2)
+            let text = all[..len + 1]
+            let full = all[len + 1..]
+            for i in 0..lead { text[i] = 92 }
+            _ = copy_wide{ from = path[plain.skip..], into = text[lead..] }
+            text[len] = 0
+            let k = full_path_name{ &proc, name = text.ptr, size = @as(u32, full.len), buf = full.ptr, file_part = null }
+            return @as(usize, k) == len and wide_starts{ s = full, with = text[..len] }
         }
 
         // s as UTF-8, in memory from malloc: empty if it can't be converted.
@@ -2090,13 +2182,44 @@ namespace std {
         }
 
         // A path for a file call: `path`, which isn't empty, as UTF-16 with a zero after it and room
-        // for two units more (dir_open's `\*`). It is in the caller's `small`, SMALL_PATH units, when
-        // it fits there, as most paths do, and else in memory from malloc; the caller gives it to
-        // free_wide when done. No frame has room for the longest path Windows takes, 64 KiB: a
-        // thread's stack stays committed at the deepest it has been, so such a frame would stay with
-        // every thread that ever touched a file. Fails with too_long for a path longer than Windows
-        // takes, or one that isn't UTF-8.
+        // for two units more (dir_open's `\*`), as Win32 is to be given it (below). It is in the
+        // caller's `small`, SMALL_PATH units, when it fits there, as most paths do, and else in
+        // memory from malloc; the caller gives it to free_wide when done. No frame has room for the
+        // longest path Windows takes, 64 KiB: a thread's stack stays committed at the deepest it has
+        // been, so such a frame would stay with every thread that ever touched a file. Fails with
+        // too_long for a path longer than Windows takes, or one that isn't UTF-8.
+        //
+        // Long paths. Win32 refuses a path of MAX_PATH (260) units or more, and a directory to
+        // create of 248 or more, unless the program is long-path aware (a manifest and the
+        // LongPathsEnabled key), which std doesn't count on; a verbatim path, `\\?\` before it,
+        // reaches any length, but Win32 doesn't normalize it. So a path whose full form has
+        // VERBATIM_FROM (248) units or more goes as a verbatim one, of that full form: what
+        // GetFullPathNameW makes of it, which is just what Win32 makes of a path before handing it
+        // to the kernel (`/` as `\`, `.` and `..` gone, separators collapsed, a relative or
+        // drive-relative path joined to its working directory, a trailing dot or space of a part
+        // dropped as Win32 drops it), so the verbatim path names what the plain one would have:
+        // `\\?\C:\x` for `C:\x`, `\\?\UNC\host\share\x` for `\\host\share\x`. Anything shorter goes as
+        // the caller wrote it, as it always has: whatever it names (a device's name, a trailing dot)
+        // is Win32's to decide, as before; a path that was long only before GetFullPathNameW
+        // shortened it goes as that full form, unless that is a device's (`\\.\NUL`): a long path
+        // never reached one, and goes as written, to fail as it always has. A path that starts with `\\?\`, `\\.\` or `\??\` already is left alone. One
+        // threshold for every call, files and directories alike: 248 keeps CreateDirectoryW's
+        // limit and dir_open's `\*` under MAX_PATH.
         fn wide_path { mut fs: Fs, path: []u8, small: []mut u16 } -> fs::Error![]mut u16 {
+            return wide_path_for{ &fs, path, small, search = false }
+        }
+
+        // A directory's search for dir_open, as wide_path gives a path: the path and `\*`, or `*`
+        // after a separator it ends in (a `\\?\` path takes neither `/` nor two separators in a row
+        // as one); a drive alone (`C:`) is its working directory, whose entries `C:*` names (`C:\*`
+        // would be its root's). The whole search is made full, not the path alone: Win32 drops a
+        // trailing space only from a path's last part, so `x\bar \*` lists `bar `, where `bar \*`
+        // after `bar ` made full would list `bar`.
+        fn wide_search { mut fs: Fs, path: []u8, small: []mut u16 } -> fs::Error![]mut u16 {
+            return wide_path_for{ &fs, path, small, search = true }
+        }
+
+        fn wide_path_for { mut fs: Fs, path: []u8, small: []mut u16, search: bool } -> fs::Error![]mut u16 {
             if path.len > 3 * LONGEST_PATH { return too_long{} }       // a unit is at most 3 bytes
             let cap = path.len + 3                                      // a unit is at least 1 byte
             let mut buf = small
@@ -2111,8 +2234,167 @@ namespace std {
                 free_wide{ &fs, wide = buf }
                 return too_long{}
             }
-            buf[@as(usize, n)] = 0
-            return buf
+            let mut units = @as(usize, n)
+            if search {
+                if buf[units - 1] != 47 and buf[units - 1] != 92 and buf[units - 1] != 58 {
+                    buf[units] = 92
+                    units = units + 1
+                }
+                buf[units] = 42
+                units = units + 1
+            }
+            buf[units] = 0
+            let wide = buf[..units]
+            if is_device_path{ path = wide } or (units < VERBATIM_FROM and is_full_path{ path = wide }) { return buf }
+
+            // Its full form, on the stack when it fits, as it does for a short relative path.
+            let mut stack: [SMALL_PATH]u16
+            let mut full = stack[..]
+            let mut big: ?*mut u8 = null
+            defer {
+                if let b = big { fs_free{ &fs, p = b } }
+            }
+            let mut k: usize = 0
+            while true {
+                let got = GetFullPathNameW{ &fs, name = buf.ptr, size = @as(u32, full.len), buf = full.ptr, part = null }
+                // Win32 can't make it full either: it goes as it is, and fails as it always has.
+                if got == 0 { return buf }
+                if @as(usize, got) < full.len {
+                    k = @as(usize, got)
+                    break
+                }
+                // Too small: got is the size it needs, its zero included.
+                if let b = big { fs_free{ &fs, p = b } }
+                big = null
+                let b = fs_malloc{ &fs, size = @as(usize, got) * 2 } ifnull {
+                    free_wide{ &fs, wide = buf }
+                    return out_of_memory_for_files{}
+                }
+                big = b
+                full = @slice(@cast(*mut u16, b), @as(usize, got))
+            }
+            // Short in full, it goes as it was written; long only as written, as its full form,
+            // unless that is a device's, which a long path never reached (it fails as before).
+            if k < VERBATIM_FROM and (units < VERBATIM_FROM or is_device_path{ path = full[..k] }) { return buf }
+            if k + VERBATIM_EXTRA > LONGEST_PATH {
+                free_wide{ &fs, wide = buf }
+                return too_long{}
+            }
+            // The verbatim (or, for one GetFullPathNameW shortened, the full) path, with dir_open's
+            // two units after its zero: in `small` when it fits there, else from malloc, at least
+            // SMALL_PATH + 1 units so that free_wide frees it.
+            let need = k + VERBATIM_EXTRA + 3
+            let mut out = small
+            if need <= small.len {
+                out = small[..need]
+            } else {
+                let size = @max(need, SMALL_PATH + 1)
+                let b = fs_malloc{ &fs, size = size * 2 } ifnull {
+                    free_wide{ &fs, wide = buf }
+                    return out_of_memory_for_files{}
+                }
+                out = @slice(@cast(*mut u16, b), size)
+            }
+            if buf.len > SMALL_PATH { free_wide{ &fs, wide = buf } }
+            let m = if k < VERBATIM_FROM { copy_wide{ from = full[..k], into = out } } else { verbatim_into{ full = full[..k], into = out } }
+            out[m] = 0
+            return out
+        }
+
+        // Paths whose full form has this many UTF-16 units or more go to Win32 as verbatim ones
+        // (wide_path), and the most units that makes them longer: `\\?\UNC\` for `\\`.
+        const VERBATIM_FROM: usize = 248
+        const VERBATIM_EXTRA: usize = 6
+
+        // Whether `path` starts with a device's or verbatim prefix, which Win32 doesn't make full:
+        // `\\?\` or `\\.\` (either separator), or the kernel's `\??\`.
+        fn is_device_path { path: []u16 } -> bool {
+            if path.len < 4 { return false }
+            if path[0] == 92 and path[1] == 63 and path[2] == 63 and path[3] == 92 { return true }
+            return is_wide_sep{ c = path[0] } and is_wide_sep{ c = path[1] } and (path[2] == 63 or path[2] == 46) and is_wide_sep{ c = path[3] }
+        }
+
+        // Whether `path` is full already, a drive's root (`C:\`, `C:/`) or a share's (two
+        // separators) before it, so that Win32's making it full can't make it longer.
+        fn is_full_path { path: []u16 } -> bool {
+            if path.len >= 2 and is_wide_sep{ c = path[0] } and is_wide_sep{ c = path[1] } { return true }
+            return path.len >= 3 and path[1] == 58 and is_wide_sep{ c = path[2] }
+        }
+
+        fn is_wide_sep { c: u16 } -> bool { return c == 47 or c == 92 }
+
+        // `from` into `into`, which has room for it: how many units.
+        fn copy_wide { from: []u16, into: []mut u16 } -> usize {
+            for c at i in from { into[i] = c }
+            return from.len
+        }
+
+        // The verbatim form of `full`, a full path as GetFullPathNameW gives it, into `into`, which
+        // has room for VERBATIM_EXTRA units more than it: `\\?\` before a drive's (`C:\x`), and
+        // `\\?\UNC\` in place of a share's `\\` (`\\host\share\x`); a device's (`\\.\NUL`) and any
+        // other as it is. How many units.
+        fn verbatim_into { full: []u16, into: []mut u16 } -> usize {
+            if is_device_path{ path = full } or full.len < 2 { return copy_wide{ from = full, into } }
+            let unc = is_wide_sep{ c = full[0] } and is_wide_sep{ c = full[1] }
+            if not unc and not (full[1] == 58) { return copy_wide{ from = full, into } }
+            let rest = if unc { full[2..] } else { full }
+            let lead: usize = if unc { 8 } else { 4 }
+            let mut i: usize = 0
+            while i < rest.len {
+                into[lead + i] = rest[i]
+                i = i + 1
+            }
+            let prefix: [8]u16 = [92, 92, 63, 92, 85, 78, 67, 92]       // `\\?\UNC\`
+            for j in 0..lead { into[j] = prefix[j] }
+            return lead + rest.len
+        }
+
+        // How much of `path`, which Win32 gave back (GetFinalPathNameByHandleW,
+        // GetCurrentDirectoryW, GetModuleFileNameW), to leave out so that it reads as the plain path
+        // a caller writes: `\\?\` of `\\?\C:\x` (skip 4), and `\\?\UNC\` of `\\?\UNC\host\share\x`,
+        // for which `\\` goes before the rest (skip 8, unc). Nothing where it has neither.
+        struct Plain { skip: usize, unc: bool }
+
+        fn plain_prefix { path: []u16 } -> Plain {
+            let unc: [8]u16 = [92, 92, 63, 92, 85, 78, 67, 92]
+            if path.len > 8 and wide_starts_nocase{ s = path, with = unc[..] } { return Plain{ skip = 8, unc = true } }
+            if path.len >= 6 and path[0] == 92 and path[1] == 92 and path[2] == 63 and path[3] == 92 and path[5] == 58 and is_wide_letter{ c = path[4] } {
+                return Plain{ skip = 4, unc = false }
+            }
+            return Plain{ skip = 0, unc = false }
+        }
+
+        fn is_wide_letter { c: u16 } -> bool { return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
+
+        // Whether s starts with `with`, ASCII letters in either case.
+        fn wide_starts_nocase { s: []u16, with: []u16 } -> bool {
+            if s.len < with.len { return false }
+            for c at i in with {
+                let a = if s[i] >= 97 and s[i] <= 122 { s[i] - 32 } else { s[i] }
+                if a != c { return false }
+            }
+            return true
+        }
+
+        // Plain_prefix's of `path`, Win32's, only where the plain path names what the verbatim one
+        // does: Win32 makes it full (GetFullPathNameW) to itself. One with a part ending in a dot
+        // or a space, or a device's name, which Win32 would read otherwise, keeps its prefix.
+        fn plain_of { mut fs: Fs, path: []u16 } -> Plain {
+            let p = plain_prefix{ path }
+            if p.skip == 0 { return p }
+            let lead: usize = if p.unc { 2 } else { 0 }
+            let len = lead + path.len - p.skip
+            let mem = fs_malloc{ &fs, size = (2 * len + 2) * 2 } ifnull { return Plain{ skip = 0, unc = false } }
+            defer fs_free{ &fs, p = mem }
+            let all = @slice(@cast(*mut u16, mem), 2 * len + 2)
+            let plain = all[..len + 1]
+            let full = all[len + 1..]
+            for i in 0..lead { plain[i] = 92 }
+            _ = copy_wide{ from = path[p.skip..], into = plain[lead..] }
+            plain[len] = 0
+            let k = GetFullPathNameW{ &fs, name = plain.ptr, size = @as(u32, full.len), buf = full.ptr, part = null }
+            if @as(usize, k) != len or not wide_starts{ s = full, with = plain[..len] } { return Plain{ skip = 0, unc = false } }
+            return p
         }
 
         // Frees what wide_path took from malloc, which is a path longer than SMALL_PATH holds.

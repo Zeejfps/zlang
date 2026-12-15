@@ -772,9 +772,9 @@ Every agent has a mode, and the mode can change at any time:
   `. _ / : @ + = -`, whose first word is no `NAME=value` nor an option (any other allows only
   itself; Codex's is its shell's whole line); an edit, by any edit tool, whose every file (a
   rename's both) is in an approved file's folder with its extension (`DIR/*.EXT`, or `DIR/*`),
-  and only for files inside the thread's slot with no `.`, `..` or empty part, no part ending in
-  `.` or a space, and a path shorter than 248 bytes (`\` a separator on Windows only, case
-  ignored there); an MCP or other tool, by its name. These are once only:
+  and only for files inside the thread's slot with no `.`, `..` or empty part and no part ending
+  in `.` or a space, of any length (`\` a separator on Windows only, case ignored there); an MCP
+  or other tool, by its name. These are once only:
   a plan, a sub-agent's request (Claude's `agent_id`, another Codex thread or turn), an MCP form
   that names no tool, Codex's input to a running command, its `humanCommand`, a network host, and
   a file change asking for a root. The server answers what a rule allows itself (`rule`). The

@@ -36,10 +36,10 @@
 //   as an approved file and has the same extension: `C:\work\a\notes.txt` gives
 //   `C:/work/a/*.txt`; a file without an extension gives `DIR/*`. Only files the server can place
 //   are taken: inside the thread's folder (its slot), named with no `.`, `..` or empty part, no
-//   part ending in `.` or a space and no `:` past it, shorter than PATH_MOST, `\` read as `/` on
+//   part ending in `.` or a space and no `:` past it, of any length, `\` read as `/` on
 //   Windows only (elsewhere a path with `\` isn't taken), the folder compared without case on
-//   Windows. A start of the path counts as not there yet only where its folder, listed, hasn't
-//   its name (resolve_there). Nor is one that a link leads out of the slot: the
+//   Windows. A start of the path counts as not there yet only where nothing is at it, not even a
+//   link whose target is gone, as a look that follows no link finds (resolve_there). Nor is one that a link leads out of the slot: the
 //   part of its path that is there, and the slot, are taken as they really are, every link on the
 //   way followed (fs::resolve), so a file in a folder that is a link made in the slot to one
 //   outside it, or a file that is itself a link, is outside where it leads. An edit with any
@@ -182,15 +182,13 @@ namespace approval {
         return false
     }
 
-    // The longest path the server tells the place of: Windows writes a longer one where a path as
-    // written can't be resolved (a `\\?\\` path), so where it is isn't what the server sees.
-    const PATH_MOST: usize = 247
-
-    // Whether the server can tell where `path` is: shorter than PATH_MOST, and no part of it ends in
-    // `.` or a space (Windows drops them, and resolving such a path fails as if it weren't there),
-    // `.` and `..` aside, which write_path_pattern refuses.
+    // Whether the server can tell where `path` is: no part of it ends in `.` or a space (Windows
+    // drops them, and resolving such a path fails as if it weren't there), `.` and `..` aside,
+    // which write_path_pattern refuses. Any length: std hands Windows a path past MAX_PATH as the
+    // verbatim path of what Win32 makes of it (GetFullPathNameW), and resolves it to a plain one,
+    // so the server places a long path where Win32, and the agents' runtimes, which make it
+    // verbatim the same way, write it.
     fn is_plain_path { path: []u8, windows: bool } -> bool {
-        if path.len > PATH_MOST { return false }
         let mut from: usize = 0
         for i in 0..path.len + 1 {
             if i < path.len and path[i] != '/' and not (windows and path[i] == '\\') { continue }
@@ -301,14 +299,14 @@ namespace approval {
 
     // The longest start of `path` that is there, resolved (fs::resolve: every link followed), from
     // `heap`: a file that isn't there yet is in the folder it is to be in. A start counts as not
-    // there only where the folder it is in, listed, hasn't its name (a path Windows can't resolve
-    // as written fails as not found too); null where it can't be told.
+    // there only where nothing is at it (is_unlisted: a link whose target is gone resolves as not
+    // found, but is there); null where it can't be told.
     fn resolve_there { mut fs: Fs, mut heap: heap::Heap, path: []u8, windows: bool } -> ?[]mut u8 {
         let mut end = path.len
         while end > 0 {
             let real = fs::resolve{ &fs, &heap, realloc = heap::alloc, path = path[..end] } iferr err{ error } {
                 if not (error is fs::not_found | fs::not_directory) { return null }
-                // Not there: the folder it is in, which must list no such name.
+                // Not there: nothing, not even a link, may be at it.
                 let mut name = end
                 while name > 0 and path[name - 1] != '/' and not (windows and path[name - 1] == '\\') { name = name - 1 }
                 let mut parent = name
@@ -322,14 +320,22 @@ namespace approval {
         return null
     }
 
-    // Whether folder `dir` has no entry `name` (case aside on Windows), or isn't there itself.
+    // Whether nothing is at `name` in folder `dir`, nor `dir` itself: fs::get_kind of the path, which
+    // doesn't follow a link, finds nothing (not_found, or not_directory where a part of it is no
+    // folder). Anything else is there: a link whose target is gone, and what get_kind can't tell.
+    // The system finds the name as it finds any file, so a name of another case (`Älink` for
+    // `älink`, in any script) or a short 8.3 name (`AVERYV~1`) finds what is there, as comparing
+    // names against the folder's listing wouldn't.
     fn is_unlisted { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8, windows: bool } -> bool {
-        let entries = fs::list_entries{ &fs, &heap, realloc = heap::alloc, path = dir } iferr err{ error } {
-            return error is fs::not_found | fs::not_directory
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ &b }
+        utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { return false }
+        return match fs::get_kind{ &fs, path = utf8::view{ b }.bytes } {
+            ok => { false }
+            fs::not_found => { true }
+            fs::not_directory => { true }
+            else => { false }
         }
-        defer fs::free_entries{ &heap, realloc = heap::alloc, entries }
-        for e in entries { if is_same_pattern{ a = e.name, b = name, windows } { return false } }
-        return true
     }
 
     // Whether the resolved path `real` is the folder `root` or in it: `/` between their parts, as

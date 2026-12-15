@@ -1,0 +1,217 @@
+// Started with the case's tmp directory, it copies itself below a long path and starts the copy
+// twice (CASE says what for); the copy, started with `child` or `cwd`, its working directory
+// and what it should find there, does the work and prints what it found.
+
+use std::{Args, Fs, Io, Proc, alloc, arena, fs, io, proc, slice, utf8}
+
+// Writes `n` of `byte` after `at`'s bytes into `into`, with a `/` between. Returns the new length.
+fn add_part { into: []mut u8, at: usize, byte: u8, n: usize } -> usize {
+    into[at] = '/'
+    let mut i: usize = 0
+    while i < n {
+        into[at + 1 + i] = byte
+        i = i + 1
+    }
+    return at + 1 + n
+}
+
+fn starts { s: []u8, with: []u8 } -> bool {
+    return s.len >= with.len and s[..with.len] == with
+}
+
+// `a` and `b` are the same path, `/` and `\` alike.
+fn same_path { a: []u8, b: []u8 } -> bool {
+    if a.len != b.len { return false }
+    for c at i in a {
+        let x = if c == '\\' { '/' } else { c }
+        let y = if b[i] == '\\' { '/' } else { b[i] }
+        if x != y { return false }
+    }
+    return true
+}
+
+// The copy's work in its working directory, whose path is `cwd`: a relative path made long.
+fn child { mut io: Io, mut fs: Fs, mut proc: Proc, cwd: []u8 } -> i32 {
+    let mut mem: [65536]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    // rrr.../sss.../f.txt: 107 bytes, past 300 in full.
+    let mut rel: [256]u8
+    let mut i: usize = 0
+    while i < 40 { rel[i] = 'r'; i = i + 1 }
+    let mut n = add_part{ into = rel[..], at = 40, byte = 's', n = 60 }
+    let dir = rel[..40]
+    let sub = rel[..n]
+    n = add_part{ into = rel[..], at = n, byte = 'f', n = 1 }
+    slice::copy(u8){ dst = rel[n..n + 4], src = ".txt" }
+    let file = rel[..n + 4]
+    let full = fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = file } iferr { return 1 }
+    io::print_fmt{ &io, text = @fmt("relative {}\n", full.len > 300 and same_path{ a = full[..cwd.len], b = cwd }) }
+    fs::make_dir{ &fs, path = dir } iferr { return 2 }
+    fs::make_dir{ &fs, path = sub } iferr { return 3 }
+    _ = fs::write_all{ &fs, path = file, bytes = "dots" } iferr { return 4 }
+    let size = fs::size{ &fs, path = file } iferr { return 5 }
+    let text: []u8 = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file } iferr { return 6 }
+    io::print_fmt{ &io, text = @fmt("made {} {}\n", size, text) }
+    let names = fs::list{ &fs, &heap, realloc = arena::alloc, path = sub } iferr { return 7 }
+    io::print_fmt{ &io, text = @fmt("listed {} {}\n", names.len, names[0]) }
+    let real: []u8 = fs::resolve{ &fs, &heap, realloc = arena::alloc, path = file } iferr { return 8 }
+    io::print_fmt{ &io, text = @fmt("resolved {}\n", real.len > 300 and not starts{ s = real, with = "//?/" } and starts{ s = real[real.len - 6..], with = "/f.txt" }) }
+    fs::remove{ &fs, path = file } iferr { return 9 }
+    fs::remove_dir{ &fs, path = sub } iferr { return 10 }
+    fs::remove_dir{ &fs, path = dir } iferr { return 11 }
+    let exe = proc::exe_path{ &proc }
+    io::print_fmt{ &io, text = @fmt("exe plain {}\n", exe.len > 300 and not starts{ s = exe, with = "//?/" } and not starts{ s = exe, with = "\\\\?\\" } and starts{ s = exe[exe.len - 10..], with = "/child.exe" }) }
+    return 0
+}
+
+// The copy started in a working directory given as a verbatim path: it finds it plain.
+fn cwd_plain { mut io: Io, mut fs: Fs, cwd: []u8 } -> i32 {
+    let mut mem: [65536]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let here: []u8 = fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "x" } iferr { return 1 }
+    io::print_fmt{ &io, text = @fmt("cwd plain {}\n", here.len == cwd.len + 2 and same_path{ a = here[..cwd.len], b = cwd }) }
+    return 0
+}
+
+// The copy started by a path it was asked to keep: its own path's last part, as exe_path gives it.
+fn exe_name { mut io: Io, mut proc: Proc } -> i32 {
+    let exe = proc::exe_path{ &proc }
+    let mut at = exe.len
+    while at > 0 and exe[at - 1] != '/' and exe[at - 1] != '\\' { at = at - 1 }
+    io::print_fmt{ &io, text = @fmt("exe {}\n", exe[at..]) }
+    return 0
+}
+
+// The copy started in a folder named by the drive's volume (`\\?\Volume{...}\`), which has no plain
+// spelling: a relative path made absolute from it (make_absolute) keeps that prefix, `\` and all,
+// joined by `\`, and a file written by it is the file the relative path reads.
+fn on_volume { mut io: Io, mut fs: Fs } -> i32 {
+    let mut mem: [65536]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let full: []u8 = fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = "sub/f.txt" } iferr { return 1 }
+    let ok_form = starts{ s = full, with = "\\\\?\\Volume{" } and not has_slash{ s = full } and starts{ s = full[full.len - 10..], with = "\\sub\\f.txt" }
+    fs::make_dir{ &fs, path = "sub" } iferr { return 2 }
+    let wrote = match fs::write_all{ &fs, path = full, bytes = "vol" } { ok => { true } else => { false } }
+    let text: []u8 = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = "sub/f.txt" } iferr { "" }
+    io::print_fmt{ &io, text = @fmt("volume cwd {}\n", ok_form and wrote and text == "vol") }
+    fs::remove{ &fs, path = "sub/f.txt" } iferr {}
+    fs::remove_dir{ &fs, path = "sub" } iferr { return 3 }
+    return 0
+}
+
+fn has_slash { s: []u8 } -> bool {
+    for c in s { if c == '/' { return true } }
+    return false
+}
+
+// The volume of the drive `path` is on, as mountvol says it (`\\?\Volume{...}\`), from the heap;
+// empty if it won't say.
+fn volume_of { mut proc: Proc, mut heap: arena::Arena, path: []u8 } -> []u8 {
+    let mut drive: [3]u8 = [path[0], ':', '\\']
+    let mut child = proc::spawn{ &proc, argv = ["mountvol", drive[..], "/L"], options = proc::Options{ stdout = proc::Stdio::pipe, .. } } iferr { return "" }
+    let r = child.stdout ifnull { return "" }
+    let out = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 4096 } iferr { return "" }
+    let mut total: usize = 0
+    while total < out.len {
+        let n = proc::read{ &proc, pipe = r, into = out[total..] } iferr { 0 }
+        if n == 0 { break }
+        total = total + n
+    }
+    _ = proc::wait{ &proc, &child } iferr { -1 }
+    let text = out[..total]
+    let mut i: usize = 0
+    while i + 4 < text.len and not starts{ s = text[i..], with = "\\\\?\\" } { i = i + 1 }
+    let mut end = i
+    while end < text.len and text[end] != '\r' and text[end] != '\n' and text[end] != ' ' { end = end + 1 }
+    if end <= i or text[end - 1] != '\\' { return "" }
+    return text[i..end]
+}
+
+// a, b and c, with `\\` for each `/`, from the heap; null without room.
+fn glue { mut heap: arena::Arena, a: []u8, b: []u8, c: []u8 } -> ?[]u8 {
+    let out = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = a.len + b.len + c.len } iferr { return null }
+    slice::copy(u8){ dst = out[..a.len], src = a }
+    slice::copy(u8){ dst = out[a.len..a.len + b.len], src = b }
+    slice::copy(u8){ dst = out[a.len + b.len..], src = c }
+    for &ch in out { if ch == '/' { ch = '\\' } }
+    return out
+}
+
+fn run { mut io: Io, mut proc: Proc, argv: [][]u8, dir: []u8 } {
+    let mut child = proc::spawn{ &proc, argv, options = proc::Options{ dir, .. } } iferr {
+        io::write{ &io, to = io::Stream::out, bytes = "spawn failed\n" }
+        return
+    }
+    let code = proc::wait{ &proc, &child } iferr { -1 }
+    io::print_fmt{ &io, text = @fmt("exit {}\n", code) }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut proc: Proc, args: Args } -> i32 {
+    if args.len == 2 and args[0] == "child" { return child{ &io, &fs, &proc, cwd = args[1] } }
+    if args.len == 2 and args[0] == "cwd" { return cwd_plain{ &io, &fs, cwd = args[1] } }
+    if args.len == 1 and args[0] == "exe" { return exe_name{ &io, &proc } }
+    if args.len == 1 and args[0] == "volume" { return on_volume{ &io, &fs } }
+    let mut mem: [1 << 22]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let tmp = args[0]
+    if tmp.len > 200 { return 20 }
+    // The working directory, 230 bytes; and the copy's, past 300.
+    let mut work: [512]u8
+    slice::copy(u8){ dst = work[..tmp.len], src = tmp }
+    let w = add_part{ into = work[..], at = tmp.len, byte = 'w', n = 230 - tmp.len - 1 }
+    fs::make_dir{ &fs, path = work[..w] } iferr { return 21 }
+    let mut deep: [512]u8
+    slice::copy(u8){ dst = deep[..tmp.len], src = tmp }
+    let mut d = add_part{ into = deep[..], at = tmp.len, byte = 'a', n = 200 - tmp.len - 1 }
+    let first = d
+    d = add_part{ into = deep[..], at = d, byte = 'b', n = 120 }
+    let second = d
+    fs::make_dir{ &fs, path = deep[..first] } iferr { return 22 }
+    fs::make_dir{ &fs, path = deep[..second] } iferr { return 23 }
+    let mut eb = utf8::builder{ realloc = arena::alloc, &heap }
+    utf8::push_fmt{ b = &eb, text = @fmt("{}/child.exe", deep[..second]) } iferr { return 24 }
+    let exe = utf8::view{ b = eb }.bytes
+    let bytes: []u8 = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = proc::exe_path{ &proc } } iferr { return 25 }
+    _ = fs::write_all{ &fs, path = exe, bytes } iferr { return 26 }
+
+    run{ &io, &proc, argv = [exe, "child", work[..w]], dir = work[..w] }
+    // The working directory as a verbatim path, `\` for each `/`.
+    let mut vbuf: [512]u8
+    slice::copy(u8){ dst = vbuf[..4], src = "\\\\?\\" }
+    slice::copy(u8){ dst = vbuf[4..4 + w], src = work[..w] }
+    for &c in vbuf[..4 + w] { if c == '/' { c = '\\' } }
+    let verbatim = vbuf[..4 + w]
+    run{ &io, &proc, argv = [exe, "cwd", work[..w]], dir = verbatim }
+
+    // `thing.exe.` beside `thing.exe`, a text file, the first by a verbatim path, which is the only
+    // way to make one: started by its verbatim path, it is the one that runs, never `thing.exe`
+    // (Windows names it `thing.exe` to itself, GetModuleFileNameW).
+    let dotted = glue{ &heap, a = "\\\\?\\", b = deep[..second], c = "\\thing.exe." } ifnull { return 40 }
+    let mut pb = utf8::builder{ realloc = arena::alloc, &heap }
+    utf8::push_fmt{ b = &pb, text = @fmt("{}/thing.exe", deep[..second]) } iferr { return 41 }
+    let thing = utf8::view{ b = pb }.bytes
+    _ = fs::write_all{ &fs, path = thing, bytes = "not a program" } iferr { return 42 }
+    _ = fs::write_all{ &fs, path = dotted, bytes } iferr { return 43 }
+    run{ &io, &proc, argv = [dotted, "exe"], dir = "" }
+    fs::remove{ &fs, path = dotted } iferr { return 44 }
+    fs::remove{ &fs, path = thing } iferr { return 45 }
+
+    // The copy in the working directory by its drive's volume. (Started by such a path itself,
+    // CreateProcessW refuses it, ERROR_INVALID_PARAMETER.)
+    let volume = volume_of{ &proc, &heap, path = tmp }
+    if volume.len == 0 { return 46 }
+    // A short folder: by the volume's name, the long one would be past MAX_PATH.
+    let short = glue{ &heap, a = tmp, b = "/v", c = "" } ifnull { return 48 }
+    fs::make_dir{ &fs, path = short } iferr { return 49 }
+    let vwork = glue{ &heap, a = volume, b = short[3..], c = "" } ifnull { return 50 }
+    run{ &io, &proc, argv = [exe, "volume"], dir = vwork }
+    fs::remove_dir{ &fs, path = short } iferr { return 51 }
+
+    fs::remove{ &fs, path = exe } iferr { return 28 }
+    fs::remove_dir{ &fs, path = deep[..second] } iferr { return 29 }
+    fs::remove_dir{ &fs, path = deep[..first] } iferr { return 30 }
+    fs::remove_dir{ &fs, path = work[..w] } iferr { return 31 }
+    let left = fs::list{ &fs, &heap, realloc = arena::alloc, path = tmp } iferr { return 32 }
+    io::print_fmt{ &io, text = @fmt("left {}\n", left.len) }
+    return 0
+}

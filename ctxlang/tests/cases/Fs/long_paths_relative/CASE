@@ -1,0 +1,31 @@
+// A relative path that its working directory makes long, from a program started from a long
+// path (spec §17, fs and proc; std/os/windows/os.ctx, wide_path). The program copies itself
+// to a directory more than 300 bytes deep and starts the copy, which CreateProcessW reaches by
+// its verbatim path, in a working directory of 230 bytes, the most Windows lets a working
+// directory be is under MAX_PATH; the copy makes, writes, reads, lists, resolves and removes
+// a file and a directory by a relative path whose full form is past 300 bytes, and finds its
+// own path (exe_path) plain. Started again in the same directory given as a verbatim path
+// (`\\?\`), it finds its working directory plain (make_absolute). Started by a verbatim path to
+// `thing.exe.` beside `thing.exe`, a text file, it is `thing.exe.` that runs (Windows calls it
+// `thing.exe` to itself). Started in a folder named by the drive's volume (`\\?\Volume{...}\`,
+// mountvol's), which has no plain spelling, a relative path made absolute keeps that prefix,
+// joined by `\`, and names the file the relative path does. tmp is empty at the end.
+//# only: windows: verbatim paths, and MAX_PATH, are Windows'
+//# make dir tmp
+//# program: main.ctx
+//# args: {dir}/tmp
+//# interp: cannot run
+//# stdout:
+//| relative true
+//| made 4 dots
+//| listed 1 f.txt
+//| resolved true
+//| exe plain true
+//| exit 0
+//| cwd plain true
+//| exit 0
+//| exe thing.exe
+//| exit 0
+//| volume cwd true
+//| exit 0
+//| left 0

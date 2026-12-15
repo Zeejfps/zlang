@@ -630,7 +630,7 @@ namespace approval_tests {
     // anything but an ask that names a root or an edit of the programs' own settings or git's;
     // Auto-edit an edit whose every file is inside the slot (a rename's both), as written and as
     // it really is, through no link out of it, a dangling one neither, no part ending in `.` or a
-    // space, no path too long for the server to tell where it is, and none of the programs' own;
+    // space, of any length (long_paths_are_placed_as_any_other), and none of the programs' own;
     // Ask and Plan nothing; and nothing held.
     #test
     fn each_mode_allows_what_it_does_not_ask_for { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
@@ -681,17 +681,11 @@ namespace approval_tests {
             @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::full, paths = paths[..], cwd = slot, windows })
         }
         @expect(&t, approval::is_own_config{ name = ".Claude.. " } and not approval::is_own_config{ name = ".claudex" } and not approval::is_own_config{ name = "git" })
-        // A part ending in `.` or a space, and a path too long to tell: not by Auto-edit.
+        // A part ending in `.` or a space: not by Auto-edit.
         for odd in ["sub./x.txt", "sub /x.txt", "x.txt.", "x.txt "] {
             let paths: [1][]u8 = [try join{ heap = &h, a = slot, b = odd }]
             @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = paths[..], cwd = slot, windows })
         }
-        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try utf8::push_fmt{ b = &lb, text = @fmt("{}/", slot) }
-        while lb.bytes.len < 250 { try list::push{ list = &lb.bytes, item = 'd' } }
-        try utf8::push_fmt{ b = &lb, text = @fmt("/x.txt") }
-        let long: [1][]u8 = [utf8::view{ b = lb }.bytes]
-        @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = long[..], cwd = slot, windows })
         // Through a link out of the slot, and through one whose folder is gone (a dangling link,
         // which resolves as not there, though the slot lists it): not by Auto-edit.
         let link = try join{ heap = &h, a = slot, b = "out" }
@@ -713,6 +707,139 @@ namespace approval_tests {
         @expect(&t, approval::is_unlisted{ &fs, heap = &h, dir = slot, name = "nothing", windows } and not approval::is_unlisted{ &fs, heap = &h, dir = slot, name = "dangling", windows })
     }
 
+
+    // Paths past 248 and 260 bytes, as a pnpm project's are, placed as any other's (std hands
+    // Windows a long path as a verbatim one, and resolves it plain): inside the slot, a file in a
+    // long folder that is there and one in a long folder not made yet are Auto-edit's, and Full's;
+    // a long one with a part ending in `.`, or in a long folder named `.git`, isn't; nor is one
+    // through a link out of the slot, in folders made and not made yet. In the system's
+    // temporary folder.
+    #test
+    fn long_paths_are_placed_as_any_other { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let mut h = heap::new{ &mem }
+        let temp: []u8 = if windows { proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" } } else { proc::env{ &proc, name = "TMPDIR" } ifnull { "/tmp" } }
+        let base = try join{ heap = &h, a = temp, b = "zultree_long_approval" }
+        slot_tests::remove_tree{ &fs, &mem, dir = base }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = base }
+        let slot = try join{ heap = &h, a = base, b = "slot" }
+        let outside = try join{ heap = &h, a = base, b = "outside" }
+        try fs::make_dir{ &fs, path = base }
+        try fs::make_dir{ &fs, path = slot }
+        try fs::make_dir{ &fs, path = outside }
+        let d = try repeated{ heap = &h, byte = 'd', n = 150 }
+        let e = try repeated{ heap = &h, byte = 'e', n = 150 }
+        let deep = try join{ heap = &h, a = try join{ heap = &h, a = slot, b = d }, b = e }
+        @require(&t, deep.len > 300)
+        try fs::make_dir{ &fs, path = deep[..slot.len + 151] }
+        try fs::make_dir{ &fs, path = deep }
+        let in_long: [2][]u8 = [try join{ heap = &h, a = deep, b = "x.txt" }, try join{ heap = &h, a = try join{ heap = &h, a = deep, b = "new" }, b = "y.txt" }]
+        @expect(&t, try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = in_long[..], cwd = slot, windows })
+        @expect(&t, try allows_edit{ &fs, &mem, mode = proto::Mode::full, paths = in_long[..], cwd = slot, windows })
+        let long_odd: [1][]u8 = [try join{ heap = &h, a = deep, b = "x.txt." }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = long_odd[..], cwd = slot, windows })
+        let long_own: [1][]u8 = [try join{ heap = &h, a = deep, b = ".git/config" }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = long_own[..], cwd = slot, windows })
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::full, paths = long_own[..], cwd = slot, windows })
+        // A link in the slot to the folder outside it, and long folders past it.
+        let link = try join{ heap = &h, a = slot, b = "out" }
+        if windows {
+            @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = link }, try backslashed{ heap = &h, path = outside }], env = [] } == 0)
+        } else {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", outside, link], env = [] } == 0)
+        }
+        let f = try repeated{ heap = &h, byte = 'f', n = 150 }
+        let g = try repeated{ heap = &h, byte = 'g', n = 150 }
+        let made = try join{ heap = &h, a = try join{ heap = &h, a = outside, b = f }, b = g }
+        try fs::make_dir{ &fs, path = made[..outside.len + 151] }
+        try fs::make_dir{ &fs, path = made }
+        let far = try join{ heap = &h, a = try join{ heap = &h, a = link, b = f }, b = g }
+        let through: [1][]u8 = [try join{ heap = &h, a = far, b = "c.txt" }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = through[..], cwd = slot, windows })
+        let through_new: [1][]u8 = [try join{ heap = &h, a = try join{ heap = &h, a = far, b = "new" }, b = "c.txt" }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = through_new[..], cwd = slot, windows })
+    }
+
+    // On Windows, a link in the slot whose target is gone (a dangling junction; a symbolic link to
+    // a file outside would be the harm, which needs rights a test may lack) reached by another
+    // spelling of its name: a letter past ASCII in the other case (`Älink` for `älink`), and its
+    // short 8.3 name (`AVERYV~1`, where the volume makes them). Each is there, so an edit through
+    // it is not Auto-edit's: where it leads can't be told. In the system's temporary folder.
+    #test
+    fn a_dangling_link_by_another_spelling_is_there { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if proc::os{ &proc } != std::Os::windows {
+            test::skip{ &t, why = "junctions, names alike in any case and 8.3 names are Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let base = try join{ heap = &h, a = temp, b = "zultree_spelled_links" }
+        slot_tests::remove_tree{ &fs, &mem, dir = base }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = base }
+        let slot = try join{ heap = &h, a = base, b = "slot" }
+        let gone = try join{ heap = &h, a = base, b = "gone" }
+        try fs::make_dir{ &fs, path = base }
+        try fs::make_dir{ &fs, path = slot }
+        try fs::make_dir{ &fs, path = gone }
+        for name in ["älink", "averyverylongname"] {
+            let link = try join{ heap = &h, a = slot, b = name }
+            @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = link }, try backslashed{ heap = &h, path = gone }], env = [] } == 0)
+        }
+        try fs::remove_dir{ &fs, path = gone }
+        // As named, in the other case, and a name that isn't there.
+        for spelled in ["älink/c.txt", "Älink/c.txt", "AVERYVERYLONGNAME/c.txt"] {
+            let paths: [1][]u8 = [try join{ heap = &h, a = slot, b = spelled }]
+            @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = paths[..], cwd = slot, windows = true })
+        }
+        let fresh: [1][]u8 = [try join{ heap = &h, a = slot, b = "nothing/c.txt" }]
+        @expect(&t, try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = fresh[..], cwd = slot, windows = true })
+        // By its 8.3 name, as `dir /x` lists it.
+        let short = try short_name{ &proc, heap = &h, dir = slot, name = "averyverylongname" }
+        if short.len > 0 {
+            let paths: [1][]u8 = [try join{ heap = &h, a = try join{ heap = &h, a = slot, b = short }, b = "c.txt" }]
+            @expect(&t, not try allows_edit{ &fs, &mem, mode = proto::Mode::auto_edit, paths = paths[..], cwd = slot, windows = true })
+        }
+    }
+
+    // The 8.3 name of `name` in `dir`, as `dir /x` lists it, from `heap`; empty where it has none
+    // (a volume that makes none).
+    fn short_name { mut proc: Proc, mut heap: heap::Heap, dir: []u8, name: []u8 } -> ![]u8 {
+        let mut child = try proc::spawn{ &proc, argv = ["cmd", "/c", "dir", "/x", try backslashed{ &heap, path = dir }], options = proc::Options{ stdout = proc::Stdio::pipe, .. } }
+        let r = child.stdout ifnull { return "" }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 65536 }
+        let mut total: usize = 0
+        while total < out.len {
+            let n = try proc::read{ &proc, pipe = r, into = out[total..] }
+            if n == 0 { break }
+            total = total + n
+        }
+        _ = try proc::wait{ &proc, &child }
+        // A line `... SHORT name`: the word before ` name` at the line's end (a link's target after
+    // it aside).
+        let text = out[..total]
+        let mut start: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            let mut line = text[start..i]
+            start = i + 1
+            while line.len > 0 and (line[line.len - 1] == '\r' or line[line.len - 1] == ' ') { line = line[..line.len - 1] }
+            // A link's line ends in its target, ` [TARGET]`.
+            if line.len > 0 and line[line.len - 1] == ']' {
+                let mut k = line.len
+                while k > 1 and not (line[k - 1] == '[' and line[k - 2] == ' ') { k = k - 1 }
+                if k > 1 { line = line[..k - 2] }
+            }
+            if line.len <= name.len + 1 or line[line.len - name.len..] != name or line[line.len - name.len - 1] != ' ' { continue }
+            let mut end = line.len - name.len - 1
+            while end > 0 and line[end - 1] == ' ' { end = end - 1 }
+            let mut from = end
+            while from > 0 and line[from - 1] != ' ' { from = from - 1 }
+            let word = line[from..end]
+            for c2 in word { if c2 == '~' { return word } }
+            return ""
+        }
+        return ""
+    }
 
     // Hub-level, no process: a change of agent 1's mode answers agent 1's approvals only; an edit
     // that was inside the slot when asked and leads out of it through a link made since stays
@@ -1628,6 +1755,13 @@ namespace approval_tests {
     fn inside { mut fs: Fs, mut mem: Mem, slot: []u8, path: []u8, windows: bool } -> bool {
         let paths: [1][]u8 = [path]
         return approval::are_really_inside{ &fs, &mem, paths = paths[..], cwd = slot, windows, own = false }
+    }
+
+    // `n` of `byte`, from `heap`.
+    fn repeated { mut heap: heap::Heap, byte: u8, n: usize } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n }
+        for &c in out { c = byte }
+        return out
     }
 
     // `path` with `\\` for each `/`, for cmd's commands, from the heap.

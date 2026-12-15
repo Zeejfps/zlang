@@ -638,6 +638,152 @@ namespace slot_tests {
         }
     }
 
+    // On Windows, a slot's folders past MAX_PATH, as a pnpm project's node_modules has: the walk
+    // for links lists a folder whose path is past 260 bytes and finds the junction below it, at
+    // its whole path, which remove_link removes; and a folder past 260 bytes gone before the walk
+    // lists it is passed over as a short one is. In the system's temporary folder.
+    #test
+    fn the_walk_for_links_reaches_past_max_path { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_long_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        // node_modules/.pnpm/NAME/node_modules/@scope/NAME/dist/rules/NAME, past 260 bytes.
+        let parts: [9][]u8 = ["node_modules", ".pnpm", "@typescript-eslint+eslint-plugin@8.67.0_@typescript-eslint+parser@8.67.0_eslint@9.39.5_jiti@2_5tawe5n4hne54ox3pb2xp6gxme", "node_modules", "@typescript-eslint", "eslint-plugin", "dist", "rules", "naming-convention-utils-and-then-some-more-to-be-sure"]
+        let mut dir = root
+        for part in parts {
+            dir = try join{ heap = &h, a = dir, b = part }
+            try fs::make_dir{ &fs, path = dir }
+        }
+        @require(&t, dir.len > 260)
+        let target = try join{ heap = &h, a = root, b = "target" }
+        try fs::make_dir{ &fs, path = target }
+        // mklink reaches no path past MAX_PATH: the junction is made at the root and moved below.
+        let short = try join{ heap = &h, a = root, b = "j" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try approval_tests::backslashed{ heap = &h, path = short }, try approval_tests::backslashed{ heap = &h, path = target }], env = [] } == 0)
+        let link = try join{ heap = &h, a = dir, b = "linked" }
+        try fs::rename{ &fs, from = short, to = link }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut into = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &into }
+        let mut said: slot::Said
+        try slot::find_links{ &proc, &fs, &mem, dir = root, &text, &into, &said }
+        let found: [][]u8 = list::items{ list = into }
+        @require(&t, found.len == 1)
+        @expect(&t, found[0].len == link.len and has{ text = found[0], part = "\\naming-convention-utils-and-then-some-more-to-be-sure\\linked" })
+        try slot::remove_link{ &fs, path = found[0], &said }
+        @expect(&t, not is_there{ &fs, path = link })
+        @expect(&t, is_there{ &fs, path = target })
+        // A folder past 260 bytes, found by its parent's listing and gone before its own.
+        let gone = try join{ heap = &h, a = dir, b = "gone" }
+        list::clear{ list = &text }
+        try slot::add_links{ &fs, &mem, root, dir = gone, &text, &said }
+        @expect(&t, text.len == 0)
+    }
+
+    // On Windows, a link deeper in the slot than 4096 bytes, under 22 folders of 200: git is asked
+    // whether it is ignored by its whole path from the slot, and it isn't, so check_links_ignored
+    // fails naming it; once a .gitignore ignores everything it passes, and unlink_links removes the
+    // link, as it isn't tracked. A git repo in the system's temporary folder.
+    #test
+    fn a_link_past_4096_bytes_is_checked_whole { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_deep_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir = root, args = ["init", "-q"], &said }
+        @require(&t, said.code == 0)
+        let name = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 200 }
+        for &c in name { c = 'd' }
+        let mut dir = root
+        for i in 0..22 {
+            dir = try join{ heap = &h, a = dir, b = name }
+            try fs::make_dir{ &fs, path = dir }
+        }
+        @require(&t, dir.len - root.len > 4096)
+        let target = try join{ heap = &h, a = root, b = "target" }
+        try fs::make_dir{ &fs, path = target }
+        let short = try join{ heap = &h, a = root, b = "j" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try approval_tests::backslashed{ heap = &h, path = short }, try approval_tests::backslashed{ heap = &h, path = target }], env = [] } == 0)
+        let link = try join{ heap = &h, a = dir, b = "linked" }
+        try fs::rename{ &fs, from = short, to = link }
+        @expect(&t, slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said } is slot::link_not_ignored)
+        @expect(&t, said.len > 0 and starts_with{ text = said.out[..said.len], part = "dddd" })
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = root, b = ".gitignore" }, bytes = "*\n" }
+        try slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said }
+        try slot::unlink_links{ &proc, &fs, &mem, slot = root, &said }
+        @expect(&t, not is_there{ &fs, path = link })
+        @expect(&t, is_there{ &fs, path = target })
+    }
+
+    // On Windows, a folder or a link in the slot whose name ends in a space or a dot (made by a
+    // verbatim path; Windows reads `x.` as `x`) stops the walk for links, named, rather than
+    // walked or removed by the name Windows would read: a folder `odd `, and a junction `x.`.
+    #test
+    fn a_name_ending_in_a_space_or_a_dot_stops_the_walk { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_odd_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut into = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &into }
+        let mut said: slot::Said
+        let mut wb: [4096]u8
+        // A folder `odd `, empty.
+        let odd = try verbatim{ heap = &h, path = try join{ heap = &h, a = root, b = "odd " } }
+        try fs::make_dir{ &fs, path = odd }
+        @expect(&t, slot::find_links{ &proc, &fs, &mem, dir = root, &text, &into, &said } is slot::links_unlisted)
+        let n = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+        @expect(&t, has{ text = wb[..n], part = "links: odd  (its name ends in a dot or a space" })
+        try fs::remove_dir{ &fs, path = odd }
+        // A junction `x.` beside a folder `x`: made as `j`, renamed.
+        let target = try join{ heap = &h, a = root, b = "x" }
+        try fs::make_dir{ &fs, path = target }
+        let short = try join{ heap = &h, a = root, b = "j" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try approval_tests::backslashed{ heap = &h, path = short }, try approval_tests::backslashed{ heap = &h, path = target }], env = [] } == 0)
+        let dotted = try verbatim{ heap = &h, path = try join{ heap = &h, a = root, b = "x." } }
+        try fs::rename{ &fs, from = short, to = dotted }
+        list::clear{ list = &into }
+        @expect(&t, slot::find_links{ &proc, &fs, &mem, dir = root, &text, &into, &said } is slot::links_unlisted)
+        let m = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+        @expect(&t, has{ text = wb[..m], part = "links: x. (its name ends in a dot or a space" })
+        try fs::remove_dir{ &fs, path = dotted }
+        @expect(&t, is_there{ &fs, path = target })
+    }
+
+    // `\\?\` and `path` with `\` for each `/`, from `heap`.
+    fn verbatim { mut heap: heap::Heap, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = path.len + 4 }
+        out[0] = '\\'
+        out[1] = '\\'
+        out[2] = '?'
+        out[3] = '\\'
+        for c at i in path { out[4 + i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
     // What an unarchive's conflict says fits, however many files.
     #test
     fn a_long_conflict_still_says_where_the_work_is { mut t: Test } {

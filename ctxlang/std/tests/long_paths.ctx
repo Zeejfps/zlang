@@ -1,0 +1,417 @@
+// Tests of std's fs on paths longer than Windows' MAX_PATH (260 units), which std hands Win32 as
+// verbatim paths (`\\?\`) once their full form is 248 units or more (std/os/windows/os.ctx,
+// wide_path). Each makes its tree in the system's temporary folder (TEMP, or TMPDIR or /tmp
+// elsewhere), under a name of its own, and removes it, whatever is left from a run before.
+// Those that don't depend on Windows run everywhere: Linux's and macOS's paths reach 4096 bytes.
+
+use std::{Fs, Mem, Proc, Test, alloc, arena, fs, mem, proc, test, utf8}
+
+namespace long_path_tests {
+    // A directory and a file at each length, in UTF-16 units, either side of 248 and 260 and at
+    // them, and past 300: each a folder of its own beside the others in one parent, made, found a
+    // directory, a file written in it, sized, read, listed, renamed and removed, and the directory
+    // removed.
+    #test
+    fn makes_writes_lists_renames_and_removes_at_each_length { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let base = try fresh_base{ &fs, &proc, &heap, name = "levels" }
+        defer remove_all{ &fs, &heap, path = base }
+        let top: [1]usize = [120]
+        let parents = try nest{ &heap, base, lengths = top[..] } ifnull {
+            test::skip{ &t, why = "the temporary folder's path is too long for a 120-unit parent" }
+            return
+        }
+        let parent = parents[0]
+        try fs::make_dir{ &fs, path = parent }
+        let lengths: [12]usize = [200, 246, 247, 248, 249, 255, 258, 259, 260, 261, 300, 320]
+        for length at i in lengths[..] {
+            let dir = try join{ &heap, a = parent, b = try repeated{ &heap, byte = 'a' + @trunc(u8, i), n = length - units{ s = parent } - 1 } }
+            @require(&t, units{ s = dir } == length)
+            try fs::make_dir{ &fs, path = dir }
+            @expect(&t, try fs::get_kind{ &fs, path = dir } == fs::Kind::directory)
+            let file = try join{ &heap, a = dir, b = "f.txt" }
+            let other = try join{ &heap, a = dir, b = "g.txt" }
+            @expect(&t, try fs::write_all{ &fs, path = file, bytes = "long" } == 4)
+            @expect(&t, try fs::size{ &fs, path = file } == 4)
+            @expect(&t, try fs::get_kind{ &fs, path = file } == fs::Kind::file)
+            let text: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file }
+            @expect(&t, text == "long")
+            let entries = try fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = dir }
+            @require(&t, entries.len == 1)
+            @expect(&t, entries[0] == fs::Entry{ name = "f.txt", kind = fs::Kind::file })
+            try fs::rename{ &fs, from = file, to = other }
+            @expect(&t, fs::size{ &fs, path = file } is fs::not_found)
+            let again: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = other }
+            @expect(&t, again == "long")
+            try fs::remove{ &fs, path = other }
+            @expect(&t, fs::size{ &fs, path = other } is fs::not_found)
+            try fs::remove_dir{ &fs, path = dir }
+            @expect(&t, fs::get_kind{ &fs, path = dir } is fs::not_found)
+        }
+        let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = parent }
+        @expect(&t, names.len == 0)
+    }
+
+    // Directories nested so that each level crosses a limit, 248, then 260, then 300: each made
+    // inside the one before, a file in it, all listed, then removed from the deepest up.
+    #test
+    fn makes_and_removes_a_tree_past_max_path { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let base = try fresh_base{ &fs, &proc, &heap, name = "tree" }
+        defer remove_all{ &fs, &heap, path = base }
+        let lengths: [5]usize = [120, 240, 250, 262, 320]
+        let levels = try nest{ &heap, base, lengths = lengths[..] } ifnull {
+            test::skip{ &t, why = "the temporary folder's path is too long for a 120-unit first level" }
+            return
+        }
+        for dir at i in levels {
+            @require(&t, units{ s = dir } == lengths[i])
+            try fs::make_dir{ &fs, path = dir }
+            _ = try fs::write_all{ &fs, path = try join{ &heap, a = dir, b = "f.txt" }, bytes = "x" }
+        }
+        for dir at i in levels {
+            let entries = try fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = dir }
+            let want: usize = if i + 1 < levels.len { 2 } else { 1 }
+            @expect(&t, entries.len == want)
+        }
+        let mut level = levels.len
+        while level > 0 {
+            level = level - 1
+            try fs::remove{ &fs, path = try join{ &heap, a = levels[level], b = "f.txt" } }
+            try fs::remove_dir{ &fs, path = levels[level] }
+            @expect(&t, fs::get_kind{ &fs, path = levels[level] } is fs::not_found)
+        }
+    }
+
+    // A link below a 300-byte path: list_entries finds it a link, get_kind says so, and resolve
+    // follows it to what it leads to, giving a plain path, no `\\?\`, `//?/`, before it. On Windows
+    // a junction (mklink /J, which needs no rights a symbolic link does), made at a short path, as
+    // mklink can't reach a long one, and renamed below the long one; elsewhere a symbolic link.
+    #test
+    fn finds_a_link_below_a_long_path { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = try fresh_base{ &fs, &proc, &heap, name = "link" }
+        defer remove_all{ &fs, &heap, path = base }
+        let lengths: [3]usize = [150, 255, 300]
+        let levels = try nest{ &heap, base, lengths = lengths[..] } ifnull {
+            test::skip{ &t, why = "the temporary folder's path is too long for the tree's first level" }
+            return
+        }
+        for dir in levels { try fs::make_dir{ &fs, path = dir } }
+        let deep = levels[levels.len - 1]
+        let real = try join{ &heap, a = base, b = "real" }
+        let inside = try join{ &heap, a = real, b = "x.txt" }
+        try fs::make_dir{ &fs, path = real }
+        _ = try fs::write_all{ &fs, path = inside, bytes = "x" }
+        let link = try join{ &heap, a = deep, b = "link" }
+        if windows {
+            let short = try join{ &heap, a = base, b = "j" }
+            @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ &heap, path = short }, try backslashed{ &heap, path = real }], env = [] } == 0)
+            try fs::rename{ &fs, from = short, to = link }
+        } else {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", real, link], env = [] } == 0)
+        }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = deep, b = "file.txt" }, bytes = "y" }
+        let entries = try fs::list_entries{ &fs, &heap, realloc = arena::alloc, path = deep }
+        @require(&t, entries.len == 2)
+        @expect(&t, entries[0] == fs::Entry{ name = "file.txt", kind = fs::Kind::file })
+        @expect(&t, entries[1] == fs::Entry{ name = "link", kind = fs::Kind::link })
+        @expect(&t, try fs::get_kind{ &fs, path = link } == fs::Kind::link)
+        let through = try join{ &heap, a = link, b = "x.txt" }
+        @expect(&t, try fs::get_kind{ &fs, path = through } == fs::Kind::file)
+        let a: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = through }
+        let b: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = inside }
+        @expect(&t, a == b)
+        // The long path itself, resolved: plain, and the resolved base with the levels after it.
+        let r: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = deep }
+        let rb: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = base }
+        @expect(&t, fs::is_absolute{ path = r })
+        @expect(&t, not starts{ s = r, with = "//?/" } and not starts{ s = r, with = "\\\\?\\" })
+        @expect(&t, r.len == deep.len - base.len + rb.len and starts{ s = r, with = rb })
+        @expect(&t, r[rb.len..] == try slashed{ &heap, path = deep[base.len..] })
+        // A junction is removed as a folder; posix's fs::remove refuses a link to a folder (it
+        // asks stat, which follows it), so rm removes the symbolic link.
+        if windows { try fs::remove_dir{ &fs, path = link } } else { @require(&t, try proc::run{ &proc, argv = ["rm", link], env = [] } == 0) }
+        @expect(&t, fs::get_kind{ &fs, path = link } is fs::not_found)
+        @expect(&t, try fs::get_kind{ &fs, path = inside } == fs::Kind::file)
+    }
+
+    // `/` and `\`, `.` and `..`, and separators twice over in a long path read what the plain path
+    // names, as they do in a short one; resolve gives the plain path.
+    #test
+    fn reads_a_long_path_with_dots_and_mixed_separators { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = try fresh_base{ &fs, &proc, &heap, name = "dots" }
+        defer remove_all{ &fs, &heap, path = base }
+        let lengths: [3]usize = [200, 270, 330]
+        let levels = try nest{ &heap, base, lengths = lengths[..] } ifnull {
+            test::skip{ &t, why = "the temporary folder's path is too long for the tree's first level" }
+            return
+        }
+        for dir in levels { try fs::make_dir{ &fs, path = dir } }
+        let deep = levels[2]
+        let file = try join{ &heap, a = deep, b = "f.txt" }
+        _ = try fs::write_all{ &fs, path = file, bytes = "dots" }
+        let last = deep[levels[1].len + 1..]
+        // deep/../LAST/./f.txt, and deep//..//LAST/f.txt
+        let mut ab = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &ab, text = @fmt("{}/../{}/./f.txt", deep, last) }
+        let dotted = utf8::view{ b = ab }.bytes
+        let mut bb = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &bb, text = @fmt("{}//..//{}//f.txt", deep, last) }
+        let doubled = utf8::view{ b = bb }.bytes
+        let x: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = dotted }
+        @expect(&t, x == "dots")
+        let y: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = doubled }
+        @expect(&t, y == "dots")
+        let plain: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = file }
+        let r: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = dotted }
+        @expect(&t, r == plain)
+        // A `..` that brings a long path back under 248 bytes, and `\` for every separator.
+        let mut cb = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &cb, text = @fmt("{}/../..", deep) }
+        let up = utf8::view{ b = cb }.bytes
+        @expect(&t, up.len > 260)
+        @expect(&t, try fs::get_kind{ &fs, path = up } == fs::Kind::directory)
+        let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = up }
+        @require(&t, names.len == 1)
+        @expect(&t, names[0] == levels[1][levels[0].len + 1..])
+        if windows {
+            let back = try backslashed{ &heap, path = dotted }
+            let z: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = back }
+            @expect(&t, z == "dots")
+            let rz: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = back }
+            @expect(&t, rz == plain)
+        }
+    }
+
+    // On Windows a long path's parts mean what Win32 makes them mean in a short one: a trailing
+    // dot or space is dropped, so `f.txt.` and `f.txt ` are `f.txt`, as in a short path; NUL as a
+    // last part is the null device in a short path, and in a long one fails as it always has,
+    // making no file. A file named with a trailing dot, which only a verbatim path the caller
+    // gives can make, is left to that path: resolve gives it back verbatim, `\` and all, as the
+    // plain path would name another file.
+    #test
+    fn trailing_dots_spaces_and_device_names_as_win32_reads_them { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } != std::Os::windows {
+            test::skip{ &t, why = "only Win32 drops trailing dots and spaces, and has device names" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let base = try fresh_base{ &fs, &proc, &heap, name = "names" }
+        defer remove_all{ &fs, &heap, path = base }
+        let lengths: [2]usize = [200, 300]
+        let levels = try nest{ &heap, base, lengths = lengths[..] } ifnull {
+            test::skip{ &t, why = "the temporary folder's path is too long for the tree's first level" }
+            return
+        }
+        for dir in levels { try fs::make_dir{ &fs, path = dir } }
+        let dirs: [2][]u8 = [base, levels[1]]
+        for dir at i in dirs[..] {
+            let file = try join{ &heap, a = dir, b = "f.txt" }
+            _ = try fs::write_all{ &fs, path = file, bytes = "named" }
+            let dot: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = try join{ &heap, a = dir, b = "f.txt." } }
+            @expect(&t, dot == "named")
+            let space: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = try join{ &heap, a = dir, b = "f.txt " } }
+            @expect(&t, space == "named")
+            let nul = try join{ &heap, a = dir, b = "NUL" }
+            if i == 0 {
+                @expect(&t, try fs::write_all{ &fs, path = nul, bytes = "gone" } == 4)
+            } else {
+                @expect(&t, fs::write_all{ &fs, path = nul, bytes = "gone" } is fs::not_found)
+            }
+            let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = dir }
+            let want: usize = if i == 0 { 2 } else { 1 }
+            @expect(&t, names.len == want)
+            for name in names { @expect(&t, name != "NUL") }
+        }
+        // A folder whose name ends in a space beside one that doesn't, made by a verbatim path:
+        // listing `bar ` lists `bar `, as Win32 drops a trailing space only from a search's last
+        // part (`*`), and listing `bar.` lists `bar`, as it drops a trailing dot from any part;
+        // in a short path and a long one alike.
+        for dir in dirs[..] {
+            let bar = try join{ &heap, a = dir, b = "bar" }
+            try fs::make_dir{ &fs, path = bar }
+            _ = try fs::write_all{ &fs, path = try join{ &heap, a = bar, b = "a.txt" }, bytes = "a" }
+            let spaced = try join{ &heap, a = dir, b = "bar " }
+            let spaced_file = try verbatim{ &heap, path = try join{ &heap, a = spaced, b = "b.txt" } }
+            try fs::make_dir{ &fs, path = try verbatim{ &heap, path = spaced } }
+            _ = try fs::write_all{ &fs, path = spaced_file, bytes = "b" }
+            let in_spaced = try fs::list{ &fs, &heap, realloc = arena::alloc, path = spaced }
+            @expect(&t, in_spaced.len == 1 and in_spaced[0] == "b.txt")
+            let in_dotted = try fs::list{ &fs, &heap, realloc = arena::alloc, path = try join{ &heap, a = dir, b = "bar." } }
+            @expect(&t, in_dotted.len == 1 and in_dotted[0] == "a.txt")
+            try fs::remove{ &fs, path = spaced_file }
+            try fs::remove_dir{ &fs, path = try verbatim{ &heap, path = spaced } }
+        }
+        // A file named `dot.`, by the caller's own verbatim path.
+        let mut vb = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &vb, text = @fmt("\\\\?\\{}\\dot.", try backslashed{ &heap, path = levels[1] }) }
+        let verbatim = utf8::view{ b = vb }.bytes
+        _ = try fs::write_all{ &fs, path = verbatim, bytes = "dot" }
+        @expect(&t, fs::size{ &fs, path = try join{ &heap, a = levels[1], b = "dot" } } is fs::not_found)
+        let r: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = verbatim }
+        @expect(&t, starts{ s = r, with = "\\\\?\\" } and r[r.len - 5..] == "\\dot.")
+        let back: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = r }
+        @expect(&t, back == "dot")
+        try fs::remove{ &fs, path = verbatim }
+    }
+
+    // On Windows a long path on a share (`//host/share/...`) goes as `\\?\UNC\host\share\...`:
+    // the tree is reached through the drive's administrative share on this machine
+    // (`//localhost/C$`), where that is open to this user, and resolve gives it back as
+    // `//host/share/...`.
+    #test
+    fn reaches_a_long_path_on_a_share { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } != std::Os::windows {
+            test::skip{ &t, why = "only Windows' shares are reached by `\\\\host\\share` paths" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let base = try fresh_base{ &fs, &proc, &heap, name = "share" }
+        defer remove_all{ &fs, &heap, path = base }
+        @require(&t, base.len > 3 and base[1] == ':')
+        let mut sb = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &sb, text = @fmt("//localhost/{}$", base[..1]) }
+        let share = utf8::view{ b = sb }.bytes
+        let mut ub = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &ub, text = @fmt("{}{}", share, base[2..]) }
+        let shared = utf8::view{ b = ub }.bytes
+        let open = match fs::get_kind{ &fs, path = shared } { ok => { true } else => { false } }
+        if not open {
+            test::skip{ &t, why = "the drive's administrative share isn't open to this user" }
+            return
+        }
+        let lengths: [2]usize = [200, 300]
+        let levels = try nest{ &heap, base = shared, lengths = lengths[..] } ifnull {
+            test::skip{ &t, why = "the share's path is too long for the tree's first level" }
+            return
+        }
+        for dir in levels { try fs::make_dir{ &fs, path = dir } }
+        let deep = levels[1]
+        let file = try join{ &heap, a = deep, b = "f.txt" }
+        _ = try fs::write_all{ &fs, path = file, bytes = "unc" }
+        let text: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file }
+        @expect(&t, text == "unc")
+        let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = deep }
+        @require(&t, names.len == 1)
+        @expect(&t, names[0] == "f.txt")
+        // The same file by its local path.
+        let local = try join{ &heap, a = try join{ &heap, a = base, b = deep[shared.len + 1..] }, b = "f.txt" }
+        @expect(&t, try fs::size{ &fs, path = local } == 3)
+        let r: []u8 = try fs::resolve{ &fs, &heap, realloc = arena::alloc, path = file }
+        @expect(&t, starts{ s = r, with = "//" } and not starts{ s = r, with = "//?/" })
+        try fs::remove{ &fs, path = file }
+    }
+
+    // ---- helpers
+
+    // The system's temporary folder, `ctx_long_NAME` in it, made empty: what a run before left
+    // there removed.
+    fn fresh_base { mut fs: Fs, mut proc: Proc, mut heap: arena::Arena, name: []u8 } -> ![]u8 {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let temp: []u8 = if windows { proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" } } else { proc::env{ &proc, name = "TMPDIR" } ifnull { "/tmp" } }
+        let mut trimmed = temp
+        while trimmed.len > 1 and (trimmed[trimmed.len - 1] == '/' or trimmed[trimmed.len - 1] == '\\') { trimmed = trimmed[..trimmed.len - 1] }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &b, text = @fmt("{}/ctx_long_{}", try slashed{ &heap, path = trimmed }, name) }
+        let base = utf8::view{ b }.bytes
+        remove_all{ &fs, &heap, path = base }
+        try fs::make_dir{ &fs, path = base }
+        return base
+    }
+
+    // Directories nested under `base`, the first `lengths[0]` UTF-16 units long (units), the
+    // next `lengths[1]`, and so on, each a name of one letter repeated; null where a length can't
+    // be made so (no longer than the path before it and a separator, or a name past 255 units).
+    fn nest { mut heap: arena::Arena, base: []u8, lengths: []usize } -> !?[][]u8 {
+        let out = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, &heap, count = lengths.len }
+        let mut at = base
+        for length at n in lengths {
+            let before = units{ s = at }
+            if length <= before + 1 or length - before - 1 > 255 { return null }
+            at = try join{ &heap, a = at, b = try repeated{ &heap, byte = 'a' + @trunc(u8, n % 26), n = length - before - 1 } }
+            out[n] = at
+        }
+        return out
+    }
+
+    // `n` of `byte`, from the arena.
+    fn repeated { mut heap: arena::Arena, byte: u8, n: usize } -> ![]u8 {
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = n }
+        for &c in out { c = byte }
+        return out
+    }
+
+    // How many UTF-16 units `s`, UTF-8, has, as Windows counts a path's length: one a character,
+    // two for one past U+FFFF (a four-byte one).
+    fn units { s: []u8 } -> usize {
+        let mut n: usize = 0
+        for c in s {
+            if c & 0xC0 != 0x80 { n = n + 1 }
+            if c >= 0xF0 { n = n + 1 }
+        }
+        return n
+    }
+
+    // Removes `path` and everything under it, whatever there is, a link without what it leads to.
+    fn remove_all { mut fs: Fs, mut heap: arena::Arena, path: []u8 } {
+        let kind = fs::get_kind{ &fs, path } iferr { return }
+        match kind {
+            directory => {
+                let entries = fs::list_entries{ &fs, &heap, realloc = arena::alloc, path } iferr { return }
+                for e in entries {
+                    let inner = join{ &heap, a = path, b = e.name } iferr { return }
+                    remove_all{ &fs, &heap, path = inner }
+                }
+                _ = fs::remove_dir{ &fs, path } iferr {}
+            }
+            link => {
+                _ = fs::remove_dir{ &fs, path } iferr {
+                    _ = fs::remove{ &fs, path } iferr {}
+                }
+            }
+            else => { _ = fs::remove{ &fs, path } iferr {} }
+        }
+    }
+
+    // a, `/`, b, from the arena.
+    fn join { mut heap: arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
+        let mut out = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &out, text = @fmt("{}/{}", a, b) }
+        return utf8::view{ b = out }.bytes
+    }
+
+    // `path` with `\` for each `/`, from the arena.
+    fn backslashed { mut heap: arena::Arena, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = path.len }
+        for c at i in path { out[i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
+    // `path` as a verbatim path: `\\?\` and `path` with `\` for each `/`, from the arena.
+    fn verbatim { mut heap: arena::Arena, path: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &b, text = @fmt("\\\\?\\{}", try backslashed{ &heap, path }) }
+        return utf8::view{ b }.bytes
+    }
+
+    // `path` with `/` for each `\`, from the arena.
+    fn slashed { mut heap: arena::Arena, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = path.len }
+        for c at i in path { out[i] = if c == '\\' { '/' } else { c } }
+        return out
+    }
+
+    fn starts { s: []u8, with: []u8 } -> bool {
+        return s.len >= with.len and s[..with.len] == with
+    }
+}
