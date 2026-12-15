@@ -1,0 +1,149 @@
+use std::{Args, Fs, Io, Net, Threads, arena, fs, io, net, task, thread, tls, utf8}
+
+const PAUSE: u64 = 300000000
+const CHUNK: usize = 1048576
+
+// The file `name` in `dir`, read whole into `heap`.
+fn load { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
+    return fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b }.bytes }
+}
+
+// A record that no key decrypts: application data, 32 bytes of it.
+const GARBAGE: [37]u8 = [23, 3, 3, 0, 32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+
+// A server that, after the handshake, reads nothing for `quiet` nanoseconds, so that the client's
+// writes wait once the sockets' buffers are full, then sends a record no key decrypts, outside
+// TLS, then reads what comes, raw, until the client closes.
+fn garbage_server { mut net: Net, mut threads: Threads, listener: net::Listener, config: tls::ServerConfig, quiet: u64 } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] }
+    tls::free{ &net, &stream }
+    thread::sleep{ &threads, nanoseconds = quiet }
+    _ = try net::send{ &net, socket, bytes = GARBAGE[..] }
+    let mut sink: [65536]u8
+    while true {
+        let n = net::receive{ &net, socket, into = sink[..] } iferr { return }
+        if n == 0 { return }
+    }
+}
+
+// A server that reads until the client's close_notify, then sends its own.
+fn polite_server { mut net: Net, listener: net::Listener, config: tls::ServerConfig } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] }
+    let mut got: [256]u8
+    while true {
+        let n = tls::read{ &net, &stream, into = got[..] } iferr err{ error } {
+            tls::free{ &net, &stream }
+            return error
+        }
+        if n == 0 { break }
+    }
+    try tls::close{ &net, &stream }
+}
+
+// Writes `chunk` again and again until a write fails, which it returns; at most 4 GiB.
+fn write_until_failed { mut net: Net, stream: *mut tls::Stream, chunk: []u8 } -> ! {
+    let mut total: usize = 0
+    while total < 4294967296 {
+        total = total + try tls::write{ &net, stream, bytes = chunk }
+    }
+}
+
+// Reads until a read fails, then frees the stream, as a reader does with a stream that failed,
+// and returns what it failed with.
+fn read_then_free { mut net: Net, stream: *mut tls::Stream } -> ! {
+    let mut got: [4096]u8
+    while true {
+        _ = tls::read{ &net, stream, into = got[..] } iferr err{ error } {
+            tls::free{ &net, stream }
+            return error
+        }
+    }
+}
+
+// Reads until a read fails or the peer's close_notify.
+fn read_to_end { mut net: Net, stream: *mut tls::Stream } -> ! {
+    let mut got: [4096]u8
+    while true {
+        if try tls::read{ &net, stream, into = got[..] } == 0 { return }
+    }
+}
+
+fn show { mut io: Io, what: []u8, r: ! } {
+    match r {
+        ok => { io::print_fmt{ &io, text = @fmt("{}: ok\n", what) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) } }
+    }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut net: Net, mut threads: Threads, args: Args } -> i32 {
+    let mut space: [65536]u8
+    let mut heap = arena::new{ buf = space[..] }
+    let data = args[0]
+    let ca = load{ &fs, &heap, dir = data, name = "ca.pem" } iferr { return 1 }
+    let server = load{ &fs, &heap, dir = data, name = "server.pem" } iferr { return 1 }
+    let server_key = load{ &fs, &heap, dir = data, name = "server.key" } iferr { return 1 }
+    let identity = tls::load_identity{ &net, chain_pem = server, key_pem = server_key } iferr { return 2 }
+    let server_config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, .. } } iferr { return 2 }
+    defer tls::free_server_config{ &net, config = server_config }
+    tls::free_identity{ &net, identity }
+    let client_config = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, .. } } iferr { return 2 }
+    defer tls::free_client_config{ &net, config = client_config }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 3 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 3 }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    // Shared with the tasks through a pointer (spec §3.1, rule 6).
+    let shared: *mut tls::Stream = &stream
+    let mut chunk: [CHUNK]u8 = [7; CHUNK]
+
+    // 1. A reader that fails frees the stream while the writer waits in a send, its buffers full.
+    // The writer's call fails with closed at its next step, and the last of the two out frees.
+    let mut server_task: task::Task(!)
+    task::start_concurrent{ &threads, task = &server_task, run = garbage_server{ &net, &threads, listener, config = server_config, quiet = 3 * PAUSE, _ } } iferr { return 4 }
+    let first = net::connect{ &net, address = at } iferr { return 4 }
+    tls::begin_client{ &net, &stream, socket = first, config = client_config, host = "localhost", buffer = buffer[..] } iferr { return 5 }
+    let mut writer: task::Task(!)
+    let mut reader: task::Task(!)
+    task::start_concurrent{ &threads, task = &writer, run = write_until_failed{ &net, stream = shared, chunk = chunk[..], _ } } iferr { return 6 }
+    task::start_concurrent{ &threads, task = &reader, run = read_then_free{ &net, stream = shared, _ } } iferr { return 6 }
+    show{ &io, what = "the reader, which freed the stream", r = task::wait{ &threads, task = &reader } }
+    show{ &io, what = "the writer, waiting in a send meanwhile", r = task::wait{ &threads, task = &writer } }
+    net::close{ &net, socket = first }
+    _ = task::wait{ &threads, task = &server_task } iferr {}
+    _ = tls::read{ &net, stream = shared, into = chunk[..1] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a read after: {}\n", error) }
+    }
+
+    // 2. A writer closes the stream while the reader waits for the peer: the reader's call fails
+    // with closed once the peer's close_notify comes, and frees the session, the last user out.
+    task::start_concurrent{ &threads, task = &server_task, run = polite_server{ &net, listener, config = server_config, _ } } iferr { return 7 }
+    let second = net::connect{ &net, address = at } iferr { return 7 }
+    tls::begin_client{ &net, &stream, socket = second, config = client_config, host = "localhost", buffer = buffer[..] } iferr { return 8 }
+    task::start_concurrent{ &threads, task = &reader, run = read_to_end{ &net, stream = shared, _ } } iferr { return 9 }
+    thread::sleep{ &threads, nanoseconds = PAUSE }
+    show{ &io, what = "close, the reader waiting", r = tls::close{ &net, stream = shared } }
+    show{ &io, what = "the reader, after", r = task::wait{ &threads, task = &reader } }
+    show{ &io, what = "the server", r = task::wait{ &threads, task = &server_task } }
+    net::close{ &net, socket = second }
+
+    // 3. close after a failed read fails: no close_notify could be made.
+    task::start_concurrent{ &threads, task = &server_task, run = garbage_server{ &net, &threads, listener, config = server_config, quiet = 0, _ } } iferr { return 10 }
+    let third = net::connect{ &net, address = at } iferr { return 10 }
+    tls::begin_client{ &net, &stream, socket = third, config = client_config, host = "localhost", buffer = buffer[..] } iferr { return 11 }
+    show{ &io, what = "a read of a record no key decrypts", r = read_to_end{ &net, stream = shared } }
+    show{ &io, what = "close after it", r = tls::close{ &net, stream = shared } }
+    net::close{ &net, socket = third }
+    _ = task::wait{ &threads, task = &server_task } iferr {}
+    return 0
+}

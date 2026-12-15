@@ -1,0 +1,20 @@
+// The names a client checks a server's certificate for (docs/todo/net.md, TLS, Built), with the
+// test certificates of tests/data/tls: a name is matched without case; a host that isn't a name
+// of letters, digits and hyphens in dot-separated labels is refused before the handshake, as
+// `wrong_host`: a leading dot, which OpenSSL would match with any name below it (before, ".example"
+// was accepted for other.example's certificate), a `*`, a trailing dot. A certificate's subject
+// is never its name (cn_only.pem has CN=localhost and no subjectAltName), and a wildcard matches
+// only a whole label (partial_wildcard.pem is for a*.ctxlang.example).
+//# build program: main.ctx
+//# $ {program} {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| server for "localhost": accepted
+//| server for "LocalHost": accepted
+//| wrong_name for "other.example": accepted
+//| wrong_name for ".example": std::tls::wrong_host
+//| wrong_name for "*.example": std::tls::wrong_host
+//| server for "localhost.": std::tls::wrong_host
+//| cn_only for "localhost": std::tls::wrong_host
+//| partial_wildcard for "ab.ctxlang.example": std::tls::wrong_host

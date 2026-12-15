@@ -236,6 +236,31 @@ namespace std {
         fn tcp_set_no_delay { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }
         fn tcp_set_keep_alive { mut net: Net, socket: u64, idle_seconds: u32 } -> net::Error! { _ = try no_network(bool){} }
 
+        // ---- for std's tls: not supported by interp, which runs no C library's code. Every
+        // function of tls checks TLS first, as task checks CONCURRENT, and calls tls_unsupported,
+        // which stops the run, so none of OpenSSL's extern fns is ever called here.
+
+        // What std's Net holds for TLS here: nothing, and no library.
+        capability Tls
+
+        // Whether TLS works here: no.
+        const TLS: bool = false
+
+        // Whether the layer verifies Trust::system's chains: nothing does here.
+        const TLS_VERIFIER: bool = false
+
+        fn tls_unsupported {} { _ = unsupported{ what = "TLS" } }
+
+        fn tls_verify_client { mut tls: Tls, chain: [][]u8 } -> tls::Error! {
+            _ = unsupported{ what = "TLS" }
+            return tls::untrusted
+        }
+
+        fn tls_verify_server { mut tls: Tls, mut cancel: task::Cancel, chain: [][]u8, host: []u8 } -> tls::Error! {
+            _ = unsupported{ what = "TLS" }
+            return tls::untrusted
+        }
+
         fn processors { mut proc: Proc } -> u32 {
             _ = unsupported{ what = "the number of processors" }
             return 1

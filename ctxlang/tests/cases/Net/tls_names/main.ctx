@@ -1,0 +1,77 @@
+use std::{Args, Fs, Io, Net, Threads, arena, fs, io, net, task, tls, utf8}
+
+// The file `name` in `dir`, read whole into `heap`.
+fn load { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
+    return fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b }.bytes }
+}
+
+// Accepts one connection and runs the server's handshake, whatever comes of it.
+fn serve_one { mut net: Net, listener: net::Listener, config: tls::ServerConfig } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] }
+    tls::free{ &net, &stream }
+}
+
+// A client's handshake for `host` with a server showing certificate NAME.pem: what came of it.
+fn try_host { mut io: Io, mut fs: Fs, mut net: Net, mut threads: Threads, data: []u8, name: []u8, host: []u8, client: tls::ClientConfig } -> i32 {
+    let mut space: [16384]u8
+    let mut heap = arena::new{ buf = space[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ &b, text = @fmt("{}.key", name) }
+    let key = load{ &fs, &heap, dir = data, name = utf8::view{ b }.bytes } iferr { return 1 }
+    let mut c = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ b = &c, text = @fmt("{}.pem", name) }
+    let cert = load{ &fs, &heap, dir = data, name = utf8::view{ b = c }.bytes } iferr { return 1 }
+    let identity = tls::load_identity{ &net, chain_pem = cert, key_pem = key } iferr { return 2 }
+    let config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, .. } } iferr { return 2 }
+    defer tls::free_server_config{ &net, config }
+    tls::free_identity{ &net, identity }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 3 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 3 }
+    let mut server: task::Task(!)
+    task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, listener, config, _ } } iferr { return 4 }
+    let socket = net::connect{ &net, address = at } iferr { return 5 }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_client{ &net, &stream, socket, config = client, host, buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{} for \"{}\": {}\n", name, host, error) }
+        net::close{ &net, socket }
+        _ = task::wait{ &threads, task = &server } iferr {}
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("{} for \"{}\": accepted\n", name, host) }
+    tls::free{ &net, &stream }
+    net::close{ &net, socket }
+    _ = task::wait{ &threads, task = &server } iferr {}
+    return 0
+}
+
+fn main { mut io: Io, mut fs: Fs, mut net: Net, mut threads: Threads, args: Args } -> i32 {
+    let mut space: [16384]u8
+    let mut heap = arena::new{ buf = space[..] }
+    let data = args[0]
+    let ca = load{ &fs, &heap, dir = data, name = "ca.pem" } iferr { return 1 }
+    let client = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, .. } } iferr { return 1 }
+    defer tls::free_client_config{ &net, config = client }
+    let cases: [8][2][]u8 = [
+        ["server", "localhost"],
+        ["server", "LocalHost"],
+        ["wrong_name", "other.example"],
+        ["wrong_name", ".example"],
+        ["wrong_name", "*.example"],
+        ["server", "localhost."],
+        ["cn_only", "localhost"],
+        ["partial_wildcard", "ab.ctxlang.example"],
+    ]
+    for c in cases[..] {
+        let r = try_host{ &io, &fs, &net, &threads, data, name = c[0], host = c[1], client }
+        if r != 0 { return r }
+    }
+    return 0
+}

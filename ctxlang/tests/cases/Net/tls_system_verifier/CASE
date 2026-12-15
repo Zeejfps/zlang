@@ -1,0 +1,28 @@
+// Windows' verifier for Trust::system (docs/todo/net.md, TLS, OpenSSL: Trust), with the test
+// certificates of tests/data/tls. Windows' chain policy statuses as tls's errors, CERT_E_REVOKED
+// among them (before, `untrusted`). Then fetching.pem, whose issuer isn't sent and whose AIA and
+// CRL point at 127.0.0.1:47321, where this program listens and never answers:
+//
+// - As a server's certificate, Windows' check fetches the issuer and waits (10 s, its bound):
+//   it runs on a thread of Windows' pool, and a deadline of half a second on the handshake ends
+//   it within 2 seconds. Before, the check ran inside the handshake, and the deadline waited
+//   for it.
+// - As a client's certificate, which the server checks, nothing is fetched: refused at once.
+//   Before, the server waited for the fetch, about 15 s.
+//
+// The port is fixed, since the certificate names it.
+//# only: windows: Windows' verifier; macOS's works the same way, and there was no Mac to run it on
+//# build program: main.ctx
+//# $ {program} {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| 800b0101: std::tls::expired
+//| 800b010f: std::tls::wrong_host
+//| 80092010: std::tls::revoked
+//| 800b010c: std::tls::revoked
+//| 80096004: std::tls::bad_certificate
+//| 800b0109: std::tls::untrusted
+//| a handshake whose check waits on the network, with a deadline: std::task::deadline_passed, within 2 seconds: true
+//| the client, whose chain the server checks: std::tls::alert{ code = 48 }
+//| the server: std::tls::untrusted, within 3 seconds: true

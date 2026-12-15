@@ -673,5 +673,27 @@ namespace std {
         fn family_of { b: []u8 } -> i32 {
             return @as(i32, b[0]) | (@as(i32, b[1]) << 8)
         }
+
+        // ---- TLS: the distribution's OpenSSL 3, by its libraries' file names, so that no
+        // development package is needed and its security updates reach every program. OpenSSL
+        // verifies Trust::system's chains itself, with the distribution's roots
+        // (SSL_CTX_set_default_verify_paths, which honours SSL_CERT_FILE and SSL_CERT_DIR).
+
+        #c_link{ lib = ":libssl.so.3" }
+        #c_link{ lib = ":libcrypto.so.3" }
+        capability Tls
+
+        // OpenSSL verifies Trust::system's chains, not the layer.
+        const TLS_VERIFIER: bool = false
+
+        // OpenSSL's own: never called, since TLS_VERIFIER is false. A chain they are given anyway
+        // is trusted by nothing.
+        fn tls_verify_client { mut tls: os::Tls, chain: [][]u8 } -> tls::Error! {
+            return tls::untrusted
+        }
+
+        fn tls_verify_server { mut tls: os::Tls, mut cancel: task::Cancel, chain: [][]u8, host: []u8 } -> tls::Error! {
+            return tls::untrusted
+        }
     }
 }

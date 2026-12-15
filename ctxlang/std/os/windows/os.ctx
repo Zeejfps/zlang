@@ -2441,6 +2441,285 @@ namespace std {
             return net::other{ code = @as(i64, code) }
         }
 
+        // ---- TLS, for std's tls (std/tls/): OpenSSL 3, from the static archives libssl.a and
+        // libcrypto.a, found in CTX_LIB_PATH or the C compiler's own path (MSYS2's mingw64/lib),
+        // then what a static libcrypto needs of Windows: crypt32, which the verifier below uses
+        // too, ws2_32 and bcrypt (its random source); user32 and advapi32, which it needs too, the
+        // C compiler links every program with. A program reaches them only through extern fns
+        // that take Tls, std/tls/openssl.ctx's and the verifier's, so one that doesn't use TLS
+        // links none of them (spec §18, Extern functions, rule 11).
+        //
+        // Trust::system's chains are verified by Windows, not OpenSSL (docs/todo/net.md, TLS,
+        // OpenSSL): check_chain builds the chain with CertGetCertificateChain, which fetches what
+        // the peer didn't send and installs roots on demand (automatic root update), and checks
+        // it with CertVerifyCertificateChainPolicy's SSL policy, which checks the name too.
+        //
+        // A server's chain may take the network, so tls_verify_server checks it on a thread of
+        // Windows' pool, with owned copies of the chain and the name, and waits for it as the
+        // sockets' calls wait: a task asked to stop, or past its deadline, stops waiting, and the
+        // check goes on alone, its copies freed by whichever of the two ends last. Each fetch is
+        // bounded too (URL_TIMEOUT_MS, and revocation's in all). A client's chain, which a server
+        // checks, takes no network: a client chooses the URLs its certificate names, and would
+        // hold the server's thread for each. So tls_verify_client looks only at what is cached,
+        // and on the calling thread.
+
+        // What std's Net holds for TLS on Windows: nothing.
+        #c_link{ lib = "ssl", archive = true }
+        #c_link{ lib = "crypto", archive = true }
+        #c_link{ lib = "crypt32" }
+        #c_link{ lib = "ws2_32" }
+        #c_link{ lib = "bcrypt" }
+        capability Tls
+
+        // Whether TLS works here: not only in the interpreter.
+        const TLS: bool = true
+
+        // Whether the layer verifies Trust::system's chains: here, Windows does.
+        const TLS_VERIFIER: bool = true
+
+        // What only the interpreter can't do.
+        fn tls_unsupported {} {}
+
+        extern fn CertOpenStore { mut tls: Tls, provider: u64, encoding: u32, crypt: u64, flags: u32, para: ?*u8 } -> u64
+        extern fn CertAddEncodedCertificateToStore { mut tls: Tls, store: u64, encoding: u32, encoded: *u8, size: u32, disposition: u32, added: ?*mut u64 } -> i32
+        extern fn CertGetCertificateChain { mut tls: Tls, engine: u64, cert: u64, time: ?*u8, store: u64, para: *ChainPara, flags: u32, reserved: ?*u8, mut chain: u64 } -> i32
+        extern fn CertVerifyCertificateChainPolicy { mut tls: Tls, policy: u64, chain: u64, para: *PolicyPara, mut status: PolicyStatus } -> i32
+        extern fn CertFreeCertificateChain { mut tls: Tls, chain: u64 }
+        extern fn CertFreeCertificateContext { mut tls: Tls, cert: u64 } -> i32
+        extern fn CertCloseStore { mut tls: Tls, store: u64, flags: u32 } -> i32
+        extern fn TrySubmitThreadpoolCallback { mut tls: Tls, callback: extern fn{ instance: ?*mut u8, context: ?*mut u8 }, context: ?*mut u8, environment: ?*u8 } -> i32
+        #c_symbol{ name = "GetLastError" }
+        extern fn tls_last_error { mut tls: Tls } -> u32
+        #c_symbol{ name = "CreateEventW" }
+        extern fn tls_make_event { mut tls: Tls, security: ?*u8, manual: i32, initial: i32, name: ?*u16 } -> u64
+        #c_symbol{ name = "SetEvent" }
+        extern fn tls_set_event { mut tls: Tls, event: u64 } -> i32
+        #c_symbol{ name = "CloseHandle" }
+        extern fn tls_close_handle { mut tls: Tls, handle: u64 } -> i32
+        #c_symbol{ name = "malloc" }
+        extern fn tls_malloc { mut tls: Tls, size: usize } -> ?*mut u8
+        #c_symbol{ name = "free" }
+        extern fn tls_free { mut tls: Tls, p: *mut u8 }
+
+        // CERT_CHAIN_PARA with its extra fields as far as dwRevocationFreshnessTime, its
+        // RequestedUsage and RequestedIssuancePolicy (CERT_USAGE_MATCH) and their
+        // CERT_ENHKEY_USAGE. Each struct is aligned as its pointer is, as C's are.
+        struct EnhancedKeyUsage { count: u32, ids: ?*cstr }
+        struct UsageMatch { kind: u32, usage: EnhancedKeyUsage }
+        struct ChainPara { size: u32, usage: UsageMatch, issuance: UsageMatch, url_timeout_ms: u32, check_freshness: i32, freshness: u32 }
+
+        // SSL_EXTRA_CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_PARA and CERT_CHAIN_POLICY_STATUS.
+        struct SslPolicyPara { size: u32, auth_type: u32, checks: u32, server_name: ?*u16 }
+        struct PolicyPara { size: u32, flags: u32, extra: *SslPolicyPara }
+        struct PolicyStatus { size: u32, error: u32, chain_index: i32, element_index: i32, extra: ?*u8 }
+
+        const CERT_STORE_PROV_MEMORY: u64 = 2
+        const CERT_ENCODING: u32 = 0x10001                     // X509_ASN_ENCODING | PKCS_7_ASN_ENCODING
+        const CERT_STORE_ADD_ALWAYS: u32 = 4
+        const USAGE_MATCH_TYPE_AND: u32 = 0
+        const CERT_CHAIN_POLICY_SSL: u64 = 4
+        const AUTHTYPE_CLIENT: u32 = 1
+        const AUTHTYPE_SERVER: u32 = 2
+        // Revocation is checked for every certificate but the root.
+        const CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT: u32 = 0x40000000
+        // A server's: URL_TIMEOUT_MS bounds the fetches of revocation's, all of them together.
+        const CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT: u32 = 0x08000000
+        // A client's: nothing fetched, neither what the chain lacks (AIA) nor revocation.
+        const CERT_CHAIN_DISABLE_AIA: u32 = 0x2000
+        const CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x4
+        const CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY: u32 = 0x80000000
+        // A revocation server that can't be reached, or doesn't know the certificate, doesn't fail
+        // the chain: only one that says it is revoked does, as browsers and Schannel's clients do.
+        const CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS: u32 = 0x00000F00
+        // How long one fetch of a server's chain may take.
+        const URL_TIMEOUT_MS: u32 = 10000
+
+        // The most certificates of a chain given to Windows; the rest are left out.
+        const VERIFY_CHAIN_MOST: usize = 16
+
+        // What a check found: tls_verdict's KIND (VERDICT_OK, or which error) and, for
+        // VERDICT_OTHER, Windows' code.
+        struct Verdict { kind: u32, code: i64 }
+        const VERDICT_OK: u32 = 0
+        const VERDICT_UNTRUSTED: u32 = 1
+        const VERDICT_WRONG_HOST: u32 = 2
+        const VERDICT_EXPIRED: u32 = 3
+        const VERDICT_REVOKED: u32 = 4
+        const VERDICT_BAD_CERTIFICATE: u32 = 5
+        const VERDICT_OTHER: u32 = 6
+
+        // The error of a verdict.
+        fn verdict_failed { verdict: Verdict } -> tls::Error! {
+            if verdict.kind == VERDICT_OK { return }
+            if verdict.kind == VERDICT_WRONG_HOST { return tls::wrong_host }
+            if verdict.kind == VERDICT_EXPIRED { return tls::expired }
+            if verdict.kind == VERDICT_REVOKED { return tls::revoked }
+            if verdict.kind == VERDICT_BAD_CERTIFICATE { return tls::bad_certificate }
+            if verdict.kind == VERDICT_OTHER { return tls::other{ code = verdict.code } }
+            return tls::untrusted
+        }
+
+        // The error of the SSL policy's status, CERT_CHAIN_POLICY_STATUS's dwError: those tls
+        // has a name for are that error, and any other is `untrusted`, a chain Windows doesn't
+        // accept.
+        fn chain_policy_failed { status: u32 } -> tls::Error! {
+            return verdict_failed{ verdict = verdict_of_status{ status } }
+        }
+
+        fn verdict_of_status { status: u32 } -> Verdict {
+            let e = status
+            if e == 0 { return Verdict{ kind = VERDICT_OK, code = 0 } }
+            let kind = if e == 0x800B0101 or e == 0x800B0102 { VERDICT_EXPIRED }                  // CERT_E_EXPIRED, CERT_E_VALIDITYPERIODNESTING
+                else if e == 0x800B010F { VERDICT_WRONG_HOST }                                    // CERT_E_CN_NO_MATCH
+                else if e == 0x80092010 or e == 0x800B010C { VERDICT_REVOKED }                    // CRYPT_E_REVOKED, CERT_E_REVOKED
+                else if e == 0x80096004 or e == 0x80096010 { VERDICT_BAD_CERTIFICATE }            // TRUST_E_CERT_SIGNATURE, TRUST_E_BAD_DIGEST
+                else { VERDICT_UNTRUSTED }                                                        // CERT_E_UNTRUSTEDROOT, CERT_E_CHAINING, CERT_E_WRONG_USAGE, ...
+            return Verdict{ kind, code = @as(i64, e) }
+        }
+
+        // `host` as UTF-16 with its NUL in `name`: false if it isn't ASCII, or is too long. TLS
+        // names are ASCII (an internationalized one in its xn-- form), so one that isn't can't
+        // be a certificate's.
+        fn widen_host { host: []u8, name: []mut u16 } -> bool {
+            if host.len >= name.len { return false }
+            for b at i in host {
+                if b >= 0x80 or b == 0 { return false }
+                name[i] = @as(u16, b)
+            }
+            name[host.len] = 0
+            return true
+        }
+
+        // Verifies a client's chain, the peer's certificates as DER, leaf first, for a server's
+        // Trust::system, on the calling thread, from what Windows has cached: nothing is fetched.
+        fn tls_verify_client { mut tls: Tls, chain: [][]u8 } -> tls::Error! {
+            try verdict_failed{ verdict = check_chain{ &tls, chain, name = null, server = false } }
+        }
+
+        // Verifies a server's chain for `host`, a name or an address's text, for a client's
+        // Trust::system: on a thread of Windows' pool, while this one waits, as a socket's call
+        // waits, for the check or for the task to be asked to stop or its deadline (await_handle),
+        // which fails with task::cancelled or task::deadline_passed and leaves the check to end
+        // alone.
+        fn tls_verify_server { mut tls: Tls, mut cancel: task::Cancel, chain: [][]u8, host: []u8 } -> tls::Error! {
+            try task::check{ &cancel }
+            if chain.len == 0 { return tls::untrusted }
+            let count = @min(chain.len, VERIFY_CHAIN_MOST)
+            let mut size: usize = 0
+            for der in chain[..count] { size = size + der.len }
+            let at = tls_malloc{ &tls, size = @size_of(VerifyJob) + size } ifnull { return tls::other{ code = 8 } }    // ERROR_NOT_ENOUGH_MEMORY
+            let job = @cast(*mut VerifyJob, at)
+            if not widen_host{ host, name = job.name[..] } {
+                tls_free{ &tls, p = at }
+                return tls::wrong_host
+            }
+            let bytes = @slice(at + @size_of(VerifyJob), size)
+            let mut used: usize = 0
+            for der at i in chain[..count] {
+                slice::copy(u8){ dst = bytes[used..used + der.len], src = der }
+                job.offsets[i] = used
+                job.sizes[i] = der.len
+                used = used + der.len
+            }
+            job.count = count
+            job.verdict = Verdict{ kind = VERDICT_UNTRUSTED, code = 0 }
+            job.event = tls_make_event{ &tls, security = null, manual = 1, initial = 0, name = null }
+            if job.event == 0 {
+                let code = tls_last_error{ &tls }
+                tls_free{ &tls, p = at }
+                return tls::other{ code = @as(i64, code) }
+            }
+            job.refs = 2                                // this waiter's and the check's
+            if TrySubmitThreadpoolCallback{ &tls, callback = run_verify, context = at, environment = null } == 0 {
+                let code = tls_last_error{ &tls }
+                _ = tls_close_handle{ &tls, handle = job.event }
+                tls_free{ &tls, p = at }
+                return tls::other{ code = @as(i64, code) }
+            }
+            let r = await_handle{ &cancel, handle = job.event, nanoseconds = task::FOREVER }
+            if r != AWAIT_DONE {
+                release_job{ &tls, job }
+                if r == AWAIT_STOPPED { return task::get_stop_error{ &cancel } }
+                return tls::other{ code = @as(i64, tls_last_error{ &tls }) }
+            }
+            let verdict = job.verdict
+            release_job{ &tls, job }
+            try verdict_failed{ verdict }
+        }
+
+        // A check on Windows' pool, with its own copies: the name, as UTF-16 with its NUL, and
+        // the chain's DER, which follows the job in its allocation, each at its offset. `refs`
+        // counts who still holds it, the waiter and the check, atomically; the last frees it.
+        struct VerifyJob {
+            refs: u32,
+            count: usize,
+            offsets: [VERIFY_CHAIN_MOST]usize,
+            sizes: [VERIFY_CHAIN_MOST]usize,
+            name: [256]u16,
+            event: u64,                     // signalled once verdict is set
+            verdict: Verdict,
+        }
+
+        fn release_job { mut tls: Tls, job: *mut VerifyJob } {
+            if @atomic_subtract(&job.refs, 1) != 1 { return }
+            _ = tls_close_handle{ &tls, handle = job.event }
+            tls_free{ &tls, p = @cast(*mut u8, job) }
+        }
+
+        // The check, on a thread of Windows' pool. C passes no capability to a callback that any
+        // thread calls (spec §18, Callbacks, rule 6), but this one is the layer's own, which only
+        // tls_verify_server, holding a Tls, hands to Windows: so it makes one, as on_console
+        // does, since Tls has no fields.
+        #c_callback{ any_thread = true }
+        fn run_verify { context: ?*mut u8 } {
+            let at = context ifnull { return }
+            let none: u8 = 0
+            let mut tls = @cast(*Tls, &none).*
+            let job = @cast(*mut VerifyJob, at)
+            let bytes = at + @size_of(VerifyJob)
+            let mut chain: [VERIFY_CHAIN_MOST][]u8
+            for i in 0..job.count {
+                chain[i] = @slice(@cast(*u8, bytes + job.offsets[i]), job.sizes[i])
+            }
+            job.verdict = check_chain{ &tls, chain = chain[..job.count], name = &job.name[0], server = true }
+            _ = tls_set_event{ &tls, event = job.event }
+            release_job{ &tls, job }
+        }
+
+        // Builds and checks `chain`, leaf first: with `server`, a server's, for `name`, and
+        // whatever it needs fetched, each fetch bounded; without, a client's, from the cache.
+        fn check_chain { mut tls: Tls, chain: [][]u8, name: ?*u16, server: bool } -> Verdict {
+            if chain.len == 0 { return Verdict{ kind = VERDICT_UNTRUSTED, code = 0 } }
+            let store = CertOpenStore{ &tls, provider = CERT_STORE_PROV_MEMORY, encoding = 0, crypt = 0, flags = 0, para = null }
+            if store == 0 { return Verdict{ kind = VERDICT_OTHER, code = @as(i64, tls_last_error{ &tls }) } }
+            defer _ = CertCloseStore{ &tls, store, flags = 0 }
+            let mut leaf: u64 = 0
+            let first = chain[0]
+            if CertAddEncodedCertificateToStore{ &tls, store, encoding = CERT_ENCODING, encoded = first.ptr, size = @as(u32, first.len), disposition = CERT_STORE_ADD_ALWAYS, added = &leaf } == 0 { return Verdict{ kind = VERDICT_BAD_CERTIFICATE, code = 0 } }
+            defer _ = CertFreeCertificateContext{ &tls, cert = leaf }
+            for der in chain[1..] {
+                if CertAddEncodedCertificateToStore{ &tls, store, encoding = CERT_ENCODING, encoded = der.ptr, size = @as(u32, der.len), disposition = CERT_STORE_ADD_ALWAYS, added = null } == 0 { return Verdict{ kind = VERDICT_BAD_CERTIFICATE, code = 0 } }
+            }
+            // The leaf must be for serverAuth, or clientAuth for a client's.
+            let usages: [1]cstr = [if server { "1.3.6.1.5.5.7.3.1" } else { "1.3.6.1.5.5.7.3.2" }]
+            let none = UsageMatch{ kind = USAGE_MATCH_TYPE_AND, usage = EnhancedKeyUsage{ count = 0, ids = null } }
+            let para = ChainPara{ size = @as(u32, @size_of(ChainPara)), usage = UsageMatch{ kind = USAGE_MATCH_TYPE_AND, usage = EnhancedKeyUsage{ count = 1, ids = &usages[0] } }, issuance = none, url_timeout_ms = URL_TIMEOUT_MS, check_freshness = 0, freshness = 0 }
+            let flags = if server { CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT }
+                else { CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY | CERT_CHAIN_DISABLE_AIA | CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL }
+            let mut built: u64 = 0
+            if CertGetCertificateChain{ &tls, engine = 0, cert = leaf, time = null, store, para = &para, flags, reserved = null, chain = &built } == 0 {
+                return Verdict{ kind = VERDICT_OTHER, code = @as(i64, tls_last_error{ &tls }) }
+            }
+            defer CertFreeCertificateChain{ &tls, chain = built }
+            let ssl = SslPolicyPara{ size = @as(u32, @size_of(SslPolicyPara)), auth_type = if server { AUTHTYPE_SERVER } else { AUTHTYPE_CLIENT }, checks = 0, server_name = if server { name } else { null } }
+            let policy = PolicyPara{ size = @as(u32, @size_of(PolicyPara)), flags = CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS, extra = &ssl }
+            let mut status = PolicyStatus{ size = @as(u32, @size_of(PolicyStatus)), error = 0, chain_index = 0, element_index = 0, extra = null }
+            if CertVerifyCertificateChainPolicy{ &tls, policy = CERT_CHAIN_POLICY_SSL, chain = built, para = &policy, &status } == 0 {
+                return Verdict{ kind = VERDICT_OTHER, code = @as(i64, tls_last_error{ &tls }) }
+            }
+            return verdict_of_status{ status = status.error }
+        }
+
         // ---- the console's requests to stop, for std's stop: a console control handler
         // (SetConsoleCtrlHandler), installed the first time a program waits or asks, and kernel32's
         // own after that.

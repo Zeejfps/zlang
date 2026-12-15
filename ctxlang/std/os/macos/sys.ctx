@@ -560,5 +560,254 @@ namespace std {
         fn family_of { b: []u8 } -> i32 {
             return @as(i32, b[1])
         }
+
+        // ---- TLS: OpenSSL 3 from Homebrew's static archives (macOS ships none a program may
+        // link: its /usr/lib/libssl.dylib aborts the program that loads it), found in
+        // CTX_LIB_PATH, the C compiler's paths, or the two places Homebrew keeps openssl@3's
+        // whether or not it is linked into the prefix: /opt/homebrew on Apple silicon, /usr/local
+        // on Intel. So `brew install openssl@3` is all a Mac needs. Then the frameworks of the
+        // verifier: Trust::system's chains are verified by Security.framework (tls_verify), so the
+        // keychain's roots and the user's trust settings apply.
+
+        #c_link{ lib = "ssl", archive = true, dirs = ["/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"] }
+        #c_link{ lib = "crypto", archive = true, dirs = ["/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"] }
+        #c_link{ lib = "Security", framework = true }
+        #c_link{ lib = "CoreFoundation", framework = true }
+        capability Tls
+
+        // Security.framework verifies Trust::system's chains.
+        const TLS_VERIFIER: bool = true
+
+        extern fn CFDataCreate { mut tls: Tls, allocator: u64, bytes: *u8, length: i64 } -> u64
+        extern fn CFArrayCreate { mut tls: Tls, allocator: u64, values: *u64, count: i64, callbacks: ?*u8 } -> u64
+        extern fn CFStringCreateWithBytes { mut tls: Tls, allocator: u64, bytes: *u8, count: i64, encoding: u32, external: u8 } -> u64
+        extern fn CFErrorGetCode { mut tls: Tls, error: u64 } -> i64
+        extern fn CFRelease { mut tls: Tls, object: u64 }
+        extern fn SecCertificateCreateWithData { mut tls: Tls, allocator: u64, data: u64 } -> u64
+        extern fn SecPolicyCreateSSL { mut tls: Tls, server: u8, hostname: u64 } -> u64
+        extern fn SecTrustCreateWithCertificates { mut tls: Tls, certificates: u64, policies: u64, mut trust: u64 } -> i32
+        extern fn SecTrustSetNetworkFetchAllowed { mut tls: Tls, trust: u64, allowed: u8 } -> i32
+        extern fn SecTrustEvaluateWithError { mut tls: Tls, trust: u64, mut error: u64 } -> bool
+        #c_symbol{ name = "pthread_create" }
+        extern fn tls_thread_create { mut tls: Tls, mut thread: u64, attributes: ?*u8, start: extern fn{ arg: ?*mut u8 } -> ?*mut u8, arg: ?*mut u8 } -> i32
+        #c_symbol{ name = "pthread_detach" }
+        extern fn tls_thread_detach { mut tls: Tls, thread: u64 } -> i32
+        #c_symbol{ name = "pipe" }
+        extern fn tls_pipe { mut tls: Tls, mut fds: Fds } -> i32
+        #c_symbol{ name = "write" }
+        extern fn tls_write { mut tls: Tls, fd: i32, bytes: *u8, count: usize } -> i64
+        #c_symbol{ name = "close" }
+        extern fn tls_close { mut tls: Tls, fd: i32 } -> i32
+        #c_symbol{ name = "poll" }
+        extern fn tls_poll { mut tls: Tls, fds: *mut os::PollFd, count: u64, ms: i32 } -> i32
+        #c_symbol{ name = "__error" }
+        extern fn tls_errno { mut tls: Tls } -> *mut i32
+        #c_symbol{ name = "malloc" }
+        extern fn tls_malloc { mut tls: Tls, size: usize } -> ?*mut u8
+        #c_symbol{ name = "free" }
+        extern fn tls_free { mut tls: Tls, p: *mut u8 }
+
+        // A pipe's two ends.
+        struct Fds { read: i32, write: i32 }
+
+        const CF_STRING_ENCODING_UTF8: u32 = 0x08000100
+
+        // The most certificates of a chain that are given to the verifier; the rest are left out.
+        const CHAIN_MOST: usize = 16
+
+        // What a check found: KIND (VERDICT_OK, or which error) and, for VERDICT_OTHER, macOS's
+        // code.
+        struct Verdict { kind: u32, code: i64 }
+        const VERDICT_OK: u32 = 0
+        const VERDICT_UNTRUSTED: u32 = 1
+        const VERDICT_WRONG_HOST: u32 = 2
+        const VERDICT_EXPIRED: u32 = 3
+        const VERDICT_REVOKED: u32 = 4
+        const VERDICT_BAD_CERTIFICATE: u32 = 5
+        const VERDICT_OTHER: u32 = 6
+
+        fn verdict_failed { verdict: Verdict } -> tls::Error! {
+            if verdict.kind == VERDICT_OK { return }
+            if verdict.kind == VERDICT_WRONG_HOST { return tls::wrong_host }
+            if verdict.kind == VERDICT_EXPIRED { return tls::expired }
+            if verdict.kind == VERDICT_REVOKED { return tls::revoked }
+            if verdict.kind == VERDICT_BAD_CERTIFICATE { return tls::bad_certificate }
+            if verdict.kind == VERDICT_OTHER { return tls::other{ code = verdict.code } }
+            return tls::untrusted
+        }
+
+        // A client's chain, for a server's Trust::system: on the calling thread, with nothing
+        // fetched from the network (SecTrustSetNetworkFetchAllowed), since a client chooses the
+        // URLs its certificate names.
+        fn tls_verify_client { mut tls: os::Tls, chain: [][]u8 } -> tls::Error! {
+            try verdict_failed{ verdict = check_chain{ &tls, chain, host = "", server = false } }
+        }
+
+        // A server's chain for `host`, for a client's Trust::system: on a thread of its own, with
+        // owned copies, while this one waits for it as a socket's call waits, polling a pipe the
+        // check writes to with the task's cancel object, until its deadline; stopped, it fails
+        // with task::cancelled or task::deadline_passed and leaves the check to end alone. The
+        // job is freed by whichever of the two ends last.
+        fn tls_verify_server { mut tls: os::Tls, mut cancel: task::Cancel, chain: [][]u8, host: []u8 } -> tls::Error! {
+            try task::check{ &cancel }
+            if chain.len == 0 { return tls::untrusted }
+            if host.len == 0 or host.len > 255 { return tls::wrong_host }
+            let count = @min(chain.len, CHAIN_MOST)
+            let mut size: usize = 0
+            for der in chain[..count] { size = size + der.len }
+            let at = tls_malloc{ &tls, size = @size_of(VerifyJob) + size } ifnull { return tls::other{ code = 12 } }    // ENOMEM
+            let job = @cast(*mut VerifyJob, at)
+            let bytes = @slice(at + @size_of(VerifyJob), size)
+            let mut used: usize = 0
+            for der at i in chain[..count] {
+                slice::copy(u8){ dst = bytes[used..used + der.len], src = der }
+                job.offsets[i] = used
+                job.sizes[i] = der.len
+                used = used + der.len
+            }
+            job.count = count
+            slice::copy(u8){ dst = job.host[..host.len], src = host }
+            job.host_len = host.len
+            job.verdict = Verdict{ kind = VERDICT_UNTRUSTED, code = 0 }
+            let mut fds = Fds{ read = -1, write = -1 }
+            if tls_pipe{ &tls, &fds } != 0 {
+                let code = tls_errno{ &tls }.*
+                tls_free{ &tls, p = at }
+                return tls::other{ code = @as(i64, code) }
+            }
+            job.fds = fds
+            job.refs = 2                                // this waiter's and the check's
+            let mut thread: u64 = 0
+            let made = tls_thread_create{ &tls, &thread, attributes = null, start = run_verify, arg = at }
+            if made != 0 {
+                job.refs = 1
+                release_job{ &tls, job }
+                return tls::other{ code = @as(i64, made) }
+            }
+            _ = tls_thread_detach{ &tls, thread }
+            let object = task::get_cancel_object{ &cancel }
+            let mut polled: [2]os::PollFd = [os::PollFd{ fd = fds.read, events = os::POLLIN, revents = 0 }, os::PollFd{ fd = if object != 0 { @as(i32, object) } else { -1 }, events = os::POLLIN, revents = 0 }]
+            while true {
+                let r = tls_poll{ &tls, fds = &polled[0], count = 2, ms = os::deadline_poll_millis{ &cancel } }
+                if r > 0 {
+                    if polled[0].revents != 0 { break }
+                    release_job{ &tls, job }
+                    return task::cancelled
+                }
+                if r == 0 {
+                    task::check{ &cancel } iferr err{ error } {
+                        release_job{ &tls, job }
+                        return error
+                    }
+                }
+                if r < 0 and tls_errno{ &tls }.* != os::EINTR {
+                    let code = tls_errno{ &tls }.*
+                    release_job{ &tls, job }
+                    return tls::other{ code = @as(i64, code) }
+                }
+            }
+            let verdict = job.verdict
+            release_job{ &tls, job }
+            try verdict_failed{ verdict }
+        }
+
+        // A check on a thread of its own, with its own copies: the name, and the chain's DER,
+        // which follows the job in its allocation, each at its offset. `refs` counts who still
+        // holds it, the waiter and the check, atomically; the last closes the pipe and frees it.
+        struct VerifyJob {
+            refs: u32,
+            count: usize,
+            offsets: [CHAIN_MOST]usize,
+            sizes: [CHAIN_MOST]usize,
+            host: [256]u8,
+            host_len: usize,
+            fds: Fds,                       // written to once verdict is set
+            verdict: Verdict,
+        }
+
+        fn release_job { mut tls: os::Tls, job: *mut VerifyJob } {
+            if @atomic_subtract(&job.refs, 1) != 1 { return }
+            _ = tls_close{ &tls, fd = job.fds.read }
+            _ = tls_close{ &tls, fd = job.fds.write }
+            tls_free{ &tls, p = @cast(*mut u8, job) }
+        }
+
+        // The check, on its own thread. C passes no capability to a callback that any thread
+        // calls (spec §18, Callbacks, rule 6), but this one is the layer's own, which only
+        // tls_verify_server, holding a Tls, hands to pthread_create: so it makes one, since Tls
+        // has no fields.
+        #c_callback{ any_thread = true }
+        fn run_verify { arg: ?*mut u8 } -> ?*mut u8 {
+            let at = arg ifnull { return null }
+            let none: u8 = 0
+            let mut tls = @cast(*os::Tls, &none).*
+            let job = @cast(*mut VerifyJob, at)
+            let bytes = at + @size_of(VerifyJob)
+            let mut chain: [CHAIN_MOST][]u8
+            for i in 0..job.count {
+                chain[i] = @slice(@cast(*u8, bytes + job.offsets[i]), job.sizes[i])
+            }
+            job.verdict = check_chain{ &tls, chain = chain[..job.count], host = job.host[..job.host_len], server = true }
+            let one: u8 = 1
+            _ = tls_write{ &tls, fd = job.fds.write, bytes = &one, count = 1 }
+            release_job{ &tls, job }
+            return null
+        }
+
+        // Checks `chain` with Security.framework's SSL policy: with `server`, a server's for
+        // `host`, fetching what it needs; without, a client's, fetching nothing. Its codes that
+        // tls has a name for are that error, and any other is `untrusted`, a chain macOS doesn't
+        // accept.
+        fn check_chain { mut tls: os::Tls, chain: [][]u8, host: []u8, server: bool } -> Verdict {
+            if chain.len == 0 { return Verdict{ kind = VERDICT_UNTRUSTED, code = 0 } }
+            let mut certs: [CHAIN_MOST]u64 = [0; CHAIN_MOST]
+            let count = @min(chain.len, CHAIN_MOST)
+            defer {
+                for c in certs[..count] {
+                    if c != 0 { CFRelease{ &tls, object = c } }
+                }
+            }
+            for der at i in chain[..count] {
+                let data = CFDataCreate{ &tls, allocator = 0, bytes = der.ptr, length = @as(i64, der.len) }
+                if data == 0 { return Verdict{ kind = VERDICT_OTHER, code = 0 } }
+                certs[i] = SecCertificateCreateWithData{ &tls, allocator = 0, data }
+                CFRelease{ &tls, object = data }
+                if certs[i] == 0 { return Verdict{ kind = VERDICT_BAD_CERTIFICATE, code = 0 } }
+            }
+            // Without callbacks the array doesn't retain the certificates, which outlive it here.
+            let array = CFArrayCreate{ &tls, allocator = 0, values = &certs[0], count = @as(i64, count), callbacks = null }
+            if array == 0 { return Verdict{ kind = VERDICT_OTHER, code = 0 } }
+            defer CFRelease{ &tls, object = array }
+            let mut name: u64 = 0
+            if server {
+                name = CFStringCreateWithBytes{ &tls, allocator = 0, bytes = host.ptr, count = @as(i64, host.len), encoding = CF_STRING_ENCODING_UTF8, external = 0 }
+                if name == 0 { return Verdict{ kind = VERDICT_WRONG_HOST, code = 0 } }
+            }
+            defer {
+                if name != 0 { CFRelease{ &tls, object = name } }
+            }
+            let policy = SecPolicyCreateSSL{ &tls, server = if server { 1 } else { 0 }, hostname = name }
+            if policy == 0 { return Verdict{ kind = VERDICT_OTHER, code = 0 } }
+            defer CFRelease{ &tls, object = policy }
+            let mut trust: u64 = 0
+            let made = SecTrustCreateWithCertificates{ &tls, certificates = array, policies = policy, &trust }
+            if made != 0 { return Verdict{ kind = VERDICT_OTHER, code = @as(i64, made) } }
+            defer CFRelease{ &tls, object = trust }
+            if not server {
+                let set = SecTrustSetNetworkFetchAllowed{ &tls, trust, allowed = 0 }
+                if set != 0 { return Verdict{ kind = VERDICT_OTHER, code = @as(i64, set) } }
+            }
+            let mut error: u64 = 0
+            if SecTrustEvaluateWithError{ &tls, trust, &error } { return Verdict{ kind = VERDICT_OK, code = 0 } }
+            let mut code: i64 = 0
+            if error != 0 {
+                code = CFErrorGetCode{ &tls, error }
+                CFRelease{ &tls, object = error }
+            }
+            if code == -67818 or code == -67819 { return Verdict{ kind = VERDICT_EXPIRED, code } }        // errSecCertificateExpired, errSecCertificateNotValidYet
+            if code == -67602 { return Verdict{ kind = VERDICT_WRONG_HOST, code } }                       // errSecHostNameMismatch
+            if code == -67820 { return Verdict{ kind = VERDICT_REVOKED, code } }                          // errSecCertificateRevoked
+            return Verdict{ kind = VERDICT_UNTRUSTED, code }    // errSecNotTrusted, errSecCreateChainFailed, ...
+        }
     }
 }

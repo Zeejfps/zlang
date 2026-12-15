@@ -58,9 +58,10 @@
 namespace std {
     // Permission to reach the network. It includes what its platform's layer needs for sockets,
     // os::Net (std/os): Winsock's state on Windows, nothing on Linux and macOS, whose sockets are
-    // the C library's. task::Cancel lets its blocking calls see a task asked to stop. The layer's
-    // capability for TLS, os::Tls, joins it with std's TLS (docs/todo/net.md, Order of work, 9).
-    capability Net { ..task::Cancel, ..os::Net }
+    // the C library's. task::Cancel lets its blocking calls see a task asked to stop. os::Tls is
+    // the layer's capability for std's TLS (std/tls/), which names the libraries OpenSSL is
+    // linked from: a program links them only if it reaches an extern fn that takes it.
+    capability Net { ..task::Cancel, ..os::Net, ..os::Tls }
 
     namespace net {
         // An IP address. A v6 address's `scope` is the interface a link-local address is on (its

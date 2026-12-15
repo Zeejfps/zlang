@@ -1,0 +1,796 @@
+// std: tls's engine (docs/todo/net.md, TLS, The engine and OpenSSL): OpenSSL 3, driven through two
+// memory BIOs per session, one holding what was received and one what must be sent, so it never
+// sees the socket. tls.ctx does the socket's IO around it, so TLS blocks and cancels only as
+// net's calls do. Namespace `openssl` is the binding, and `tls::engine` the interface tls.ctx is
+// written over; both are this module's own.
+//
+// Every extern fn takes the layer's os::Tls, whose #c_link names the libraries OpenSSL is linked
+// from on its platform (std/os): a program that reaches none of them links none. OpenSSL 3 needs
+// no initialization call, allocates its sessions and contexts with malloc, outside any allocator
+// of the program's, and its contexts (SSL_CTX) are safe to share between threads, which a config
+// is. Its errors are a queue per thread, so a session's step and the reading of its error are
+// one call here, made by one thread.
+//
+// OpenSSL's `long` is 32 bits on Windows and 64 on Linux and macOS: a `long` argument is
+// declared i64, which Windows reads the low half of, and a `long` result i32, the half every
+// platform sets; `unsigned long` error codes are 32 bits wide, so u32.
+//
+// Settings: TLS 1.2 at least, so 1.0 and 1.1 are refused (RFC 8996); OpenSSL's cipher suites and
+// groups; no renegotiation; no compression (OpenSSL's default); no 0-RTT, which OpenSSL sends
+// and accepts only when asked. A client sends SNI for a name, and checks the certificate's
+// names or, for an address's text, its IP addresses, with OpenSSL's matching.
+//
+// Trust: Trust::roots is verified by OpenSSL against those certificates alone, in the config's
+// own store. Trust::system is OpenSSL's with the distribution's roots where the layer has no
+// verifier of its own (os::TLS_VERIFIER false, Linux), and the operating system's elsewhere: a
+// verify callback hands the chain the peer sent to os::tls_verify, with the name it must be for.
+
+namespace std {
+    namespace openssl {
+        // ---- libssl
+
+        extern fn TLS_client_method { mut tls: os::Tls } -> *mut u8
+        extern fn TLS_server_method { mut tls: os::Tls } -> *mut u8
+        extern fn SSL_CTX_new { mut tls: os::Tls, method: *mut u8 } -> ?*mut u8
+        extern fn SSL_CTX_free { mut tls: os::Tls, ctx: *mut u8 }
+        extern fn SSL_CTX_ctrl { mut tls: os::Tls, ctx: *mut u8, cmd: i32, larg: i64, parg: ?*mut u8 } -> i32
+        extern fn SSL_CTX_set_options { mut tls: os::Tls, ctx: *mut u8, options: u64 } -> u64
+        extern fn SSL_CTX_set_verify { mut tls: os::Tls, ctx: *mut u8, mode: i32, callback: ?*u8 }
+        extern fn SSL_CTX_set_cert_verify_callback { mut tls: os::Tls, ctx: *mut u8, callback: VerifyFn, arg: ?*mut u8 }
+        extern fn SSL_CTX_set_default_verify_paths { mut tls: os::Tls, ctx: *mut u8 } -> i32
+        extern fn SSL_CTX_get_cert_store { mut tls: os::Tls, ctx: *mut u8 } -> *mut u8
+        extern fn SSL_CTX_set_alpn_protos { mut tls: os::Tls, ctx: *mut u8, protos: *u8, size: u32 } -> i32
+        extern fn SSL_CTX_set_alpn_select_cb { mut tls: os::Tls, ctx: *mut u8, callback: SelectFn, arg: ?*mut u8 }
+        extern fn SSL_CTX_use_certificate { mut tls: os::Tls, ctx: *mut u8, cert: *mut u8 } -> i32
+        extern fn SSL_CTX_use_PrivateKey { mut tls: os::Tls, ctx: *mut u8, key: *mut u8 } -> i32
+        extern fn SSL_CTX_check_private_key { mut tls: os::Tls, ctx: *mut u8 } -> i32
+        extern fn SSL_new { mut tls: os::Tls, ctx: *mut u8 } -> ?*mut u8
+        extern fn SSL_free { mut tls: os::Tls, ssl: *mut u8 }
+        extern fn SSL_set_bio { mut tls: os::Tls, ssl: *mut u8, rbio: *mut u8, wbio: *mut u8 }
+        extern fn SSL_get_rbio { mut tls: os::Tls, ssl: *mut u8 } -> *mut u8
+        extern fn SSL_get_wbio { mut tls: os::Tls, ssl: *mut u8 } -> *mut u8
+        extern fn SSL_set_connect_state { mut tls: os::Tls, ssl: *mut u8 }
+        extern fn SSL_set_accept_state { mut tls: os::Tls, ssl: *mut u8 }
+        extern fn SSL_is_server { mut tls: os::Tls, ssl: *mut u8 } -> i32
+        extern fn SSL_ctrl { mut tls: os::Tls, ssl: *mut u8, cmd: i32, larg: i64, parg: ?*u8 } -> i32
+        extern fn SSL_set1_host { mut tls: os::Tls, ssl: *mut u8, host: cstr } -> i32
+        extern fn SSL_get0_param { mut tls: os::Tls, ssl: *mut u8 } -> *mut u8
+        extern fn SSL_do_handshake { mut tls: os::Tls, ssl: *mut u8 } -> i32
+        extern fn SSL_read_ex { mut tls: os::Tls, ssl: *mut u8, buf: *mut u8, num: usize, mut read: usize } -> i32
+        extern fn SSL_write_ex { mut tls: os::Tls, ssl: *mut u8, buf: *u8, num: usize, mut written: usize } -> i32
+        extern fn SSL_shutdown { mut tls: os::Tls, ssl: *mut u8 } -> i32
+        extern fn SSL_get_error { mut tls: os::Tls, ssl: *mut u8, ret: i32 } -> i32
+        extern fn SSL_get_verify_result { mut tls: os::Tls, ssl: *mut u8 } -> i32
+        extern fn SSL_version { mut tls: os::Tls, ssl: *mut u8 } -> i32
+        extern fn SSL_get0_alpn_selected { mut tls: os::Tls, ssl: *mut u8, mut data: ?*u8, mut size: u32 }
+        extern fn SSL_get0_peer_certificate { mut tls: os::Tls, ssl: *mut u8 } -> ?*mut u8
+        extern fn SSL_get_ex_data_X509_STORE_CTX_idx { mut tls: os::Tls } -> i32
+        extern fn SSL_set_ex_data { mut tls: os::Tls, ssl: *mut u8, index: i32, data: ?*mut u8 } -> i32
+        extern fn SSL_get_ex_data { mut tls: os::Tls, ssl: *mut u8, index: i32 } -> ?*mut u8
+        extern fn SSL_set_hostflags { mut tls: os::Tls, ssl: *mut u8, flags: u32 }
+        extern fn SSL_CTX_set_session_id_context { mut tls: os::Tls, ctx: *mut u8, id: *u8, size: u32 } -> i32
+        extern fn SSL_CTX_set_num_tickets { mut tls: os::Tls, ctx: *mut u8, count: usize } -> i32
+
+        // ---- libcrypto
+
+        extern fn BIO_s_mem { mut tls: os::Tls } -> *mut u8
+        extern fn BIO_new { mut tls: os::Tls, method: *mut u8 } -> ?*mut u8
+        extern fn BIO_new_mem_buf { mut tls: os::Tls, buf: *u8, size: i32 } -> ?*mut u8
+        extern fn BIO_free { mut tls: os::Tls, bio: *mut u8 } -> i32
+        extern fn BIO_read { mut tls: os::Tls, bio: *mut u8, buf: *mut u8, size: i32 } -> i32
+        extern fn BIO_write { mut tls: os::Tls, bio: *mut u8, buf: *u8, size: i32 } -> i32
+        extern fn BIO_ctrl { mut tls: os::Tls, bio: *mut u8, cmd: i32, larg: i64, parg: ?*mut u8 } -> i32
+        extern fn BIO_ctrl_pending { mut tls: os::Tls, bio: *mut u8 } -> usize
+        extern fn PEM_read_bio_X509 { mut tls: os::Tls, bio: *mut u8, into: ?*mut u8, password: PasswordFn, arg: ?*mut u8 } -> ?*mut u8
+        extern fn PEM_read_bio_PrivateKey { mut tls: os::Tls, bio: *mut u8, into: ?*mut u8, password: PasswordFn, arg: ?*mut u8 } -> ?*mut u8
+        extern fn X509_free { mut tls: os::Tls, cert: *mut u8 }
+        extern fn X509_check_private_key { mut tls: os::Tls, cert: *mut u8, key: *mut u8 } -> i32
+        extern fn i2d_X509 { mut tls: os::Tls, cert: *mut u8, mut out: ?*mut u8 } -> i32
+        extern fn EVP_PKEY_free { mut tls: os::Tls, key: *mut u8 }
+        extern fn X509_STORE_add_cert { mut tls: os::Tls, store: *mut u8, cert: *mut u8 } -> i32
+        extern fn X509_STORE_CTX_get_ex_data { mut tls: os::Tls, store: *mut u8, index: i32 } -> ?*mut u8
+        extern fn X509_STORE_CTX_get0_cert { mut tls: os::Tls, store: *mut u8 } -> ?*mut u8
+        extern fn X509_STORE_CTX_get0_untrusted { mut tls: os::Tls, store: *mut u8 } -> ?*mut u8
+        extern fn X509_STORE_CTX_get0_param { mut tls: os::Tls, store: *mut u8 } -> *mut u8
+        extern fn X509_STORE_CTX_set_error { mut tls: os::Tls, store: *mut u8, error: i32 }
+        extern fn X509_VERIFY_PARAM_set1_ip { mut tls: os::Tls, param: *mut u8, ip: *u8, size: usize } -> i32
+        extern fn X509_VERIFY_PARAM_get0_host { mut tls: os::Tls, param: *mut u8, index: i32 } -> ?cstr
+        extern fn X509_VERIFY_PARAM_get1_ip_asc { mut tls: os::Tls, param: *mut u8 } -> ?*mut u8
+        extern fn OPENSSL_sk_new_null { mut tls: os::Tls } -> ?*mut u8
+        extern fn OPENSSL_sk_push { mut tls: os::Tls, stack: *mut u8, item: *mut u8 } -> i32
+        extern fn OPENSSL_sk_num { mut tls: os::Tls, stack: *mut u8 } -> i32
+        extern fn OPENSSL_sk_value { mut tls: os::Tls, stack: *mut u8, index: i32 } -> ?*mut u8
+        extern fn OPENSSL_sk_free { mut tls: os::Tls, stack: *mut u8 }
+        extern fn CRYPTO_zalloc { mut tls: os::Tls, size: usize, file: ?cstr, line: i32 } -> ?*mut u8
+        extern fn CRYPTO_free { mut tls: os::Tls, p: ?*mut u8, file: ?cstr, line: i32 }
+        extern fn ERR_get_error { mut tls: os::Tls } -> u32
+        extern fn ERR_clear_error { mut tls: os::Tls }
+
+        // The verify callback (SSL_CTX_set_cert_verify_callback) and ALPN's selection
+        // (SSL_CTX_set_alpn_select_cb), which OpenSSL calls inside SSL_do_handshake, on the thread
+        // that calls it, which holds the Tls.
+        type VerifyFn = extern fn{ mut tls: os::Tls, store: *mut u8, arg: ?*mut u8 } -> i32
+        type SelectFn = extern fn{ mut tls: os::Tls, ssl: *mut u8, mut out: *u8, mut out_size: u8, input: *u8, in_size: u32, arg: ?*mut u8 } -> i32
+
+        // PEM's passphrase callback (pem_password_cb), which OpenSSL calls for an encrypted block:
+        // without one it would ask on the terminal.
+        type PasswordFn = extern fn{ mut tls: os::Tls, buf: ?*mut u8, size: i32, writing: i32, arg: ?*mut u8 } -> i32
+
+        // SSL_CTX_ctrl's and SSL_ctrl's commands, for OpenSSL's macros over them.
+        const SSL_CTRL_SET_TLSEXT_HOSTNAME: i32 = 55     // SSL_set_tlsext_host_name
+        const SSL_CTRL_CHAIN_CERT: i32 = 89              // SSL_CTX_add1_chain_cert, with larg 1
+        const SSL_CTRL_SET_MIN_PROTO_VERSION: i32 = 123  // SSL_CTX_set_min_proto_version
+        const SSL_CTRL_SET_SESS_CACHE_MODE: i32 = 44     // SSL_CTX_set_session_cache_mode
+        const SSL_CTRL_SET_RETRY_VERIFY: i32 = 136       // SSL_set_retry_verify
+        const SSL_SESS_CACHE_OFF: i64 = 0
+        // SSL_set_hostflags': a wildcard only as a whole label, and never the subject's CN.
+        const X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS: u32 = 0x4
+        const X509_CHECK_FLAG_NEVER_CHECK_SUBJECT: u32 = 0x20
+        const TLSEXT_NAMETYPE_HOST_NAME: i64 = 0
+        const TLS1_2_VERSION: i64 = 0x0303
+        const TLS1_3_VERSION: i32 = 0x0304
+        const SSL_OP_NO_COMPRESSION: u64 = 0x20000        // 1 << 17
+        const SSL_OP_NO_RENEGOTIATION: u64 = 0x40000000   // 1 << 30
+        const SSL_VERIFY_PEER: i32 = 1
+        const SSL_VERIFY_FAIL_IF_NO_PEER_CERT: i32 = 2
+        const BIO_C_SET_BUF_MEM_EOF_RETURN: i32 = 130
+
+        // SSL_get_error's.
+        const SSL_ERROR_SSL: i32 = 1
+        const SSL_ERROR_WANT_READ: i32 = 2
+        const SSL_ERROR_WANT_WRITE: i32 = 3
+        const SSL_ERROR_SYSCALL: i32 = 5
+        const SSL_ERROR_ZERO_RETURN: i32 = 6
+        const SSL_ERROR_WANT_RETRY_VERIFY: i32 = 12
+
+        // What ALPN's selection returns.
+        const SSL_TLSEXT_ERR_OK: i32 = 0
+        const SSL_TLSEXT_ERR_ALERT_FATAL: i32 = 2
+        const SSL_TLSEXT_ERR_NOACK: i32 = 3
+
+        // An error code's parts (ERR_GET_LIB, ERR_GET_REASON): a system error has the top bit.
+        const ERR_SYSTEM_FLAG: u32 = 0x80000000
+        const ERR_LIB_SSL: u32 = 20
+        const ERR_LIB_PEM: u32 = 9
+        const PEM_R_NO_START_LINE: u32 = 108
+
+        // libssl's reasons that tls names (sslerr.h). An alert the peer sent is its reason minus
+        // SSL_AD_REASON_OFFSET.
+        const SSL_AD_REASON_OFFSET: u32 = 1000
+        const SSL_R_CERTIFICATE_VERIFY_FAILED: u32 = 134
+        const SSL_R_UNEXPECTED_EOF_WHILE_READING: u32 = 294
+        const SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE: u32 = 199
+
+        // X509_V_ERR_*, what a chain's verification found (x509_vfy.h).
+        const X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY: i32 = 20
+        const X509_V_ERR_CERT_SIGNATURE_FAILURE: i32 = 7
+        const X509_V_ERR_CERT_NOT_YET_VALID: i32 = 9
+        const X509_V_ERR_CERT_HAS_EXPIRED: i32 = 10
+        const X509_V_ERR_CERT_REVOKED: i32 = 23
+        const X509_V_ERR_HOSTNAME_MISMATCH: i32 = 62
+        const X509_V_ERR_IP_ADDRESS_MISMATCH: i32 = 64
+        const X509_V_ERR_APPLICATION_VERIFICATION: i32 = 50
+    }
+
+    namespace tls {
+        namespace engine {
+            // What a step needs next: nothing, it is done; bytes from the peer (give them, after
+            // sending what take has); the operating system's check of the server's chain, which
+            // verify_by_os kept in the stream; or, of decrypt, plaintext it wrote, or the peer's
+            // close_notify.
+            union Step { done, receive, verify, plain{ len: usize }, closed }
+
+            // ---- configs
+
+            // An SSL_CTX of `method`, with the settings every config has.
+            fn make_context { mut tls: os::Tls, method: *mut u8 } -> tls::Error!*mut u8 {
+                let ctx = openssl::SSL_CTX_new{ &tls, method } ifnull { return failed_now{ &tls } }
+                _ = openssl::SSL_CTX_set_options{ &tls, ctx, options = openssl::SSL_OP_NO_RENEGOTIATION | openssl::SSL_OP_NO_COMPRESSION }
+                if openssl::SSL_CTX_ctrl{ &tls, ctx, cmd = openssl::SSL_CTRL_SET_MIN_PROTO_VERSION, larg = openssl::TLS1_2_VERSION, parg = null } != 1 {
+                    openssl::SSL_CTX_free{ &tls, ctx }
+                    return failed_now{ &tls }
+                }
+                return ctx
+            }
+
+            // A client's context: its trust, its ALPN names, and the identity it shows a server
+            // that asks.
+            fn make_client { mut tls: os::Tls, options: tls::ClientOptions, names: ?*mut u8 } -> tls::Error!*mut u8 {
+                let ctx = try make_context{ &tls, method = openssl::TLS_client_method{ &tls } }
+                set_up_client{ &tls, ctx, options, names } iferr err{ error } {
+                    openssl::SSL_CTX_free{ &tls, ctx }
+                    return error
+                }
+                return ctx
+            }
+
+            fn set_up_client { mut tls: os::Tls, ctx: *mut u8, options: tls::ClientOptions, names: ?*mut u8 } -> tls::Error! {
+                try set_trust{ &tls, ctx, trust = options.trust, mode = openssl::SSL_VERIFY_PEER }
+                let wire = names_wire{ names }
+                // 0 is success, here alone.
+                if wire.len > 0 and openssl::SSL_CTX_set_alpn_protos{ &tls, ctx, protos = wire.ptr, size = @as(u32, wire.len) } != 0 { return failed_now{ &tls } }
+                if let identity = options.identity { try use_identity{ &tls, ctx, identity } }
+            }
+
+            // A server's context: its identity, its ALPN names, which its selection reads, and the
+            // clients it asks for a certificate. Sessions are resumed under one context id; with
+            // `clients`, none is, so that each connection's certificate is checked.
+            fn make_server { mut tls: os::Tls, options: tls::ServerOptions, names: ?*mut u8 } -> tls::Error!*mut u8 {
+                let ctx = try make_context{ &tls, method = openssl::TLS_server_method{ &tls } }
+                set_up_server{ &tls, ctx, options, names } iferr err{ error } {
+                    openssl::SSL_CTX_free{ &tls, ctx }
+                    return error
+                }
+                return ctx
+            }
+
+            // The session id context a server's sessions are resumed under, which OpenSSL
+            // requires of one that asks clients for a certificate.
+            const SESSION_CONTEXT: []u8 = "ctxlang std::tls"
+
+            fn set_up_server { mut tls: os::Tls, ctx: *mut u8, options: tls::ServerOptions, names: ?*mut u8 } -> tls::Error! {
+                try use_identity{ &tls, ctx, identity = options.identity }
+                if openssl::SSL_CTX_set_session_id_context{ &tls, ctx, id = SESSION_CONTEXT.ptr, size = @as(u32, SESSION_CONTEXT.len) } != 1 { return failed_now{ &tls } }
+                if let clients = options.clients {
+                    try set_trust{ &tls, ctx, trust = clients, mode = openssl::SSL_VERIFY_PEER | openssl::SSL_VERIFY_FAIL_IF_NO_PEER_CERT }
+                    if openssl::SSL_CTX_set_num_tickets{ &tls, ctx, count = 0 } != 1 { return failed_now{ &tls } }
+                    _ = openssl::SSL_CTX_ctrl{ &tls, ctx, cmd = openssl::SSL_CTRL_SET_SESS_CACHE_MODE, larg = openssl::SSL_SESS_CACHE_OFF, parg = null }
+                }
+                if names != null { openssl::SSL_CTX_set_alpn_select_cb{ &tls, ctx, callback = select_protocol, arg = names } }
+            }
+
+            fn free_context { mut tls: os::Tls, ctx: *mut u8 } {
+                openssl::SSL_CTX_free{ &tls, ctx }
+            }
+
+            // ---- ALPN names, a config's, which its streams share: OpenSSL's allocation of a
+            // Names and the names as ALPN writes them, each after its length, counted, so that the
+            // config may be freed while its streams' handshakes still read them.
+
+            struct Names { refs: u32, size: u32 }
+
+            // `protocols` as counted Names, one reference held; null for none. A name is 1 to 255
+            // bytes, and all of them at most 65535, or it panics.
+            fn make_names { mut tls: os::Tls, protocols: [][]u8 } -> tls::Error!?*mut u8 {
+                if protocols.len == 0 { return null }
+                let mut size: usize = 0
+                for p in protocols {
+                    if p.len == 0 or p.len > 255 { @panic("tls: an ALPN name is 1 to 255 bytes") }
+                    size = size + 1 + p.len
+                }
+                if size > 65535 { @panic("tls: the ALPN names are longer than 65535 bytes") }
+                let at = openssl::CRYPTO_zalloc{ &tls, size = @size_of(Names) + size, file = null, line = 0 } ifnull { return failed_now{ &tls } }
+                let names = @cast(*mut Names, at)
+                names.refs = 1
+                names.size = @as(u32, size)
+                let wire = @slice(at + @size_of(Names), size)
+                let mut n: usize = 0
+                for p in protocols {
+                    wire[n] = @trunc(u8, p.len)
+                    slice::copy(u8){ dst = wire[n + 1..n + 1 + p.len], src = p }
+                    n = n + 1 + p.len
+                }
+                return at
+            }
+
+            fn hold_names { names: ?*mut u8 } {
+                let at = names ifnull { return }
+                _ = @atomic_add(&@cast(*mut Names, at).refs, 1)
+            }
+
+            fn drop_names { mut tls: os::Tls, names: ?*mut u8 } {
+                let at = names ifnull { return }
+                if @atomic_subtract(&@cast(*mut Names, at).refs, 1) == 1 { openssl::CRYPTO_free{ &tls, p = at, file = null, line = 0 } }
+            }
+
+            // The names as ALPN writes them; empty for none.
+            fn names_wire { names: ?*mut u8 } -> []u8 {
+                let at = names ifnull { return "" }
+                return @slice(@cast(*u8, at + @size_of(Names)), @as(usize, @cast(*Names, at).size))
+            }
+
+            // Whether `name` is one of them.
+            fn names_have { names: ?*mut u8, name: []u8 } -> bool {
+                let wire = names_wire{ names }
+                let mut i: usize = 0
+                while i < wire.len {
+                    let size = @as(usize, wire[i])
+                    if slice::eq_bytes{ a = wire[i + 1..i + 1 + size], b = name } { return true }
+                    i = i + 1 + size
+                }
+                return false
+            }
+
+            // Whom ctx's peers must be vouched for by, and how it asks: SSL_VERIFY_PEER, and for a
+            // server SSL_VERIFY_FAIL_IF_NO_PEER_CERT too.
+            fn set_trust { mut tls: os::Tls, ctx: *mut u8, trust: tls::Trust, mode: i32 } -> tls::Error! {
+                match trust {
+                    system => {
+                        if os::TLS_VERIFIER {
+                            openssl::SSL_CTX_set_cert_verify_callback{ &tls, ctx, callback = verify_by_os, arg = null }
+                        } else if openssl::SSL_CTX_set_default_verify_paths{ &tls, ctx } != 1 {
+                            return failed_now{ &tls }
+                        }
+                    }
+                    roots{ pem } => {
+                        let store = openssl::SSL_CTX_get_cert_store{ &tls, ctx }
+                        let certs = try read_certificates{ &tls, pem }
+                        defer free_certificates{ &tls, certs }
+                        let n = openssl::OPENSSL_sk_num{ &tls, stack = certs }
+                        let mut i: i32 = 0
+                        while i < n {
+                            let cert = openssl::OPENSSL_sk_value{ &tls, stack = certs, index = i } ifnull { break }
+                            if openssl::X509_STORE_add_cert{ &tls, store, cert } != 1 { return failed_now{ &tls } }
+                            i = i + 1
+                        }
+                    }
+                }
+                openssl::SSL_CTX_set_verify{ &tls, ctx, mode, callback = null }
+            }
+
+            // ALPN's selection, a server's: the first of the server's names, in its order, that the
+            // client offered. A client that offered only others is refused with
+            // no_application_protocol; one that offered none never comes here, and is served without.
+            #c_callback
+            fn select_protocol { mut out: *u8, mut out_size: u8, input: *u8, in_size: u32, arg: ?*mut u8 } -> i32 {
+                let ours = names_wire{ names = arg }
+                if ours.len == 0 { return openssl::SSL_TLSEXT_ERR_NOACK }
+                let theirs = @slice(input, @as(usize, in_size))
+                let mut i: usize = 0
+                while i < ours.len {
+                    let name = ours[i + 1..i + 1 + @as(usize, ours[i])]
+                    let mut j: usize = 0
+                    while j < theirs.len {
+                        let size = @as(usize, theirs[j])
+                        if j + 1 + size > theirs.len { return openssl::SSL_TLSEXT_ERR_ALERT_FATAL }
+                        if slice::eq_bytes{ a = theirs[j + 1..j + 1 + size], b = name } {
+                            out = input + (j + 1)
+                            out_size = @trunc(u8, size)
+                            return openssl::SSL_TLSEXT_ERR_OK
+                        }
+                        j = j + 1 + size
+                    }
+                    i = i + 1 + name.len
+                }
+                return openssl::SSL_TLSEXT_ERR_ALERT_FATAL
+            }
+
+            // The operating system's verification of the chain the peer sent, for Trust::system
+            // where the layer has a verifier (os::TLS_VERIFIER), kept in the stream the session is
+            // attached to. A client's chain, which a server checks, is checked here, fetching
+            // nothing (os::tls_verify_client). A server's may take the network, so the first call
+            // keeps the chain and the name the session must be for (which OpenSSL keeps in the
+            // verification's parameters) in the stream, and suspends the handshake
+            // (SSL_set_retry_verify, then 1), which then asks for Step::verify; tls.ctx has it checked,
+            // cancellably, and the handshake's next step calls this again, which gives what was
+            // found. A chain refused sets the X509_V_ERR that decides the alert the peer is sent;
+            // the stream keeps what was found, which the handshake fails with. A server's chain
+            // with no name to check it for fails, as wrong_host.
+            #c_callback
+            fn verify_by_os { mut tls: os::Tls, store: *mut u8 } -> i32 {
+                let ssl = openssl::X509_STORE_CTX_get_ex_data{ &tls, store, index = openssl::SSL_get_ex_data_X509_STORE_CTX_idx{ &tls } } ifnull { return 0 }
+                let attached = openssl::SSL_get_ex_data{ &tls, ssl, index = 0 } ifnull { return 0 }
+                let stream = @cast(*mut tls::Stream, attached)
+                if stream.verifying == tls::VERIFIED { return give_verdict{ &tls, store, verdict = stream.verdict } }
+                drop_chain{ &tls, stream }
+                // The chain the peer sent, leaf first, which OpenSSL gives as the verification's
+                // untrusted certificates; the leaf alone if it gives none.
+                let mut n: i32 = 0
+                let peer = openssl::X509_STORE_CTX_get0_untrusted{ &tls, store }
+                if let stack = peer { n = openssl::OPENSSL_sk_num{ &tls, stack } }
+                if n <= 0 {
+                    let leaf = openssl::X509_STORE_CTX_get0_cert{ &tls, store } ifnull { return 0 }
+                    stream.chain[0] = to_der{ &tls, cert = leaf } ifnull { return 0 }
+                    stream.chain_len = 1
+                } else {
+                    let stack = peer ifnull { return 0 }
+                    while stream.chain_len < @as(usize, n) and stream.chain_len < tls::CHAIN_MOST {
+                        let cert = openssl::OPENSSL_sk_value{ &tls, stack, index = @as(i32, stream.chain_len) } ifnull { return 0 }
+                        stream.chain[stream.chain_len] = to_der{ &tls, cert } ifnull { return 0 }
+                        stream.chain_len = stream.chain_len + 1
+                    }
+                }
+                if openssl::SSL_is_server{ &tls, ssl } != 0 {
+                    stream.verdict = tls::verdict_of{ r = os::tls_verify_client{ &tls, chain = stream.chain[..stream.chain_len] } }
+                    stream.verifying = tls::VERIFIED
+                    drop_chain{ &tls, stream }
+                    return give_verdict{ &tls, store, verdict = stream.verdict }
+                }
+                let param = openssl::X509_STORE_CTX_get0_param{ &tls, store }
+                stream.host_len = 0
+                if let name = openssl::X509_VERIFY_PARAM_get0_host{ &tls, param, index = 0 } {
+                    keep_host{ stream, host = c::bytes{ s = name } }
+                } else if let text = openssl::X509_VERIFY_PARAM_get1_ip_asc{ &tls, param } {
+                    keep_host{ stream, host = c::bytes{ s = @cast(cstr, text) } }
+                    openssl::CRYPTO_free{ &tls, p = text, file = null, line = 0 }
+                }
+                if stream.host_len == 0 {
+                    stream.verdict = tls::Verdict{ kind = tls::VERDICT_WRONG_HOST, code = 0 }
+                    stream.verifying = tls::VERIFIED
+                    drop_chain{ &tls, stream }
+                    return give_verdict{ &tls, store, verdict = stream.verdict }
+                }
+                stream.verifying = tls::ASKED
+                if openssl::SSL_ctrl{ &tls, ssl, cmd = openssl::SSL_CTRL_SET_RETRY_VERIFY, larg = 0, parg = null } <= 0 {
+                    stream.verdict = tls::Verdict{ kind = tls::VERDICT_OTHER, code = 0 }
+                    stream.verifying = tls::VERIFIED
+                    drop_chain{ &tls, stream }
+                    return give_verdict{ &tls, store, verdict = stream.verdict }
+                }
+                // Suspended: the callback says so with 1, a chain not refused, as OpenSSL asks.
+                return 1
+            }
+
+            // `host` into the stream, if it fits.
+            fn keep_host { stream: *mut tls::Stream, host: []u8 } {
+                if host.len == 0 or host.len > stream.host.len { return }
+                slice::copy(u8){ dst = stream.host[..host.len], src = host }
+                stream.host_len = host.len
+            }
+
+            // What a check found, to OpenSSL: 1, or 0 with the X509_V_ERR that decides the alert.
+            fn give_verdict { mut tls: os::Tls, store: *mut u8, verdict: tls::Verdict } -> i32 {
+                if verdict.kind == tls::VERDICT_OK { return 1 }
+                let code = if verdict.kind == tls::VERDICT_EXPIRED { openssl::X509_V_ERR_CERT_HAS_EXPIRED }
+                    else if verdict.kind == tls::VERDICT_WRONG_HOST { openssl::X509_V_ERR_HOSTNAME_MISMATCH }
+                    else if verdict.kind == tls::VERDICT_REVOKED { openssl::X509_V_ERR_CERT_REVOKED }
+                    else if verdict.kind == tls::VERDICT_BAD_CERTIFICATE { openssl::X509_V_ERR_CERT_SIGNATURE_FAILURE }
+                    else if verdict.kind == tls::VERDICT_OTHER { openssl::X509_V_ERR_APPLICATION_VERIFICATION }
+                    else { openssl::X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY }
+                openssl::X509_STORE_CTX_set_error{ &tls, store, error = code }
+                return 0
+            }
+
+            // Frees the chain verify_by_os kept.
+            fn drop_chain { mut tls: os::Tls, stream: *mut tls::Stream } {
+                for der in stream.chain[..stream.chain_len] { openssl::CRYPTO_free{ &tls, p = der.ptr, file = null, line = 0 } }
+                stream.chain_len = 0
+            }
+
+            // cert's DER, in OpenSSL's memory, which the caller frees; null if it can't be had.
+            fn to_der { mut tls: os::Tls, cert: *mut u8 } -> ?[]mut u8 {
+                let mut out: ?*mut u8 = null
+                let n = openssl::i2d_X509{ &tls, cert, &out }
+                let p = out ifnull { return null }
+                if n <= 0 {
+                    openssl::CRYPTO_free{ &tls, p, file = null, line = 0 }
+                    return null
+                }
+                return @slice(p, @as(usize, n))
+            }
+
+            // ---- identities
+
+            // PEM's passphrase callback: none is given, so an encrypted block can't be read, and
+            // fails with bad_pem rather than ask on the terminal, as OpenSSL's own would.
+            #c_callback
+            fn refuse_password {} -> i32 {
+                return -1
+            }
+
+            // The certificates in `pem`, in a stack of OpenSSL's, which free_certificates frees: at
+            // least one, or bad_pem at where reading stopped.
+            fn read_certificates { mut tls: os::Tls, pem: []u8 } -> tls::Error!*mut u8 {
+                if pem.len > 2147483647 { return tls::bad_pem{ at = 0 } }
+                let bio = openssl::BIO_new_mem_buf{ &tls, buf = pem.ptr, size = @as(i32, pem.len) } ifnull { return failed_now{ &tls } }
+                defer _ = openssl::BIO_free{ &tls, bio }
+                let certs = openssl::OPENSSL_sk_new_null{ &tls } ifnull { return failed_now{ &tls } }
+                let mut count: usize = 0
+                while true {
+                    let at = pem.len - openssl::BIO_ctrl_pending{ &tls, bio }
+                    openssl::ERR_clear_error{ &tls }
+                    let cert = openssl::PEM_read_bio_X509{ &tls, bio, into = null, password = refuse_password, arg = null } ifnull {
+                        // No more blocks: the end, if there was at least one.
+                        let code = openssl::ERR_get_error{ &tls }
+                        openssl::ERR_clear_error{ &tls }
+                        if count > 0 and error_lib{ code } == openssl::ERR_LIB_PEM and error_reason{ code } == openssl::PEM_R_NO_START_LINE { break }
+                        free_certificates{ &tls, certs }
+                        return tls::bad_pem{ at }
+                    }
+                    if openssl::OPENSSL_sk_push{ &tls, stack = certs, item = cert } <= 0 {
+                        openssl::X509_free{ &tls, cert }
+                        free_certificates{ &tls, certs }
+                        return failed_now{ &tls }
+                    }
+                    count = count + 1
+                }
+                return certs
+            }
+
+            fn free_certificates { mut tls: os::Tls, certs: *mut u8 } {
+                let n = openssl::OPENSSL_sk_num{ &tls, stack = certs }
+                let mut i: i32 = 0
+                while i < n {
+                    if let cert = openssl::OPENSSL_sk_value{ &tls, stack = certs, index = i } { openssl::X509_free{ &tls, cert } }
+                    i = i + 1
+                }
+                openssl::OPENSSL_sk_free{ &tls, stack = certs }
+            }
+
+            // A chain and its key: the certificates of chain_pem, leaf first, and the key of
+            // key_pem, which must be the leaf's.
+            fn load_identity { mut tls: os::Tls, chain_pem: []u8, key_pem: []u8 } -> tls::Error!tls::Identity {
+                let certs = try read_certificates{ &tls, pem = chain_pem }
+                let key = read_key{ &tls, pem = key_pem } iferr err{ error } {
+                    free_certificates{ &tls, certs }
+                    return error
+                }
+                let leaf = openssl::OPENSSL_sk_value{ &tls, stack = certs, index = 0 } ifnull { return tls::bad_pem{ at = 0 } }
+                if openssl::X509_check_private_key{ &tls, cert = leaf, key } != 1 {
+                    openssl::ERR_clear_error{ &tls }
+                    openssl::EVP_PKEY_free{ &tls, key }
+                    free_certificates{ &tls, certs }
+                    return tls::key_mismatch
+                }
+                return tls::Identity{ certs, key }
+            }
+
+            fn read_key { mut tls: os::Tls, pem: []u8 } -> tls::Error!*mut u8 {
+                if pem.len > 2147483647 { return tls::bad_pem{ at = 0 } }
+                let bio = openssl::BIO_new_mem_buf{ &tls, buf = pem.ptr, size = @as(i32, pem.len) } ifnull { return failed_now{ &tls } }
+                defer _ = openssl::BIO_free{ &tls, bio }
+                openssl::ERR_clear_error{ &tls }
+                let key = openssl::PEM_read_bio_PrivateKey{ &tls, bio, into = null, password = refuse_password, arg = null } ifnull {
+                    openssl::ERR_clear_error{ &tls }
+                    return tls::bad_pem{ at = 0 }
+                }
+                return key
+            }
+
+            fn free_identity { mut tls: os::Tls, identity: tls::Identity } {
+                if let certs = identity.certs { free_certificates{ &tls, certs } }
+                if let key = identity.key { openssl::EVP_PKEY_free{ &tls, key } }
+            }
+
+            // The identity's chain and key on ctx, which takes references of its own.
+            fn use_identity { mut tls: os::Tls, ctx: *mut u8, identity: tls::Identity } -> tls::Error! {
+                let certs = identity.certs ifnull { @panic("tls: an Identity that load_identity didn't make") }
+                let key = identity.key ifnull { @panic("tls: an Identity that load_identity didn't make") }
+                let leaf = openssl::OPENSSL_sk_value{ &tls, stack = certs, index = 0 } ifnull { @panic("tls: an Identity without a certificate") }
+                if openssl::SSL_CTX_use_certificate{ &tls, ctx, cert = leaf } != 1 { return failed_now{ &tls } }
+                let n = openssl::OPENSSL_sk_num{ &tls, stack = certs }
+                let mut i: i32 = 1
+                while i < n {
+                    let cert = openssl::OPENSSL_sk_value{ &tls, stack = certs, index = i } ifnull { break }
+                    if openssl::SSL_CTX_ctrl{ &tls, ctx, cmd = openssl::SSL_CTRL_CHAIN_CERT, larg = 1, parg = cert } != 1 { return failed_now{ &tls } }
+                    i = i + 1
+                }
+                if openssl::SSL_CTX_use_PrivateKey{ &tls, ctx, key } != 1 { return failed_now{ &tls } }
+                if openssl::SSL_CTX_check_private_key{ &tls, ctx } != 1 {
+                    openssl::ERR_clear_error{ &tls }
+                    return tls::key_mismatch
+                }
+            }
+
+            // ---- sessions
+
+            // A session of ctx's, a client's or a server's, over two memory BIOs: an empty input
+            // BIO asks for more rather than saying the stream has ended.
+            fn begin { mut tls: os::Tls, ctx: *mut u8, server: bool } -> tls::Error!*mut u8 {
+                openssl::ERR_clear_error{ &tls }
+                let ssl = openssl::SSL_new{ &tls, ctx } ifnull { return failed_now{ &tls } }
+                let method = openssl::BIO_s_mem{ &tls }
+                let input = openssl::BIO_new{ &tls, method } ifnull {
+                    openssl::SSL_free{ &tls, ssl }
+                    return failed_now{ &tls }
+                }
+                let output = openssl::BIO_new{ &tls, method } ifnull {
+                    _ = openssl::BIO_free{ &tls, bio = input }
+                    openssl::SSL_free{ &tls, ssl }
+                    return failed_now{ &tls }
+                }
+                _ = openssl::BIO_ctrl{ &tls, bio = input, cmd = openssl::BIO_C_SET_BUF_MEM_EOF_RETURN, larg = -1, parg = null }
+                _ = openssl::BIO_ctrl{ &tls, bio = output, cmd = openssl::BIO_C_SET_BUF_MEM_EOF_RETURN, larg = -1, parg = null }
+                openssl::SSL_set_bio{ &tls, ssl, rbio = input, wbio = output }
+                if server { openssl::SSL_set_accept_state{ &tls, ssl } } else { openssl::SSL_set_connect_state{ &tls, ssl } }
+                return ssl
+            }
+
+            // The stream a session's verify callback keeps its state in.
+            fn attach { mut tls: os::Tls, ssl: *mut u8, stream: *mut tls::Stream } {
+                _ = openssl::SSL_set_ex_data{ &tls, ssl, index = 0, data = @cast(*mut u8, stream) }
+            }
+
+            // The name a client's session is for: a name is sent as SNI and must be one of the
+            // certificate's names; an address's text sends no SNI, and must be one of its IP
+            // addresses. A name is at most 253 bytes, as DNS's are, of labels of letters, digits
+            // and hyphens, none empty: anything else (a leading dot, which OpenSSL would match
+            // with any name below it, or a `*`) is wrong_host. A wildcard in a certificate
+            // matches only a whole label, and the certificate's subject is never its name.
+            fn set_host { mut tls: os::Tls, ssl: *mut u8, host: []u8 } -> tls::Error! {
+                if let ip = net::parse_ip{ text = host } iferr { null } {
+                    let param = openssl::SSL_get0_param{ &tls, ssl }
+                    let ok = match ip {
+                        v4{ octets } => { openssl::X509_VERIFY_PARAM_set1_ip{ &tls, param, ip = &octets[0], size = 4 } }
+                        v6{ octets } => { openssl::X509_VERIFY_PARAM_set1_ip{ &tls, param, ip = &octets[0], size = 16 } }
+                    }
+                    if ok != 1 { return failed_now{ &tls } }
+                    return
+                }
+                let mut name: [254]u8
+                if host.len >= name.len or not is_host_name{ host } { return tls::wrong_host }
+                slice::copy(u8){ dst = name[..host.len], src = host }
+                name[host.len] = 0
+                let text = @cast(cstr, &name[0])
+                if openssl::SSL_ctrl{ &tls, ssl, cmd = openssl::SSL_CTRL_SET_TLSEXT_HOSTNAME, larg = openssl::TLSEXT_NAMETYPE_HOST_NAME, parg = text } != 1 { return failed_now{ &tls } }
+                if openssl::SSL_set1_host{ &tls, ssl, host = text } != 1 { return failed_now{ &tls } }
+                openssl::SSL_set_hostflags{ &tls, ssl, flags = openssl::X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | openssl::X509_CHECK_FLAG_NEVER_CHECK_SUBJECT }
+            }
+
+            // Whether `host` is a name: dot-separated labels of 1 to 63 letters, digits and
+            // hyphens.
+            fn is_host_name { host: []u8 } -> bool {
+                if host.len == 0 { return false }
+                let mut label: usize = 0
+                for c in host {
+                    if c == '.' {
+                        if label == 0 { return false }
+                        label = 0
+                    } else if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' {
+                        label = label + 1
+                        if label > 63 { return false }
+                    } else {
+                        return false
+                    }
+                }
+                return label > 0
+            }
+
+            // Frees the session and its BIOs.
+            fn end { mut tls: os::Tls, ssl: *mut u8 } {
+                openssl::SSL_free{ &tls, ssl }
+            }
+
+            // Bytes received from the peer, for the next step. A memory BIO takes them all, or
+            // none, when it can't grow.
+            fn give { mut tls: os::Tls, ssl: *mut u8, bytes: []u8 } -> tls::Error! {
+                if bytes.len == 0 { return }
+                openssl::ERR_clear_error{ &tls }
+                let n = openssl::BIO_write{ &tls, bio = openssl::SSL_get_rbio{ &tls, ssl }, buf = bytes.ptr, size = @as(i32, bytes.len) }
+                if n != @as(i32, bytes.len) { return failed_now{ &tls } }
+            }
+
+            // Whether there are bytes that must be sent.
+            fn has_output { mut tls: os::Tls, ssl: *mut u8 } -> bool {
+                return openssl::BIO_ctrl_pending{ &tls, bio = openssl::SSL_get_wbio{ &tls, ssl } } > 0
+            }
+
+            // At most into.len of the bytes that must be sent: how many, 0 when there are none.
+            fn take { mut tls: os::Tls, ssl: *mut u8, into: []mut u8 } -> usize {
+                let wbio = openssl::SSL_get_wbio{ &tls, ssl }
+                if openssl::BIO_ctrl_pending{ &tls, bio = wbio } == 0 { return 0 }
+                let n = openssl::BIO_read{ &tls, bio = wbio, buf = into.ptr, size = @as(i32, @min(into.len, 1073741824)) }
+                return if n > 0 { @as(usize, n) } else { 0 }
+            }
+
+            // The handshake's next step: done, receive, or verify.
+            fn handshake { mut tls: os::Tls, ssl: *mut u8 } -> tls::Error!Step {
+                openssl::ERR_clear_error{ &tls }
+                let r = openssl::SSL_do_handshake{ &tls, ssl }
+                if r == 1 { return Step::done }
+                let e = openssl::SSL_get_error{ &tls, ssl, ret = r }
+                if e == openssl::SSL_ERROR_WANT_READ { return Step::receive }
+                if e == openssl::SSL_ERROR_WANT_RETRY_VERIFY { return Step::verify }
+                return failed{ &tls, ssl, kind = e }
+            }
+
+            // Plaintext into `plain`: plain{ len }, or receive, or closed once the peer has sent
+            // close_notify.
+            fn decrypt { mut tls: os::Tls, ssl: *mut u8, plain: []mut u8 } -> tls::Error!Step {
+                openssl::ERR_clear_error{ &tls }
+                let mut n: usize = 0
+                if openssl::SSL_read_ex{ &tls, ssl, buf = plain.ptr, num = plain.len, read = &n } == 1 { return Step::plain{ len = n } }
+                let e = openssl::SSL_get_error{ &tls, ssl, ret = 0 }
+                if e == openssl::SSL_ERROR_WANT_READ { return Step::receive }
+                if e == openssl::SSL_ERROR_ZERO_RETURN { return Step::closed }
+                return failed{ &tls, ssl, kind = e }
+            }
+
+            // `plain`, at most a record's 16 KiB, as records to send: how much of it was taken.
+            fn encrypt { mut tls: os::Tls, ssl: *mut u8, plain: []u8 } -> tls::Error!usize {
+                openssl::ERR_clear_error{ &tls }
+                let mut n: usize = 0
+                if openssl::SSL_write_ex{ &tls, ssl, buf = plain.ptr, num = plain.len, written = &n } == 1 { return n }
+                return failed{ &tls, ssl, kind = openssl::SSL_get_error{ &tls, ssl, ret = 0 } }
+            }
+
+            // This end's close_notify, to send. It fails where OpenSSL can't make it: after a
+            // failed step, or in the handshake.
+            fn close_notify { mut tls: os::Tls, ssl: *mut u8 } -> tls::Error! {
+                openssl::ERR_clear_error{ &tls }
+                let r = openssl::SSL_shutdown{ &tls, ssl }
+                if r >= 0 { return }
+                return failed{ &tls, ssl, kind = openssl::SSL_get_error{ &tls, ssl, ret = r } }
+            }
+
+            // What the handshake settled: the ALPN name chosen, empty if none, in the session's
+            // memory; the version, 12 or 13; the peer's certificate's DER, in OpenSSL's memory,
+            // which the caller frees with free_bytes, or null without one; one that can't be
+            // written as DER fails.
+            fn chosen_protocol { mut tls: os::Tls, ssl: *mut u8 } -> []u8 {
+                let mut data: ?*u8 = null
+                let mut size: u32 = 0
+                openssl::SSL_get0_alpn_selected{ &tls, ssl, &data, &size }
+                let p = data ifnull { return "" }
+                return @slice(p, @as(usize, size))
+            }
+
+            fn version { mut tls: os::Tls, ssl: *mut u8 } -> u8 {
+                return if openssl::SSL_version{ &tls, ssl } == openssl::TLS1_3_VERSION { 13 } else { 12 }
+            }
+
+            fn peer_der { mut tls: os::Tls, ssl: *mut u8 } -> tls::Error!?[]mut u8 {
+                let cert = openssl::SSL_get0_peer_certificate{ &tls, ssl } ifnull { return null }
+                openssl::ERR_clear_error{ &tls }
+                let der = to_der{ &tls, cert } ifnull { return failed_now{ &tls } }
+                return der
+            }
+
+            fn free_bytes { mut tls: os::Tls, bytes: []mut u8 } {
+                if bytes.len > 0 { openssl::CRYPTO_free{ &tls, p = bytes.ptr, file = null, line = 0 } }
+            }
+
+            // ---- errors
+
+            fn error_lib { code: u32 } -> u32 {
+                if (code & openssl::ERR_SYSTEM_FLAG) != 0 { return 2 }
+                return (code >> 23) & 0xFF
+            }
+
+            fn error_reason { code: u32 } -> u32 {
+                if (code & openssl::ERR_SYSTEM_FLAG) != 0 { return code & 0x7FFFFFFF }
+                return code & 0x7FFFFF
+            }
+
+            // The error of a call that isn't a session's step: OpenSSL's first queued error, as
+            // `other`.
+            fn failed_now(T) { mut tls: os::Tls } -> tls::Error!T {
+                let code = openssl::ERR_get_error{ &tls }
+                openssl::ERR_clear_error{ &tls }
+                return tls::other{ code = @as(i64, code) }
+            }
+
+            // The error of a session's step that failed with SSL_get_error's `kind`, from the first
+            // error OpenSSL queued: a chain verification refused is its X509_V_ERR's error (with
+            // SSL_get_verify_result); an alert the peer sent is `alert`; an end of input without
+            // close_notify is `truncated`; what neither end has in common is `incompatible`; the
+            // peer not sending a certificate a server asked for is `untrusted`; libssl's other
+            // reasons are `protocol`; anything else is `other`, with OpenSSL's code.
+            fn failed(T) { mut tls: os::Tls, ssl: *mut u8, kind: i32 } -> tls::Error!T {
+                let code = openssl::ERR_get_error{ &tls }
+                openssl::ERR_clear_error{ &tls }
+                if code == 0 {
+                    if kind == openssl::SSL_ERROR_SYSCALL { return tls::truncated }
+                    return tls::other{ code = @as(i64, kind) }
+                }
+                if error_lib{ code } != openssl::ERR_LIB_SSL { return tls::other{ code = @as(i64, code) } }
+                let reason = error_reason{ code }
+                if reason == openssl::SSL_R_CERTIFICATE_VERIFY_FAILED { return verify_failed{ code = openssl::SSL_get_verify_result{ &tls, ssl } } }
+                if reason >= openssl::SSL_AD_REASON_OFFSET and reason < openssl::SSL_AD_REASON_OFFSET + 256 { return tls::alert{ code = @trunc(u8, reason - openssl::SSL_AD_REASON_OFFSET) } }
+                if reason == openssl::SSL_R_UNEXPECTED_EOF_WHILE_READING { return tls::truncated }
+                if reason == openssl::SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE { return tls::untrusted }
+                if is_incompatible{ reason } { return tls::incompatible }
+                return tls::protocol
+            }
+
+            // libssl's reasons for nothing in common: SSL_R_NO_SUITABLE_KEY_SHARE, _NO_SUITABLE_
+            // SIGNATURE_ALGORITHM, _VERSION_TOO_HIGH, _NO_PROTOCOLS_AVAILABLE, _NO_SHARED_CIPHER,
+            // _NO_APPLICATION_PROTOCOL, _UNSUPPORTED_PROTOCOL, _UNSUPPORTED_SSL_VERSION,
+            // _NO_SHARED_SIGNATURE_ALGORITHMS, _VERSION_TOO_LOW, _NO_SHARED_GROUPS.
+            fn is_incompatible { reason: u32 } -> bool {
+                return reason == 101 or reason == 118 or reason == 166 or reason == 191 or reason == 193 or reason == 235
+                    or reason == 258 or reason == 259 or reason == 376 or reason == 396 or reason == 410
+            }
+
+            // The error for what a chain's verification found, X509_V_ERR's `code`.
+            fn verify_failed(T) { code: i32 } -> tls::Error!T {
+                if code == openssl::X509_V_ERR_CERT_HAS_EXPIRED or code == openssl::X509_V_ERR_CERT_NOT_YET_VALID { return tls::expired }
+                if code == openssl::X509_V_ERR_HOSTNAME_MISMATCH or code == openssl::X509_V_ERR_IP_ADDRESS_MISMATCH { return tls::wrong_host }
+                if code == openssl::X509_V_ERR_CERT_REVOKED { return tls::revoked }
+                // Signatures that don't verify, keys that can't be read, dates that can't be read.
+                if code == 4 or code == 6 or code == 7 or code == 13 or code == 14 or code == 66 or code == 67 or code == 68 or code == 76 { return tls::bad_certificate }
+                return tls::untrusted
+            }
+        }
+    }
+}

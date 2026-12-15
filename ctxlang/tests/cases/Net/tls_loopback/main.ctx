@@ -1,0 +1,262 @@
+use std::{Args, Fs, Io, Mem, Net, Threads, arena, fs, io, mem, net, os, task, thread, tls, utf8}
+
+const SIZE: usize = 1048576
+const ONE_SECOND: u64 = 1000000000
+const PAUSE: u64 = 200000000
+
+// The file `name` in `dir`, read whole into `heap`.
+fn load { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
+    return fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b }.bytes }
+}
+
+// Accepts one connection and sends back what it reads until the client's close_notify, then
+// sends its own.
+fn serve_echo { mut net: Net, listener: net::Listener, config: tls::ServerConfig } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] }
+    let mut chunk: [16384]u8
+    while true {
+        let n = tls::read{ &net, &stream, into = chunk[..] } iferr err{ error } {
+            tls::free{ &net, &stream }
+            return error
+        }
+        if n == 0 { break }
+        _ = tls::write{ &net, &stream, bytes = chunk[..n] } iferr err{ error } {
+            tls::free{ &net, &stream }
+            return error
+        }
+    }
+    try tls::close{ &net, &stream }
+}
+
+// The writer of a stream another task reads: all of `bytes`, in pieces of odd sizes.
+fn write_all { mut net: Net, stream: *mut tls::Stream, bytes: []u8 } -> ! {
+    let mut done: usize = 0
+    while done < bytes.len {
+        let end = done + @min(bytes.len - done, 7001)
+        _ = try tls::write{ &net, stream, bytes = bytes[done..end] }
+        done = end
+    }
+}
+
+// The reader of a stream another task writes: into.len bytes.
+fn read_all { mut net: Net, stream: *mut tls::Stream, into: []mut u8 } -> ! {
+    let mut n: usize = 0
+    while n < into.len {
+        let got = try tls::read{ &net, stream, into = into[n..] }
+        if got == 0 { return tls::truncated }
+        n = n + got
+    }
+}
+
+// Connects to a server that never answers and waits for its handshake.
+fn shake_hands { mut net: Net, at: net::Address, config: tls::ClientConfig } -> ! {
+    let socket = try net::connect{ &net, address = at }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host = "localhost", buffer = buffer[..] }
+    tls::free{ &net, &stream }
+}
+
+// Whether a cancel's result is `cancelled`, and came within a second of `began`.
+fn stopped { mut threads: Threads, r: !, began: u64 } -> bool {
+    let quick = os::now{ &threads } - began < ONE_SECOND
+    match r {
+        ok => { return false }
+        err{ error } => { return quick and match error { task::cancelled => { true } else => { false } } }
+    }
+}
+
+// What loading certificates and keys fails with.
+fn loading { mut io: Io, mut net: Net, mut heap: arena::Arena, ca: []u8, server: []u8, server_key: []u8, client_key: []u8, encrypted_key: []u8 } -> i32 {
+    _ = tls::load_identity{ &net, chain_pem = "no PEM here", key_pem = server_key } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a chain that isn't PEM: {}\n", error) }
+    }
+    _ = tls::load_identity{ &net, chain_pem = server, key_pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a key that isn't one: {}\n", error) }
+    }
+    _ = tls::load_identity{ &net, chain_pem = server, key_pem = client_key } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("another certificate's key: {}\n", error) }
+    }
+    // Encrypted: no passphrase is asked for, on the terminal or anywhere.
+    _ = tls::load_identity{ &net, chain_pem = server, key_pem = encrypted_key } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("an encrypted key: {}\n", error) }
+    }
+    let encrypted_block = "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END CERTIFICATE-----\n"
+    _ = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = encrypted_block }, .. } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("an encrypted certificate: {}\n", error) }
+    }
+    // A good certificate, then a block that isn't one: where it starts.
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ &b, text = @fmt("{}-----BEGIN CERTIFICATE-----\nnot base64 at all\n-----END CERTIFICATE-----\n", ca) }
+    let config = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = utf8::view{ b }.bytes }, .. } } iferr err{ error } {
+        match error {
+            tls::bad_pem{ at } => { io::print_fmt{ &io, text = @fmt("roots with a broken block: bad_pem at its start: {}\n", at == ca.len) } }
+            else => { io::print_fmt{ &io, text = @fmt("roots with a broken block: {}\n", error) } }
+        }
+        return 0
+    }
+    tls::free_client_config{ &net, config }
+    return 1
+}
+
+fn main { mut io: Io, mut fs: Fs, mut net: Net, mut mem: Mem, mut threads: Threads, args: Args } -> i32 {
+    let mut space: [65536]u8
+    let mut heap = arena::new{ buf = space[..] }
+    let data = args[0]
+    let ca = load{ &fs, &heap, dir = data, name = "ca.pem" } iferr { return 1 }
+    let server = load{ &fs, &heap, dir = data, name = "server.pem" } iferr { return 1 }
+    let server_key = load{ &fs, &heap, dir = data, name = "server.key" } iferr { return 1 }
+    let client_key = load{ &fs, &heap, dir = data, name = "client.key" } iferr { return 1 }
+    let encrypted_key = load{ &fs, &heap, dir = data, name = "encrypted.key" } iferr { return 1 }
+    if loading{ &io, &net, &heap, ca, server, server_key, client_key, encrypted_key } != 0 { return 2 }
+
+    let identity = tls::load_identity{ &net, chain_pem = server, key_pem = server_key } iferr { return 3 }
+    let server_config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, protocols = ["x-test"], .. } } iferr { return 3 }
+    defer tls::free_server_config{ &net, config = server_config }
+    tls::free_identity{ &net, identity }
+    let client_config = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, protocols = ["x-other", "x-test"], .. } } iferr { return 3 }
+    defer tls::free_client_config{ &net, config = client_config }
+
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 4 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 4 }
+
+    // One reader and one writer on one stream, against an echo: the writer waits once the
+    // sockets' buffers are full until the reader reads, so both must run at once.
+    let mut server_task: task::Task(!)
+    task::start_concurrent{ &threads, task = &server_task, run = serve_echo{ &net, listener, config = server_config, _ } } iferr { return 5 }
+    let socket = net::connect{ &net, address = at } iferr { return 6 }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_client{ &net, &stream, socket, config = client_config, host = "localhost", buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("handshake: {}\n", error) }
+        return 7
+    }
+    io::print_fmt{ &io, text = @fmt("ctxlang to ctxlang: TLS 1.{}, alpn {}\n", tls::get_version{ stream } - 10, tls::get_protocol{ stream }) }
+    let out = mem::pages{ &mem, size = SIZE } ifnull { return 8 }
+    let back = mem::pages{ &mem, size = SIZE } ifnull { return 8 }
+    let mut i: usize = 0
+    while i < SIZE {
+        out[i] = @trunc(u8, i * 7 + i / 251)
+        i = i + 1
+    }
+    let mut both: task::Group
+    task::start_concurrent_in{ &threads, group = &both, run = write_all{ &net, stream = &stream, bytes = out, _ } } iferr { return 9 }
+    task::start_concurrent_in{ &threads, group = &both, run = read_all{ &net, stream = &stream, into = back, _ } } iferr { return 9 }
+    task::wait_all{ &threads, group = &both } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("reader and writer: {}\n", error) }
+        tls::free{ &net, &stream }
+        return 10
+    }
+    io::print_fmt{ &io, text = @fmt("a reader and a writer at once: {} bytes echoed whole: {}\n", SIZE, out == back) }
+    tls::close{ &net, &stream } iferr { return 11 }
+    task::wait{ &threads, task = &server_task } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("the server: {}\n", error) }
+        return 12
+    }
+    io::println{ &io, s = utf8::from_literal{ "close_notify both ways" } }
+
+    // The system's trust doesn't know the test CA: Windows' and macOS's verifiers, and OpenSSL's
+    // with the distribution's roots on Linux, refuse the chain, and the server sees the client's
+    // alert, unknown_ca (48).
+    let system = tls::make_client_config{ &net, options = tls::ClientOptions{ .. } } iferr { return 21 }
+    defer tls::free_client_config{ &net, config = system }
+    task::start_concurrent{ &threads, task = &server_task, run = serve_echo{ &net, listener, config = server_config, _ } } iferr { return 22 }
+    let other = net::connect{ &net, address = at } iferr { return 23 }
+    defer net::close{ &net, socket = other }
+    let mut accepted = true
+    tls::begin_client{ &net, &stream, socket = other, config = system, host = "localhost", buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("the system's trust: {}\n", error) }
+        accepted = false
+    }
+    if accepted {
+        // Accepted, which it mustn't be: end it, so that the server's task ends too.
+        tls::free{ &net, &stream }
+        net::shutdown{ &net, socket = other, how = net::Shutdown::both } iferr {}
+        _ = task::wait{ &threads, task = &server_task } iferr {}
+        return 24
+    }
+    task::wait{ &threads, task = &server_task } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("its server: {}\n", error) }
+    }
+
+    // No ALPN name in common: the client's handshake fails with the server's alert,
+    // no_application_protocol (120), and the server's with incompatible.
+    let other_names = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, protocols = ["x-other"], .. } } iferr { return 25 }
+    defer tls::free_client_config{ &net, config = other_names }
+    task::start_concurrent{ &threads, task = &server_task, run = serve_echo{ &net, listener, config = server_config, _ } } iferr { return 25 }
+    let refused = net::connect{ &net, address = at } iferr { return 25 }
+    defer net::close{ &net, socket = refused }
+    let mut agreed = true
+    tls::begin_client{ &net, &stream, socket = refused, config = other_names, host = "localhost", buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("no ALPN name in common: {}\n", error) }
+        agreed = false
+    }
+    if agreed {
+        tls::free{ &net, &stream }
+        net::shutdown{ &net, socket = refused, how = net::Shutdown::both } iferr {}
+        _ = task::wait{ &threads, task = &server_task } iferr {}
+        return 26
+    }
+    task::wait{ &threads, task = &server_task } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("its server: {}\n", error) }
+    }
+
+    // A config freed while a stream's handshake still uses it: the server's ALPN names stay
+    // until the stream that holds them is freed. The server's handshake starts, and waits for
+    // the client's hello; meanwhile its config is freed, then the client says hello.
+    let identity_again = tls::load_identity{ &net, chain_pem = server, key_pem = server_key } iferr { return 27 }
+    let brief = tls::make_server_config{ &net, options = tls::ServerOptions{ identity = identity_again, protocols = ["x-test"], .. } } iferr { return 27 }
+    tls::free_identity{ &net, identity = identity_again }
+    task::start_concurrent{ &threads, task = &server_task, run = serve_echo{ &net, listener, config = brief, _ } } iferr { return 28 }
+    let late = net::connect{ &net, address = at } iferr { return 28 }
+    defer net::close{ &net, socket = late }
+    thread::sleep{ &threads, nanoseconds = PAUSE }
+    tls::free_server_config{ &net, config = brief }
+    tls::begin_client{ &net, &stream, socket = late, config = client_config, host = "localhost", buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a freed config's handshake: {}\n", error) }
+        return 29
+    }
+    io::print_fmt{ &io, text = @fmt("a freed config's handshake: alpn {}\n", tls::get_protocol{ stream }) }
+    tls::close{ &net, &stream } iferr { return 30 }
+    task::wait{ &threads, task = &server_task } iferr { return 30 }
+
+    // A handshake with a server that never answers: its connection waits in the listener's
+    // queue, never accepted. Cancelled, the task ends within a second with `cancelled`.
+    let silent = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 13 }
+    defer net::close_listener{ &net, listener = silent }
+    let quiet = net::listener_address{ &net, listener = silent } iferr { return 13 }
+    let mut waiting: task::Task(!)
+    task::start_concurrent{ &threads, task = &waiting, run = shake_hands{ &net, at = quiet, config = client_config, _ } } iferr { return 14 }
+    thread::sleep{ &threads, nanoseconds = PAUSE }
+    let began = os::now{ &threads }
+    if not stopped{ &threads, r = task::cancel{ &threads, task = &waiting }, began } { return 15 }
+    io::println{ &io, s = utf8::from_literal{ "a handshake: cancelled within a second" } }
+
+    // The next one, with a server that answers, sees no stale cancel.
+    task::start_concurrent{ &threads, task = &server_task, run = serve_echo{ &net, listener, config = server_config, _ } } iferr { return 16 }
+    let again = net::connect{ &net, address = at } iferr { return 17 }
+    defer net::close{ &net, socket = again }
+    tls::begin_client{ &net, &stream, socket = again, config = client_config, host = "127.0.0.1", buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("the next handshake: {}\n", error) }
+        return 18
+    }
+    tls::close{ &net, &stream } iferr { return 19 }
+    task::wait{ &threads, task = &server_task } iferr { return 19 }
+    io::println{ &io, s = utf8::from_literal{ "the next handshake: done" } }
+
+    // A deadline on a handshake that never ends.
+    task::run_within{ cancel = &net, nanoseconds = PAUSE, run = shake_hands{ &net, at = quiet, config = client_config, _ } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a handshake past its deadline: {}\n", error) }
+        return 0
+    }
+    return 20
+}

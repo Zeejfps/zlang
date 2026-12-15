@@ -1,0 +1,107 @@
+// std's tls over each platform's layer (std/os/PLATFORM, spec §17). A build checks and lowers
+// only its own layer's TLS, so main.ctx, which calls every one of tls's functions, is built here
+// for each layer from any machine, and the C written for Linux and macOS is compiled as far as
+// C's syntax and types go, without their system headers: the generated C declares each C
+// function itself. Each layer's os::Tls names the libraries OpenSSL is linked from (docs/todo/
+// net.md, TLS, OpenSSL); archives are found here in CTX_LIB_PATH, where empty stand-ins are, since
+// only their paths are written.
+//# write lib/libssl.a:
+//| a stand-in
+//# write lib/libcrypto.a:
+//| a stand-in
+
+// linux: the distribution's OpenSSL, by its files' names; OpenSSL verifies Trust::system itself,
+// so no verify callback.
+//# $ ctxc build linux.c {std:linux} -- main.ctx
+//# exit: 0
+//# file linux.c has:
+//| // link: -l:libssl.so.3
+//| // link: -l:libcrypto.so.3
+//|
+//# file linux.c has:
+//| CTX_SYMBOL("SSL_do_handshake")
+//# file linux.c has:
+//| CTX_SYMBOL("SSL_CTX_set_default_verify_paths")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt linux.c
+//# exit: 0
+
+// macos: Homebrew's archives, and the frameworks of Security.framework's verifier, which checks
+// a server's chain on a thread of its own and a client's with nothing fetched.
+//# $ ctxc build macos.c {std:macos} -- main.ctx
+//# env: CTX_LIB_PATH={dir}/lib
+//# exit: 0
+//# file macos.c has:
+//| libssl.a
+//|
+//# file macos.c has:
+//| libcrypto.a
+//| // link: -framework
+//| // link: Security
+//| // link: -framework
+//| // link: CoreFoundation
+//|
+//# file macos.c has:
+//| CTX_SYMBOL("SecTrustEvaluateWithError")
+//# file macos.c has:
+//| CTX_SYMBOL("SSL_CTX_set_cert_verify_callback")
+//# file macos.c has:
+//| CTX_SYMBOL("SecTrustSetNetworkFetchAllowed")
+//# file macos.c has:
+//| CTX_SYMBOL("pthread_create")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt macos.c
+//# exit: 0
+
+// windows: MSYS2's archives, what a static libcrypto needs of Windows, and crypt32's verifier,
+// which checks a server's chain on a thread of Windows' pool.
+//# $ ctxc build windows.c {std:windows} -- main.ctx
+//# env: CTX_LIB_PATH={dir}/lib
+//# exit: 0
+//# file windows.c has:
+//| libcrypto.a
+//| // link: -lcrypt32
+//| // link: -lws2_32
+//| // link: -lbcrypt
+//|
+//# file windows.c has:
+//| CTX_SYMBOL("CertGetCertificateChain")
+//# file windows.c has:
+//| CTX_SYMBOL("CertVerifyCertificateChainPolicy")
+//# file windows.c has:
+//| CTX_SYMBOL("TrySubmitThreadpoolCallback")
+//# $ ctxc ir {std:windows} -- main.ctx
+//# exit: 0
+//# stdout has:
+//| (link "ssl" 1 0 [])
+
+// interp: TLS stops the run before any of OpenSSL is called, at the first of tls's functions;
+// nothing is linked for it.
+//# $ ctxc ir {std:interp} -- main.ctx
+//# exit: 0
+//# stdout lacks:
+//| (link "ssl"
+//# $ ctxc interp main.ctx
+//# exit: 1
+//# stderr:
+//| ctxc interp: TLS is not supported by interp
+
+// A program that takes Net but uses no TLS links no OpenSSL, on any platform.
+//# write tcp.ctx:
+//| use std::{Io, Net, net}
+//|
+//| fn main { mut io: Io, mut net: Net } -> i32 {
+//|     let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
+//|     net::close_listener{ &net, listener }
+//|     return 0
+//| }
+//# $ ctxc ir {std:windows} -- tcp.ctx
+//# exit: 0
+//# stdout lacks:
+//| ssl
+//# $ ctxc ir {std:linux} -- tcp.ctx
+//# exit: 0
+//# stdout lacks:
+//| ssl
+//# $ ctxc ir {std:macos} -- tcp.ctx
+//# exit: 0
+//# stdout lacks:
+//| Security

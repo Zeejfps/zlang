@@ -2079,7 +2079,7 @@ namespace drive {
         // A unit's HASH is of its C, the runtime, the compiler, the flags and the program's name;
         // the executable's, of its units' and the link flags.
         let cflags = c_flags{ &heap, level, trace }
-        let libs = library_flags{ &io, &fs, &proc, &heap, cc = d.cc, cc_env = d.cc_env, os = d.os, links } ifnull { return null }
+        let libs = library_flags{ &io, &fs, &proc, &heap, cc = d.cc, cc_env = d.cc_env, os = d.os, target = d.os, links } ifnull { return null }
         let ldflags = link_flags{ &heap, os = d.os, libs, flags }
         let mut h = mix_u64{ h = FNV_BASIS, n = d.rt }
         h = mix_all{ h, xs = d.cc }
@@ -2342,22 +2342,24 @@ namespace drive {
     // The flags that link the C libraries a program's capabilities name (ir::Program.links;
     // spec §18, Extern functions, rule 11), in their order: `-lLIB`, which is `-l:FILE` for a
     // `lib` of `:FILE`; `-framework` and LIB, on macOS alone; and an archive's absolute path
-    // (`archive_path`). cc is the C compiler, which runs with cc_env. Null after saying which
-    // archive isn't there and where it was looked for, or that a framework is macOS's.
-    fn library_flags { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: Os, links: []ir::Link } -> ?[][]u8 {
+    // (`archive_path`). `os` is the system ctxc runs on, and `target` the one the program is
+    // for, its layer's (layer_os), which `ctxc build` may be given another's of. cc is the C
+    // compiler, which runs with cc_env. Null after saying which archive isn't there and where it
+    // was looked for, or that a framework is macOS's.
+    fn library_flags { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: Os, target: Os, links: []ir::Link } -> ?[][]u8 {
         let mut xs = list::new([]u8){ realloc = arena::alloc, &heap }
         for k in links {
             if k.framework {
-                if os != Os::macos {
+                if target != Os::macos {
                     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-                    try! utf8::push_fmt{ &b, text = @fmt("ctxc: `#c_link{{ lib = \"{}\", framework = true }}` names a macOS framework, which a program for {} can't link", k.lib, os_name{ os }) }
+                    try! utf8::push_fmt{ &b, text = @fmt("ctxc: `#c_link{{ lib = \"{}\", framework = true }}` names a macOS framework, which a program for {} can't link", k.lib, os_name{ os = target }) }
                     io::eprintln{ &io, s = utf8::view{ b } }
                     return null
                 }
                 try! list::push{ list = &xs, item = "-framework" }
                 try! list::push{ list = &xs, item = k.lib }
             } else if k.archive {
-                let path = archive_path{ &io, &fs, &proc, &heap, cc, cc_env, os, k } ifnull { return null }
+                let path = archive_path{ &io, &fs, &proc, &heap, cc, cc_env, os, target, k } ifnull { return null }
                 try! list::push{ list = &xs, item = path }
             } else {
                 try! list::push{ list = &xs, item = cat{ &heap, a = "-l", b = k.lib } }
@@ -2366,15 +2368,34 @@ namespace drive {
         return list::items{ list = xs }
     }
 
+    // The system a program of these files is for: the one whose folder of std/os (windows,
+    // linux or macos, spec §17, rule 1) holds one of them, as `ctxc build` is given another
+    // platform's layer; `host` if none does. `paths` are keys (key_of): absolute, normalized,
+    // and in lower case on Windows, so a relative path or one with `.` or `..` in it is the
+    // same as any other to its file.
+    fn layer_os { paths: [][]u8, host: Os } -> Os {
+        for path in paths {
+            let dir = parent{ path }
+            if not slice::eq_bytes{ a = base{ path = parent{ path = dir } }, b = "os" } { continue }
+            if not slice::eq_bytes{ a = base{ path = parent{ path = parent{ path = dir } } }, b = "std" } { continue }
+            let name = base{ path = dir }
+            if slice::eq_bytes{ a = name, b = "windows" } { return Os::windows }
+            if slice::eq_bytes{ a = name, b = "linux" } { return Os::linux }
+            if slice::eq_bytes{ a = name, b = "macos" } { return Os::macos }
+        }
+        return host
+    }
+
     fn os_name { os: Os } -> []u8 {
         return match os { windows => { "Windows" } macos => { "macOS" } linux => { "Linux" } }
     }
 
     // The absolute path of the static archive link k names: `libLIB.a`, or the file after
-    // `lib`'s `:`. It is looked for in CTX_LIB_PATH's directories, separated as PATH's are, then
-    // where the C compiler finds it (`-print-file-name`), then in k's dirs. Null after saying
-    // there is none, and where it was looked for.
-    fn archive_path { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: Os, k: ir::Link } -> ?[]u8 {
+    // `lib`'s `:`. It is looked for in CTX_LIB_PATH's directories, separated as PATH's are on
+    // `os`, then where the C compiler finds it (`-print-file-name`), if it is for `target`, the
+    // program's system, then in k's dirs. Null after saying there is none, and where it was
+    // looked for.
+    fn archive_path { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: Os, target: Os, k: ir::Link } -> ?[]u8 {
         let name = if k.lib[0] == ':' { k.lib[1..] } else { cat{ &heap, a = cat{ &heap, a = "lib", b = k.lib }, b = ".a" } }
         let mut looked = list::new([]u8){ realloc = arena::alloc, &heap }
         let set = proc::env{ &proc, name = "CTX_LIB_PATH" } ifnull { "" }
@@ -2393,8 +2414,11 @@ namespace drive {
             }
             i = i + 1
         }
-        if let found = compiler_finds{ &io, &fs, &proc, &heap, cc, cc_env, name } { return found }
-        try! list::push{ list = &looked, item = cat{ &heap, a = cat{ &heap, a = "where `", b = base{ path = cc[0] } }, b = " -print-file-name` looks" } }
+        // The C compiler links for this system: another's archives aren't where it looks.
+        if target == os {
+            if let found = compiler_finds{ &io, &fs, &proc, &heap, cc, cc_env, name } { return found }
+            try! list::push{ list = &looked, item = cat{ &heap, a = cat{ &heap, a = "where `", b = base{ path = cc[0] } }, b = " -print-file-name` looks" } }
+        }
         for dir in k.dirs {
             try! list::push{ list = &looked, item = dir }
             let at = join{ &heap, a = dir, b = name }

@@ -260,6 +260,10 @@ Programs that cases share are in [helpers/](helpers), each with its uses in its 
 its command lines, `stamp.ctx` says whether a file was written again, and `text.ctx` runs a
 command into a file, compares files and counts a pattern, and `docs.ctx` checks the code blocks
 of the docs (below). A case builds one with `//# build child: {home}/tests/helpers/child.ctx`.
+Peers written in Python (`net_peer.py`, `tls_peer.py`, ...) say in their headers how a case starts
+them. What cases read is in [data/](data): `data/tls` holds test certificates, checked in, which
+its `make.sh` made. Tests that need the Internet aren't cases: they are in [manual/](manual), run
+by hand as each one's header says.
 
 ## The docs' code blocks
 

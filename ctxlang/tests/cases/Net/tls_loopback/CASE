@@ -1,0 +1,38 @@
+// TLS in one program, over loopback (docs/todo/net.md, Testing 5), with the test certificates
+// of tests/data/tls. What loading fails with: a chain that isn't PEM and a key that isn't one,
+// `bad_pem`; another certificate's key, `key_mismatch`; an encrypted key and an encrypted
+// certificate block, `bad_pem`, with no passphrase asked for (OpenSSL's own callback would ask
+// on the terminal); roots whose second block is broken, `bad_pem` at that block's start. Then a ctxlang server, a task that echoes, and a ctxlang
+// client whose stream one task writes 1 MiB to while another reads its echo: the writer waits
+// once the sockets' buffers are full until the reader reads, so both must run at once, and the
+// reader must not wait for the writer's send to make its own (a deadlock this caught: a reader
+// that waited to send nothing). close_notify goes both ways. The system's trust, which doesn't
+// know the test CA, refuses its certificates: Windows' verifier (CertGetCertificateChain), and
+// OpenSSL's with the distribution's roots on Linux. No ALPN name in common: the client sees
+// the server's alert, no_application_protocol (120). A server's config freed while its stream's
+// handshake waits for the client: the ALPN names the handshake reads stay until the stream is
+// freed. A handshake with a server that
+// never answers (its connection never accepted) is cancelled within a second, the next one
+// sees no stale cancel, and one under a deadline fails with deadline_passed.
+//# build program: main.ctx
+//# $ {program} {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| a chain that isn't PEM: std::tls::bad_pem{ at = 0 }
+//| a key that isn't one: std::tls::bad_pem{ at = 0 }
+//| another certificate's key: std::tls::key_mismatch
+//| an encrypted key: std::tls::bad_pem{ at = 0 }
+//| an encrypted certificate: std::tls::bad_pem{ at = 0 }
+//| roots with a broken block: bad_pem at its start: true
+//| ctxlang to ctxlang: TLS 1.3, alpn x-test
+//| a reader and a writer at once: 1048576 bytes echoed whole: true
+//| close_notify both ways
+//| the system's trust: std::tls::untrusted
+//| its server: std::tls::alert{ code = 48 }
+//| no ALPN name in common: std::tls::alert{ code = 120 }
+//| its server: std::tls::incompatible
+//| a freed config's handshake: alpn x-test
+//| a handshake: cancelled within a second
+//| the next handshake: done
+//| a handshake past its deadline: std::task::deadline_passed

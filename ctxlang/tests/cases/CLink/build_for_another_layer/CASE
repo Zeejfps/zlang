@@ -1,0 +1,38 @@
+// `ctxc build OUT.c STD... -- FILE...` given another platform's layer writes the C for that
+// platform, and links what its `#c_link`s name for it (spec §18, Extern functions, rule 11): a
+// framework is linked for a macOS layer from any machine, and refused for the others, naming
+// the platform the program is for, not the one ctxc runs on. An archive for another platform
+// isn't looked for where this machine's C compiler looks, which links for this one: here it is
+// in CTX_LIB_PATH. Before, the host decided, so the macOS layer's TLS couldn't be built
+// anywhere but on a Mac (cases/Net/tls_every_layer).
+//# write lib/libctxstatic.a:
+//| not an archive: only its path is written
+
+//# $ ctxc build macos.c {std:macos} -- main.ctx
+//# env: CTX_LIB_PATH={dir}/lib
+//# exit: 0
+//# file macos.c has:
+//| // link: -framework
+//| // link: Security
+//|
+//# file macos.c has:
+//| libctxstatic.a
+//|
+
+//# $ ctxc build linux.c {std:linux} -- main.ctx
+//# env: CTX_LIB_PATH={dir}/lib
+//# exit: 1
+//# stderr:
+//| ctxc: `#c_link{ lib = "Security", framework = true }` names a macOS framework, which a program for Linux can't link
+
+//# $ ctxc build windows.c {std:windows} -- main.ctx
+//# env: CTX_LIB_PATH={dir}/lib
+//# exit: 1
+//# stderr:
+//| ctxc: `#c_link{ lib = "Security", framework = true }` names a macOS framework, which a program for Windows can't link
+
+// Without CTX_LIB_PATH, a macOS archive isn't found here: it has no dirs.
+//# $ ctxc build macos.c {std:macos} -- main.ctx
+//# exit: 1
+//# stderr has:
+//| ctxc: no archive libctxstatic.a for `#c_link{ lib = "ctxstatic", archive = true }`

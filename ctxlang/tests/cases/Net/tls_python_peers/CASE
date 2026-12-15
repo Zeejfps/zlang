@@ -1,0 +1,64 @@
+// TLS against another implementation of it, Python's ssl, which is OpenSSL's too
+// (docs/todo/net.md, Testing 5). The peer is tests/helpers/tls_peer.py, started as
+// `python tls_peer.py DATA MODE ...`, found on PATH, with the test certificates of
+// tests/data/tls, which tests/data/tls/make.sh made; a server peer prints its port first.
+//
+// A ctxlang client, trusting the test CA alone (Trust::roots), of Python's servers: by name and
+// by address, with ALPN chosen by the server; a server whose certificate is from a CA nobody
+// trusts, for another name, or expired, each its error, and Python's handshake failing with the
+// alert it was sent; a server that closes without close_notify, `truncated` after what it sent;
+// a server that asks for a client's certificate, given one, and not: in TLS 1.3 the client's
+// handshake ends first, and its read fails with the server's alert, certificate_required (116).
+// Then a ctxlang server for Python's clients: ALPN chosen by the server's preference;
+// a client offering none of its names, `incompatible`, and Python's handshake failing with the
+// alert it was sent, no_application_protocol (120), which its message callback sees; a client's
+// certificate asked for and given, and not given, `untrusted`; a client that finishes sending
+// without close_notify, `truncated`; and a client that reconnects offering its session, which a
+// server resumes unless it asks for a certificate: then it checks each connection's, and no
+// session is resumed (before, OpenSSL failed the second handshake with internal_error, 80, for
+// want of a session id context). close_notify goes both ways each time a line says so.
+//# needs: python
+//# build program: main.ctx
+//# $ {program} {home}/tests/helpers/tls_peer.py {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| by name: TLS 1.3, alpn http/1.1, a certificate of the server's: true
+//| by name: read python got: hello, then close_notify
+//| python: alpn http/1.1, the peer's close_notify came
+//| by address: TLS 1.3, alpn none, a certificate of the server's: true
+//| by address: read python got: hello, then close_notify
+//| python: alpn none, the peer's close_notify came
+//| untrusted CA: std::tls::untrusted
+//| python: handshake failed: TLSV1_ALERT_UNKNOWN_CA
+//| another name: std::tls::wrong_host
+//| python: handshake failed: SSLV3_ALERT_BAD_CERTIFICATE
+//| another address: std::tls::wrong_host
+//| python: handshake failed: SSLV3_ALERT_BAD_CERTIFICATE
+//| expired: std::tls::expired
+//| python: handshake failed: SSLV3_ALERT_CERTIFICATE_EXPIRED
+//| truncated: read bye, then std::tls::truncated
+//| python: closed without close_notify
+//| client certificate: TLS 1.3, alpn none, a certificate of the server's: true
+//| client certificate: read python got: hello from ctxlang test client, then close_notify
+//| python: alpn none, the peer's close_notify came
+//| no client certificate: the handshake ended, then std::tls::alert{ code = 116 }
+//| python: handshake failed: PEER_DID_NOT_RETURN_A_CERTIFICATE
+//| server: read from python, alpn h2, a certificate of the client's: false
+//| python: received 'ctxlang got: from python\n', alpn h2, ended with close_notify
+//| no protocol in common: std::tls::incompatible
+//| python: handshake failed: alert 120
+//| a client's certificate: read from python, alpn none, a certificate of the client's: true
+//| python: received 'ctxlang got: from python\n', alpn none, ended with close_notify
+//| no client's certificate: std::tls::untrusted
+//| python: failed: TLSV13_ALERT_CERTIFICATE_REQUIRED
+//| client gone: read partial, then std::tls::truncated
+//| python: finished sending without close_notify
+//| resuming: read from python, alpn none, a certificate of the client's: false
+//| resuming: read from python, alpn none, a certificate of the client's: false
+//| python: first connection: resumed False
+//| python: second connection: resumed True
+//| resuming, a certificate asked for: read from python, alpn none, a certificate of the client's: true
+//| resuming, a certificate asked for: read from python, alpn none, a certificate of the client's: true
+//| python: first connection: resumed False
+//| python: second connection: resumed False

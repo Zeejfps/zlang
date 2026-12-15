@@ -1,2 +1,4 @@
 # Cases are stored byte for byte: a program's line ends and bytes are part of what it tests.
 cases/** -text
+# Test data is stored byte for byte: certificates, and the script that made them, which bash runs.
+data/** -text

@@ -434,9 +434,9 @@ namespace std {
         // ---- connections
 
         // What a connection reads and writes. The connection owns none of it: the program closes
-        // it. TLS joins as a second variant, `secure{ tls: *mut tls::Stream }`, with std's TLS
-        // (docs/todo/net.md, Order of work, 9 to 11), which each match over a Stream then reads
-        // and writes in an arm of its own; until it exists a connection is over a socket.
+        // it. TLS joins as a second variant, `secure{ tls: *mut tls::Stream }`, over std's TLS
+        // (std/tls/), which each match over a Stream then reads and writes in an arm of its own;
+        // until it joins, a connection is over a socket.
         union Stream {
             plain{ socket: net::Socket },
         }

@@ -1,0 +1,291 @@
+use std::{Args, Fs, Io, Net, Proc, arena, fs, io, net, proc, tls, utf8}
+
+// The test certificates, read from tests/data/tls.
+struct Files { ca: []u8, server: []u8, server_key: []u8, client: []u8, client_key: []u8 }
+
+// What a scenario runs with.
+struct Run { peer: []u8, data: []u8, files: Files }
+
+// The file `name` in `dir`, read whole into `heap`.
+fn load { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
+    return fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b }.bytes }
+}
+
+// Starts `python PEER DATA MODE ARGS...` with its standard output a pipe.
+fn start_peer { mut proc: Proc, run: Run, mode: []u8, a: []u8, b: []u8, c: []u8 } -> !proc::Child {
+    let options = proc::Options{ stdout = proc::Stdio::pipe, .. }
+    if a.len == 0 { return proc::spawn{ &proc, argv = ["python", run.peer, run.data, mode], options } }
+    if b.len == 0 { return proc::spawn{ &proc, argv = ["python", run.peer, run.data, mode, a], options } }
+    return proc::spawn{ &proc, argv = ["python", run.peer, run.data, mode, a, b, c], options }
+}
+
+// The port on the first line a server peer prints.
+fn read_port { mut proc: Proc, child: proc::Child } -> !u16 {
+    let out = child.stdout ifnull { return 0 }
+    let mut port: u32 = 0
+    let mut c: [1]u8
+    while true {
+        if try proc::read{ &proc, pipe = out, into = c[..] } == 0 { break }
+        if c[0] == '\n' { break }
+        if c[0] >= '0' and c[0] <= '9' { port = port * 10 + @as(u32, c[0] - '0') }
+    }
+    return @trunc(u16, port)
+}
+
+// Prints what the peer prints until it ends, without "\r", and waits for it.
+fn finish_peer { mut io: Io, mut proc: Proc, mut child: proc::Child } {
+    if let out = child.stdout {
+        let mut said: [4096]u8
+        let mut n: usize = 0
+        while n < said.len {
+            let got = proc::read{ &proc, pipe = out, into = said[n..] } iferr { 0 }
+            if got == 0 { break }
+            n = n + got
+        }
+        let mut k: usize = 0
+        while k < n {
+            if said[k] != '\r' { io::write{ &io, to = io::Stream::out, bytes = said[k..k + 1] } }
+            k = k + 1
+        }
+    }
+    _ = proc::wait{ &proc, &child } iferr { -1 }
+}
+
+fn at_port { port: u16 } -> net::Address {
+    return net::Address{ ip = net::LOOPBACK_V4, port }
+}
+
+// Reads until close_notify, into `into`: how many bytes.
+fn read_to_end { mut net: Net, mut stream: tls::Stream, into: []mut u8 } -> !usize {
+    let mut n: usize = 0
+    while n < into.len {
+        let got = try tls::read{ &net, &stream, into = into[n..] }
+        if got == 0 { break }
+        n = n + got
+    }
+    return n
+}
+
+// Reads a line, "\n" included.
+fn read_line { mut net: Net, mut stream: tls::Stream, into: []mut u8 } -> !usize {
+    let mut n: usize = 0
+    while n < into.len {
+        let got = try tls::read{ &net, &stream, into = into[n..] }
+        if got == 0 { break }
+        n = n + got
+        if into[n - 1] == '\n' { break }
+    }
+    return n
+}
+
+// Without the line break at its end.
+fn chomp { s: []u8 } -> []u8 {
+    if s.len > 0 and s[s.len - 1] == '\n' { return s[..s.len - 1] }
+    return s
+}
+
+// ---- a ctxlang client of Python's servers
+
+// Connects a client to Python's server started as MODE A B, for `host`: what the handshake and
+// a line's exchange gave, or the error.
+fn client_of { mut io: Io, mut net: Net, mut proc: Proc, run: Run, what: []u8, config: tls::ClientConfig, host: []u8, mode: []u8, a: []u8, b: []u8 } -> i32 {
+    let mut child = start_peer{ &proc, run, mode, a, b, c = "" } iferr { return 1 }
+    defer finish_peer{ &io, &proc, &child }
+    let port = read_port{ &proc, child } iferr { return 2 }
+    let socket = net::connect{ &net, address = at_port{ port } } iferr { return 3 }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_client{ &net, &stream, socket, config, host, buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+        return 0
+    }
+    let mut got: [256]u8
+    if mode == "truncate" {
+        // Python sends a line and closes without close_notify.
+        let n = read_line{ &net, &stream, into = got[..] } iferr { return 4 }
+        let after = read_to_end{ &net, &stream, into = got[n..] } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: read {}, then {}\n", what, chomp{ s = got[..n] }, error) }
+            tls::free{ &net, &stream }
+            return 0
+        }
+        io::print_fmt{ &io, text = @fmt("{}: read {} and {} more bytes\n", what, chomp{ s = got[..n] }, after) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    if config_lacks_identity{ what } {
+        // TLS 1.3: the handshake ended before Python checked for a certificate; its refusal comes
+        // with the first read.
+        let n = read_to_end{ &net, &stream, into = got[..] } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: the handshake ended, then {}\n", what, error) }
+            tls::free{ &net, &stream }
+            return 0
+        }
+        io::print_fmt{ &io, text = @fmt("{}: read {} bytes\n", what, n) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("{}: TLS 1.{}, alpn {}, a certificate of the server's: {}\n", what, tls::get_version{ stream } - 10, if tls::get_protocol{ stream }.len > 0 { tls::get_protocol{ stream } } else { "none" }, tls::get_peer_certificate{ stream }.len > 0) }
+    _ = tls::write{ &net, &stream, bytes = "hello\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: write: {}\n", what, error) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    let n = read_to_end{ &net, &stream, into = got[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: read: {}\n", what, error) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("{}: read {}, then close_notify\n", what, chomp{ s = got[..n] }) }
+    tls::close{ &net, &stream } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: close: {}\n", what, error) }
+    }
+    return 0
+}
+
+fn config_lacks_identity { what: []u8 } -> bool {
+    return what == "no client certificate"
+}
+
+fn clients { mut io: Io, mut net: Net, mut proc: Proc, run: Run } -> i32 {
+    let roots = tls::Trust::roots{ pem = run.files.ca }
+    let config = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = roots, protocols = ["h2", "http/1.1"], .. } } iferr { return 10 }
+    defer tls::free_client_config{ &net, config }
+    let identity = tls::load_identity{ &net, chain_pem = run.files.client, key_pem = run.files.client_key } iferr { return 11 }
+    let with_identity = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = roots, identity, .. } } iferr { return 12 }
+    defer tls::free_client_config{ &net, config = with_identity }
+    tls::free_identity{ &net, identity }        // the config keeps what it needs
+
+    let mut r: i32 = 0
+    r = client_of{ &io, &net, &proc, run, what = "by name", config, host = "localhost", mode = "server", a = "server", b = "http/1.1" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "by address", config, host = "127.0.0.1", mode = "server", a = "server", b = "-" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "untrusted CA", config, host = "localhost", mode = "server", a = "untrusted", b = "-" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "another name", config, host = "localhost", mode = "server", a = "wrong_name", b = "-" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "another address", config, host = "10.0.0.1", mode = "server", a = "server", b = "-" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "expired", config, host = "localhost", mode = "server", a = "expired", b = "-" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "truncated", config, host = "localhost", mode = "truncate", a = "", b = "" }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "client certificate", config = with_identity, host = "localhost", mode = "client_auth", a = "", b = "" }
+    if r != 0 { return r }
+    return client_of{ &io, &net, &proc, run, what = "no client certificate", config, host = "localhost", mode = "client_auth", a = "", b = "" }
+}
+
+// ---- a ctxlang server for Python's clients
+
+// Serves one Python client started as MODE ARGS: reads a line, answers it, and sends
+// close_notify; or says how it failed. A failed handshake's socket is drained before it closes,
+// so that the alert reaches Python before a reset could.
+fn server_for { mut io: Io, mut net: Net, mut proc: Proc, run: Run, what: []u8, config: tls::ServerConfig, mode: []u8, alpn: []u8, cert: []u8, times: u32 } -> i32 {
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 20 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 21 }
+    let mut mem: [64]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ &b, text = @fmt("{}", at.port) }
+    let mut child = start_peer{ &proc, run, mode, a = utf8::view{ b }.bytes, b = alpn, c = cert } iferr { return 22 }
+    defer finish_peer{ &io, &proc, &child }
+    let mut i: u32 = 0
+    while i < times {
+        let r = serve_one{ &io, &net, what, config, mode, listener }
+        if r != 0 { return r }
+        i = i + 1
+    }
+    return 0
+}
+
+fn serve_one { mut io: Io, mut net: Net, what: []u8, config: tls::ServerConfig, mode: []u8, listener: net::Listener } -> i32 {
+    let socket = net::accept{ &net, listener } iferr { return 23 }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+        drain{ &net, socket }
+        return 0
+    }
+    let mut got: [256]u8
+    let n = read_line{ &net, &stream, into = got[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: read: {}\n", what, error) }
+        tls::free{ &net, &stream }
+        drain{ &net, socket }
+        return 0
+    }
+    if mode == "client_abrupt" {
+        let after = read_to_end{ &net, &stream, into = got[n..] } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: read {}, then {}\n", what, chomp{ s = got[..n] }, error) }
+            tls::free{ &net, &stream }
+            return 0
+        }
+        io::print_fmt{ &io, text = @fmt("{}: read {} and {} more bytes\n", what, chomp{ s = got[..n] }, after) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("{}: read {}, alpn {}, a certificate of the client's: {}\n", what, chomp{ s = got[..n] }, if tls::get_protocol{ stream }.len > 0 { tls::get_protocol{ stream } } else { "none" }, tls::get_peer_certificate{ stream }.len > 0) }
+    _ = tls::write{ &net, &stream, bytes = "ctxlang got: " } iferr { return 24 }
+    _ = tls::write{ &net, &stream, bytes = got[..n] } iferr { return 24 }
+    tls::close{ &net, &stream } iferr { return 25 }
+    return 0
+}
+
+// Finishes sending and reads until the peer closes, or fails.
+fn drain { mut net: Net, socket: net::Socket } {
+    net::shutdown{ &net, socket, how = net::Shutdown::send } iferr {}
+    let mut sink: [4096]u8
+    while true {
+        let n = net::receive{ &net, socket, into = sink[..] } iferr { return }
+        if n == 0 { return }
+    }
+}
+
+fn servers { mut io: Io, mut net: Net, mut proc: Proc, run: Run } -> i32 {
+    let identity = tls::load_identity{ &net, chain_pem = run.files.server, key_pem = run.files.server_key } iferr { return 30 }
+    defer tls::free_identity{ &net, identity }
+    let config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, protocols = ["h2", "http/1.1"], .. } } iferr { return 31 }
+    defer tls::free_server_config{ &net, config }
+    let only_h2 = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, protocols = ["h2"], .. } } iferr { return 32 }
+    defer tls::free_server_config{ &net, config = only_h2 }
+    let asking = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, clients = tls::Trust::roots{ pem = run.files.ca }, .. } } iferr { return 33 }
+    defer tls::free_server_config{ &net, config = asking }
+
+    let mut r: i32 = 0
+    r = server_for{ &io, &net, &proc, run, what = "server", config, mode = "client", alpn = "http/1.1,h2", cert = "-", times = 1 }
+    if r != 0 { return r }
+    r = server_for{ &io, &net, &proc, run, what = "no protocol in common", config = only_h2, mode = "client", alpn = "http/1.1", cert = "-", times = 1 }
+    if r != 0 { return r }
+    r = server_for{ &io, &net, &proc, run, what = "a client's certificate", config = asking, mode = "client", alpn = "-", cert = "client", times = 1 }
+    if r != 0 { return r }
+    r = server_for{ &io, &net, &proc, run, what = "no client's certificate", config = asking, mode = "client", alpn = "-", cert = "-", times = 1 }
+    if r != 0 { return r }
+    r = server_for{ &io, &net, &proc, run, what = "client gone", config, mode = "client_abrupt", alpn = "", cert = "", times = 1 }
+    if r != 0 { return r }
+    // A session resumed: by a server that asks for no certificate; not by one that does, which
+    // checks each connection's, and which a client offering one doesn't fail.
+    r = server_for{ &io, &net, &proc, run, what = "resuming", config, mode = "client_twice", alpn = "-", cert = "", times = 2 }
+    if r != 0 { return r }
+    return server_for{ &io, &net, &proc, run, what = "resuming, a certificate asked for", config = asking, mode = "client_twice", alpn = "client", cert = "", times = 2 }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut net: Net, mut proc: Proc, args: Args } -> i32 {
+    let mut mem: [65536]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let data = args[1]
+    let ca = load{ &fs, &heap, dir = data, name = "ca.pem" } iferr { return 40 }
+    let server = load{ &fs, &heap, dir = data, name = "server.pem" } iferr { return 40 }
+    let server_key = load{ &fs, &heap, dir = data, name = "server.key" } iferr { return 40 }
+    let client = load{ &fs, &heap, dir = data, name = "client.pem" } iferr { return 40 }
+    let client_key = load{ &fs, &heap, dir = data, name = "client.key" } iferr { return 40 }
+    let files = Files{ ca, server, server_key, client, client_key }
+    let run = Run{ peer = args[0], data, files }
+    let a = clients{ &io, &net, &proc, run }
+    if a != 0 { return a }
+    return servers{ &io, &net, &proc, run }
+}

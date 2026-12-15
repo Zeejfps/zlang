@@ -1,0 +1,555 @@
+// std: tls. TLS 1.2 and 1.3 over a connected net::Socket, as a client and as a server
+// (docs/todo/net.md, TLS): the handshake, with SNI and ALPN; reading and writing; close_notify; the
+// peer's certificate checked against the operating system's trust or against roots the program
+// gives; client certificates both ways. Its engine is OpenSSL 3 on every platform (openssl.ctx).
+//
+//   fn fetch { mut net: Net, config: tls::ClientConfig, address: net::Address, host: []u8, into: []mut u8 } -> !usize {
+//       let socket = try net::connect{ &net, address }
+//       defer net::close{ &net, socket }
+//       let mut buffer: [36864]u8
+//       let mut stream: tls::Stream
+//       try tls::begin_client{ &net, &stream, socket, config, host, buffer = buffer[..] }
+//       _ = tls::write{ &net, &stream, bytes = "HEAD / HTTP/1.0\r\n\r\n" } iferr err{ error } {
+//           tls::free{ &net, &stream }
+//           return error
+//       }
+//       let n = tls::read{ &net, &stream, into } iferr err{ error } {
+//           tls::free{ &net, &stream }
+//           return error
+//       }
+//       tls::close{ &net, &stream } iferr {}
+//       return n
+//   }
+//
+// Every function takes `mut net: Net`, whose os::Tls names the libraries OpenSSL is linked from:
+// a program that uses no TLS links none of them. The engine works on buffers and never touches
+// the socket: what it must send, tls sends with net::send, and what it needs, tls receives with
+// net::receive. So TLS blocks and cancels exactly as sockets do, and a deadline on its calls is
+// task::run_within's. The operating system's check of a server's chain (Trust::system on Windows
+// and macOS) runs on a thread of its own, and the handshake waits for it as for a socket. A
+// cancelled call, or one that failed, leaves the session's state unknown: the program frees the
+// stream with `free`, without close_notify, and closes the socket.
+//
+// Configs are made once. Loading trust and parsing certificates is the expensive part of TLS, so
+// it is a config's, which many streams and tasks share at once. Freeing one while streams use it
+// is safe: OpenSSL counts its context's users, and the config's ALPN names are counted here.
+// An Identity is copied into the configs that use it, and may be freed once they are made.
+//
+// A stream is the caller's, as its buffer is: at least BUFFER bytes, half for what is received
+// and half for what is sent. It doesn't own the socket. One task may read it while another
+// writes (or finishes): read and write take the stream `mut`, so the two share it through a
+// pointer to memory both reach (spec §3.1, rule 6). Two readers, or two writers, at once are the
+// program's error. Their rules:
+//
+//   - The engine runs only under the stream's `lock`, and the socket's IO between its steps
+//     doesn't hold it, so a reader waiting in net::receive doesn't block the writer.
+//   - A writer owns its records until they are on the socket: it holds `sending` from making its
+//     first record until the last is sent, so `write` returns once its bytes are sent, and fails
+//     if they couldn't be. A reader sends only what reading made (a key update's answer), and
+//     only when no writer is sending: it never waits for `sending`, since a writer's send may be
+//     waiting for the peer to read, and the peer for this reader. Whoever lets `sending` go looks
+//     again for bytes made meanwhile, and sends them.
+//   - `free` and `close` from one task while the other is inside read, write or finish are safe:
+//     the stream is marked dropped, the other's call fails with net::closed at its next step,
+//     and the last of them out frees the session. A reader waiting in net::receive sees it once
+//     the receive returns: to stop it at once, cancel its task. The mutexes are never destroyed
+//     (their memory is the stream's, and neither needs freeing on any platform), so no task can
+//     be left holding a destroyed one.
+//   - `finish` sends close_notify without freeing: the stream may still be read until the
+//     peer's close_notify, and writes fail with net::closed.
+//
+// The interpreter has no TLS: every function stops the run there (os::TLS).
+
+namespace std {
+    namespace tls {
+        // An identity: OpenSSL's stack of the chain's certificates, leaf first, and its key.
+        struct Identity { certs: ?*mut u8, key: ?*mut u8 }
+
+        // A client's OpenSSL context, and its ALPN names (engine::make_names), counted.
+        struct ClientConfig { ctx: ?*mut u8, names: ?*mut u8 }
+
+        // A server's OpenSSL context, and its ALPN names, which the context's ALPN selection
+        // reads, counted.
+        struct ServerConfig { ctx: ?*mut u8, names: ?*mut u8 }
+
+        struct Stream {
+            made: bool,                 // begun once: its mutexes are made
+            socket: net::Socket,
+            session: ?*mut u8,          // OpenSSL's SSL, with its memory BIOs; null once freed
+            lock: mutex::Mutex,         // the engine, and the fields below it to `names`
+            sending: mutex::Mutex,      // held by who sends: a writer for all of a write, a reader for what it made
+            buffer: []mut u8,           // received bytes in its first half, those to send in its second
+            users: u32,                 // calls inside read, write or finish
+            dropped: bool,              // free or close was called: the last user out frees
+            finished: bool,             // close_notify was made: no more writes
+            names: ?*mut u8,            // the config's ALPN names, a counted reference
+            protocol: []u8,             // ALPN's choice, in the session's memory; empty if none
+            version: u8,                // 12 or 13
+            peer: []mut u8,             // the peer's certificate's DER, OpenSSL's allocation; empty if none
+            // The operating system's check of the peer's chain (engine::verify_by_os): what it
+            // found, once it has, and meanwhile the chain, OpenSSL's copies, and the name.
+            verifying: u8,              // NOT_ASKED, ASKED or VERIFIED
+            verdict: Verdict,
+            chain: [CHAIN_MOST][]mut u8,
+            chain_len: usize,
+            host: [256]u8,
+            host_len: usize,
+        }
+
+        const NOT_ASKED: u8 = 0
+        const ASKED: u8 = 1
+        const VERIFIED: u8 = 2
+
+        // The most certificates of a chain handed to the operating system's verifier.
+        const CHAIN_MOST: usize = 16
+
+        // What a check of a chain found, kept between the handshake's steps: VERDICT_OK, or the
+        // error's kind, with `other`'s code.
+        struct Verdict { kind: u8, code: i64 }
+        const VERDICT_OK: u8 = 0
+        const VERDICT_UNTRUSTED: u8 = 1
+        const VERDICT_WRONG_HOST: u8 = 2
+        const VERDICT_EXPIRED: u8 = 3
+        const VERDICT_REVOKED: u8 = 4
+        const VERDICT_BAD_CERTIFICATE: u8 = 5
+        const VERDICT_OTHER: u8 = 6
+
+        fn verdict_of { r: Error! } -> Verdict {
+            match r {
+                ok => { return Verdict{ kind = VERDICT_OK, code = 0 } }
+                err{ error } => {
+                    match error {
+                        wrong_host => { return Verdict{ kind = VERDICT_WRONG_HOST, code = 0 } }
+                        expired => { return Verdict{ kind = VERDICT_EXPIRED, code = 0 } }
+                        revoked => { return Verdict{ kind = VERDICT_REVOKED, code = 0 } }
+                        bad_certificate => { return Verdict{ kind = VERDICT_BAD_CERTIFICATE, code = 0 } }
+                        other{ code } => { return Verdict{ kind = VERDICT_OTHER, code } }
+                        else => { return Verdict{ kind = VERDICT_UNTRUSTED, code = 0 } }
+                    }
+                }
+            }
+        }
+
+        fn verdict_failed { verdict: Verdict } -> Error! {
+            if verdict.kind == VERDICT_OK { return }
+            if verdict.kind == VERDICT_WRONG_HOST { return wrong_host }
+            if verdict.kind == VERDICT_EXPIRED { return expired }
+            if verdict.kind == VERDICT_REVOKED { return revoked }
+            if verdict.kind == VERDICT_BAD_CERTIFICATE { return bad_certificate }
+            if verdict.kind == VERDICT_OTHER { return other{ code = verdict.code } }
+            return untrusted
+        }
+
+        // The interpreter's layer stops the run here: it has no TLS.
+        fn check_supported {} {
+            if not os::TLS { os::tls_unsupported{} }
+        }
+
+        // ---- identities and configs
+
+        // A certificate chain, leaf first, and the leaf's private key, both PEM. A chain without a
+        // certificate, or a key that can't be read (an encrypted one among them: no passphrase is
+        // asked for), fails with bad_pem; a key that isn't the leaf's with key_mismatch.
+        fn load_identity { mut net: Net, chain_pem: []u8, key_pem: []u8 } -> Error!Identity {
+            check_supported{}
+            return engine::load_identity{ tls = &net, chain_pem, key_pem }
+        }
+
+        fn free_identity { mut net: Net, identity: Identity } {
+            check_supported{}
+            engine::free_identity{ tls = &net, identity }
+        }
+
+        // What a client's streams share. Trust::roots that holds no certificate fails with
+        // bad_pem, at the offset where reading stopped.
+        fn make_client_config { mut net: Net, options: ClientOptions } -> Error!ClientConfig {
+            check_supported{}
+            let names = try engine::make_names{ tls = &net, protocols = options.protocols }
+            let ctx = engine::make_client{ tls = &net, options, names } iferr err{ error } {
+                engine::drop_names{ tls = &net, names }
+                return error
+            }
+            return ClientConfig{ ctx, names }
+        }
+
+        fn free_client_config { mut net: Net, config: ClientConfig } {
+            check_supported{}
+            if let ctx = config.ctx { engine::free_context{ tls = &net, ctx } }
+            engine::drop_names{ tls = &net, names = config.names }
+        }
+
+        // What a server's streams share. With `protocols`, a client that offers ALPN names, none
+        // of them these, is refused: its handshake fails with alert{ code = 120 }
+        // (no_application_protocol), and the server's with incompatible. One that offers none is
+        // served without. With `clients`, a client must present a certificate that it trusts,
+        // and no session is resumed, so that each connection's certificate is checked.
+        fn make_server_config { mut net: Net, options: ServerOptions } -> Error!ServerConfig {
+            check_supported{}
+            let names = try engine::make_names{ tls = &net, protocols = options.protocols }
+            let ctx = engine::make_server{ tls = &net, options, names } iferr err{ error } {
+                engine::drop_names{ tls = &net, names }
+                return error
+            }
+            return ServerConfig{ ctx, names }
+        }
+
+        fn free_server_config { mut net: Net, config: ServerConfig } {
+            check_supported{}
+            if let ctx = config.ctx { engine::free_context{ tls = &net, ctx } }
+            engine::drop_names{ tls = &net, names = config.names }
+        }
+
+        // ---- streams
+
+        // The handshake, as the client, over `socket`: `host` is sent as SNI, and the server's
+        // certificate must be for it, as a name of letters, digits and hyphens in dot-separated
+        // labels, matched exactly or by a wildcard of a whole label, never by the certificate's
+        // subject; an address's text ("127.0.0.1", "::1") checks the certificate's IP addresses
+        // and sends no SNI. A chain this end doesn't trust fails with untrusted, wrong_host,
+        // expired, revoked or bad_certificate; a server that chose an ALPN name this end didn't
+        // offer, with incompatible. Failed, the stream has no session, and the program closes the
+        // socket. `buffer`, at least BUFFER bytes, is the stream's until it is closed or freed.
+        //
+        // In TLS 1.3 a client's handshake ends before the server has checked the client's
+        // certificate: a server that refuses it fails the client's first read, with its alert.
+        fn begin_client { mut net: Net, mut stream: Stream, socket: net::Socket, config: ClientConfig, host: []u8, buffer: []mut u8 } -> Error! {
+            check_supported{}
+            check_buffer{ buffer }
+            let ctx = config.ctx ifnull { @panic("tls::begin_client: a ClientConfig that make_client_config didn't make") }
+            let ssl = try engine::begin{ tls = &net, ctx, server = false }
+            engine::set_host{ tls = &net, ssl, host } iferr err{ error } {
+                engine::end{ tls = &net, ssl }
+                return error
+            }
+            try start{ &net, &stream, socket, ssl, names = config.names, buffer }
+        }
+
+        // The handshake, as the server, over `socket`, as begin_client's.
+        fn begin_server { mut net: Net, mut stream: Stream, socket: net::Socket, config: ServerConfig, buffer: []mut u8 } -> Error! {
+            check_supported{}
+            check_buffer{ buffer }
+            let ctx = config.ctx ifnull { @panic("tls::begin_server: a ServerConfig that make_server_config didn't make") }
+            let ssl = try engine::begin{ tls = &net, ctx, server = true }
+            try start{ &net, &stream, socket, ssl, names = config.names, buffer }
+        }
+
+        fn check_buffer { buffer: []mut u8 } {
+            if buffer.len < BUFFER { @panic("tls: a stream's buffer is shorter than tls::BUFFER") }
+        }
+
+        // Makes `stream` session ssl's over socket, holding the config's ALPN names, and runs its
+        // handshake. Failed, it sends what the engine had for the peer, an alert, as far as the
+        // socket takes it, and frees the session.
+        fn start { mut net: Net, mut stream: Stream, socket: net::Socket, ssl: *mut u8, names: ?*mut u8, buffer: []mut u8 } -> Error! {
+            engine::hold_names{ names }
+            let mut chain: [CHAIN_MOST][]mut u8
+            stream = Stream{
+                made = true, socket, session = ssl, lock = mutex::make{}, sending = mutex::make{}, buffer,
+                users = 0, dropped = false, finished = false, names, protocol = "", version = 0, peer = slice::empty(u8){},
+                verifying = NOT_ASKED, verdict = Verdict{ kind = VERDICT_OK, code = 0 }, chain, chain_len = 0, host = [0; 256], host_len = 0,
+            }
+            engine::attach{ tls = &net, ssl, stream = &stream }
+            settle{ &net, &stream, ssl } iferr err{ error } {
+                free{ &net, &stream }
+                return error
+            }
+        }
+
+        // The handshake, then what it settled: the ALPN name, which a client checks it offered,
+        // the version, and the peer's certificate.
+        fn settle { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
+            try shake{ &net, &stream, ssl }
+            stream.protocol = engine::chosen_protocol{ tls = &net, ssl }
+            if stream.protocol.len > 0 and not engine::names_have{ names = stream.names, name = stream.protocol } { return incompatible }
+            stream.version = engine::version{ tls = &net, ssl }
+            if let der = try engine::peer_der{ tls = &net, ssl } { stream.peer = der }
+        }
+
+        // The handshake's steps, each one's output sent before more is received. A step that
+        // asks for the operating system's check of the server's chain (Trust::system) has it
+        // checked on another thread, waited for as a socket is: a cancel or a deadline ends the
+        // handshake, and the check goes on alone. A chain the check refused fails with what it
+        // found.
+        fn shake { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
+            let input = stream.buffer[..stream.buffer.len / 2]
+            while true {
+                let step = engine::handshake{ tls = &net, ssl } iferr err{ error } {
+                    flush_all{ &net, &stream, ssl } iferr {}
+                    if stream.verifying == VERIFIED and stream.verdict.kind != VERDICT_OK { return verdict_failed{ verdict = stream.verdict } }
+                    return error
+                }
+                try flush_all{ &net, &stream, ssl }
+                match step {
+                    done => { return }
+                    verify => {
+                        let r = os::tls_verify_server{ tls = &net, cancel = &net, chain = stream.chain[..stream.chain_len], host = stream.host[..stream.host_len] }
+                        engine::drop_chain{ tls = &net, &stream }
+                        match r {
+                            err{ error } => {
+                                if error is task::cancelled or error is task::deadline_passed { return error }
+                            }
+                            ok => {}
+                        }
+                        stream.verdict = verdict_of{ r }
+                        stream.verifying = VERIFIED
+                    }
+                    else => {
+                        let n = try net::receive{ &net, socket = stream.socket, into = input }
+                        if n == 0 { return truncated }
+                        try engine::give{ tls = &net, ssl, bytes = input[..n] }
+                    }
+                }
+            }
+        }
+
+        // ---- a stream's users
+
+        // Enters a call of read, write or finish: the session, counted as in use, or net::closed
+        // if the stream has none or was dropped.
+        fn enter { mut stream: Stream } -> Error!*mut u8 {
+            if not stream.made { return net::closed }
+            mutex::lock{ mutex = &stream.lock }
+            defer mutex::unlock{ mutex = &stream.lock }
+            let ssl = stream.session ifnull { return net::closed }
+            if stream.dropped { return net::closed }
+            stream.users = stream.users + 1
+            return ssl
+        }
+
+        // Leaves the call: the last user of a dropped stream frees it.
+        fn leave { mut net: Net, mut stream: Stream } {
+            mutex::lock{ mutex = &stream.lock }
+            stream.users = stream.users - 1
+            if stream.dropped and stream.users == 0 { destroy{ &net, &stream } }
+            mutex::unlock{ mutex = &stream.lock }
+        }
+
+        // Frees the session and what it holds, under `lock`. The mutexes stay as they are.
+        fn destroy { mut net: Net, mut stream: Stream } {
+            let ssl = stream.session ifnull { return }
+            engine::free_bytes{ tls = &net, bytes = stream.peer }
+            engine::drop_chain{ tls = &net, &stream }
+            engine::end{ tls = &net, ssl }
+            engine::drop_names{ tls = &net, names = stream.names }
+            stream.session = null
+            stream.names = null
+            stream.peer = slice::empty(u8){}
+            stream.protocol = ""
+        }
+
+        // ---- reading and writing
+
+        // Reads at most into.len bytes of plaintext: how many, at least one, or 0 once the peer
+        // has sent close_notify. A connection that ends without it fails with truncated; a stream
+        // freed meanwhile by another task, with net::closed. An `into` of 0 bytes returns 0 at
+        // once.
+        fn read { mut net: Net, mut stream: Stream, into: []mut u8 } -> Error!usize {
+            check_supported{}
+            if into.len == 0 { return 0 }
+            let ssl = try enter{ &stream }
+            defer leave{ &net, &stream }
+            let input = stream.buffer[..stream.buffer.len / 2]
+            while true {
+                mutex::lock{ mutex = &stream.lock }
+                if stream.dropped {
+                    mutex::unlock{ mutex = &stream.lock }
+                    return net::closed
+                }
+                let step = engine::decrypt{ tls = &net, ssl, plain = into } iferr err{ error } {
+                    mutex::unlock{ mutex = &stream.lock }
+                    hand_off{ &net, &stream, ssl } iferr {}
+                    return error
+                }
+                mutex::unlock{ mutex = &stream.lock }
+                // What reading made, a key update's answer, if no writer is sending.
+                try hand_off{ &net, &stream, ssl }
+                match step {
+                    plain{ len } => { return len }
+                    closed => { return 0 }
+                    else => {
+                        let n = try net::receive{ &net, socket = stream.socket, into = input }
+                        if n == 0 { return truncated }
+                        mutex::lock{ mutex = &stream.lock }
+                        if stream.dropped {
+                            mutex::unlock{ mutex = &stream.lock }
+                            return net::closed
+                        }
+                        engine::give{ tls = &net, ssl, bytes = input[..n] } iferr err{ error } {
+                            mutex::unlock{ mutex = &stream.lock }
+                            return error
+                        }
+                        mutex::unlock{ mutex = &stream.lock }
+                    }
+                }
+            }
+            return 0
+        }
+
+        // Writes all of `bytes`, in records of at most 16 KiB, and returns once every one of them
+        // is on the socket: bytes.len. After `finish`, or once another task freed the stream, it
+        // fails with net::closed.
+        fn write { mut net: Net, mut stream: Stream, bytes: []u8 } -> Error!usize {
+            check_supported{}
+            let ssl = try enter{ &stream }
+            defer leave{ &net, &stream }
+            mutex::lock{ mutex = &stream.sending }
+            let done = write_records{ &net, &stream, ssl, bytes } iferr err{ error } {
+                mutex::unlock{ mutex = &stream.sending }
+                hand_off{ &net, &stream, ssl } iferr {}
+                return error
+            }
+            mutex::unlock{ mutex = &stream.sending }
+            try hand_off{ &net, &stream, ssl }
+            return done
+        }
+
+        // Each record made and sent before the next, under `sending`.
+        fn write_records { mut net: Net, mut stream: Stream, ssl: *mut u8, bytes: []u8 } -> Error!usize {
+            let mut done: usize = 0
+            while done < bytes.len {
+                let end = done + @min(bytes.len - done, RECORD)
+                mutex::lock{ mutex = &stream.lock }
+                if stream.dropped or stream.finished {
+                    mutex::unlock{ mutex = &stream.lock }
+                    return net::closed
+                }
+                let n = engine::encrypt{ tls = &net, ssl, plain = bytes[done..end] } iferr err{ error } {
+                    mutex::unlock{ mutex = &stream.lock }
+                    send_output{ &net, &stream, ssl } iferr {}
+                    return error
+                }
+                mutex::unlock{ mutex = &stream.lock }
+                try send_output{ &net, &stream, ssl }
+                done = done + n
+            }
+            return done
+        }
+
+        // The most plaintext of a record.
+        const RECORD: usize = 16384
+
+        // Sends what the engine has made, holding `sending`, as the handshake does: it alone uses
+        // the stream.
+        fn flush_all { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
+            mutex::lock{ mutex = &stream.sending }
+            defer mutex::unlock{ mutex = &stream.sending }
+            try send_output{ &net, &stream, ssl }
+        }
+
+        // Sends what the engine has made, if no one else is sending: one who is looks again once
+        // it lets `sending` go, so nothing made is left unsent.
+        fn hand_off { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
+            while has_output{ &net, &stream, ssl } {
+                if not mutex::try_lock{ mutex = &stream.sending } { return }
+                send_output{ &net, &stream, ssl } iferr err{ error } {
+                    mutex::unlock{ mutex = &stream.sending }
+                    return error
+                }
+                mutex::unlock{ mutex = &stream.sending }
+            }
+        }
+
+        // Whether the engine has bytes to send.
+        fn has_output { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> bool {
+            mutex::lock{ mutex = &stream.lock }
+            let some = engine::has_output{ tls = &net, ssl }
+            mutex::unlock{ mutex = &stream.lock }
+            return some
+        }
+
+        // Takes and sends the engine's bytes until it has none, under `sending`, from the second
+        // half of the buffer.
+        fn send_output { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
+            let output = stream.buffer[stream.buffer.len / 2..]
+            while true {
+                mutex::lock{ mutex = &stream.lock }
+                let n = engine::take{ tls = &net, ssl, into = output }
+                mutex::unlock{ mutex = &stream.lock }
+                if n == 0 { return }
+                _ = try net::send{ &net, socket = stream.socket, bytes = output[..n] }
+            }
+        }
+
+        // ---- ending
+
+        // Sends close_notify, as a writer: this end has finished writing, and later writes fail
+        // with net::closed. The stream may still be read until the peer's close_notify, and is
+        // freed with `free`. A close_notify that can't be made (after a failed step, say) or sent
+        // fails, and the stream is the program's to free. Finishing twice does nothing the second
+        // time.
+        fn finish { mut net: Net, mut stream: Stream } -> Error! {
+            check_supported{}
+            let ssl = try enter{ &stream }
+            defer leave{ &net, &stream }
+            mutex::lock{ mutex = &stream.sending }
+            notify{ &net, &stream, ssl } iferr err{ error } {
+                mutex::unlock{ mutex = &stream.sending }
+                return error
+            }
+            mutex::unlock{ mutex = &stream.sending }
+            try hand_off{ &net, &stream, ssl }
+        }
+
+        // close_notify made, once, and sent, under `sending`.
+        fn notify { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
+            mutex::lock{ mutex = &stream.lock }
+            if stream.dropped {
+                mutex::unlock{ mutex = &stream.lock }
+                return net::closed
+            }
+            if stream.finished {
+                mutex::unlock{ mutex = &stream.lock }
+                return
+            }
+            stream.finished = true
+            engine::close_notify{ tls = &net, ssl } iferr err{ error } {
+                mutex::unlock{ mutex = &stream.lock }
+                return error
+            }
+            mutex::unlock{ mutex = &stream.lock }
+            try send_output{ &net, &stream, ssl }
+        }
+
+        // Sends close_notify (finish) and frees the session (free), whether it could be sent or
+        // not: what finish failed with, it fails with. The socket stays open: the caller closes
+        // it. It doesn't wait for the peer's close_notify.
+        fn close { mut net: Net, mut stream: Stream } -> Error! {
+            check_supported{}
+            finish{ &net, &stream } iferr err{ error } {
+                free{ &net, &stream }
+                return error
+            }
+            free{ &net, &stream }
+        }
+
+        // Frees the session without a word to the peer: after an error or a cancel, whose state
+        // is unknown. The caller closes the socket. Another task inside read, write or finish
+        // fails with net::closed at its next step, and the last of them out frees the session.
+        // A stream without a session is left alone.
+        fn free { mut net: Net, mut stream: Stream } {
+            check_supported{}
+            if not stream.made { return }
+            mutex::lock{ mutex = &stream.lock }
+            if stream.session != null {
+                stream.dropped = true
+                if stream.users == 0 { destroy{ &net, &stream } }
+            }
+            mutex::unlock{ mutex = &stream.lock }
+        }
+
+        // The ALPN name both ends chose; empty if none.
+        fn get_protocol { stream: Stream } -> []u8 from stream {
+            return stream.protocol
+        }
+
+        // The version the handshake settled: 12 or 13.
+        fn get_version { stream: Stream } -> u8 {
+            return stream.version
+        }
+
+        // The peer's certificate, DER; empty if it sent none (a client a server didn't ask).
+        fn get_peer_certificate { stream: Stream } -> []u8 from stream {
+            return stream.peer
+        }
+    }
+}

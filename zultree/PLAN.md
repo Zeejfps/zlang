@@ -800,8 +800,7 @@ Every agent has a mode, and the mode can change between turns:
   - It runs the program that installed it, where it is (on Windows `zultree-serverw` beside it):
     nothing is copied. A new build in the same place is the one that runs; a program moved is
     installed again. It is given the data folder and
-    the port (`--data`, `--port`), the addresses it listens on and `--insecure-bind` where install
-    was given them, and on Linux and macOS the `PATH` of the shell that installed it,
+    the port (`--data`, `--port`) and the addresses it listens on where install was given them, and on Linux and macOS the `PATH` of the shell that installed it,
     where `claude` and `codex` are found.
   - Install again replaces it, each file written to a new file and renamed; a step that fails puts
     back the files written before it. Install makes the data folder, and starts the server unless
@@ -846,18 +845,17 @@ Every agent has a mode, and the mode can change between turns:
   given up to 8 times, such as loopback for the desktop app and the Tailscale address for
   devices; the server listens on each, on the same port (with `--port 0`, the one the system
   picks for the first). Its first line names every address it listens on.
-  - Loopback (127.0.0.0/8, `::1`) and Tailscale's ranges (100.64.0.0/10, fd7a:115c:a1e0::/48) are
-    allowed as they are. Any other address, `0.0.0.0` and `::` among them, needs
-    `--insecure-bind`, and the server warns of each such address as it starts.
-  - The check is by range, not by interface: the server can't tell which interface has an
-    address. 100.64.0.0/10 is carrier-grade NAT's range too, so the server warns of an address in
-    it as it starts.
+  - Any address may be bound, `0.0.0.0` and `::` among them: a connection that comes to an
+    address that isn't loopback is encrypted (§5.4). A server given no loopback address (nor
+    `0.0.0.0` or `::`) listens on 127.0.0.1 too, on the same port, for the desktop app on its
+    machine, the commands and the agents' tools. `--insecure-bind`, which binding
+    beyond loopback and Tailscale needed before M9, is still taken, so a service installed with it
+    keeps starting, and does nothing; the server says so as it starts.
   - An address no interface of this machine has fails the listen, with the system's error, and
     the server ends.
   - The zultree tools take a request only where its `Host` names an address the server listens on
     (§4.5): a Tailscale address by its IP, not its MagicDNS name. Agents are given the tools at a
-    loopback address the server listens on (the loopback address of `0.0.0.0` or `::`), else at
-    the first address.
+    loopback address the server listens on (the loopback address of `0.0.0.0` or `::`).
   - `start`, `stop`, `pair`, `devices` and `revoke` take the same `--bind`s, and reach the server
     through the same address the agents do, with the local token, which the server takes at any
     address it listens on. The local token is sent only to this machine: a loopback address, or
@@ -865,10 +863,9 @@ Every agent has a mode, and the mode can change between turns:
   - `start` finds the folder's server running only where it answers on every address asked;
     where it answers on some only, `start` refuses, and says to stop it first.
   - `pair`'s link names the first address that isn't loopback (or every address), else the
-    address the commands reach the server through, unless `--host` is given. A link on an address
-    that is neither loopback nor Tailscale's is warned of: the code and the device's token go
-    there unencrypted.
-  - `service install` gives the service's server the `--bind`s and `--insecure-bind` it was given.
+    address the commands reach the server through, unless `--host` is given. The link carries the
+    server's certificate's fingerprint (§5.4).
+  - `service install` gives the service's server the `--bind`s it was given.
     It looks for the folder's server where the new service will listen and where the installed
     one does, and leaves one it finds running. `service status` and `uninstall` reach the server
     through the `--bind`s its definition gives.
@@ -876,16 +873,18 @@ Every agent has a mode, and the mode can change between turns:
     caller's token) is counted: past 256 in all, or 16 of one peer that isn't loopback, the server
     closes it at once. Its first message is read into a small buffer, and the buffers for a
     client's messages are made only once its hello is taken.
-- For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption
-  inside zultree (TLS) is milestone M9.
+- Remote access needs no tunnel: a connection to an address that isn't loopback is encrypted
+  (§5.4). A tunnel (Tailscale, WireGuard, `ssh -L`) still works.
 
 ### 5.2 Pairing a device
 
-- `zultree-server pair` shows a one-time code, as a link (`zultree://HOST:PORT/pair?code=CODE`)
+- `zultree-server pair` shows a one-time code, as a link
+  (`zultree://HOST:PORT/pair?code=CODE&pin=PIN`, PIN the server's certificate's fingerprint, §5.4)
   and a QR code, valid for 10 minutes.
-- A device sends the code and its name (`pair`); the server answers `paired`: the device's own
-  token, its number, and the server's machine's name. A wrong, used or old code is refused
-  (`wrong_code`) after a fixed delay. The server keeps a list of devices.
+- A device sends a proof of the code (not the code itself, §5.4) and its name (`pair`); the server
+  answers `paired`: the device's own token, its number, the server's machine's name, and the
+  server's own proof of the code. A wrong, used or old code is refused (`wrong_code`) after a fixed
+  delay. The server keeps a list of devices.
 - `zultree-server devices` lists them; `zultree-server revoke <device>` removes one. A device is
   named by what it sent with the code (`device N` where it sent nothing), and its last hello is
   kept (`devices.json`). Both commands go through the running server, with the local token, or
@@ -987,6 +986,51 @@ Every agent has a mode, and the mode can change between turns:
   by their bytes, at most 4 MiB of their paths (`cut`: more were left out). An archived thread's
   are refused.
 - Unknown fields are ignored. Unknown event kinds are kept as "unknown", not treated as errors.
+
+### 5.4 Encryption
+
+M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
+
+- **The server's certificate.** The server makes one the first time it starts without one, in
+  the data folder (`tls/certificate.pem`, `tls/key.pem`): a P-256 key of its own and a
+  certificate signed by that key, valid for 100 years, naming no host (a device checks the
+  certificate itself, not a name). A certificate or key that is there but can't be read stops the
+  server, which says why and makes no new one over it. Its **fingerprint** is the SHA-256 of the
+  certificate, written as 43 characters of URL-safe base64 without padding.
+- `zultree-server new-certificate` makes a new certificate and key, and refuses while the data
+  folder's server runs. Every paired device must then pair again.
+- **Which connections are encrypted.** The server decides by the address a connection came to:
+  one that came to a loopback address is plain WebSocket (`ws://`), as before M9; one that came
+  to any other address is TLS (`wss://`), TLS 1.2 or 1.3. So a server on `0.0.0.0` is plain on
+  127.0.0.1 and encrypted on every other address. The zultree tools follow the same rule; agents
+  are given them at loopback (§5.1). A connection to an encrypted address that doesn't start TLS
+  fails its handshake and is closed, and counts as one that hasn't shown a token (§5.1).
+- **A client** connects with `ws://` to a loopback address (This machine, and a device through
+  `ssh -L`) and with `wss://` to any other. Over `wss://` it takes only the certificate whose
+  fingerprint it pinned when it paired: any other fails the connection before anything is sent,
+  isn't tried again until the user asks, and the server's row says that the server's certificate
+  has changed and to pair again. A server's pin is kept in `settings.json` with its address.
+- **Pairing pins the certificate.** With a link, the device checks the certificate's fingerprint
+  against the link's `pin` before it sends anything, and stops if they differ. With a code typed
+  by hand, it pins the certificate it is shown, once the proofs below have passed. Over `ws://`
+  (loopback) there is no certificate, and the proofs are made with an empty fingerprint.
+- **The proofs** (protocol 20), for every pairing, link or typed code:
+  - The code (its ten letters and digits, without the dash, in capitals) is made into a key
+    with PBKDF2-HMAC-SHA256, the salt `zultree pair`, 200,000 rounds: once by the server when it
+    makes the code, once by the device.
+  - The device's proof, sent in `pair` instead of the code, is HMAC-SHA256 of that key over
+    `device ` and the fingerprint of the certificate it sees. The server checks it against each
+    live code's key with its own certificate's fingerprint; the code that matches is used, and
+    none is `wrong_code`, after the fixed delay, as before.
+  - `paired` carries the server's proof: HMAC-SHA256 of the key over `server ` and the
+    fingerprint. The device checks it before it keeps the token or the pin; a wrong one keeps
+    nothing, and the device says that the server didn't prove it knows the code.
+  - So a machine in the middle, with a certificate of its own, sees neither the code nor a proof
+    it can pass on: the device's proof names the middle's certificate, which the server doesn't
+    take, and the middle can't make the server's proof.
+- **Devices paired before M9** have no pin. One whose server is at an address that isn't loopback
+  isn't connected to; its row says that the server now encrypts its connections and to pair
+  again, with Pair again…. One at a loopback address connects as before.
 
 ---
 
@@ -1381,13 +1425,13 @@ Every agent has a mode, and the mode can change between turns:
     server it is off, its tooltip saying to run `zultree-server pair` there) shows, in the same
     place and size, the code's QR code (dark on white in both palettes, its quiet zone, each
     module whole device pixels), the code in the monospace face, the link
-    (`zultree://HOST:PORT/pair?code=…`, HOST the server's `host`, else the address the app reaches
-    it at) and Copy link ("Link copied"); the status line, three lines in both views, counts down
+    (`zultree://HOST:PORT/pair?code=…&pin=…`, HOST the server's `host`, else the address the app
+    reaches it at, the pin its certificate's fingerprint, §5.4) and Copy link ("Link copied"); the status line, three lines in both views, counts down
     ("Waiting for a device to use it · works once · 9:41 left", a tick a second, and one at its
     end, so a code run out is shown so at once), and beside the count down says that a server on
     loopback alone is reached here or through a tunnel, that one on every address can't name an
-    address (no link or QR code then: the code works with the address typed), or that a link to
-    an address neither loopback nor Tailscale's goes unencrypted; once the code ran out it says
+    address (no link or QR code then: the code works with the address typed); once the code ran
+    out it says
     so with New code. A device newer than every device of the list the dialog had when the code
     was asked takes the dialog back to the list, the new device at its top on the success
     surface ("tablet paired: it is at the top of the list."). Back returns to the list.
@@ -2291,10 +2335,19 @@ it looks.
 
 ### M9: Encryption (TLS)
 
-- [ ] 1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS.
-- [ ] 2. zultree over `wss://`, with the server's certificate pinned by each device when it pairs.
+- [x] 1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS (macOS compiled, not run).
+- [ ] 2. std for §5.4: a trust that takes one certificate by its fingerprint, whatever names it
+  has; making a P-256 key and a certificate signed by it, as PEM; SHA-256, HMAC-SHA256 and PBKDF2
+  (written in ctxlang, as std's SHA-1 is). Designed in net.md first.
+- [ ] 3. The server (§5.4): its certificate and `new-certificate`, encryption by the address a
+  connection came to, 127.0.0.1 always listened on, `--insecure-bind` taken and ignored, the
+  proofs, protocol 20.
+- [ ] 4. The clients (§5.4): `core/`'s link over `wss://` with the pin, pairing with the proofs,
+  the pin in the link, the QR code and `settings.json`, devices paired before M9 told to pair
+  again, and the desktop app's Add a server, server rows and Devices dialog.
 
-**Done when:** a device connects without a tunnel, and a wrong certificate is refused.
+**Done when:** a device connects without a tunnel, a wrong certificate is refused, and a code
+typed by hand through a machine in the middle pairs nothing.
 
 ### M10: Android app
 

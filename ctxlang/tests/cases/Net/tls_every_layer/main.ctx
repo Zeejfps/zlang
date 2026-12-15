@@ -1,0 +1,40 @@
+// Every one of tls's functions, so that each layer's are checked and lowered.
+
+use std::{Io, Net, net, task, tls, io}
+
+fn main { mut io: Io, mut net: Net } -> i32 {
+    let identity = tls::load_identity{ &net, chain_pem = "", key_pem = "" } iferr err{ error } {
+        match error {
+            tls::untrusted | tls::wrong_host | tls::expired | tls::revoked | tls::bad_certificate => { return 1 }
+            tls::incompatible | tls::protocol | tls::truncated | tls::key_mismatch => { return 2 }
+            tls::alert{ code } => { return 3 }
+            tls::bad_pem{ at } => { return 4 }
+            tls::other{ code } => { return 5 }
+            net::reset | task::cancelled => { return 6 }
+            else => { return 7 }
+        }
+    }
+    let client = tls::make_client_config{ &net, options = tls::ClientOptions{ protocols = ["h2"], identity, .. } } iferr { return 6 }
+    let server = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, clients = tls::Trust::system, .. } } iferr { return 7 }
+    tls::free_identity{ &net, identity }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 8 }
+    let at = net::listener_address{ &net, listener } iferr { return 8 }
+    let socket = net::connect{ &net, address = at } iferr { return 8 }
+    let accepted = net::accept{ &net, listener } iferr { return 8 }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_client{ &net, &stream, socket, config = client, host = "localhost", buffer = buffer[..] } iferr { return 9 }
+    tls::begin_server{ &net, &stream, socket = accepted, config = server, buffer = buffer[..] } iferr { return 9 }
+    _ = tls::write{ &net, &stream, bytes = "hi" } iferr { 0 }
+    let mut got: [16]u8
+    let n = tls::read{ &net, &stream, into = got[..] } iferr { 0 }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", n, tls::get_protocol{ stream }, tls::get_version{ stream }, tls::get_peer_certificate{ stream }.len) }
+    tls::finish{ &net, &stream } iferr {}
+    tls::close{ &net, &stream } iferr { tls::free{ &net, &stream } }
+    tls::free_client_config{ &net, config = client }
+    tls::free_server_config{ &net, config = server }
+    net::close{ &net, socket }
+    net::close{ &net, socket = accepted }
+    net::close_listener{ &net, listener }
+    return 0
+}

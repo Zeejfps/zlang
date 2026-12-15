@@ -1,0 +1,99 @@
+use std::{Args, Fs, Io, Net, Threads, arena, fs, io, net, os, task, tls, utf8}
+
+// Where fetching.pem's AIA and CRL point (tests/data/tls/make.sh): a listener here takes the
+// connection and never answers, so a fetch from it waits.
+const NEVER_ANSWERS: []u8 = "127.0.0.1:47321"
+
+const ONE_SECOND: u64 = 1000000000
+
+// The file `name` in `dir`, read whole into `heap`.
+fn load { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
+    return fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b }.bytes }
+}
+
+// Accepts one connection and runs the server's handshake, then reads until the peer is done.
+fn serve_one { mut net: Net, listener: net::Listener, config: tls::ServerConfig } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] }
+    defer tls::free{ &net, &stream }
+    let mut got: [64]u8
+    while true {
+        if try tls::read{ &net, &stream, into = got[..] } == 0 { return }
+    }
+}
+
+fn shake_hands { mut net: Net, socket: net::Socket, config: tls::ClientConfig } -> ! {
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host = "localhost", buffer = buffer[..] }
+    defer tls::free{ &net, &stream }
+    let mut got: [64]u8
+    _ = try tls::read{ &net, &stream, into = got[..] }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut net: Net, mut threads: Threads, args: Args } -> i32 {
+    // Windows' chain policy statuses, as errors.
+    let statuses: [6]u32 = [0x800B0101, 0x800B010F, 0x80092010, 0x800B010C, 0x80096004, 0x800B0109]
+    for status in statuses[..] {
+        os::chain_policy_failed{ status } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{:x}: {}\n", status, error) }
+        }
+    }
+
+    let mut space: [65536]u8
+    let mut heap = arena::new{ buf = space[..] }
+    let data = args[0]
+    let ca = load{ &fs, &heap, dir = data, name = "ca.pem" } iferr { return 1 }
+    let server = load{ &fs, &heap, dir = data, name = "server.pem" } iferr { return 1 }
+    let server_key = load{ &fs, &heap, dir = data, name = "server.key" } iferr { return 1 }
+    let fetching = load{ &fs, &heap, dir = data, name = "fetching.pem" } iferr { return 1 }
+    let fetching_key = load{ &fs, &heap, dir = data, name = "fetching.key" } iferr { return 1 }
+    let silent = net::listen{ &net, address = net::parse_address{ text = NEVER_ANSWERS } iferr { return 2 }, backlog = 0 } iferr { return 2 }
+    defer net::close_listener{ &net, listener = silent }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 3 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 3 }
+
+    // A server's chain whose issuer Windows must fetch, from where nothing answers: a deadline
+    // on the handshake stops it, though the check goes on.
+    let fetching_identity = tls::load_identity{ &net, chain_pem = fetching, key_pem = fetching_key } iferr { return 4 }
+    let fetching_server = tls::make_server_config{ &net, options = tls::ServerOptions{ identity = fetching_identity, .. } } iferr { return 4 }
+    defer tls::free_server_config{ &net, config = fetching_server }
+    let system = tls::make_client_config{ &net, options = tls::ClientOptions{ .. } } iferr { return 4 }
+    defer tls::free_client_config{ &net, config = system }
+    let mut server_task: task::Task(!)
+    task::start_concurrent{ &threads, task = &server_task, run = serve_one{ &net, listener, config = fetching_server, _ } } iferr { return 5 }
+    let first = net::connect{ &net, address = at } iferr { return 5 }
+    let mut began = os::now{ &threads }
+    task::run_within{ cancel = &net, nanoseconds = ONE_SECOND / 2, run = shake_hands{ &net, socket = first, config = system, _ } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a handshake whose check waits on the network, with a deadline: {}, within 2 seconds: {}\n", error, os::now{ &threads } - began < 2 * ONE_SECOND) }
+    }
+    net::close{ &net, socket = first }
+    _ = task::wait{ &threads, task = &server_task } iferr {}
+
+    // A client's chain, which a server checks with what Windows has cached alone: refused at
+    // once, with nothing fetched.
+    let identity = tls::load_identity{ &net, chain_pem = server, key_pem = server_key } iferr { return 6 }
+    let asking = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, clients = tls::Trust::system, .. } } iferr { return 6 }
+    defer tls::free_server_config{ &net, config = asking }
+    tls::free_identity{ &net, identity }
+    let showing = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::roots{ pem = ca }, identity = fetching_identity, .. } } iferr { return 6 }
+    defer tls::free_client_config{ &net, config = showing }
+    tls::free_identity{ &net, identity = fetching_identity }
+    task::start_concurrent{ &threads, task = &server_task, run = serve_one{ &net, listener, config = asking, _ } } iferr { return 7 }
+    let second = net::connect{ &net, address = at } iferr { return 7 }
+    began = os::now{ &threads }
+    shake_hands{ &net, socket = second, config = showing } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("the client, whose chain the server checks: {}\n", error) }
+    }
+    task::wait{ &threads, task = &server_task } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("the server: {}, within 3 seconds: {}\n", error, os::now{ &threads } - began < 3 * ONE_SECOND) }
+    }
+    net::close{ &net, socket = second }
+    return 0
+}

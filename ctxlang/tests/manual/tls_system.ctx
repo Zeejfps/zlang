@@ -1,0 +1,101 @@
+// Trust::system against public HTTPS servers (docs/todo/net.md, Testing 6), not a case of the
+// suite: it needs the Internet, so it runs by hand, once on each platform, and only with
+// CTX_TEST_NETWORK=1:
+//
+//   CTX_TEST_NETWORK=1 kotor/tools/ctxc run ctxlang/tests/manual/tls_system.ctx
+//
+// It is the only test of the operating system's verifier: Windows' chain building, with the
+// roots it installs on demand, and macOS's keychain (Linux's is OpenSSL's, with the
+// distribution's roots). Name lookup isn't built, so it connects to addresses whose servers'
+// certificates name them too: Cloudflare's 1.1.1.1 (one.one.one.one) and Google's 8.8.8.8
+// (dns.google), by name and by address, and asks each for its HEAD. Then a name 8.8.8.8's
+// certificate isn't for must fail with wrong_host. Each line says what it saw; it exits with 0
+// if all went as said.
+
+use std::{Io, Net, Proc, io, net, proc, slice, tls}
+
+// Connects to `address`, port 443, for `host`, and returns the status line of the server's
+// answer to a HEAD, into `into`, without its "\r\n": an answer that ends before it, or doesn't
+// fit `into`, or isn't HTTP's, fails.
+error no_status_line
+
+fn head { mut net: Net, config: tls::ClientConfig, address: net::Address, host: []u8, name: []u8, into: []mut u8 } -> ![]u8 {
+    let socket = try net::connect{ &net, address }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host, buffer = buffer[..] }
+    let mut ask: [256]u8
+    let mut n: usize = 0
+    for part in ["HEAD / HTTP/1.1\r\nHost: ", name, "\r\nConnection: close\r\n\r\n"] {
+        for b in part {
+            ask[n] = b
+            n = n + 1
+        }
+    }
+    _ = tls::write{ &net, &stream, bytes = ask[..n] } iferr err{ error } {
+        tls::free{ &net, &stream }
+        return error
+    }
+    let mut got: usize = 0
+    while got < into.len {
+        let k = tls::read{ &net, &stream, into = into[got..] } iferr err{ error } {
+            tls::free{ &net, &stream }
+            return error
+        }
+        if k == 0 { break }
+        got = got + k
+        let mut i: usize = 0
+        while i + 1 < got and not (into[i] == '\r' and into[i + 1] == '\n') { i = i + 1 }
+        if i + 1 < got {
+            tls::close{ &net, &stream } iferr {}
+            let line = into[..i]
+            if line.len < 12 or not slice::eq_bytes{ a = line[..5], b = "HTTP/" } { return no_status_line }
+            return line
+        }
+    }
+    tls::free{ &net, &stream }
+    return no_status_line
+}
+
+fn main { mut io: Io, mut net: Net, mut proc: Proc } -> i32 {
+    let set = proc::env{ &proc, name = "CTX_TEST_NETWORK" } ifnull { "" }
+    if set != "1" {
+        io::print_fmt{ &io, text = @fmt("skipped: it needs the Internet, and runs with CTX_TEST_NETWORK=1\n") }
+        return 0
+    }
+    let config = tls::make_client_config{ &net, options = tls::ClientOptions{ .. } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("the system's trust: {}\n", error) }
+        return 1
+    }
+    defer tls::free_client_config{ &net, config }
+    let cloudflare = net::from_literal{ "1.1.1.1:443" }
+    let google = net::from_literal{ "8.8.8.8:443" }
+    let mut failed: i32 = 0
+    let mut line: [4096]u8
+    for host in ["one.one.one.one", "1.1.1.1"] {
+        let first = head{ &net, config, address = cloudflare, host, name = "one.one.one.one", into = line[..] } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: {}\n", host, error) }
+            failed = 1
+            continue
+        }
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", host, first) }
+    }
+    for host in ["dns.google", "8.8.8.8"] {
+        let first = head{ &net, config, address = google, host, name = "dns.google", into = line[..] } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: {}\n", host, error) }
+            failed = 1
+            continue
+        }
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", host, first) }
+    }
+    // 8.8.8.8 answers every name with dns.google's certificate. (1.1.1.1 doesn't do: Cloudflare
+    // serves the names it hosts, example.com among them.)
+    _ = head{ &net, config, address = google, host = "example.com", name = "example.com", into = line[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("example.com at 8.8.8.8: {}\n", error) }
+        if not (error is tls::wrong_host) { failed = 1 }
+        return failed
+    }
+    io::print_fmt{ &io, text = @fmt("example.com at 8.8.8.8: accepted, which it mustn't be\n") }
+    return 1
+}

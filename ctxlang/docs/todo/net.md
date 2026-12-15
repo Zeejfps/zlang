@@ -1,9 +1,11 @@
 # Networking and TLS: design
 
-Status: **design**, threads.md's item 1, **built through TCP** (Order of work, 1 to 5, and 8): addresses,
-`Net`, `net::Error` and TCP are std/net.ctx and the layers', with `task::wait_all_for` and libraries
-linked by use; TCP's tests (Testing, Built for TCP) run on Windows, and Linux's and macOS's layers
-are compiled from it, not yet run on those systems. It is written against the tasks'
+Status: **design**, threads.md's item 1, **built but for name lookup and UDP** (Order of work, 1 to 5,
+and 8 to 11): addresses, `Net`, `net::Error` and TCP are std/net.ctx and the layers', with
+`task::wait_all_for` and libraries linked by use; TLS is std/tls/ and the layers' `os::Tls` (TLS,
+Built). TCP's and TLS's tests (Testing, Built for TCP, Built for TLS) run on Windows and on Linux;
+macOS's layer is compiled from them as far as C's syntax and types, never run on a Mac. Name
+lookup and UDP (Order of work, 6 and 7) aren't built. It is written against the tasks'
 contract as built (internals.md, Tasks): the Threaded backend, `task::Cancel` and its four functions, cancellation that
 fails blocking calls, and the layers' cancellable waits that `proc` already uses. http.md is built on
 top of it. TLS is OpenSSL 3 on every platform, verified by the operating system on Windows and
@@ -106,8 +108,8 @@ capability Net { ..task::Cancel, ..os::Net, ..os::Tls }
   names the libraries OpenSSL is linked from on that platform (TLS, OpenSSL). The interpreter's is
   empty.
 
-As built, `Net` is `{ ..task::Cancel, ..os::Net }`: `os::Tls` joins it with the OpenSSL binding
-(Order of work, 9), the first code that has an extern fn to take it.
+As built. On Linux and macOS, which share std/os/posix, `os::Tls` is `{ ..sys::Tls }`, and each
+one's `sys::Tls` names its libraries.
 
 Each has only statics or nothing, so `Net` is a capability without fields, which `main` may receive
 (spec §15, rule 1; Entry point, rule 2). TLS takes `Net` and has no capability of its own: it does
@@ -184,6 +186,12 @@ mustn't.
    for libraries an executable shouldn't need beside it at run time (TLS, OpenSSL).
 4. A library's own dependencies are its declaration's: Windows' `os::Tls` names `crypt32`, `ws2_32`
    and `bcrypt` after `ssl` and `crypto`.
+5. `ctxc build OUT.c STD... -- FILE...` links for the platform of the layer it is given (the OS
+   whose folder of std/os holds one of its files, by its absolute, normalized path, however it is
+   written), not the one it runs on: a framework is linked
+   for macOS's layer from any machine, and an archive for another platform isn't looked for where
+   this machine's C compiler looks. Found building TLS: before, the host decided, so the macOS
+   layer's TLS couldn't be built anywhere but on a Mac (tests/cases/CLink/build_for_another_layer).
 
 Spec §18 gains the attribute; §17's table says which of std's capabilities name which libraries.
 
@@ -721,24 +729,38 @@ on every backend, the Evented one included, with nothing for TLS to submit. A ca
 with `task::cancelled` and leaves the session's state unknown, as a cancelled send does: the program
 frees the stream without `close_notify` and closes the socket.
 
-The engine's interface is namespace `tls::engine`, which std/tls.ctx is written over. Its
-implementation is std/tls/openssl.ctx (below); the public API knows only this:
+The engine's interface is namespace `tls::engine`, which std/tls/tls.ctx is written over. Its
+implementation is std/tls/openssl.ctx (below); the public API knows only this. As built, the
+engine keeps the bytes in flight itself (OpenSSL's memory BIOs hold what was received and not yet
+used, and what was made and not yet sent), so bytes go in and out by calls of their own rather
+than through a buffer each step shares:
 
 ```
 namespace tls::engine {
-    // One step: consume what `input` holds of the peer's bytes, write what must be sent to
-    // `output`, and plaintext to or from `plain`. Says what it needs next; an error ends the
-    // session.
-    union Step { send{ len: usize }, receive, plain{ len: usize }, done }
-    fn handshake { mut tls: os::Tls, s: u64, input: *mut Buffer, output: []mut u8 } -> tls::Error!Step
-    fn decrypt { mut tls: os::Tls, s: u64, input: *mut Buffer, plain: []mut u8, output: []mut u8 } -> tls::Error!Step
-    fn encrypt { mut tls: os::Tls, s: u64, plain: []u8, output: []mut u8 } -> tls::Error!Step
-    fn close_notify { mut tls: os::Tls, s: u64, output: []mut u8 } -> tls::Error!Step
+    // What a step needs next: nothing, it is done; bytes from the peer (give them, after
+    // sending what take has); the operating system's check of the server's chain; or, of
+    // decrypt, plaintext it wrote, or the peer's close_notify.
+    union Step { done, receive, verify, plain{ len: usize }, closed }
+    fn begin { mut tls: os::Tls, ctx: *mut u8, server: bool } -> tls::Error!*mut u8
+    fn set_host { mut tls: os::Tls, ssl: *mut u8, host: []u8 } -> tls::Error!
+    fn end { mut tls: os::Tls, ssl: *mut u8 }
+    fn attach { mut tls: os::Tls, ssl: *mut u8, stream: *mut tls::Stream }   // where verify_by_os keeps its state
+    fn give { mut tls: os::Tls, ssl: *mut u8, bytes: []u8 } -> tls::Error!   // what was received
+    fn has_output { mut tls: os::Tls, ssl: *mut u8 } -> bool
+    fn take { mut tls: os::Tls, ssl: *mut u8, into: []mut u8 } -> usize      // what must be sent
+    fn handshake { mut tls: os::Tls, ssl: *mut u8 } -> tls::Error!Step
+    fn decrypt { mut tls: os::Tls, ssl: *mut u8, plain: []mut u8 } -> tls::Error!Step
+    fn encrypt { mut tls: os::Tls, ssl: *mut u8, plain: []u8 } -> tls::Error!usize
+    fn close_notify { mut tls: os::Tls, ssl: *mut u8 } -> tls::Error!
 }
 ```
 
-(`decrypt` has an `output` because TLS 1.3 may answer a received message, a key update, with one of
-its own.)
+with configs and identities (`make_client`, `make_server`, `load_identity`, their frees), a
+config's counted ALPN names (`make_names`, `hold_names`, `drop_names`), and what a handshake
+settled (`chosen_protocol`, `version`, `peer_der`, which fails rather than say "no certificate" when
+one can't be written as DER) beside them. `give` fails when the input BIO can't take the bytes,
+and `close_notify` when OpenSSL can't make it (after a failed step). A step may leave output
+whatever it returns: TLS 1.3 answers a key update while reading, and a failed step leaves its alert.
 
 ### OpenSSL
 
@@ -746,7 +768,7 @@ The engine is **OpenSSL 3** on every platform, driven through memory BIOs (`BIO_
 was received and one for what must be sent), so it never sees the socket. Its alternatives are under
 Decisions, 10.
 
-**The binding**, std/tls/openssl.ctx, namespace `openssl`: about 40 extern fns of libssl and
+**The binding**, std/tls/openssl.ctx, namespace `openssl`: about 70 extern fns of libssl and
 libcrypto (`TLS_client_method`, `TLS_server_method`, `SSL_CTX_new`, `SSL_new`, `SSL_set_bio`,
 `SSL_do_handshake`, `SSL_read_ex`, `SSL_write_ex`, `SSL_get_error`, `SSL_shutdown`, `BIO_read`,
 `BIO_write`, `SSL_set1_host`, `SSL_set_alpn_protos`, `SSL_CTX_set_alpn_select_cb`,
@@ -757,7 +779,11 @@ and `SSL_CTX_ctrl` calls with their constants, since ctxlang reads no headers. E
 `mut tls: os::Tls`, the layer's capability for the engine's libraries, which `Net` includes. The ALPN
 selection callback is a `#c_callback` that OpenSSL calls inside `SSL_do_handshake`, on the calling
 thread. OpenSSL 3 needs no initialization call, and its contexts (`SSL_CTX`) are safe to share between
-threads, which a config is (The API).
+threads, which a config is (The API). Built so: OpenSSL's `long` is 32 bits on Windows and 64
+elsewhere, so a `long` argument is declared `i64`, of which Windows reads the low half, and a
+`long` result `i32`, the half every platform sets; its errors are a queue per thread, so a step and
+the reading of its error are one engine call, made by one thread under the stream's lock. Handles
+are `*mut u8`, held in opaque types (The API, Built), since an integer can't become a pointer.
 
 **Settings**: the minimum version is TLS 1.2 (`SSL_CTX_set_min_proto_version`), so 1.0 and 1.1 are
 refused; cipher suites and groups are OpenSSL's defaults, which are its maintainers' current judgment
@@ -768,7 +794,7 @@ and change with its releases; renegotiation is refused (`SSL_OP_NO_RENEGOTIATION
 
 | Platform | Linked | From |
 |---|---|---|
-| Windows | `libssl.a`, `libcrypto.a` static, then `crypt32`, `ws2_32`, `bcrypt` (what a static libcrypto needs, and crypt32 for the verifier) | MSYS2's OpenSSL 3.5 (`mingw64/lib`, in the C compiler's own path: this repository's G:/Dev/msys64/mingw64 has both archives) |
+| Windows | `libssl.a`, `libcrypto.a` static, then `crypt32`, `ws2_32`, `bcrypt` (what a static libcrypto needs, and crypt32 for the verifier; its `user32` and `advapi32` the C compiler links into every program, and the `gdi32` its pkg-config names nothing linked needs) | MSYS2's OpenSSL 3.5 (`mingw64/lib`, in the C compiler's own path: this repository's G:/Dev/msys64/mingw64 has both archives) |
 | Linux | `libssl.so.3`, `libcrypto.so.3`, as `-l:libssl.so.3 -l:libcrypto.so.3` | the distribution's OpenSSL 3, so its security updates apply; the `-l:` form needs no development package |
 | macOS | `libssl.a`, `libcrypto.a` static, and the Security and CoreFoundation frameworks for the verifier | Homebrew's `openssl@3` (below) |
 
@@ -796,15 +822,67 @@ the link naming `libssl.a` and these places. The driver never builds OpenSSL.
   `CertVerifyCertificateChainPolicy` with `CERT_CHAIN_POLICY_SSL` and the host name. Not OpenSSL's
   `org.openssl.winstore:` store (3.2 and later, present in MSYS2's build), which reads the ROOT store as
   it is: Windows adds roots to it on demand, while building a chain that needs them (automatic root
-  update), so a fresh machine's store lacks roots that every Windows program trusts.
+  update), so a fresh machine's store lacks roots that every Windows program trusts. As built:
+  the leaf must have serverAuth (or clientAuth, for a client's certificate) as its extended key
+  usage; revocation is checked for every certificate but the root
+  (`CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT`), and a revocation server that can't be
+  reached or doesn't know the certificate doesn't fail it, only one that says it is revoked
+  (`CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS`), as Schannel's clients and browsers do; a name
+  that isn't ASCII is `wrong_host` before Windows is asked, since no certificate's DNS name is.
 - **macOS**: the same callback with Security.framework: `SecCertificateCreateWithData` for each
   certificate, `SecPolicyCreateSSL` with the host, `SecTrustCreateWithCertificates`,
   `SecTrustEvaluateWithError`, so the keychain's roots and the user's trust settings apply.
 - **`Trust::roots`**, everywhere: OpenSSL verifies against only the given certificates, in a store of
   the config's own, and the host with `SSL_set1_host`; the OS isn't asked.
 
-The verifiers are the layers' (`os::tls_verify`, declared by every layer; Linux's says "OpenSSL's
-own"), since they are the systems' APIs. This is what Go and `rustls-platform-verifier` do.
+The verifiers are the layers' (declared by every layer; Linux's say "OpenSSL's own"), since they
+are the systems' APIs. This is what Go and `rustls-platform-verifier` do.
+
+As built, a layer's verifier takes the chain as DER, leaf first, and fails with tls's errors,
+`other` with the system's code for what tls has no name for but the system's own failures:
+
+```
+namespace os {
+    const TLS: bool                     // false in the interpreter alone
+    const TLS_VERIFIER: bool            // true on Windows and macOS; Linux's verifier is OpenSSL's
+    fn tls_unsupported {}               // stops the run in the interpreter; nothing elsewhere
+    // A client's chain, which a server checks: on the calling thread, fetching nothing.
+    fn tls_verify_client { mut tls: Tls, chain: [][]u8 } -> tls::Error!
+    // A server's chain for `host`: on another thread, waited for cancellably.
+    fn tls_verify_server { mut tls: Tls, mut cancel: task::Cancel, chain: [][]u8, host: []u8 } -> tls::Error!
+}
+```
+
+**A server's chain is checked cancellably.** The system may fetch from the network to check it
+(Windows' missing intermediates and on-demand roots, revocation; macOS's alike), and no system
+call that does can be cancelled. So the handshake doesn't wait for it inside a step: the verify
+callback keeps the chain (OpenSSL's DER copies) and the name the session must be for (from the
+verification's parameters, where OpenSSL copies the session's: `X509_VERIFY_PARAM_get0_host`, or
+`get1_ip_asc` for an address) in the stream, through the session's ex_data, and suspends the
+handshake (`SSL_set_retry_verify`, then 1), whose step then gives `Step::verify` (OpenSSL 3.0's
+`SSL_ERROR_WANT_RETRY_VERIFY`). The stream has `tls_verify_server` check it, which copies the
+chain and the name into a job of its own and runs the check on another thread (Windows' pool,
+`TrySubmitThreadpoolCallback`; a detached pthread on macOS), waiting for it as a socket's call
+waits, with the task's cancel object and the thread's deadline (`await_handle`; poll of a pipe the
+check writes to). A cancel or a deadline ends the wait, and the handshake, with `cancelled` or
+`deadline_passed`; the check goes on alone, and whichever of the two ends last frees the job.
+Otherwise the handshake's next step calls the callback again, which gives what was found: a chain
+refused sets the `X509_V_ERR` that decides the alert the peer is sent, and the handshake fails
+with what the system found, kept in the stream, not with what the `X509_V_ERR` maps back to.
+Windows bounds each fetch of a server's chain too (`dwUrlRetrievalTimeout`, 10 s, and revocation's
+in all, `CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT`), so an abandoned check ends.
+
+**A client's chain fetches nothing.** A client chooses the URLs its certificate names (AIA, CRL,
+OCSP), and a server that fetched them would wait as long as each takes, a thread held per
+connection. So a server's `Trust::system` checks a client's chain on the calling thread with what
+the system has cached: Windows with `CERT_CHAIN_DISABLE_AIA`, `CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`
+and `CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY`, macOS with `SecTrustSetNetworkFetchAllowed` false. A
+client whose chain needs a fetch is `untrusted`. OpenSSL can't suspend a server's handshake to
+verify (its retry is a client's alone), which this makes unneeded.
+
+A server's chain with no name to check it for (its address's text couldn't be had) is
+`wrong_host`, never checked without one. Windows' `CERT_E_REVOKED`, beside `CRYPT_E_REVOKED`, is
+`revoked`.
 
 **Memory.** OpenSSL allocates its sessions and contexts with `malloc`, outside any allocator of the
 program's, as the layers' C does for `proc`. A stream's buffer, the caller's, is what moves bytes
@@ -821,13 +899,13 @@ namespace tls {
     }
 
     // A certificate chain, leaf first, and its private key, loaded for the engine. PEM.
-    struct Identity { handle: u64 }
+    type Identity
     fn load_identity { mut net: Net, chain_pem: []u8, key_pem: []u8 } -> !Identity
     fn free_identity { mut net: Net, identity: Identity }
 
     // What a client's sessions share: made once, used by many connections and tasks at once
     // (the engine's context is safe from many threads), freed when none uses it.
-    struct ClientConfig { handle: u64 }
+    type ClientConfig
     struct ClientOptions {
         trust: Trust = Trust::system,
         protocols: [][]u8 = [],         // ALPN names, in this end's preference
@@ -836,7 +914,7 @@ namespace tls {
     fn make_client_config { mut net: Net, options: ClientOptions } -> !ClientConfig
     fn free_client_config { mut net: Net, config: ClientConfig }
 
-    struct ServerConfig { handle: u64 }
+    type ServerConfig
     struct ServerOptions {
         identity: Identity,
         protocols: [][]u8 = [],         // ALPN names, in this end's preference; a client offering none of them fails with alert
@@ -846,7 +924,7 @@ namespace tls {
     fn free_server_config { mut net: Net, config: ServerConfig }
 
     // A TLS session over a connected socket. Zero is no session. It doesn't own the socket.
-    struct Stream { socket: net::Socket, session: u64, lock: mutex::Mutex, buffer: []mut u8, ... }
+    type Stream
 
     // At least this many bytes for a stream's buffer: a record each way, at its largest.
     const BUFFER: usize = 36864
@@ -865,33 +943,60 @@ namespace tls {
     // Writes all of `bytes`, in records of at most 16 KiB.
     fn write { mut net: Net, mut stream: Stream, bytes: []u8 } -> !usize
 
-    // Sends close_notify and frees the session. The socket stays open: the caller closes it.
+    // Sends close_notify, as a writer: later writes fail with net::closed; the stream may still
+    // be read until the peer's close_notify.
+    fn finish { mut net: Net, mut stream: Stream } -> !
+
+    // finish, then free. The socket stays open: the caller closes it.
     fn close { mut net: Net, mut stream: Stream } -> !
 
     // Frees the session without a word to the peer: after an error or a cancel, whose state is
     // unknown. The caller closes the socket.
     fn free { mut net: Net, mut stream: Stream }
 
-    // The ALPN name both ends chose; empty if none. The peer's verified name, its certificate's
-    // DER, the version (12 or 13).
-    fn protocol { stream: Stream } -> []u8
-    fn version { stream: Stream } -> u8
-    fn peer_certificate { stream: Stream } -> []u8
+    // The ALPN name both ends chose, empty if none; the version (12 or 13); the peer's
+    // certificate's DER, empty if it sent none.
+    fn get_protocol { stream: Stream } -> []u8 from stream
+    fn get_version { stream: Stream } -> u8
+    fn get_peer_certificate { stream: Stream } -> []u8 from stream
 }
 ```
 
 **Buffers are the caller's**, as everywhere in std: a stream's `buffer`, at least `BUFFER` bytes, holds
-a record received and a record to send. A stream doesn't allocate in ctxlang; the engine's library
+what was received in its first half and what is sent in its second. A stream doesn't allocate in ctxlang; the engine's library
 allocates its own session (OpenSSL's `malloc`).
 
 **Configs are made once.** Loading the trust store and parsing certificates is the expensive part of
 TLS, so it is a config's, made once and shared by every stream: a server makes one `ServerConfig`, a
-client one `ClientConfig` per kind of trust. Freeing one that a stream still uses is the program's
-error.
+client one `ClientConfig` per kind of trust. Freeing one while streams use it is safe, as built:
+OpenSSL counts its context's users, and a config's ALPN names, which the server's selection reads
+in each handshake and a client checks the server's choice against, are counted too, held by the
+config and by each stream begun with it.
 
-**One reader and one writer.** A stream may be read by one task while another writes it: the engine
-runs only under the stream's lock, and the socket IO between engine steps doesn't hold it, so a
-reader blocked in `net::receive` doesn't block the writer. This is what WebSocket needs (http.md).
+**One reader and one writer.** A stream may be read by one task while another writes it (or
+finishes it): the engine runs only under the stream's lock, and the socket IO between engine
+steps doesn't hold it, so a reader blocked in `net::receive` doesn't block the writer. This is what
+WebSocket needs (http.md). As built:
+
+- **A writer owns its records until they are on the socket.** It holds a second lock, `sending`,
+  from making its first record until its last is sent, each record made and sent before the next,
+  so `write` returns once its bytes are sent, and fails if they couldn't be. A reader sends only
+  what reading made (a key update's answer), and only when no writer is sending: it never waits
+  for `sending`, since a writer's send may be waiting for the peer to read, and the peer for this
+  reader. Whoever lets `sending` go looks again for bytes made meanwhile, and sends them. (First
+  built, any task drained the engine's output under `sending`, and a reader could take a
+  writer's record between its making and its sending: the writer then returned before its bytes
+  went, and the reader blocked in a send meant to be the writer's.)
+- **Ending a stream another task is inside is safe.** read, write and finish count themselves in
+  and out under the lock. `free` (and `close`, which is `finish` then `free`) marks the stream
+  dropped; the other task's call fails with `net::closed` at its next step (after every receive
+  and send it looks), and the last user out frees the session. A reader waiting in
+  `net::receive` sees it once the receive returns: to stop it at once, a program cancels its
+  task. The mutexes are never destroyed, since another task may hold one; neither needs freeing on
+  any platform (an SRW lock; a default pthread mutex), and their memory is the stream's.
+- **`finish` sends close_notify without freeing**, so a writer can end its direction while the
+  reader goes on to the peer's close_notify.
+
 Two readers, or two writers, at once are the program's error. Since `read` and `write` take the
 stream as `mut`, two tasks share it through a pointer to memory both reach (spec §3.1, rule
 6), as the mixer's device is shared.
@@ -922,7 +1027,16 @@ namespace tls {
 ```
 
 An engine's errors map to these in its binding: OpenSSL's verify results (`X509_V_ERR_*`) and Windows'
-and macOS's chain statuses to the first five, `SSL_R_*` reasons to the rest.
+and macOS's chain statuses to the first five, `SSL_R_*` reasons to the rest. As built, from the
+first error OpenSSL queued for the failed step: a refused chain is its verify result's error; a
+reason of `SSL_AD_REASON_OFFSET` (1000) and more is `alert` with the rest; an end of input without
+close_notify (`SSL_R_UNEXPECTED_EOF_WHILE_READING`, or the socket's receive giving 0) is
+`truncated`; nothing in common (no shared cipher, group, signature algorithm, version or ALPN
+protocol) is `incompatible`; a client that didn't send the certificate a server asked for
+(`SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE`) is `untrusted`, a chain that reaches no root since there
+is none; libssl's other reasons are `protocol`; anything else is `other` with OpenSSL's code.
+`bad_pem`'s `at` is where reading stopped: the start of the block that couldn't be read, or 0 for a
+key, which is read whole.
 
 ### Using it
 
@@ -945,6 +1059,44 @@ fn fetch_banner { mut net: Net, config: tls::ClientConfig, host: []u8, into: []m
     return n
 }
 ```
+
+### Built
+
+Order of work 9 to 11, as declared above but for what building settled:
+
+- **A module**, std/tls/: api.ctx, the contract; tls.ctx, the API over `tls::engine`; openssl.ctx,
+  the engine and the binding, which code outside it can't name. std's folders are its modules
+  only (spec §17, rule 1), so the design's std/tls.ctx beside std/tls/openssl.ctx couldn't be.
+- **Opaque types**: `Identity`, `ClientConfig`, `ServerConfig` and `Stream` are `type`s whose
+  zero is none, not structs of a `u64` handle: they hold OpenSSL's pointers, which an integer
+  can't be made into, and nothing outside has a use for their fields. An identity is a stack of
+  its certificates and its key; a config, which an identity is copied into, may outlive it.
+- **`get_protocol`, `get_version`, `get_peer_certificate`**, since `protocol` is also an error of
+  tls's, and a fn's name is a verb. The peer's DER is OpenSSL's copy, made when the handshake ends
+  and freed with the session, since the getters take no capability to make one.
+- **`begin_client` and `begin_server` free the session when they fail**, after sending the alert
+  the engine made as far as the socket takes it, so the caller only closes the socket, as Using it
+  does. `close` sends close_notify and doesn't wait for the peer's; one that can't be made or sent
+  fails `close`, which frees the session all the same.
+- **A client's certificate refused in TLS 1.3** fails the client's first read, not its handshake,
+  which ends before the server has checked it: with the server's alert, certificate_required (116)
+  from OpenSSL's servers and Python's.
+- **ALPN**: a config's names are kept in OpenSSL's memory, counted (Configs are made once), for
+  the selection callback, which picks the server's first that the client offered; a client
+  offering only others is refused with no_application_protocol (120), and the server fails with
+  `incompatible`. A client whose server chose a name it didn't offer fails with `incompatible`.
+- **A name** is at most 253 bytes of dot-separated labels of letters, digits and hyphens, sent as
+  SNI and checked with `SSL_set1_host`, with `X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS` and
+  `X509_CHECK_FLAG_NEVER_CHECK_SUBJECT`: a wildcard matches only a whole label, and a subject's CN
+  is never a name. Anything else is `wrong_host` before the handshake: a leading dot, which
+  OpenSSL would match with any name below it, a `*`, a trailing dot. An address's text is checked
+  with `X509_VERIFY_PARAM_set1_ip` and sends no SNI.
+- **PEM** is read with a passphrase callback that gives none, so an encrypted key or certificate
+  block is `bad_pem`; OpenSSL's own would ask on the terminal.
+- **Sessions**: a server's are resumed under one session id context (`SSL_CTX_set_session_id_context`,
+  which OpenSSL requires of a server that asks for certificates). A server with `clients` issues
+  no tickets and keeps no cache, so every connection's certificate is checked; a client offering a
+  session from elsewhere gets a full handshake.
 
 ## The Evented backend
 
@@ -1035,6 +1187,40 @@ Built for TCP, in tests/cases/Net:
   clients at once, each keeping its connection open, then the server's task cancelled, which ends
   every handler, each closing its socket.
 
+Built for TLS, in tests/cases/Net, with the certificates of tests/data/tls, which
+tests/data/tls/make.sh made with the `openssl` command (3.4 or later) and which are checked in:
+
+- `tls_python_peers`: Testing 5 against Python's `ssl`, tests/helpers/tls_peer.py: a ctxlang client
+  of Python's servers, by name and by address, ALPN chosen by the server, `untrusted`,
+  `wrong_host` (a name and an address), `expired`, `truncated`, a client certificate given and
+  missing (`alert{ code = 116 }` at the first read); a ctxlang server for Python's clients, ALPN
+  chosen by the server's preference, none in common (`incompatible`, and Python's handshake fails
+  with no_application_protocol), a client certificate required, given and missing (`untrusted`),
+  a client that finishes sending without close_notify (`truncated`), and a client reconnecting
+  with its session, resumed by a server that asks for no certificate and not by one that does.
+  Python's client reports the alert it was sent through OpenSSL's message callback. close_notify
+  goes both ways.
+- `tls_loopback`: what loading fails with (`bad_pem`, its `at`, `key_mismatch`, an encrypted key
+  or certificate block); no ALPN name in common (`alert{ code = 120 }`); a server's config freed
+  while its stream's handshake waits; a ctxlang server
+  and client, one task writing 1 MiB while another reads its echo; `Trust::system`, which doesn't
+  know the test CA, refusing it (`untrusted`, the server seeing unknown_ca): on Windows, the only
+  automatic test of the layer's verifier; a cancelled handshake, the next one, and one past its
+  deadline.
+- `tls_every_layer`: every layer's TLS built from any machine, the C for Linux and macOS compiled as
+  far as its syntax and types, each layer's libraries named, OpenSSL linked by no program that
+  takes `Net` but uses no TLS, and the interpreter refusing TLS.
+- `tls_shared_stream`: a stream freed by its reader while its writer waits in a send under
+  backpressure, and closed by its writer while its reader waits; `close` after a failed read.
+- `tls_names`: the host names a client accepts and refuses.
+- `tls_system_verifier` (Windows): the chain policy's statuses as errors; a server's chain whose
+  check waits on a fetch from 127.0.0.1:47321, which never answers, ended by a deadline at once;
+  a client's chain that would need the same fetch, refused at once.
+- tests/manual/tls_system.ctx: Testing 6, by hand with `CTX_TEST_NETWORK=1`: `Trust::system` against
+  1.1.1.1 (one.one.one.one) and 8.8.8.8 (dns.google), by name and by address, a HEAD each, and a
+  name 8.8.8.8's certificate isn't for, `wrong_host`. Run on Windows and on Linux (2026-12-14),
+  with every line as expected. Its cancelled lookup waits for name lookup (Order of work, 6).
+
 UDP's and name lookup's cases (Testing 1's UDP, 3's lookup) are Order of work 6 and 7's.
 
 ## Order of work
@@ -1102,6 +1288,10 @@ next. "Verified" is what must pass before it is done; every package also runs th
 
     As for 4 and 5, std/tls/openssl.ctx calls every layer's `os::tls_verify`, so 9 to 11 are one
     branch, committed together.
+
+    Built (TLS, Built): 9 and 10 verified on Linux (WSL's Ubuntu 24.04, OpenSSL 3.0.13), 11 on
+    Windows (MSYS2's OpenSSL 3.5), each with Testing 5 and Testing 6's manual test. macOS's is
+    compiled only: there was no Mac.
 
 ## Decisions
 

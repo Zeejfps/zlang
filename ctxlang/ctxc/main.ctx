@@ -484,9 +484,15 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             let p = lower::program{ &c }
             let mut head = list::new(u8){ realloc = arena::alloc, heap }
             if p.links.len > 0 {
+                // For the platform of the layer it was given, which may be another's (spec §17).
                 let os = proc::os{ &proc }
+                let mut keys = list::new([]u8){ realloc = arena::alloc, heap }
+                for path in paths[..std_files] {
+                    try! list::push{ list = &keys, item = drive::key_of{ &io, &fs, heap, path, os } ifnull { return 1 } }
+                }
+                let target = drive::layer_os{ paths = list::items{ list = keys }, host = os }
                 let cc = drive::compiler{ &fs, &proc, heap, os }
-                let libs = drive::library_flags{ &io, &fs, &proc, heap, cc, cc_env = drive::cc_env{ &proc, heap, cc = cc[0], os }, os, links = p.links } ifnull { return 1 }
+                let libs = drive::library_flags{ &io, &fs, &proc, heap, cc, cc_env = drive::cc_env{ &proc, heap, cc = cc[0], os }, os, target, links = p.links } ifnull { return 1 }
                 for flag in libs {
                     let tag: []u8 = "// link: "
                     for ch in tag { try! list::push{ list = &head, item = ch } }

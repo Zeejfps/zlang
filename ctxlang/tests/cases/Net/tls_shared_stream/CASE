@@ -1,0 +1,25 @@
+// One stream shared by two tasks, ended by one while the other is inside it (docs/todo/net.md,
+// TLS, The API: one reader and one writer), with the test certificates of tests/data/tls.
+//
+// 1. A server reads nothing for a while, so that the client's writer waits in a send once the
+//    sockets' buffers are full, then sends a record no key decrypts. The client's reader fails
+//    with `protocol` and frees the stream, as a program does with a stream that failed: the
+//    writer's call fails with `closed` once its send returns, and the last of the two out frees
+//    the session. Before, free freed the session under the writer, which then used it.
+// 2. A writer closes the stream while the reader waits for the peer: the reader's call fails
+//    with `closed` once the peer's close_notify comes, and frees the session. Before, close freed
+//    it while the reader waited, and the reader gave what came to a freed session.
+// 3. close after a failed read fails, since no close_notify can be made then. Before, it said ok.
+//# build program: main.ctx
+//# $ {program} {home}/tests/data/tls
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| the reader, which freed the stream: std::tls::protocol
+//| the writer, waiting in a send meanwhile: std::net::closed
+//| a read after: std::net::closed
+//| close, the reader waiting: ok
+//| the reader, after: std::net::closed
+//| the server: ok
+//| a read of a record no key decrypts: std::tls::protocol
+//| close after it: std::tls::protocol

@@ -1401,6 +1401,37 @@ namespace std {
             return net::other{ code = @as(i64, code) }
         }
 
+        // ---- TLS, for std's tls (std/tls/): OpenSSL 3, whose libraries sys::Tls names, Linux's
+        // and macOS's. A program reaches them only through extern fns that take Tls, so one that
+        // doesn't use TLS links none of them (spec §18, Extern functions, rule 11). Trust::system's
+        // chains are OpenSSL's to verify on Linux, with the distribution's roots, and macOS's on
+        // macOS (sys::tls_verify).
+
+        // What std's Net holds for TLS on Linux and macOS: nothing.
+        capability Tls { ..sys::Tls }
+
+        // Whether TLS works here: not only in the interpreter.
+        const TLS: bool = true
+
+        // Whether the layer verifies Trust::system's chains (macOS), or OpenSSL does (Linux).
+        const TLS_VERIFIER: bool = sys::TLS_VERIFIER
+
+        // What only the interpreter can't do.
+        fn tls_unsupported {} {}
+
+        // A client's chain, the peer's certificates as DER, leaf first, for a server's
+        // Trust::system: on the calling thread, fetching nothing.
+        fn tls_verify_client { mut tls: Tls, chain: [][]u8 } -> tls::Error! {
+            try sys::tls_verify_client{ &tls, chain }
+        }
+
+        // A server's chain for `host`, a name or an address's text, for a client's Trust::system:
+        // on another thread, waited for as a socket's call waits, so a cancel or a deadline stops
+        // the wait.
+        fn tls_verify_server { mut tls: Tls, mut cancel: task::Cancel, chain: [][]u8, host: []u8 } -> tls::Error! {
+            try sys::tls_verify_server{ &tls, &cancel, chain, host }
+        }
+
         // ---- the console's and the system's requests to stop, for std's stop: SIGINT and SIGTERM,
         // caught with sigaction the first time a program waits or asks, unless they were ignored.
         //
