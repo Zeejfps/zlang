@@ -1,4 +1,4 @@
-// The process groups the server starts, agents' and scripts' (PLAN.md §4.1), recorded in its data
+// The process groups the server starts, agents' and scripts' (DESIGN.md §4.1), recorded in its data
 // folder while they run, so that a server started after one that died ends what that one left.
 //
 // Each group is a file in the data folder's `groups` folder, named after its mark

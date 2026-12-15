@@ -245,7 +245,7 @@ namespace devices_tests {
         try pool_tests::apply{ &app, &mailbox, &mem, text = code_text }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "ABCDE-FGHJK" })
-        // The link carries the server's certificate's fingerprint (PLAN.md §5.4).
+        // The link carries the server's certificate's fingerprint (DESIGN.md §5.4).
         @expect(&t, has_joined{ ui = f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
         @expect(&t, has_shape{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left" })
         let qr = find_labeled{ ui = f.ui, label = "pairing qr" } ifnull { return alloc::out_of_memory }
@@ -361,7 +361,7 @@ namespace devices_tests {
         try pool_tests::apply{ &app, &mailbox, &mem, text = lan }
         step{ &f, &app, &mailbox, &mem, count = 2 }
         @expect(&t, has_joined{ ui = f.ui, text = "zultree://192.168.1.20:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
-        // Encrypted there (PLAN.md §5.4): no warning beside the count down.
+        // Encrypted there (DESIGN.md §5.4): no warning beside the count down.
         @expect(&t, has_shape{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left" })
     }
 

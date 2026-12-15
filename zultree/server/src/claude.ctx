@@ -1,4 +1,4 @@
-// Claude Code (PLAN.md §4.1, §10), for agent.ctx: its command line (`push_args`), your message,
+// Claude Code (DESIGN.md §4.1, §10), for agent.ctx: its command line (`push_args`), your message,
 // its stop, a change of its mode and the answer to its approval as it reads them on its standard
 // input (`write_user_text`, `write_stop`, `write_mode`, `write_permission_answer`), and its
 // output turned into the thread's events (§4.6). Claude Code writes one JSON message a line on
@@ -138,7 +138,7 @@ namespace claude {
     #json_gen::codec
     struct InputMessage { role: []u8, content: []InputBlock }
 
-    // A block of your message: its text, or a picture (PLAN.md §6.3) as the Messages API takes
+    // A block of your message: its text, or a picture (DESIGN.md §6.3) as the Messages API takes
     // one, its bytes in base64.
     #json_gen::codec
     union InputBlock { text{ text: []u8 }, image{ source: ImageSource }, unknown }
@@ -151,7 +151,7 @@ namespace claude {
 
     // ---- the command line and the input
 
-    // Claude Code's settings for a mode (PLAN.md §4.9); Claude reads `manual` as `default`.
+    // Claude Code's settings for a mode (DESIGN.md §4.9); Claude reads `manual` as `default`.
     fn mode_name { mode: proto::Mode } -> []u8 {
         return match mode { ask => "manual", auto_edit => "acceptEdits", full => "bypassPermissions", plan => "plan", unknown => "manual" }
     }
@@ -159,7 +159,7 @@ namespace claude {
     // The arguments after Claude's program: stream-json in and out, its approvals asked on its
     // standard output (`--permission-prompt-tool stdio`), the mode, the zultree tools where it has
     // them (`mcp`, write_mcp_config's text: `--mcp-config` and `--allowedTools mcp__zultree`, so
-    // they never ask, PLAN.md §4.5), the model and effort where the agent names them, the role's
+    // they never ask, DESIGN.md §4.5), the model and effort where the agent names them, the role's
     // brief where it has one (`brief`: the path of the file that holds it, empty for none; never
     // the brief itself, which may be long and hold any character), and the session it resumes,
     // if it has one. They point into `start`, `mcp` and `brief`. Both of those options

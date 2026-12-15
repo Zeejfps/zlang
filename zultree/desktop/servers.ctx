@@ -1,4 +1,4 @@
-// The servers the app connects to (PLAN.md §5, §6.1): This machine and those it paired with,
+// The servers the app connects to (DESIGN.md §5, §6.1): This machine and those it paired with,
 // each with its own client's data (zultree/core's Client) and its own link in the mailbox
 // (core/link.ctx), which a task of main.ctx's runs (client::run_slot) on the job the app gives it.
 //
@@ -10,7 +10,7 @@
 //    machine's loopback address, reached with the local token, read before each connection. The
 //    others are remembered in settings.json (name, address) and their tokens and pins in
 //    tokens.json (tokens.ctx); `--server`, `--token` and `--pin` add one for the run alone, unremembered.
-//  - A server's link is plain WebSocket to a loopback address and TLS to any other (PLAN.md
+//  - A server's link is plain WebSocket to a loopback address and TLS to any other (DESIGN.md
 //    §5.4), where it takes only the certificate pinned when the app paired with it: another
 //    stops it (the certificate changed), and a server with no pin (paired before the server
 //    encrypted) isn't connected to; both say to pair again.
@@ -436,8 +436,11 @@ namespace desk {
         let standing = get_standing{ s }
         let id = ui::make_id{ ui, name = "server" }
         let touch = press_tree_row{ &ui, &app, id, index, menu = true }
+        // The row's top spacing outside it, so its fill covers the row alone.
+        let spaced = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
         let col = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 4.0, top, bottom = 4.0 }, gap = 2.0, ..
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 4.0, top = 1.0, bottom = 3.0 }, gap = 2.0,
+            fill = get_tree_row_fill{ theme = t, it = touch.it }, radius = ui::round{ radius = 5.0 }, ..
         } }
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
         add_chevron{ &ui, folded = r.folded }
@@ -474,8 +477,9 @@ namespace desk {
             ui::add_text{ &ui, text = more, style = ui::TextStyle{ color = if danger { t.danger } else { t.text_muted }, size = t.font_size * 0.8, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
             ui::end{ &ui, scope = line }
         }
-        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = spaced }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         ui::add_tooltip{ &ui, anchor = id, text = name }
         if retry { reconnect_server{ &app, &mailbox, server = r.server } }

@@ -1,4 +1,4 @@
-// The Todos panel (todo_panel.ctx, PLAN.md §6.4) on the demo's lists (demo.ctx): the project of
+// The Todos panel (todo_panel.ctx, DESIGN.md §6.4) on the demo's lists (demo.ctx): the project of
 // the thread followed; the top level's tasks, then the groups with their counts; a task added with
 // nothing made first; groups folded and unfolded, the fold kept in the settings across a restart;
 // the tick box by click, Shift+click and the keys; a task's text and a group's name edited in

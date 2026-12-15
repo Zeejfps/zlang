@@ -1,4 +1,4 @@
-// Pairing's proofs (PLAN.md §5.4, protocols 20 and 21): a device and the server each show that
+// Pairing's proofs (DESIGN.md §5.4, protocols 20 and 21): a device and the server each show that
 // they know the pairing code without sending it. The code is made into a key (derive_pair_key);
 // the device's `pair` carries its proof and a nonce it chose for this pairing, and the server's
 // `paired` its own proof, each an HMAC of that key over the side's word, the fingerprint of the

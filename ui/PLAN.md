@@ -1171,7 +1171,7 @@ namespace ui {
 - **Who holds the keyboard.** `ui::is_keyboard_held{ ui }` says whether a text field or editor
   had the focus as the last frame ended (it asked for `text_input`), or a modal tree or a popup
   was up: what a program asks before it moves the focus by itself, so it never takes the keys from
-  someone typing or from a dialog (added for zultree's approval cards, `zultree/PLAN.md` M7 step 3,
+  someone typing or from a dialog (added for zultree's approval cards, `zultree/DESIGN.md` M7 step 3,
   2026-12-13; `ui/tests/input`, `answers_the_frames_requests`). `ui::is_layer_up{ ui }` says only
   the second half (a modal tree or a popup), and `take_shortcut_stroke` is `take_first_shortcut`
   that says too whether the stroke was the key's repeat (`ShortcutStroke`): what a shortcut that
@@ -2868,7 +2868,7 @@ staged instance kind and no shader. 11.2 says how a transform's scale meets the 
 ## 12. Desktop application additions
 
 What a desktop program of several panels needs of the library: zultree's desktop app
-(`zultree/PLAN.md` section 6) is the first consumer, and its wireframes (the design artifact
+(`zultree/DESIGN.md` section 6) is the first consumer, and its wireframes (the design artifact
 "zultree desktop wireframes", boards Main and Docking) are the reference for how they behave. ZGF
 (`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
 version of most of them; each part below says what is taken from it and what is done differently.
@@ -3600,7 +3600,7 @@ A package of its own at the repository's root, `l10n/`, because programs without
   `ui_sdl::init` sets SDL_MOUSE_FOCUS_CLICKTHROUGH: a press on a window that does not have the focus
   is a press too, so a drag starts on the first press in any of the program's windows (a tear-off
   focuses the new window, and the main window's next drag would otherwise need two presses).
-- **Added for zultree's desktop app (zultree/PLAN.md M6 step 7).** Hidden tabs: a panel that
+- **Added for zultree's desktop app (zultree/DESIGN.md M6 step 7).** Hidden tabs: a panel that
   exists once (Threads, Changes, Todos) is hidden when closed, not removed, and comes back exactly
   where it was. A hidden tab keeps its entry in the layout's table, with no group and its home
   (`tab_hidden`): the group it was in, in any root, while that group lives, so it goes back in its
@@ -3804,7 +3804,7 @@ arrows.
 ### 12.10 Waking the window from another thread
 
 zultree's connection to its server runs on a task of its own, which puts what it receives in a
-mailbox (`zultree/PLAN.md` section 6.6). Until now the host could not be woken from that task, so
+mailbox (`zultree/DESIGN.md` section 6.6). Until now the host could not be woken from that task, so
 zultree's loop looked at the mailbox every 50 ms while it waited, and every desk program woke every
 500 ms. Now the task wakes the window, and an idle loop waits with no end.
 
@@ -3872,7 +3872,7 @@ zultree's loop looked at the mailbox every 50 ms while it waited, and every desk
 
 ### 12.11 The row list: rows of any height, only those in view
 
-zultree's transcript (`zultree/PLAN.md` sections 6.2 and 6.7) is the first consumer: thousands of
+zultree's transcript (`zultree/DESIGN.md` sections 6.2 and 6.7) is the first consumer: thousands of
 entries, any of them a long block of text, that stays at its end while an agent writes and stays
 put once scrolled up. Until now a frame recorded the whole transcript, so its per-frame buffers
 held every element and line drawn and the app showed only its last 200 KB.
@@ -4005,7 +4005,7 @@ held every element and line drawn and the app showed only its last 200 KB.
   `continues` says level k + 1 goes on below, so the line passes down beside the details to the
   next sibling and a last row's elbow ends it above its details (`ui/tests/widgets`,
   `draws_a_trees_branches_and_details_at_scale_1` and `_1_5`).
-- **A row's place against the view** (added for zultree's approval cards, `zultree/PLAN.md` M7
+- **A row's place against the view** (added for zultree's approval cards, `zultree/DESIGN.md` M7
   step 3, 2026-12-13). `find_row_place{ ui, id, rows, index }`, named in the same id scope as the
   list's `begin_row_list`, says where row `index` is against the list's view as the last frame
   left it, moved as the view has moved since (the pin, `reveal_row`, `scroll_to_row`): its top and
@@ -4015,7 +4015,7 @@ held every element and line drawn and the app showed only its last 200 KB.
   asks before it offers a way to a row out of view (`ui/tests/rows`,
   `finds_a_rows_place_against_the_view`: in view, below, above after a reveal, none past the last
   or before a first frame).
-- **A row held where it is** (added for zultree's tool blocks, `zultree/PLAN.md` M7 step 1,
+- **A row held where it is** (added for zultree's tool blocks, `zultree/DESIGN.md` M7 step 1,
   2026-12-13). `hold_row{ &rows, index, top }`, called before `begin_row_list`, puts the view so
   row `index`'s top is `top` pixels below the view's top (its `ListItem.top` in the frame it was
   clicked in; negative above it) and unpins the list. For that frame the row is the layout's
@@ -4028,7 +4028,7 @@ held every element and line drawn and the app showed only its last 200 KB.
   pinned list grown by 200 pixels in place, rows appended below it, `pin_rows`, and the row shrunk
   back at the end; `holds_a_row_where_it_is_while_rows_above_it_grow`: a row above it in view
   grown by 100 pixels in the same frame).
-- **A diff's lines** (added for zultree's edit blocks, `zultree/PLAN.md` M7 step 7, 2026-12-13).
+- **A diff's lines** (added for zultree's edit blocks, `zultree/DESIGN.md` M7 step 7, 2026-12-13).
   `ui::add_selectable_diff_text{ &ui, key, part, text, style, box, &lines, version }` records a
   text as `add_selectable_long_text` does (the same element, breaks, selection and copy:
   `select::record_long` is both), and draws each line whose paragraph starts with `+` on the
@@ -4041,7 +4041,7 @@ held every element and line drawn and the app showed only its last 200 KB.
   the context line, Ctrl+A and Ctrl+C copying the bytes as they are;
   `fills_the_middle_rows_of_a_long_added_line`: a `+` line of 300 rows scrolled into its middle,
   every row drawn filled.
-- **A diff view's text** (added for zultree's Changes, `zultree/PLAN.md` M7 step 5, 2026-12-13).
+- **A diff view's text** (added for zultree's Changes, `zultree/DESIGN.md` M7 step 5, 2026-12-13).
   `ui::add_selectable_diff_view{ &ui, key, part, text, style, box, &lines, version, look }`
   records a text as `add_selectable_long_text` does, its paragraphs described by the program
   (`ui::DiffLook`): each paragraph's start and look (`ui::DiffPara`, `ui::DiffLine`: context,
@@ -4158,7 +4158,7 @@ held every element and line drawn and the app showed only its last 200 KB.
 
 ### 12.12 Selectable text
 
-zultree's transcript (`zultree/PLAN.md` section 6.2: "Text can be selected and copied anywhere in
+zultree's transcript (`zultree/DESIGN.md` section 6.2: "Text can be selected and copied anywhere in
 the transcript") is the first consumer: a row list (12.11) whose entries are a heading and a long
 text drawn a view at a time, of which a selection may cover any part, rows never recorded and rows
 scrolled away during the drag included.
@@ -4326,7 +4326,7 @@ scrolled away during the drag included.
 
 ### 12.13 The multi-line editor
 
-zultree's composer (`zultree/PLAN.md` sections 6.3 and 6.7: "Multi-line. Enter sends, Shift+Enter
+zultree's composer (`zultree/DESIGN.md` sections 6.3 and 6.7: "Multi-line. Enter sends, Shift+Enter
 starts a new line", "The multi-line editor's text can grow, using memory the app gives it") is the
 first consumer; what the composer gains later (an agent picker, images, `@` completion, Up recalling
 prompts, drafts kept on disk: M7 step 2) is built on its calls, not into it.
@@ -4500,7 +4500,7 @@ prompts, drafts kept on disk: M7 step 2) is built on its calls, not into it.
 
 ### 12.14 Markdown
 
-zultree's transcript (`zultree/PLAN.md` section 6.2: "Markdown display for agent text, with
+zultree's transcript (`zultree/DESIGN.md` section 6.2: "Markdown display for agent text, with
 coloured code blocks"; M6 step 12) is the first consumer: an agent's answer, streaming in a few
 bytes at a time, of any length, a row of the transcript's row list (12.11), selectable with the
 rest of it (12.12). Colouring the code is M6 step 13 (`syntax/`); this step draws code in the
@@ -4695,7 +4695,7 @@ monospace face and leaves the hook it fills.
 ### 12.15 Coloured code
 
 zultree's transcript shows an agent's code blocks coloured by their fences' languages
-(`zultree/PLAN.md` M6 step 13, the hook 12.14 left); its diff view (M7: "Lines coloured as
+(`zultree/DESIGN.md` M6 step 13, the hook 12.14 left); its diff view (M7: "Lines coloured as
 added, removed or unchanged, with code colouring", "Handles very long diffs without slowing
 down") colours a file's lines the same way, a frame at a time, from spans it keeps.
 
@@ -4882,7 +4882,7 @@ down") colours a file's lines the same way, a frame at a time, from spans it kee
 
 ### 12.16 Pictures from the clipboard and dropped files
 
-zultree's composer takes pictures (`zultree/PLAN.md` §6.3 "Paste or drop images", M6 step 14):
+zultree's composer takes pictures (`zultree/DESIGN.md` §6.3 "Paste or drop images", M6 step 14):
 pasted from the clipboard or dropped on a thread's tab as files, shown as thumbnails above the
 text, kept with the thread's draft in the form they are sent in (M7 step 2 sends them, as binary
 WebSocket messages, §5.3). What ui gains is neutral: a picture pasted and files dropped as host
@@ -4991,7 +4991,7 @@ outside ui/, and showing a program's picture is `ui/picture`.
   its own pixels, filtered, the one case where the GPU scales. `free_picture` gives everything back.
 - **zultree.** The composer is a drop target over the whole thread tab, and its editor takes
   pictures. A picture is decoded for its thumbnail and kept in the form it is sent in
-  (`zultree/desktop/attach.ctx`): Claude's limits (the Messages API's; `zultree/PLAN.md` §10 has
+  (`zultree/desktop/attach.ctx`): Claude's limits (the Messages API's; `zultree/DESIGN.md` §10 has
   none, M0 sent no picture) are PNG, JPEG, GIF or WebP, 5 MB a picture and 20 a message, and it
   scales a picture down to 2576 pixels on its long side and 4784 tiles of 28 pixels, so a larger one
   is bytes and time for nothing. A file within all of that goes as its own bytes; any other (a BMP,
@@ -5050,7 +5050,7 @@ outside ui/, and showing a program's picture is `ui/picture`.
 ### 12.17 Desktop notifications
 
 zultree tells its user when a turn finishes or an agent needs an approval and the app is not what
-they are looking at (`zultree/PLAN.md` §2, §11 Defaults, M6 step 15): a desktop notification, one
+they are looking at (`zultree/DESIGN.md` §2, §11 Defaults, M6 step 15): a desktop notification, one
 a thread, which a click on takes them to that thread's tab. What ui gains is neutral: the host
 shows a notification with a title, a body and a tag and reports its click; ui/desk keeps the rule
 of when to; what to say, and what a tag names, is the program's.
@@ -5086,7 +5086,7 @@ of when to; what to say, and what a tag names, is the program's.
   names, which may be another window.
 - **An offscreen host** (headless runs, tests) shows nothing and opens nothing of the OS's: it keeps
   the notification in its table as it would show it and answers `kept`.
-- **Taken back** (added for zultree's approvals, `zultree/PLAN.md` M7 step 3, 2026-12-13).
+- **Taken back** (added for zultree's approvals, `zultree/DESIGN.md` M7 step 3, 2026-12-13).
   `ui_desk::take_back_notice{ &desk, &sdl, tag }` (over `ui_sdl::take_back_notification`) takes the
   notification of a tag back once what it said is over (an approval answered on another device),
   whatever window has the focus: from the OS's list where a program may (Windows: the toast of the
@@ -5172,7 +5172,7 @@ of when to; what to say, and what a tag names, is the program's.
   thread it follows, past the events the server had listed when it began to follow it
   (`Transcript.live_after`, `bounded`: from the list it had then, else from the first list after,
   so history replayed before any list is never announced), into `client.finished`. A thread nobody
-  opened is not followed and its events do not come (`zultree/PLAN.md` §5.3). An approval: a
+  opened is not followed and its events do not come (`zultree/DESIGN.md` §5.3). An approval: a
   thread whose `approvals` rose since the last thread list (test data's and `--demo-notice`'s until
   M4 step 4); what waited before the app's first turn (`start_notices`) or when the first list came
   is not news. One notification a thread a turn, the last, tagged `thread-ID`; its title is the
@@ -5240,7 +5240,7 @@ of when to; what to say, and what a tag names, is the program's.
 
 ### 12.18 The completion list, a menu item's dot, popups above
 
-zultree's composer (`zultree/PLAN.md` §6.3, M7 step 2) completes a file's path after `@` from a
+zultree's composer (`zultree/DESIGN.md` §6.3, M7 step 2) completes a file's path after `@` from a
 list over its editor, and picks the agent a message goes to from a menu that tells the agents apart
 by their colours. What ui gains is neutral, in `ui/widgets/complete.ctx`, `menu.ctx` and
 `ui/core/layers.ctx`:
@@ -5288,7 +5288,7 @@ by their colours. What ui gains is neutral, in `ui/widgets/complete.ctx`, `menu.
 
 ### 12.19 The local time's offset from UTC
 
-zultree's transcript shows when each turn started in the local time (`zultree/PLAN.md` §6.2, M7
+zultree's transcript shows when each turn started in the local time (`zultree/DESIGN.md` §6.2, M7
 step 7). std's clock is UTC only.
 
 - **The call.** `ui_sdl::read_utc_offset{ &sdl, unix_ms }` (`ui/sdl/clock.ctx`) is the minutes east
@@ -5313,7 +5313,7 @@ step 7). std's clock is UTC only.
 
 ### 12.20 The folder picker
 
-zultree's Add project dialog takes a folder's path (`zultree/PLAN.md` §6.1, M8 step 6); typing or
+zultree's Add project dialog takes a folder's path (`zultree/DESIGN.md` §6.1, M8 step 6); typing or
 pasting it was the only way. Now the host opens the OS's own folder picker for a window, and the
 program gets the folder picked. What ui gains is neutral: a host call and its answer; when to offer
 it, where it starts and what the folder is for are the program's.

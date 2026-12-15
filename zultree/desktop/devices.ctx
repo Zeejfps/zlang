@@ -1,4 +1,4 @@
-// The Devices dialog (PLAN.md §5.2, §6.1, M8 step 8; File, Devices…, and a server's menu in
+// The Devices dialog (DESIGN.md §5.2, §6.1, M8 step 8; File, Devices…, and a server's menu in
 // Threads): the devices paired with one server, and a code to pair another with.
 //
 //  - The list: a table of a fixed height, newest first, each device's name, under it when it
@@ -15,7 +15,7 @@
 //  - Pair a device… (This machine only: the server makes a code for the local token alone, and
 //    refuses a paired device's ask) shows a code in the same place: its QR code, the code, the
 //    link (`zultree://HOST:PORT/pair?code=…&pin=…`, HOST where another device reaches the
-//    server, as the server says, the pin its certificate's fingerprint, PLAN.md §5.4), Copy link;
+//    server, as the server says, the pin its certificate's fingerprint, DESIGN.md §5.4), Copy link;
 //    the status line counts down the code's 10 minutes, then offers a New code. A server
 //    listening on this machine alone is said so. A device that pairs meanwhile takes the dialog back to
 //    the list, the new device at its top and marked: one newer than every device of the list

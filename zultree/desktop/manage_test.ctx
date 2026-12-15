@@ -1,4 +1,4 @@
-// Archive, unarchive and a project's settings as M8 step 7 left them (pool.ctx, PLAN.md §4.8,
+// Archive, unarchive and a project's settings as M8 step 7 left them (pool.ctx, DESIGN.md §4.8,
 // §6.1): the archive dialog one size in every state, with Stop turn while an agent works; an
 // archived thread's box saying when and what was kept, asking the pool's question itself while its
 // tab shows (the question dialog stays away), and an unarchive's conflict until it is set aside;

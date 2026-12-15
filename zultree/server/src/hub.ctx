@@ -1,5 +1,5 @@
-// The server's state that its tasks share (PLAN.md §4.10): the threads, each with its log in
-// memory, its open events.jsonl and its agents (PLAN.md §4.2), each agent with the messages
+// The server's state that its tasks share (DESIGN.md §4.10): the threads, each with its log in
+// memory, its open events.jsonl and its agents (DESIGN.md §4.2), each agent with the messages
 // waiting for it, whether its process runs, and what its process's tasks pass each other (Link,
 // agent.ctx). It is one value under a lock, a sync::Guarded(Hub): every task reaches it through
 // sync::with and sync::when, with callbacks that are short and never wait.
@@ -32,10 +32,10 @@ namespace hub {
     // A message for an agent: its text, from the hub's heap, and for your message, its
     // `user_text` event's number (0 for the lines an agent's tasks pass each other) and the names
     // of its pictures in the thread's `pictures` folder, each ending with a line feed, from the
-    // hub's heap (null: none; PLAN.md §6.3).
+    // hub's heap (null: none; DESIGN.md §6.3).
     struct Message { text: []mut u8, n: u64 = 0, pictures: ?[]mut u8 = null }
 
-    // Where a Stop of the agent's turn is (PLAN.md §4.1): asked by a client, then sent to the
+    // Where a Stop of the agent's turn is (DESIGN.md §4.1): asked by a client, then sent to the
     // agent by its writing task, until the turn ends.
     enum Stop: u8 { none, asked, sent }
 
@@ -88,12 +88,12 @@ namespace hub {
         caught_turn: u32,
     }
 
-    // An agent of a thread (PLAN.md §4.2): its number, its program, model and effort (empty: the
-    // program's own), its name (empty: none), its role (PLAN.md §4.3: its name, id and the version
+    // An agent of a thread (DESIGN.md §4.2): its number, its program, model and effort (empty: the
+    // program's own), its name (empty: none), its role (DESIGN.md §4.3: its name, id and the version
     // it has; "", 0 and 0 for none) and the new role it was added to research (empty: none), and
     // whether its next message is told to research it first (`researching`, until a turn of its
     // starts: agent.ctx), how many times its
-    // model or effort changed (`settings`) and its program (`switches`), its mode (PLAN.md §4.9; full before a `mode` event:
+    // model or effort changed (`settings`) and its program (`switches`), its mode (DESIGN.md §4.9; full before a `mode` event:
     // a thread from before modes ran so), and whether it was taken out of the thread. Then its
     // process: what it is doing, the messages waiting for it (oldest first), its tasks' link, its
     // session (as its last `session` event said), whether its output has ended and its tasks
@@ -156,7 +156,7 @@ namespace hub {
     // none), and why it is broken (its setup failed).
     struct Slot { n: u32, path: []mut u8, state: proto::SlotState, thread: u64, why: []mut u8 }
 
-    // A git repo whose threads work in the slots of its pool, and its settings (PLAN.md §4.8):
+    // A git repo whose threads work in the slots of its pool, and its settings (DESIGN.md §4.8):
     // as JSON (proto::Settings, "{}" for the defaults), and what the server reads of them often:
     // the pool's folder, the free slots kept ready and the most slots, the variables (each
     // NAME=VALUE and a line feed), the claude and codex programs (empty for the server's), the
@@ -192,7 +192,7 @@ namespace hub {
         turn: u32,                              // its last turn's number
         ended: u32,                             // how many turns have ended
         busy: bool,                             // an agent's turn has started and not ended
-        archived: bool,                         // archived (PLAN.md §4.8): from its archive's start until it is unarchived
+        archived: bool,                         // archived (DESIGN.md §4.8): from its archive's start until it is unarchived
         parent: u64,                            // the thread whose agent started it with the zultree tools (0: a person did)
         host: u64,                              // the thread whose slot it works in (0: a slot of its own, or none; pool.ctx)
         head: list::List(u8, heap::Heap),       // archived: where its HEAD was, a branch, or a commit where `detached`
@@ -321,7 +321,7 @@ namespace hub {
     // What check_settings refused.
     enum Setting: u8 { model, effort, name }
 
-    // The role an agent is added with (PLAN.md §4.3, role.ctx): a saved role's id, the version
+    // The role an agent is added with (DESIGN.md §4.3, role.ctx): a saved role's id, the version
     // it gets and its name then (id 0: none), or a new role's description to research (empty:
     // none), in arrays of their most.
     struct RoleChoice { id: u64 = 0, version: u64 = 0, name: [100]u8 = [0; 100], name_len: usize = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0 }
@@ -1069,7 +1069,7 @@ namespace hub {
         }
     }
 
-    // Changes the mode of the thread's agent `agent` (PLAN.md §4.9): its `mode` event, if it is
+    // Changes the mode of the thread's agent `agent` (DESIGN.md §4.9): its `mode` event, if it is
     // another; the agent takes it at its next turn (agent.ctx).
     fn set_mode { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: u32, mode: proto::Mode, time: u64 } -> ! {
         let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
@@ -1101,7 +1101,7 @@ namespace hub {
     }
 
     // Adds an agent of `kind` to the thread, in `mode` (null: its project's settings'), with
-    // `model`, `effort`, `name` and role `role` (PLAN.md §4.2, §4.3): its number, one past the
+    // `model`, `effort`, `name` and role `role` (DESIGN.md §4.2, §4.3): its number, one past the
     // thread's last.
     fn add_agent { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: RoleChoice, time: u64 } -> !u32 {
         try check_settings{ model, effort, name }
@@ -1139,7 +1139,7 @@ namespace hub {
         return false
     }
 
-    // Changes agent `agent` (PLAN.md §4.2): its program `kind`, model, effort and name, each kept
+    // Changes agent `agent` (DESIGN.md §4.2): its program `kind`, model, effort and name, each kept
     // where null. Another program ends its session (agent_working while its turn runs or
     // something waits for it, as for remove_agent): its model and effort are then those given,
     // else the program's own, and an agent with a role takes its role's latest version, if it has

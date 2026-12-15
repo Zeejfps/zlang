@@ -1,4 +1,4 @@
-// The New thread dialog (PLAN.md §6.1, §4.8, M8 step 6): from a project's new-thread button in
+// The New thread dialog (DESIGN.md §6.1, §4.8, M8 step 6): from a project's new-thread button in
 // Threads, Ctrl+N (the project of the thread followed, find_new_thread_project), a strip's + and
 // an empty thread group's New thread (their thread's project, the thread opened in that group).
 //

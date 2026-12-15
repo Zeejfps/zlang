@@ -1,4 +1,4 @@
-// Starting a server on this machine that runs on its own (PLAN.md §5.1).
+// Starting a server on this machine that runs on its own (DESIGN.md §5.1).
 //
 // `zultree-server start` (start_server) starts the server's program with its input from nothing
 // and its output and errors into the data folder's start.log, on its own (std's `detached`: on
@@ -239,7 +239,7 @@ namespace client {
         return net::eq_ip{ a = address.ip, b = net::LOOPBACK_V4 }
     }
 
-    // Whether the local token may go to `address`: a loopback address alone (PLAN.md §5.4). Any
+    // Whether the local token may go to `address`: a loopback address alone (DESIGN.md §5.4). Any
     // other, this machine's own among them, is encrypted, and the server refuses the local token
     // there.
     fn is_local_address { address: net::Address } -> bool {

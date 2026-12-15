@@ -1,4 +1,4 @@
-// Starting a server on this machine (PLAN.md §5.1), for This machine (servers.ctx), whose link
+// Starting a server on this machine (DESIGN.md §5.1), for This machine (servers.ctx), whose link
 // reads the local token (app.can_start; its job is client::run_local):
 //
 //  - The first time nothing answers here (the connection `absent`), while the app has no other

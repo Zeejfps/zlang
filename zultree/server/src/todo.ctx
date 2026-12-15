@@ -1,4 +1,4 @@
-// A project's todo list on the server (PLAN.md §4.4): its changes, one at a time under the hub's
+// A project's todo list on the server (DESIGN.md §4.4): its changes, one at a time under the hub's
 // lock, its file, and what the clients that follow it are sent.
 //
 // `change` checks a change against the list as it is, and fills its ids and places: a record

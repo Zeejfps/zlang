@@ -1,13 +1,13 @@
-# A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script, on the demo's
-# data: the View menu, the layouts Review and Default, the Devices dialog and a code to pair with, the settings, a transcript of two agents (PLAN.md §6.2:
+# A walk through the desktop app's docked tabs (DESIGN.md §6.1), for its --script, on the demo's
+# data: the View menu, the layouts Review and Default, the Devices dialog and a code to pair with, the settings, a transcript of two agents (DESIGN.md §6.2:
 # each turn a group under its agent's heading, their tool blocks opened, a catch-up, the turns'
 # dividers, the Latest button, an interrupted turn, a failed one and its Reuse the message and Pick
-# a model, a running one), Changes (PLAN.md §6.5: a turn's changes from its divider, the revert
-# dialog, all the changes, a diff of 50,000 lines), the composer (PLAN.md §6.3: the agent picker, the agent's model, Add
+# a model, a running one), Changes (DESIGN.md §6.5: a turn's changes from its divider, the revert
+# dialog, all the changes, a diff of 50,000 lines), the composer (DESIGN.md §6.3: the agent picker, the agent's model, Add
 # agent with a saved role, the @ list, a message's picture, what waits and its menu, a change that
-# applies next turn, running turn and Stop), approval cards (PLAN.md §4.9: the keys, Deny…, the bar while the
-# card is out of view), the Todos panel (PLAN.md §6.4: a group unfolded, notes, the menu, a drag), a thread's
-# tab torn off into a window of its own by its menu, and the servers (PLAN.md §6.1, M7 step 6:
+# applies next turn, running turn and Stop), approval cards (DESIGN.md §4.9: the keys, Deny…, the bar while the
+# card is out of view), the Todos panel (DESIGN.md §6.4: a group unfolded, notes, the menu, a drag), a thread's
+# tab torn off into a window of its own by its menu, and the servers (DESIGN.md §6.1, M7 step 6:
 # the demo's three, a laptop that dropped unfolded and its thread's tab with the bar, a server's
 # menu, Add a server with a link pasted and a code turned down), then Roles (M8 step 7: a role's
 # brief, Compare, Copy to project) and a project's settings by its menu. It drives the main window at its
@@ -128,7 +128,7 @@ expect "Turn 2 changed 1 file"
 click "Turn 2 changed 1 file"
 frames 4
 shot ui/out/zultree-transcript-changes.png
-# Changes at turn 2 (PLAN.md §6.5): the pick on Turn 2, its file's diff on its fills, Revert…; the
+# Changes at turn 2 (DESIGN.md §6.5): the pick on Turn 2, its file's diff on its fills, Revert…; the
 # revert dialog, Claude 1 running turn 5 in the slot (Stop turn 5); then all the thread's changes
 # and the diff of 50,000 lines, read in pages.
 expect "turn changes" checked
@@ -233,7 +233,7 @@ frames 6
 expect "#9/remove"
 expect queued
 shot ui/out/zultree-composer-queued.png
-# Its approval cards (PLAN.md §4.9): an edit allowed for this agent on Device 2, a command the
+# Its approval cards (DESIGN.md §4.9): an edit allowed for this agent on Device 2, a command the
 # agent took back, its command waiting with why it asks (the call above it waiting too), and its
 # sub-agent's command waiting after it. The oldest waiting card has the keys; the foldout of the
 # steps before it (the edit's answer, the call, the command taken back) says the call waits.
@@ -268,7 +268,7 @@ frames 4
 click "std: json reader"
 frames 4
 
-# The Todos panel (PLAN.md §6.4), made taller by its splitter: zlang's list, its two tasks at the
+# The Todos panel (DESIGN.md §6.4), made taller by its splitter: zlang's list, its two tasks at the
 # top level, then its groups, Transcript (folded as the demo starts) unfolded by a click on its
 # heading: tasks open, done and dropped, who changed each last (a dot: Codex 2's teal, Claude 1's
 # orange, another device's muted, yours a ring), the threads linked; a task's notes folded out by
@@ -366,7 +366,7 @@ shot ui/out/zultree-tour-servers-add.png
 click cancel
 frames 3
 
-# Roles, archive and a project's settings (PLAN.md §4.3, §4.8, M8 step 7; manage.txt photographs
+# Roles, archive and a project's settings (DESIGN.md §4.3, §4.8, M8 step 7; manage.txt photographs
 # each state). Ctrl+4: Roles, shown in the thread group on the followed thread's project; the
 # role picked, its brief read; Compare on its second version, then back. Thread 9 followed first
 # (the laptop's thread, of a server that dropped, has no roles to read).

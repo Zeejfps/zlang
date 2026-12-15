@@ -1,4 +1,4 @@
-// The desktop app's docking rules without a window (layouts.ctx, app.ctx's rules, PLAN.md §6.1):
+// The desktop app's docking rules without a window (layouts.ctx, app.ctx's rules, DESIGN.md §6.1):
 // the default layout, thread tabs that never share an id, where a thread's tab opens, the panels
 // hidden and shown again where they were, the thread Changes and Todos follow, the thread group
 // that never closes, named layouts carrying the open threads and keeping the places held for

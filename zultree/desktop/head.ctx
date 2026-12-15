@@ -1,4 +1,4 @@
-// A thread tab's header (PLAN.md §6.1, M8 step 1), above its transcript, in two rows:
+// A thread tab's header (DESIGN.md §6.1, M8 step 1), above its transcript, in two rows:
 //
 //  - The thread's title; its branch and slot in a mono chip ("agent/9 · zlang-pool/1", the slot's
 //    folder in full in its tooltip) where the header is PLACE_ROOM wide or more; and, while one of
@@ -237,7 +237,7 @@ namespace desk {
         for s in list::items{ list = p.slots } { if s.thread == holder { found = s } }
         let slot = found ifnull { return }
         let path: []u8 = list::items{ list = slot.path }
-        // The server names a thread's branch `agent/` and the thread holding the slot (PLAN.md
+        // The server names a thread's branch `agent/` and the thread holding the slot (DESIGN.md
         // §4.8, New thread).
         ui::write_fmt{ &ui, text = @fmt("agent/{}", slot.thread) }
         let branch = ui::take_text{ &ui }
@@ -328,7 +328,7 @@ namespace desk {
     }
 
     // How an agent stands, in its chip's tooltip: working, its process open between turns, or
-    // closed (after the server's idle time; its next message starts it again, PLAN.md §4.1).
+    // closed (after the server's idle time; its next message starts it again, DESIGN.md §4.1).
     fn get_agent_state { lang: l10n::Lang, a: client::Agent } -> []u8 {
         return if a.running { tr::head_agent_working{ lang } } else if a.process { tr::thread_open{ lang } } else { tr::thread_closed{ lang } }
     }

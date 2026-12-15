@@ -1,4 +1,4 @@
-// The server's encryption (PLAN.md §5.4; cert.ctx, conn.ctx): its certificate made once in the
+// The server's encryption (DESIGN.md §5.4; cert.ctx, conn.ctx): its certificate made once in the
 // data folder, its key owner-only, and kept; one there that can't be used, or whose key others
 // may open, refused, with nothing made over it; a new one made only while no server holds the folder. A server that encrypts its
 // loopback connections, as a test's must (tests never listen beyond loopback): a client pinning
@@ -376,7 +376,7 @@ namespace server_tls_tests {
     }
 }
 
-// A client's encryption against the server itself (PLAN.md §5.4, core/link.ctx): the server
+// A client's encryption against the server itself (DESIGN.md §5.4, core/link.ctx): the server
 // encrypting loopback (tests never listen beyond it), core's link task given each job as the
 // desktop app gives it. A code typed by hand pairs over TLS, the server's certificate pinned from
 // the handshake; the link then connects with that pin and its token; a link pinning another

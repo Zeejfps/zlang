@@ -1,4 +1,4 @@
-// A project's roles on the server (PLAN.md §4.3): saved briefs for agents, each with every
+// A project's roles on the server (DESIGN.md §4.3): saved briefs for agents, each with every
 // version it ever had. Changes are made one at a time under the hub's lock.
 //
 // A role has an id, numbered in its project from 1 and never used again, and its versions,
@@ -552,7 +552,7 @@ namespace role {
         return filled
     }
 
-    // Adds an agent to the thread as add_agent asks (PLAN.md §4.2, §4.3): its settings filled
+    // Adds an agent to the thread as add_agent asks (DESIGN.md §4.2, §4.3): its settings filled
     // from its role (`fill`), then hub::add_agent. Its number.
     fn add_agent { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, thread: u64, kind: ?proto::Agent, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: []u8, pick: Pick, time: u64 } -> !u32 {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }

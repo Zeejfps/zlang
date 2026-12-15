@@ -1,8 +1,7 @@
 // A thread whose title is very long (an agent named its thread with a paragraph): wherever the
 // chrome shows it on one line, it is cut rather than grown. Its tab is no wider than the dock's
 // most (ui::DOCK_TAB_MOST), its label cut with dots, its tooltip the whole title; the thread's
-// header, the Threads row and the Changes and Todos "Follows the focused thread tab" lines cut it
-// with dots; a strip of such tabs overflows into ▾, whose list is no wider than
+// header and the Threads row cut it with dots; a strip of such tabs overflows into ▾, whose list is no wider than
 // ui::DOCK_LIST_MOST tabs; the main window's and a floating window's titles, and the Window
 // menu's items, take its first characters and "…" (desk::cut_title).
 
@@ -89,8 +88,8 @@ namespace long_title_tests {
         let drawn = count_drawn{ ui }
         // the tab: no wider than the most, and the long one that wide
         @expect(&t, tabs.count >= 2 and tabs.widest == most)
-        // the title: cut in the tab, the header and the Threads row; never whole, never otherwise
-        @expect(&t, drawn.cut >= 3 and drawn.whole == 0 and drawn.other == 0)
+        // the title: cut in the tab and the header; never whole, never otherwise
+        @expect(&t, drawn.cut >= 2 and drawn.whole == 0 and drawn.other == 0)
         let tab = desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         let mut path: [24]u8
         path[0] = '#'
@@ -104,8 +103,8 @@ namespace long_title_tests {
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
     }
 
-    // The Changes and the Todos panels shown: their "Follows the focused thread tab:" line cuts
-    // the title with dots, as every other place does.
+    // The Changes and the Todos panels shown: the title is cut with dots wherever it shows, and
+    // neither panel has a line of its own naming the thread.
     #test
     fn cuts_a_long_title_in_the_follow_lines { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -118,15 +117,13 @@ namespace long_title_tests {
         desk::focus_panel{ &app, tab = desk::TAB_CHANGES }
         step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
         let changes = count_drawn{ ui }
-        let changes_said = has_shape{ ui, text = "Follows the focused thread tab:" }
         desk::focus_panel{ &app, tab = desk::TAB_TODOS }
         step_window{ &ui, &d, &app, &mailbox, &mem, &windows, root = 0, count = 4 }
         let todos = count_drawn{ ui }
-        let todos_said = has_shape{ ui, text = "Follows the focused thread tab:" }
-        // Changes: its line there, the title cut in it as in the tab, the header and the row
-        @expect(&t, changes_said and changes.cut >= 4 and changes.whole == 0 and changes.other == 0)
+        // Changes: the title cut in the tab and the header, nowhere whole
+        @expect(&t, changes.cut >= 2 and changes.whole == 0 and changes.other == 0)
         // Todos: alike
-        @expect(&t, todos_said and todos.cut >= 4 and todos.whole == 0 and todos.other == 0)
+        @expect(&t, todos.cut >= 2 and todos.whole == 0 and todos.other == 0)
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
     }
 

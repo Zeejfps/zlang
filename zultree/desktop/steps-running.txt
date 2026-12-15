@@ -1,4 +1,4 @@
-# An agent's step in progress (PLAN.md §6.2), the demo's thread 12: Claude 1 runs turn 4, has read
+# An agent's step in progress (DESIGN.md §6.2), the demo's thread 12: Claude 1 runs turn 4, has read
 # conn.ctx and searched for the pairing code, and runs the server's tests; its foldout says that
 # step live, "Running ctxc test zultree/server…", and how long so far, and stays folded; then
 # opened, the command's row says "running". Run it as steps.txt is, with --thread 12:

@@ -1,4 +1,4 @@
-# The transcript and the composer of M7 step 7 (PLAN.md §6.2, §6.3), at about the size of a
+# The transcript and the composer of M7 step 7 (DESIGN.md §6.2, §6.3), at about the size of a
 # thread tab on a laptop: the main window at 910 by 1050 units, the Todos, Changes and Threads
 # tabs closed so the thread's tab has it all, on the demo's thread 9 (two agents; an interrupted
 # and a failed turn; a running one; your messages waiting). It names no node by its words, so it

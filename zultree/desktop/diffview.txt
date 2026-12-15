@@ -1,4 +1,4 @@
-# The diff view of M7 step 5 (PLAN.md §6.5) on the demo's thread 9, the main window at its default
+# The diff view of M7 step 5 (DESIGN.md §6.5) on the demo's thread 9, the main window at its default
 # size (1440 by 900 units) at scale 1, headless: the Changes tab dragged to the window's bottom
 # edge and made taller by its splitter, then all the thread's changes (json.ctx in three hunks),
 # the turn menu and turn 1's changes, the diff of 50,000 lines at its top and its middle, the

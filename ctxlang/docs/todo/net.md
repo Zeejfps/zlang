@@ -1066,7 +1066,7 @@ fn fetch_banner { mut net: Net, config: tls::ClientConfig, host: []u8, into: []m
 
 ### Pinned certificates
 
-A program that makes its own certificate, as zultree's server does (zultree/PLAN.md, 5.4), has no
+A program that makes its own certificate, as zultree's server does (zultree/DESIGN.md, 5.4), has no
 CA and no name to be checked against: its clients take exactly that certificate, which they
 learned some other way (zultree's pairing). So:
 
@@ -1149,7 +1149,7 @@ namespace tls {
 ### Deferred checks
 
 A pin is learned once, and a program may have to learn it over the connection it will pin: zultree's
-device pairing with a code typed by hand (zultree/PLAN.md, 5.4) knows no fingerprint before it
+device pairing with a code typed by hand (zultree/DESIGN.md, 5.4) knows no fingerprint before it
 connects. It takes the certificate it is shown, proves the code over that certificate's
 fingerprint, checks the server's proof over the same, and only then keeps the fingerprint as its
 pin: a certificate a machine in the middle shows fails the proofs, since the proofs name it. So:

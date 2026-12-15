@@ -1,4 +1,4 @@
-// zultree-server (zultree/PLAN.md §4, §5): runs Claude and Codex for zultree's clients.
+// zultree-server (zultree/DESIGN.md §4, §5): runs Claude and Codex for zultree's clients.
 //
 //   zultree-server [--data DIR] [--port N] [--bind ADDR]... [--insecure-bind]
 //                  [--claude PROGRAM] [--claude-arg ARG]... [--codex PROGRAM] [--codex-arg ARG]...
@@ -19,7 +19,7 @@
 // unless it is given): on 127.0.0.1 where none is, and on 127.0.0.1 too where none given is
 // loopback or every address of a family (bind.ctx). A connection to an address that isn't
 // loopback is encrypted, TLS with the server's certificate, which it makes in DIR/tls the first
-// time (cert.ctx, PLAN.md §5.4). --insecure-bind is taken and does nothing (it says so). It
+// time (cert.ctx, DESIGN.md §5.4). --insecure-bind is taken and does nothing (it says so). It
 // takes WebSocket connections (conn.ctx), and the zultree tools' MCP requests at
 // /mcp (mcp.ctx), which each agent is given with a token of its own, at the address a program on
 // this machine reaches it through (bind::find_local). A client on this machine connects with the
@@ -30,7 +30,7 @@
 // own arguments, in order (at most ARGS_MOST each: a test's fakeagent takes its recording so).
 // Port 0 is one the system picks (the same for each ADDR), which the line saying where it listens
 // names. --idle is how
-// long an agent's process with nothing to do stays before it is closed (PLAN.md §4.1): 600
+// long an agent's process with nothing to do stays before it is closed (DESIGN.md §4.1): 600
 // seconds unless it is given.
 //
 // Ctrl-C (or SIGTERM, or Windows closing the console or shutting down), or `zultree-server stop`,

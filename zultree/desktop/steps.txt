@@ -1,4 +1,4 @@
-# An agent's steps as one foldout (PLAN.md §6.2): the pictures of the demo's thread 9 at about the
+# An agent's steps as one foldout (DESIGN.md §6.2): the pictures of the demo's thread 9 at about the
 # size of a thread tab on a laptop, 910 by 1050 units, the Todos, Changes and Threads tabs closed
 # so the thread's tab has it all. It names no node by its words (a foldout's label is its line), so
 # it runs in every language and palette; run it once each, renaming the pictures after each run

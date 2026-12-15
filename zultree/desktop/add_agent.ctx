@@ -1,4 +1,4 @@
-// The Add agent dialog (PLAN.md §6.3, §4.3, M8 step 6), from the thread header's "+ Add agent",
+// The Add agent dialog (DESIGN.md §6.3, §4.3, M8 step 6), from the thread header's "+ Add agent",
 // the composer's + Agent and its agent menu; and the agent's fields it shares with the New thread
 // dialog (new_thread.ctx).
 //

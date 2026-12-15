@@ -613,7 +613,7 @@ namespace client_tests {
     }
 
     // The connection's task wakes the window only when the mailbox had nothing the window had not
-    // taken (PLAN.md §6.6): many messages and a change of state before it takes them, one wake;
+    // taken (DESIGN.md §6.6): many messages and a change of state before it takes them, one wake;
     // after it takes them, the next message or state wakes it again.
     #test
     fn wakes_the_window_only_when_nothing_waited { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
@@ -665,7 +665,7 @@ namespace client_tests {
         @expect(&t, list::items{ list = entries }[0].version != before)
     }
 
-    // The agent's mode and its approvals (PLAN.md §4.9): the thread list's mode and count; a
+    // The agent's mode and its approvals (DESIGN.md §4.9): the thread list's mode and count; a
     // mode's entry; an approval's entry with its tool, what it would write (an edit's text as a
     // diff's lines) and what allowing it for this agent allows, answered later; and the requests
     // that answer one and change the mode.
@@ -749,7 +749,7 @@ namespace client_tests {
         @expect(&t, not two.sent)
     }
 
-    // What M7 step 3 added to an approval (PLAN.md §4.9): why the agent asks, a sub-agent's
+    // What M7 step 3 added to an approval (DESIGN.md §4.9): why the agent asks, a sub-agent's
     // request, a Codex command's folder and Codex's reading of it, a network host's and a
     // running command's input as kinds of their own; an MCP tool's input a field a line; an
     // edit's text whole, however long. Its answer: who gave it (another device), why it was
@@ -1087,7 +1087,7 @@ namespace client_tests {
         for e at i in events { try client::apply_event{ time = 0, client = c, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
     }
 
-    // A tool call (the transcript's tool blocks, PLAN.md §6.2): what it acts on in a line, its input
+    // A tool call (the transcript's tool blocks, DESIGN.md §6.2): what it acts on in a line, its input
     // a field a line (a string of several lines indented under its name), Codex's command output
     // as it streams and then whole, its exit code and failure; one whose approval is denied is
     // denied (Claude's, linked by its agent and name, before its end and after), as is a Codex
@@ -1482,7 +1482,7 @@ namespace client_tests {
         @expect(&t, list_text{ l = call.output }.len == 106 and call.state == client::ToolState::done)
     }
 
-    // ---- pictures and a slot's files (PLAN.md §6.3)
+    // ---- pictures and a slot's files (DESIGN.md §6.3)
 
     // A message's pictures go just before its send, each a binary message (a zero byte in the
     // mailbox, its head, a line feed, its bytes), the send counting them; a message without any

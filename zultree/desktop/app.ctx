@@ -1,4 +1,4 @@
-// zultree's desktop app (PLAN.md §6.1), the application without its host: ui/core and ui/widgets
+// zultree's desktop app (DESIGN.md §6.1), the application without its host: ui/core and ui/widgets
 // over the client's data (zultree/core). main.ctx is the host around it: the windows, the
 // connection, the settings file.
 //
@@ -979,7 +979,7 @@ namespace desk {
     const STATUS_HEIGHT: f32 = 24.0
     const STATUS_SMALLER: f32 = 2.0
 
-    // The status bar (PLAN.md §6.1): a strip of the chrome along the window's foot, its words
+    // The status bar (DESIGN.md §6.1): a strip of the chrome along the window's foot, its words
     // small and muted. The connection (status_servers: with one server a dot of how it stands and
     // its name; with several how many are connected), how many agents run, the approvals waiting
     // in the warning colour after a bell (a button to the next thread waiting), a server's note; at the end the

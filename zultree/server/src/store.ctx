@@ -1,4 +1,4 @@
-// What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects and the
+// What the server keeps on disk besides threads' logs (DESIGN.md §4.7): the projects and the
 // slots of their pools, in state.json in the data folder; each project's settings in
 // projects/<id>/settings.json (none for the defaults); the paired devices in devices.json
 // (pair.ctx); each project's todo list in projects/<id>/todos.json (todo.ctx) and roles in
@@ -323,7 +323,7 @@ namespace store {
             _ = try hub::note{ t, n = record.n, time = record.time, agent = record.agent, event = record.event }
             arena::restore{ heap = &scratch, to = m }
         }
-        // An approval waiting when the server stopped was cancelled then (PLAN.md §4.9), a turn
+        // An approval waiting when the server stopped was cancelled then (DESIGN.md §4.9), a turn
         // running ended then, and messages its agents hadn't run won't run: the log says so, each
         // message by its number (a client marks it), then how many.
         let time = t.last_time

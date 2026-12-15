@@ -1,4 +1,4 @@
-// The server started on its own, and its commands (PLAN.md §5.1, §5.2, M4 step 6), with the real
+// The server started on its own, and its commands (DESIGN.md §5.1, §5.2, M4 step 6), with the real
 // zultree-server in a data folder beside this file, on a port nothing else uses: `start` ends
 // once the server it started answers, and that server keeps running after it; a client says
 // hello with the local token; `devices` lists the devices through it; `stop` stops it, and then

@@ -1,8 +1,6 @@
-// The Changes panel (PLAN.md §6.1, §6.5): what the followed thread changed, all of it or one
+// The Changes panel (DESIGN.md §6.1, §6.5): what the followed thread changed, all of it or one
 // turn's, as the client last asked for it (client::ask_changes).
 //
-//  - A head of one height, as the Todos panel's: "Follows the focused thread tab: thread title"
-//    (none while no thread tab was focused: the note in the body says so).
 //  - The pick, a segmented control: All changes, or Turn N ▾ (a menu of the thread's turns that
 //    changed files, newest first, each with its file count); after it, while the changes are
 //    stale, "Changed since" and Refresh; for a turn, Revert… (all changes have none: a revert goes
@@ -80,8 +78,7 @@ namespace desk {
         // Narrower than STACK_BELOW in the last frame: the files above the diff.
         let stack = is_stacked{ ui, id = ui::make_id{ ui, name = "changes" } }
         let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "changes", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
-        // The thread it follows; with none, the note below says so alone.
-        if followed.id != 0 { show_follow_head{ &ui, app, followed } }
+        // With no thread followed, the note says so alone.
         if followed.id == 0 {
             add_changes_note{ &ui, text = tr::changes_no_thread{ lang }, danger = false }
             ui::end{ &ui, scope = col }

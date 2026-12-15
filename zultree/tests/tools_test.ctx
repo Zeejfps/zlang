@@ -1,4 +1,4 @@
-// The zultree tools end to end (PLAN.md §4.5, M5 step 3): the real zultree-server, as a process,
+// The zultree tools end to end (DESIGN.md §4.5, M5 step 3): the real zultree-server, as a process,
 // with fakeagent as its Claude replaying fixtures/claude_resume.jsonl, and a device that paired
 // with it calling the tools over HTTP with its own token, as a Claude Code session outside
 // zultree would: it starts a thread in a new slot, waits for its turn and reads its answer, reads

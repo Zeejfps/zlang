@@ -1,4 +1,4 @@
-// What the desktop app keeps on disk (PLAN.md §6.6): the settings (the theme, the language,
+// What the desktop app keeps on disk (DESIGN.md §6.6): the settings (the theme, the language,
 // desktop notifications) and
 // the layouts with their windows, in one file, `settings.json`, in the app's data folder:
 // `desktop` in zultree's folder as the server finds its own (zultree/server/src/data.ctx),
@@ -16,7 +16,7 @@
 // agent's approval are notified of (ui/PLAN.md §12.17); a file without it (version 2's first
 // files) has them on. `folds` are the servers and projects folded
 // in Threads: a server by the hash of its address (hash_server), a project by its server's and its
-// id; version 1's files have none. `todo_folds` are the groups folded in Todos (PLAN.md §6.4), each
+// id; version 1's files have none. `todo_folds` are the groups folded in Todos (DESIGN.md §6.4), each
 // by its server's hash, its project and its id: this app's alone, never the server's; versions 1
 // to 3's files have none. `servers` are the servers paired with (servers.ctx), in their
 // order, This machine not among them: each one's address, name, and whether the name was typed

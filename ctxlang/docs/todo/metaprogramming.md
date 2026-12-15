@@ -15,7 +15,7 @@ without the `use`s of the file it was written in, or says it has no spelling the
 (spec §19).
 
 *Done when:* zultree's `proto/` is built with `json_gen`. `json_gen` itself is done: a top-level
-library (zultree/PLAN.md §7, json_gen/generate.ctx) that derives `read_X` and `write_X` functions
+library (zultree/DESIGN.md §7, json_gen/generate.ctx) that derives `read_X` and `write_X` functions
 for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader and writer
 (tests/cases/JsonGen).
 

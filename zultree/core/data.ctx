@@ -1,4 +1,4 @@
-// The server's data folder (PLAN.md §4.7), which the server and a client on its machine find the
+// The server's data folder (DESIGN.md §4.7), which the server and a client on its machine find the
 // same way, and the token a client on that machine says hello with (§5.2): the file `token` in
 // it, which the server makes the first time it runs.
 
@@ -44,7 +44,7 @@ namespace client {
     }
 
     // This machine's name, into `into`: what a server says it is in its welcome, and the name a
-    // device pairs with (PLAN.md §5.2). COMPUTERNAME on Windows; elsewhere HOSTNAME, else the
+    // device pairs with (DESIGN.md §5.2). COMPUTERNAME on Windows; elsewhere HOSTNAME, else the
     // first line of /etc/hostname, else /proc/sys/kernel/hostname. Empty where none says it.
     // (std has no call for the system's host name.)
     fn read_machine_name { mut proc: Proc, mut fs: Fs, into: []mut u8 } -> []u8 from into {

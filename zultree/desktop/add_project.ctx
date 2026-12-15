@@ -1,4 +1,4 @@
-// The Add project dialog (PLAN.md §6.1, M8 step 6): File's Add project…, Threads' foot, a server's
+// The Add project dialog (DESIGN.md §6.1, M8 step 6): File's Add project…, Threads' foot, a server's
 // menu, and a new thread with no project to go to.
 //
 // A project is a git repo on a server's machine, added by its path there. With several servers,

@@ -171,7 +171,7 @@ composer-send = Send
 composer-queue = Queue
 # @arg who: []u8
 composer-queue-tooltip = { $who } is working: the message waits for its next turn
-# The agent's mode (PLAN.md §4.9): the composer's picker, and its menu.
+# The agent's mode (DESIGN.md §4.9): the composer's picker, and its menu.
 composer-mode-tooltip = What the agent asks before it does something. A change applies from its next turn.
 # The agent picker, and adding an agent.
 composer-agent-tooltip = Who gets the message
@@ -253,7 +253,7 @@ model-hint = opus, gpt-6.2-sol…
 model-bad = A model is at most 100 letters, digits and . _ : / [ ] -
 button-set = Set
 
-## The Add agent dialog (PLAN.md §4.3, M8 step 6), and the agent's fields the New thread dialog
+## The Add agent dialog (DESIGN.md §4.3, M8 step 6), and the agent's fields the New thread dialog
 ## shares: what the agent is (segments), the box under them, the name, program, model, effort
 ## and mode, the status line's words, and the buttons.
 add-agent-title = Add an agent
@@ -291,7 +291,7 @@ add-agent-adding = Adding the agent…
 add-agent-research = Add and research
 add-agent-adding-button = Adding…
 
-## The New thread dialog (PLAN.md §6.1, M8 step 6).
+## The New thread dialog (DESIGN.md §6.1, M8 step 6).
 new-thread-title = New thread
 new-thread-project = Project
 new-thread-branch = Branch from
@@ -549,7 +549,7 @@ entry-undone-text = { $turn ->
 entry-undo = Undo
 entry-undo-tip = Put the files back as they were before this revert…
 
-## The revert dialog (PLAN.md §6.5): of one fixed size, its status saying what happens.
+## The revert dialog (DESIGN.md §6.5): of one fixed size, its status saying what happens.
 # @arg turn: i64
 revert-title = { $turn ->
     [0] Revert to the thread's start?
@@ -598,7 +598,7 @@ revert-stop = Stop turn { $turn }
 revert-yes = Revert
 undo-yes = Undo
 
-## The transcript's groups (PLAN.md §6.2): an agent's turn under one heading.
+## The transcript's groups (DESIGN.md §6.2): an agent's turn under one heading.
 # How the turn stands, right of the heading ($state: running, interrupted, failed).
 group-state = { $state ->
     [running] Running
@@ -805,10 +805,7 @@ steps-running = { $kind ->
 # The foldout's tooltip.
 steps-tip = Show or hide each step
 
-## Changes and Todos: the thread they follow.
-follow-label = Follows the focused thread tab:
-follow-none = No thread tab focused yet.
-## Changes (PLAN.md §6.5): what the followed thread changed, all of it or a turn's, file by file.
+## Changes (DESIGN.md §6.5): what the followed thread changed, all of it or a turn's, file by file.
 changes-no-thread = No thread tab focused yet: Changes shows the changes of the thread tab focused last.
 changes-pick-all = All changes
 changes-pick-all-tip = Everything the thread changed, against where it began
@@ -869,7 +866,7 @@ changes-no-lines = No lines changed.
 # @arg shown: u64
 changes-cut = Too large to show whole: only the first { $shown } bytes of its diff are shown.
 changes-diff-failed = The diff couldn't be read: { $why }
-## Todos (PLAN.md §6.4): a project's one todo list: tasks at its top level, and groups of tasks.
+## Todos (DESIGN.md §6.4): a project's one todo list: tasks at its top level, and groups of tasks.
 todos-loading = Reading the todo list…
 todos-offline = Its server can't be reached: the list comes once it is back.
 todos-no-project = No project yet: add one in Threads.
@@ -1120,7 +1117,7 @@ settings-notify = Turns done and approvals
 settings-notify-tip = Shown while no window of the app has the focus
 menu-devices = Devices…
 
-## Starting a server on this machine (PLAN.md §5.1), when none answers there.
+## Starting a server on this machine (DESIGN.md §5.1), when none answers there.
 start-title = No server on this machine
 start-text = Start one? It runs on its own, and keeps running after you close zultree.
 start-service = Start it when I log in
@@ -1136,7 +1133,7 @@ start-start = Start server
 start-starting = Starting…
 start-retry = Retry
 
-## The paired devices (PLAN.md §5.2): File, Devices…, and a server's menu.
+## The paired devices (DESIGN.md §5.2): File, Devices…, and a server's menu.
 devices-title = Devices
 devices-title-of = Devices of { $server }
 # The table's heads: the device, when it last said hello.
@@ -1213,7 +1210,7 @@ notice-approval = { $count ->
    *[other] { $count } approvals are waiting for you
 }
 
-## Archive and unarchive (PLAN.md §4.8).
+## Archive and unarchive (DESIGN.md §4.8).
 # A thread's menu, in Threads and on its tab.
 thread-menu-archive = Archive…
 thread-menu-unarchive = Unarchive
@@ -1367,7 +1364,7 @@ slot-removing = Removing slot { $n }…
 project-menu-new-thread = New thread…
 project-menu-copy-path = Copy path
 
-## Modes (PLAN.md §4.9): what an agent asks before it does something.
+## Modes (DESIGN.md §4.9): what an agent asks before it does something.
 # A mode's name ($mode: ask, auto_edit, full, plan).
 mode-name = { $mode ->
     [ask] Ask
@@ -1389,7 +1386,7 @@ mode-tip = { $mode ->
 # @arg tip: []u8
 entry-mode-text = Mode: { $name }. { $tip }.
 
-## Approvals (PLAN.md §4.9): a card in the transcript while an agent waits, and its answer after.
+## Approvals (DESIGN.md §4.9): a card in the transcript while an agent waits, and its answer after.
 # Who asks ($who: the agent, as entry-agent names it) and what for ($kind: command, file_edit,
 # mcp, plan, other, network, command_input), with the tool.
 # @arg who: []u8
@@ -1544,7 +1541,7 @@ approval-plan-kept = Kept planning
 # @arg message: []u8
 approval-plan-kept-with = Kept planning: { $message }
 
-## The Roles panel (PLAN.md §4.3, §6.1): a project's roles, their briefs and versions.
+## The Roles panel (DESIGN.md §4.3, §6.1): a project's roles, their briefs and versions.
 roles-project-tip = The project whose roles show
 roles-no-project = No project yet: add one in Threads.
 roles-loading = Reading the roles…

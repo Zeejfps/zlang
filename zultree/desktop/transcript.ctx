@@ -1,4 +1,4 @@
-// A transcript's pieces beyond the plain entries (PLAN.md §6.2; panels.ctx draws the list, your
+// A transcript's pieces beyond the plain entries (DESIGN.md §6.2; panels.ctx draws the list, your
 // messages, the turns' ends and the entries, approvals.ctx the approval cards):
 //
 //  - Each agent by its name, else its program ("Claude", "Codex"), with its number in a thread of
@@ -733,7 +733,7 @@ namespace desk {
 }
 
 namespace desk {
-    // ---- an agent's turn as a group (PLAN.md §6.2, M7 step 7)
+    // ---- an agent's turn as a group (DESIGN.md §6.2, M7 step 7)
     //
     // An agent's pieces of one turn (its text, thinking, tools, approvals and errors, as they
     // come, client::is_piece) are a group: the first has the group's heading (a round avatar of
@@ -855,7 +855,7 @@ namespace desk {
         return ended.end == proto::TurnEnd::interrupted or ended.end == proto::TurnEnd::failed
     }
 
-    // ---- an agent's steps as one foldout (PLAN.md §6.2)
+    // ---- an agent's steps as one foldout (DESIGN.md §6.2)
     //
     // An agent's steps (its thinking, its tool calls and its approvals once answered: is_step)
     // that come one after another in a turn are one foldout, folded at first: a row that says

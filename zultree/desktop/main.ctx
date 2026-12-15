@@ -1,4 +1,4 @@
-// zultree, the desktop app (PLAN.md §6): app.ctx, panels.ctx and layouts.ctx are the application;
+// zultree, the desktop app (DESIGN.md §6): app.ctx, panels.ctx and layouts.ctx are the application;
 // this file is its host's own part, on ui/desk's loop (ui_desk) with its floating dock windows
 // (ui/desk/dock.ctx, as ui/samples/windows' --dock): the fonts, the connection, the settings file
 // (settings.ctx), the windows' palettes, languages and titles, and the app's turns of a loop that
@@ -28,7 +28,7 @@
 //   --pin PIN            with --server and --token, of a server the app doesn't remember: its
 //                        certificate's fingerprint (as a pairing link's pin=), for this run (not
 //                        remembered); a server that isn't on loopback is reached over TLS, and only
-//                        with the certificate its pin names (PLAN.md §5.4)
+//                        with the certificate its pin names (DESIGN.md §5.4)
 //   --thread ID          a thread of the first server (This machine, else the first listed) whose
 //                        tab opens at the start
 //   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 5:
@@ -39,10 +39,10 @@
 //                        client would hear them: the desktop notifications to try (notices.ctx);
 //                        and thread 9's running answer goes on (the transcript's Latest button)
 //   --demo-link down     with --demo: the demo's connection is lost from the start (the composer's
-//                        trouble line; PLAN.md §6.3)
+//                        trouble line; DESIGN.md §6.3)
 //   --demo-approvals     with --demo: thread 14 too, "approvals: every kind", whose two agents
 //                        (Claude 1, Codex 2) have asked every kind of approval, answered every way
-//                        and waiting (demo.ctx's add_demo_cards; PLAN.md §6.2; approvals.txt)
+//                        and waiting (demo.ctx's add_demo_cards; DESIGN.md §6.2; approvals.txt)
 //   --demo-long          with --demo: threads 15 and 16 too, each titled with a paragraph: the
 //                        tabs held to the dock's most, their titles cut with dots (demo.ctx's
 //                        add_demo_long; ui/PLAN.md §12.4; long.txt)
@@ -84,8 +84,9 @@
 use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, list, mem, net, proc, random, slice, sync, task, utf8}
 
 const PROGRAM: []u8 = "zultree"
-const WIDTH_LEAST: f32 = 760.0
-const HEIGHT_LEAST: f32 = 480.0
+// The main window may be made any size (the owner's): no least size (0).
+const WIDTH_LEAST: f32 = 0.0
+const HEIGHT_LEAST: f32 = 0.0
 // How long after a failed write of the settings the next is tried, in milliseconds.
 const RETRY_MS: u64 = 2000
 // The least time between two writes of the drafts while they change, in milliseconds.

@@ -1,4 +1,4 @@
-// The Roles panel (roles.ctx, PLAN.md §4.3, §6.1, M8 step 7) on the demo's roles (demo_manage.ctx),
+// The Roles panel (roles.ctx, DESIGN.md §4.3, §6.1, M8 step 7) on the demo's roles (demo_manage.ctx),
 // which the demo's answers keep (a read at once, a change after DIALOG_DEMO_FRAMES frames): the
 // project's roles listed, the deleted ones under their fold; the picked role's brief read and
 // shown, its versions; a change counted and saved as a new version, another pick held while it

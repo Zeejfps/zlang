@@ -1,8 +1,8 @@
-// Where the server listens (PLAN.md §5.1): `--bind ADDR`, each an IP address without a port, an
+// Where the server listens (DESIGN.md §5.1): `--bind ADDR`, each an IP address without a port, an
 // IPv6 one in brackets. 127.0.0.1 where none is given. The server listens on each address given,
 // on the same port, and on 127.0.0.1 too where none of them is loopback or every address of a
 // family (add_loopback). Any address may be given: a connection to one that isn't loopback is
-// encrypted (conn.ctx, PLAN.md §5.4). A program on this machine (zultree-server's own commands,
+// encrypted (conn.ctx, DESIGN.md §5.4). A program on this machine (zultree-server's own commands,
 // the agents' zultree tools) reaches the server through find_local's address, a loopback one.
 
 use std::{fmt, net}

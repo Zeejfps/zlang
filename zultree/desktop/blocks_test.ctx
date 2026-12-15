@@ -1,4 +1,4 @@
-// The transcript's agents and blocks (transcript.ctx, PLAN.md §6.2): each agent named and in its
+// The transcript's agents and blocks (transcript.ctx, DESIGN.md §6.2): each agent named and in its
 // colour, in both palettes; a tool's block closed at first, opened by a click to its input and
 // output, a long output cut short until Show all, its state in words; a catch-up that opens to
 // what the agent was given; an agent's note; a copy of what is shown; the test language; the view

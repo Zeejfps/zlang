@@ -1,4 +1,4 @@
-// The Todos panel (PLAN.md §6.4): a project's one todo list (zultree/core's todos.ctx, kept live
+// The Todos panel (DESIGN.md §6.4): a project's one todo list (zultree/core's todos.ctx, kept live
 // by the client), the project of the thread tab focused last unless another is picked.
 //
 //  - Its top: the project (a combo, where there are several), then "Add a task…", a field always
@@ -241,7 +241,6 @@ namespace desk {
         keep_orphans{ &app }
         app.todos.rebuilt = false
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
-        show_follow_head{ &ui, app, followed }
         let project = pick_todo_project{ &app, followed }
         let found = if project.id == 0 { null } else { client::find_todos{ client = get_client{ app, server = project.server }, project = project.id } }
         let p = found ifnull {

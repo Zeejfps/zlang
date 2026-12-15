@@ -1,4 +1,4 @@
-// Pairing a second device for real (PLAN.md §5.2, M7 step 6): the real zultree-server, as a
+// Pairing a second device for real (DESIGN.md §5.2, M7 step 6): the real zultree-server, as a
 // process, on a data folder of the test's own; `zultree-server pair` asked for a code, its link
 // read as the Add a server dialog reads it (client::read_pair_link), its pin, read too, the fingerprint of
 // the certificate the server made in the data folder, which it says as it starts; a link's task
@@ -6,7 +6,7 @@
 // given this device's token, its device's number and the server's machine's name, the proofs
 // made over no fingerprint (a plain connection, on loopback); the link then connecting with
 // that token, welcomed as that device, which the server lists by the name it paired with. And
-// the server's certificate (PLAN.md §5.4): one that can't be used stops the server, which says
+// the server's certificate (DESIGN.md §5.4): one that can't be used stops the server, which says
 // why and makes none over it; `new-certificate` refuses while the server runs, then makes a new
 // one and says every paired device must pair again.
 //

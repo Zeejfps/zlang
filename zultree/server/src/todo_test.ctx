@@ -1,4 +1,4 @@
-// The todo list (PLAN.md §4.4, todo.ctx): every change, an item added with nothing made first,
+// The todo list (DESIGN.md §4.4, todo.ctx): every change, an item added with nothing made first,
 // a group deleted with its items and without, what each change refuses, changes that race, the
 // list read back as the server starts again, a write cut short, a damaged file, a change whose
 // file can't be written, a file of the old format migrated, and what a client that follows the

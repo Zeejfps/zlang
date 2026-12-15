@@ -1,4 +1,4 @@
-// Several servers at once (servers.ctx, add_server.ctx, tokens.ctx; PLAN.md §6.1): two servers that
+// Several servers at once (servers.ctx, add_server.ctx, tokens.ctx; DESIGN.md §6.1): two servers that
 // both have a project 1 and a thread 1 never mix them: tabs, drafts on disk, notifications,
 // approvals' answers, Changes, Todos, Threads' rows and the tabs a list closes each go by the
 // server. The servers remembered in settings.json and their tokens in tokens.json, read back; the

@@ -1,4 +1,4 @@
-// A slot of a project's pool (PLAN.md §4.8): a git worktree of the project's repo in the pool's
+// A slot of a project's pool (DESIGN.md §4.8): a git worktree of the project's repo in the pool's
 // folder, `<pool>/N`. This file does what is done in one slot's folder, with git run as a
 // process; pool.ctx decides which slot, and keeps the pool in the hub.
 //

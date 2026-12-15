@@ -1,4 +1,4 @@
-// Your message's pictures (PLAN.md §6.3) and a slot's files, for conn.ctx.
+// Your message's pictures (DESIGN.md §6.3) and a slot's files, for conn.ctx.
 //
 // A client sends a message's pictures just before its `send`, each a binary message: a head
 // (proto::PictureHead: the send's request number, the picture's index from 0, its kind) on its

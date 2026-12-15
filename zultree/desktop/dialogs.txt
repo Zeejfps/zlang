@@ -1,4 +1,4 @@
-# The New thread, Add project and Add agent dialogs of M8 step 6 (PLAN.md §6.1, §6.3), each in its
+# The New thread, Add project and Add agent dialogs of M8 step 6 (DESIGN.md §6.1, §6.3), each in its
 # states, on the demo's three servers with thread 9 ("std: json reader", in zlang on This machine)
 # open: the main window at its default size (1440 by 900 units), then at the least the app allows
 # (760 by 480), where every dialog still fits. The demo answers the dialogs' requests itself after

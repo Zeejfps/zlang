@@ -1,4 +1,4 @@
-# The approval cards of M8 step 4 (PLAN.md §4.9, §6.2) on the demo's thread 14, "approvals: every
+# The approval cards of M8 step 4 (DESIGN.md §4.9, §6.2) on the demo's thread 14, "approvals: every
 # kind" (--demo-approvals): Claude 1 and Codex 2 have asked for every kind of approval, answered
 # every way (each answered card a line that opens) and waiting (each kind's card, its buttons,
 # what Allow for this agent would allow or why it can't be given); the main window at its default
@@ -60,7 +60,7 @@ wheel -7
 frames 8
 shot ui/out/zultree-approvals-kinds-3.png
 
-# The answered, at the top: each a step in its turn's foldout of steps (PLAN.md §6.2), which
+# The answered, at the top: each a step in its turn's foldout of steps (DESIGN.md §6.2), which
 # counts the denial; turn 1's opened (by its heading's place in this picture): each a line, its
 # answer in a few words and what it asked: allowed once, for this agent on Device 2, by an
 # earlier allow; denied; cancelled by a Stop.

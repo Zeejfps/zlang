@@ -1,4 +1,4 @@
-// The threads' agents (PLAN.md §4.1, §4.2, §4.10): a process for each agent of a thread whose
+// The threads' agents (DESIGN.md §4.1, §4.2, §4.10): a process for each agent of a thread whose
 // messages wait, Claude (claude.ctx) or Codex (codex.ctx) as the agent says, started by the
 // agents' task, run_all. Each process has three tasks:
 //
@@ -18,7 +18,7 @@
 //   when no other agent's turn runs or was asked, and your messages go in the order you sent
 //   them, whichever agents they are for. Claude takes its own next message at once, Codex when
 //   no turn runs; in a project's slot both only when no turn runs and the last turn's checkpoint
-//   is in (ckpt.ctx). A message goes in the agent's mode (PLAN.md §4.9): Codex's turn/start says
+//   is in (ckpt.ctx). A message goes in the agent's mode (DESIGN.md §4.9): Codex's turn/start says
 //   it, and the agent's model and effort; Claude's mode, where the agent's has changed since, is
 //   set just before it. A message is kept (hub::Link's `sent`) until its turn starts.
 // - read_output reads its standard output a line at a time, keeps each line in raw.jsonl, and
@@ -28,7 +28,7 @@
 //   ends interrupted after a Stop, failed otherwise. A thread's items and turns are numbered in
 //   the thread, whichever agent's: a conversion takes the thread's last numbers before each line.
 //
-// An agent with a role (PLAN.md §4.3, role.ctx) is given the brief of the version it has, each
+// An agent with a role (DESIGN.md §4.3, role.ctx) is given the brief of the version it has, each
 // time a process of it starts: Claude in a file of the thread's folder, brief.md (agent N's
 // brief-N.md), written just before and named by `--append-system-prompt-file`, so the brief
 // never goes on its command line; Codex as `developerInstructions` in its thread/start and
@@ -36,7 +36,7 @@
 // starts without it, with an `error` that says so. An agent added with a new role to research
 // has its first message start with RESEARCH_NOTE, until a turn of its starts.
 //
-// Each process is given the zultree tools (PLAN.md §4.5, mcp.ctx) where the server offers them:
+// Each process is given the zultree tools (DESIGN.md §4.5, mcp.ctx) where the server offers them:
 // their address and a token of the agent's own, made as it starts (read_start) and forgotten once
 // it has ended (run_one, before anything that can fail): Claude's in its environment (its
 // command line names the variable), Codex's in its thread/start, never in a file or an argument.
@@ -56,14 +56,14 @@
 //
 // An agent starts in its mode, and asks for approvals as it says (approval.ctx); what waits is
 // cancelled when the turn or the process ends. A process stays while it has work, and is closed
-// after IDLE_NS without (PLAN.md §4.1); the next message starts it again, resuming its session
+// after IDLE_NS without (DESIGN.md §4.1); the next message starts it again, resuming its session
 // (Claude's --resume, Codex's thread/resume), in the agent's mode, model and effort then. A
 // session that can't be resumed is a `session_lost` event (claude.ctx, codex.ctx): the agent
 // starts a new one, and the next message it is given starts with LOST_NOTE. Claude, which says
 // so only once it has your message, is killed, its messages go back to the inbox (hub::Link's
 // `sent`), and a new process starts at once.
 //
-// Catching up (PLAN.md §4.2): your message to an agent starts with what other agents did since
+// Catching up (DESIGN.md §4.2): your message to an agent starts with what other agents did since
 // its last turn (transcript::write_catch_up), up to the project's size, when there is any; a new
 // session's (another program, a session lost), with the whole thread so far. Its `caught_up`
 // event is written as the message goes. The agent has seen it once a turn of its starts
@@ -96,7 +96,7 @@ namespace agent {
     // waiting messages.
     const RETRY_NS: u64 = SECOND
     const RETRIES: u32 = 3
-    // How long a process with nothing to do stays (PLAN.md §4.1).
+    // How long a process with nothing to do stays (DESIGN.md §4.1).
     const IDLE_NS: u64 = 600 * SECOND
     // As the server stops: how long what was killed gets to have its output read (stop_all).
     const READ_NS: u64 = SECOND
@@ -120,7 +120,7 @@ namespace agent {
     // An agent that is neither Claude nor Codex (a later version's).
     error unknown_agent
 
-    // The zultree tools an agent is given (PLAN.md §4.5, mcp.ctx): the MCP server's address, and
+    // The zultree tools an agent is given (DESIGN.md §4.5, mcp.ctx): the MCP server's address, and
     // the token its process calls them with.
     struct Tools { url: []u8, token: []u8 }
 
@@ -129,9 +129,9 @@ namespace agent {
     // Codex's own settings for each are claude::mode_name, codex::approval_policy and
     // codex::sandbox), the thread's folder, where the agent works, the session it resumes (empty
     // for a new one), the thread's last item and turn, its project's variables (each NAME=VALUE and
-    // a line feed) and program for the agent (empty for the server's; PLAN.md §4.1), its model and
+    // a line feed) and program for the agent (empty for the server's; DESIGN.md §4.1), its model and
     // effort (empty: the program's own), the agent's last turn when it started (`begun`), the
-    // role brief when it has one (PLAN.md §4.3; `role_lost`: it has a role whose version isn't
+    // role brief when it has one (DESIGN.md §4.3; `role_lost`: it has a role whose version isn't
     // there), and the zultree tools where the server offers them.
     struct Start {
         agent: u32 = 1,
@@ -195,7 +195,7 @@ namespace agent {
 
     fn set_windows { mut value: hub::Hub, windows: bool } { value.windows = windows }
 
-    // As the server stops (PLAN.md §11), run_all running as `task`: begin_stopping, then
+    // As the server stops (DESIGN.md §11), run_all running as `task`: begin_stopping, then
     // finish_stopping.
     fn stop_all { mut threads: Threads, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), mut task: task::Task(!), wait_ns: u64 } -> ! {
         let end_at = begin_stopping{ &clock, &fs, &mem, &hub, wait_ns }

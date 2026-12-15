@@ -1,7 +1,7 @@
-// Roles (PLAN.md §4.3, role.ctx; M5 step 4): saved with every version, renamed, restored,
+// Roles (DESIGN.md §4.3, role.ctx; M5 step 4): saved with every version, renamed, restored,
 // deleted and brought back, copied to another project, refused where a change can't be, read
 // back as the server starts again, damaged files kept, a change that can't be saved undone, and
-// what a client is sent. Then agents with roles, through fakeagent (PLAN.md §8): the suggestions
+// what a client is sent. Then agents with roles, through fakeagent (DESIGN.md §8): the suggestions
 // filling in what a request leaves out, the brief reaching Claude in a file its command line
 // names and Codex in its thread/start, an agent keeping its version until a switch of program,
 // one added with a new role told to research it first and taking the role it saves, and one

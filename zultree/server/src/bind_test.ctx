@@ -1,4 +1,4 @@
-// Where the server listens (bind.ctx, PLAN.md §5.1): --bind read and checked (any address,
+// Where the server listens (bind.ctx, DESIGN.md §5.1): --bind read and checked (any address,
 // IPv6 in brackets, several, none twice; 127.0.0.1 added where none is loopback or every address;
 // --insecure-bind taken and given on to nothing), which connections are encrypted, by the address
 // they came to, the address this machine's commands reach the server through and pair's link

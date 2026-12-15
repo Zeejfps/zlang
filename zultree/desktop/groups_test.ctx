@@ -1,4 +1,4 @@
-// The transcript's and the composer's look of M7 step 7 (PLAN.md §6.2, §6.3): an agent's turn one
+// The transcript's and the composer's look of M7 step 7 (DESIGN.md §6.2, §6.3): an agent's turn one
 // group under one heading, copied with one agent name; a turn's start over your message with its
 // local time; a turn's divider with its usage; an interrupted turn's Continue and a failed one's
 // Reuse the message and Pick a model; the Latest button; the composer's running turn, Stop, what

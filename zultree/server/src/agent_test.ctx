@@ -1,4 +1,4 @@
-// The agents, through real processes: fakeagent (PLAN.md §8, fakeagent), replaying a recorded
+// The agents, through real processes: fakeagent (DESIGN.md §8, fakeagent), replaying a recorded
 // session as Claude or Codex, and the real ones (live tests), never run by default: give the
 // agent's program after `--`, `ctxc test zultree/server live_claude -- claude` or
 // `ctxc test zultree/server live_codex -- codex`, and after it a file to keep the thread's log in. The agent runs in a folder made beside this

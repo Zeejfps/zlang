@@ -1,4 +1,4 @@
-// A thread's turns as text for an agent to read (PLAN.md §4.2): what catches an agent up
+// A thread's turns as text for an agent to read (DESIGN.md §4.2): what catches an agent up
 // (`write_catch_up`), and what the read_thread tool reads (`write_turn`, a turn at a time,
 // tools.ctx).
 //

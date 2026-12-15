@@ -1,7 +1,7 @@
 use std::{Fs, Mem}
 use build::Build
 
-// zultree, the desktop app (zultree/PLAN.md §6): `kotor/tools/ctxc run zultree/desktop` from the
+// zultree, the desktop app (zultree/DESIGN.md §6): `kotor/tools/ctxc run zultree/desktop` from the
 // repository's root, or `kotor/tools/ctxc exe zultree/desktop -o OUT`. How to run it: the top of
 // main.ctx. It is ui's core and widgets, the staged level, outline fonts, OpenGL and the SDL host,
 // with the client (zultree/core) and the protocol; its words are strings/*.ftl, which l10n's

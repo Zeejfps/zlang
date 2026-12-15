@@ -1,4 +1,4 @@
-// Clients' connections (PLAN.md §5.3): WebSocket over HTTP, JSON messages (proto). `serve`
+// Clients' connections (DESIGN.md §5.3): WebSocket over HTTP, JSON messages (proto). `serve`
 // accepts, and runs each connection in a task of its own:
 //
 // - A connection that hasn't shown a token yet (a WebSocket hello taken, or a zultree tools'
@@ -10,7 +10,7 @@
 //   it waits for; a response to one (a 404, the zultree tools' refusals) closes it. Its first
 //   message is read into a small buffer: the buffers for a client's messages are made only once
 //   its hello is taken.
-// - A connection that came to an address that isn't loopback is encrypted (is_encrypted, PLAN.md
+// - A connection that came to an address that isn't loopback is encrypted (is_encrypted, DESIGN.md
 //   §5.4): TLS with the server's certificate (Server.tls), its handshake within HANDSHAKE_NS,
 //   while it is counted as one without a token; a handshake that fails or doesn't end in time
 //   closes it. HTTP and WebSocket then go over TLS (http::Stream::secure). One to a loopback

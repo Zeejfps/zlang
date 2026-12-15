@@ -1,4 +1,4 @@
-// A client's copy of a server's data (PLAN.md §6.6), changed only on the window's thread: the
+// A client's copy of a server's data (DESIGN.md §6.6), changed only on the window's thread: the
 // projects, the threads, and the transcript of each thread it follows. `take_inbox` applies what
 // the connection received since the last frame; the `ask_*` calls queue requests for it to send.
 //
@@ -7,24 +7,24 @@
 // then replaced by the whole), its reasoning, a tool it ran (`Tool`: what it acts on, its input
 // and its output whole, the output's pieces as they stream, and whether it runs, was done,
 // failed or was denied), a turn's end with its usage, errors, the agent's mode, a session the
-// agent couldn't resume, its approvals (PLAN.md §4.9), each with its answer once it has one, what
-// an agent was caught up on (PLAN.md §4.2), and an agent added, changed, taken out or given its
+// agent couldn't resume, its approvals (DESIGN.md §4.9), each with its answer once it has one, what
+// an agent was caught up on (DESIGN.md §4.2), and an agent added, changed, taken out or given its
 // role (`AgentNote`). Each entry says the agent it came from or went to. Events of other kinds
 // change nothing here: a turn's start (its message stops waiting), the agent's session, Codex's
 // turn diff (its checkpoint's files are the turn's line) and what no other event fits (`other`,
 // the agent's own line, kept in the server's log for fixing bugs). `received` is the number of
 // the last event taken, from which a reconnect follows the thread again.
 //
-// Every project's todo list (PLAN.md §4.4) is kept live: the client follows each project the
+// Every project's todo list (DESIGN.md §4.4) is kept live: the client follows each project the
 // server lists, gets its list whole, then each change as it is made (todos.ctx makes it), and
 // on a new connection follows them again from the version it has. Each change asked for says how
 // it came out, by its request (`take_todo_result`): made, or refused with the server's words.
 //
-// Every project's roles (PLAN.md §4.3) are kept live too: the server sends each project's roles
+// Every project's roles (DESIGN.md §4.3) are kept live too: the server sends each project's roles
 // whole on connecting and whenever one changes, the latest version of each; `ask_read_role`
 // reads a version's brief and every version's details, and the `ask_*_role` calls change them.
 //
-// Your message's pictures (PLAN.md §6.3) go as binary messages just before its `send`
+// Your message's pictures (DESIGN.md §6.3) go as binary messages just before its `send`
 // (`ask_send_pictures`); an entry of yours names its pictures (`Entry.pictures`), whose bytes
 // `ask_picture` fetches once into `fetched`. `ask_list_files` asks for the files of a thread's
 // slot (the composer's `@` completion), into `files`.
@@ -104,7 +104,7 @@ namespace client {
     // happened (milliseconds since 1970 UTC; 0 unknown). `turn`: the turn of its agent's it came
     // in (an agent's text, reasoning, tool, approval or error; 0 between turns), the turn a turn's
     // start or end is of, or the turn your message started (0 until it starts one).
-    // A turn's start (`turn_start`, PLAN.md §6.2): its turn as its item and `turn`, your message
+    // A turn's start (`turn_start`, DESIGN.md §6.2): its turn as its item and `turn`, your message
     // it started (`message`, 0 none), its agent as the turn began (`note`: its program, model,
     // effort and name; null where the transcript said nothing of it), and how the turn ended once
     // it has (`outcome`). A turn's end: how long the turn took (`took`, milliseconds; 0 unknown).
@@ -197,10 +197,10 @@ namespace client {
     struct Slot { n: u32, path: list::List(u8, heap::Heap), state: proto::SlotState, thread: u64, why: list::List(u8, heap::Heap) }
 
     // A thread as the server lists it. `first`: its first agent that wasn't taken out, the one
-    // a message goes to until the composer picks one (PLAN.md §6.3, M7 step 2), and `agent` and
+    // a message goes to until the composer picks one (DESIGN.md §6.3, M7 step 2), and `agent` and
     // `mode` that agent's program and mode; its agents are the client's `agents`. `approvals`:
     // how many of its agents' approvals wait for an answer; `parent`: the thread whose agent
-    // started it with the zultree tools (0: a person did, PLAN.md §4.5), which the desktop's
+    // started it with the zultree tools (0: a person did, DESIGN.md §4.5), which the desktop's
     // Threads tree hangs it under; `host`: the thread whose slot it works in (0: a slot of its
     // own). `process`: an agent's
     // process runs (not before its first message, nor once closed after the server's idle time).
@@ -331,11 +331,11 @@ namespace client {
     // shown (clean_name).
     struct Devices { have: bool, stale: bool, list: list::List(Device, heap::Heap), version: u32 = 0, from: u64 = 0 }
 
-    // The code to pair a device with the last ask_pair_code asked for (PLAN.md §5.2): its
+    // The code to pair a device with the last ask_pair_code asked for (DESIGN.md §5.2): its
     // request, whether it came, the code as the server shows it (ABCDE-FGHJK), when it stops
     // working (milliseconds since 1970), and where a device reaches the server (`reach`; `host`,
     // the IP address it names, empty for loopback alone or every address), and the server's
-    // certificate's fingerprint as text (`pin`, PLAN.md §5.4). A refusal is its answer's
+    // certificate's fingerprint as text (`pin`, DESIGN.md §5.4). A refusal is its answer's
     // (get_answer, Asked::pair_code).
     struct PairCode { request: u32 = 0, done: bool = false, code: list::List(u8, heap::Heap), host: list::List(u8, heap::Heap), expires: u64 = 0, reach: proto::PairReach = proto::PairReach::loopback, pin: list::List(u8, heap::Heap) }
 
@@ -2600,7 +2600,7 @@ namespace client {
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::revert{ request, thread, turn, sure = true, undo = undoing } }
     }
 
-    // Asks for the paired devices (PLAN.md §5.2), into Client.devices.
+    // Asks for the paired devices (DESIGN.md §5.2), into Client.devices.
     fn ask_devices { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> ! {
         let request = try take_request{ &client, asked = Asked::devices }
         client.devices.stale = false
@@ -2615,7 +2615,7 @@ namespace client {
         try send_pending{ &client, &mailbox, &mem, pending = Pending{ request = 0, asked = Asked::revoke, device, .. }, yes = sure, changes = 0 }
     }
 
-    // Asks for a code another device pairs with (PLAN.md §5.2), into Client.pair_code, in place
+    // Asks for a code another device pairs with (DESIGN.md §5.2), into Client.pair_code, in place
     // of the one asked for before. The server makes one for the local token alone, and refuses a
     // paired device's ask.
     fn ask_pair_code { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem } -> !u32 {
@@ -2788,7 +2788,7 @@ namespace client {
         }
     }
 
-    // Answers the thread's approval `approval` (PLAN.md §4.9): `answer` once, always (allow for
+    // Answers the thread's approval `approval` (DESIGN.md §4.9): `answer` once, always (allow for
     // this agent) or deny, with `message` for a deny; a plan's approve with the mode its agent goes
     // on in (Ask, Auto-edit or Full). The server takes the first answer of any client's; the entry's
     // answer comes with its `approval_answered` event.
@@ -2843,7 +2843,7 @@ namespace client {
         _ = try ask_send_pictures{ &client, &mailbox, &mem, thread, agent, text, pictures = [] }
     }
 
-    // Your message with its pictures (PLAN.md §6.3): each a binary message just before the send
+    // Your message with its pictures (DESIGN.md §6.3): each a binary message just before the send
     // (proto::PictureHead), queued in order with it. The request's number.
     // A message longer than the server takes (its JSON over proto::TEXT_MOST) is refused here,
     // `too_long`, and nothing is queued.

@@ -1,4 +1,4 @@
-# The Devices dialog (M8 step 8, PLAN.md §5.2, §6.1) on This machine, of the demo's three servers:
+# The Devices dialog (M8 step 8, DESIGN.md §5.2, §6.1) on This machine, of the demo's three servers:
 # the list (This app first, then the paired devices newest first), Revoke… asked in the dialog,
 # Revoking… and the device gone, a code to pair with (its QR code, the code, the link and its
 # count down), a tablet pairing with it and the list back, the new device marked; then the least

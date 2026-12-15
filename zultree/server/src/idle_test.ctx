@@ -1,4 +1,4 @@
-// Closing idle agents, resuming them, and stopping (PLAN.md §4.1, §11; M4 step 5), through real
+// Closing idle agents, resuming them, and stopping (DESIGN.md §4.1, §11; M4 step 5), through real
 // processes: fakeagent replaying recordings written beside this file. The server's idle time and
 // a Stop's are shortened. A recording's `{"beat": "beat.txt"}` leaves a process behind the agent
 // that adds to beat.txt in the thread's folder while it runs: once it stops growing, what the

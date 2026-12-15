@@ -1,4 +1,4 @@
-// Approvals and modes (PLAN.md §4.9, approval.ctx): what allowing for this agent allows, each
+// Approvals and modes (DESIGN.md §4.9, approval.ctx): what allowing for this agent allows, each
 // mode as Claude's and Codex's settings, and approvals through real processes, fakeagent replaying
 // recordings (zultree/fixtures, and short ones here) that ask: Claude's tool allowed once, denied
 // with a message and allowed for this agent, a repeat the server answers itself, a plan approved
@@ -110,7 +110,7 @@ namespace approval_tests {
         try list::push{ list = &rules, item = approval::Rule{ agent = 1, kind, tool = try approval::copy_list{ heap, bytes = tool }, pattern = try approval::copy_list{ heap, bytes = pattern } } }
     }
 
-    // Each mode as Claude's permission mode and Codex's approval policy and sandbox (PLAN.md §4.9),
+    // Each mode as Claude's permission mode and Codex's approval policy and sandbox (DESIGN.md §4.9),
     // and Claude's command line, which asks for approvals on its standard output.
     #test
     fn modes_are_each_agents_settings { mut t: Test, mut mem: Mem } -> ! {

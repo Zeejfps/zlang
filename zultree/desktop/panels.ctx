@@ -1,4 +1,4 @@
-// The desktop app's panels (PLAN.md §6.1), each a dock tab's content (app.ctx's show_dock):
+// The desktop app's panels (DESIGN.md §6.1), each a dock tab's content (app.ctx's show_dock):
 //
 //  - Threads: a filter field behind a search icon; then a tree as a row list (only the rows in
 //    view are recorded): with several servers each a root (its name in capitals, its connection
@@ -12,7 +12,7 @@
 //    bottom. A click on a thread brings its tab to the front or opens it.
 //  - A thread's tab: its header (head.ctx: the title, the branch and slot, Stop, a chip for each
 //    agent), its transcript, a column READING_MOST wide at most in the middle, and a multi-line
-//    composer whose draft is the thread's own (composer.ctx, PLAN.md §6.3: who gets the message,
+//    composer whose draft is the thread's own (composer.ctx, DESIGN.md §6.3: who gets the message,
 //    adding an agent, the agent's model, effort and mode, what waits, pictures, `@` paths, Up's
 //    recall). An approval is a card in the transcript (as the wireframe's; approvals.ctx: what it
 //    asks and why, its buttons and keys, how it was answered and where, the bar while the oldest
@@ -23,18 +23,18 @@
 //    coloured, its steps one after another (thinking, tool calls, answered approvals) one foldout
 //    that says what they did, a tool call in it a row that opens to its input and output, a
 //    catch-up one that opens to what the agent was given, and an agent added, changed or taken out a line
-//    (transcript.ctx, PLAN.md §6.2); your message's pictures are thumbnails under it. The
+//    (transcript.ctx, DESIGN.md §6.2); your message's pictures are thumbnails under it. The
 //    transcript's text is selectable (ui/PLAN.md §12.12): every
 //    entry's heading and text are one selection, dragged across entries (the view scrolls past
 //    its edges), copied with Ctrl+C while the transcript has the focus or from its context menu
 //    (Copy, Select all); the entries' text comes from the client's data, so a copy holds the
 //    entries scrolled out of view too, an agent's as the markdown it wrote.
-//  - Changes: the diff view (changes.ctx, PLAN.md §6.5): all the followed thread's changes or a
+//  - Changes: the diff view (changes.ctx, DESIGN.md §6.5): all the followed thread's changes or a
 //    turn's, its files and a file's diff; a turn's end in a transcript says how many files the
 //    turn changed once its checkpoint is in, a link to them in Changes, with Revert to the end of
 //    this turn… (the revert dialog, revert.ctx); a revert's line has Undo while no turn has
 //    started since.
-//  - Todos: the todo lists of the followed thread's project (todo_panel.ctx, PLAN.md §6.4).
+//  - Todos: the todo lists of the followed thread's project (todo_panel.ctx, DESIGN.md §6.4).
 //  - The thread group with no tab: "No thread open" and New thread.
 //
 // A transcript is a row list (ui/PLAN.md §12.11): an entry a row, only the rows in view recorded,
@@ -634,6 +634,15 @@ namespace desk {
         ui::end{ &ui, scope = b }
     }
 
+    // A tree row's fill as a button's: the pressed fill while it holds the pointer and is under it,
+    // the hovered fill while under it, none else. Rows of every level take it (servers, projects,
+    // Archived, threads not selected), so each says it can be clicked.
+    fn get_tree_row_fill { theme: ui::Theme, it: ui::Interaction } -> ?ui::Color {
+        if it.held and it.hovered { return ui::get_control_pressed{ theme } }
+        if it.hovered { return ui::get_control_hovered{ theme } }
+        return null
+    }
+
     // ---- the rows
 
     // Whether a server or a project is folded in the settings (what a click flips), whatever a
@@ -657,8 +666,11 @@ namespace desk {
         let id = ui::make_id{ ui, name = "project" }
         let touch = press_tree_row{ &ui, &app, id, index, menu = true }
         let small = t.font_size * 0.85
+        // The row's top spacing outside it, so its fill covers the row alone.
+        let spaced = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 2.0, top, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::center, ..
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 2.0, top = 1.0, bottom = 1.0 }, gap = 6.0, align_y = ui::Align::center,
+            fill = get_tree_row_fill{ theme = t, it = touch.it }, radius = ui::round{ radius = 5.0 }, ..
         } }
         add_chevron{ &ui, folded = r.folded }
         ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.marks[2].color }
@@ -681,8 +693,9 @@ namespace desk {
         ui::write_fmt{ &ui, text = tr::threads_new_in{ lang, project = name, _ } }
         let tip = ui::take_text{ &ui }
         let asked = add_row_button{ &ui, name = "new thread", icon = ui::lucide::message_square_plus, tip, enabled = has_link{ app, server = r.server } }
-        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = spaced }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         ui::add_tooltip{ &ui, anchor = id, text = path }
         // The New thread dialog on this project (its program, role and the rest are picked there).
@@ -730,7 +743,7 @@ namespace desk {
         let id = ui::make_id{ ui, name = "thread" }
         let touch = press_tree_row{ &ui, &app, id, index, menu = true }
         let it = touch.it
-        let fill: ?ui::Color = if selected { t.selection } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let fill: ?ui::Color = if selected { t.selection } else { get_tree_row_fill{ theme = t, it } }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             width = ui::GROW, height = ui::fix{ size = THREAD_ROW }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 8.0,
             align_y = ui::Align::center, fill, radius = ui::round{ radius = 5.0 }, ..
@@ -769,7 +782,8 @@ namespace desk {
         let id = ui::make_id{ ui, name = "archived" }
         let touch = press_tree_row{ &ui, &app, id, index, menu = false }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, height = ui::fix{ size = THREAD_ROW }, padding = ui::Insets{ left = 0.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, ..
+            width = ui::GROW, height = ui::fix{ size = THREAD_ROW }, padding = ui::Insets{ left = 0.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill = get_tree_row_fill{ theme = t, it = touch.it }, radius = ui::round{ radius = 5.0 }, ..
         } }
         add_chevron{ &ui, folded = r.folded }
         ui::add_icon{ &ui, icon = ui::lucide::archive, size = t.font_size * 0.9, color = t.text_muted }
@@ -777,7 +791,7 @@ namespace desk {
         ui::write_fmt{ &ui, text = @fmt("{}", r.count) }
         let count = ui::take_text{ &ui }
         ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = t.text_disabled, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = tr::threads_archived{ lang }, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
@@ -1971,23 +1985,6 @@ namespace desk {
     }
 
     // ---- Changes and Todos
-
-    // A follow panel's head (Changes, Todos): the thread it follows, or that it follows none.
-    fn show_follow_head { mut ui: ui::Ui, app: App, followed: ThreadRef } {
-        let t = ui.theme
-        let lang = ui.lang
-        {
-            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 10.0, bottom = 10.0 }, gap = 6.0,
-                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
-            if let th = find_thread{ app, thread = followed } {
-                ui::add_text{ &ui, text = tr::follow_label{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-                ui::add_text{ &ui, text = get_thread_title{ th, lang }, style = ui::TextStyle{ size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            } else {
-                ui::add_text{ &ui, text = tr::follow_none{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-            }
-            ui::end{ &ui, scope = head }
-        }
-    }
 
     // ---- the thread group with no tab
 

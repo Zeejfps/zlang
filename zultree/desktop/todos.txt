@@ -1,4 +1,4 @@
-# The Todos panel of M8 step 5 (PLAN.md §6.4) on the demo's zlang: its one list, two tasks at the
+# The Todos panel of M8 step 5 (DESIGN.md §6.4) on the demo's zlang: its one list, two tasks at the
 # top level, then three groups, Transcript folded (its count still showing) and Todos and Diff view
 # open; "Add a task…" always at the top with New group beside it. The main window at its default
 # size (1440 by 900 units), Changes closed so Todos has the right column. It names nodes by the

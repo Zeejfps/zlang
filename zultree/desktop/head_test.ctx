@@ -1,4 +1,4 @@
-// A thread tab's header (head.ctx, PLAN.md §6.1, M8 step 1): its branch and slot, a chip for each
+// A thread tab's header (head.ctx, DESIGN.md §6.1, M8 step 1): its branch and slot, a chip for each
 // agent that picks it in the composer, Stop for every agent working; and the status bar's look.
 
 use std::{Mem, Test, Threads, alloc, heap, list, sync}

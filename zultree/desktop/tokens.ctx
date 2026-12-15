@@ -1,4 +1,4 @@
-// The tokens of the servers the app paired with (PLAN.md §5.2, §6.1), and the pins of their
+// The tokens of the servers the app paired with (DESIGN.md §5.2, §6.1), and the pins of their
 // certificates (§5.4), kept apart from the settings: `tokens.json` in the app's folder, beside
 // settings.json, so the settings, which hold nothing secret, can be read, copied or shared without
 // them, and a settings file from elsewhere can't join a token of this app's to a pin of another's.

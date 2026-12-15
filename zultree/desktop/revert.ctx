@@ -1,4 +1,4 @@
-// The revert dialog (PLAN.md §6.5): "Revert to the end of turn 7?", or "Undo the revert to the
+// The revert dialog (DESIGN.md §6.5): "Revert to the end of turn 7?", or "Undo the revert to the
 // end of turn 7?", opened by a turn's Revert to the end of this turn… in the transcript, by
 // Changes' Revert… while it shows a turn, and by a revert's Undo in the transcript. Of one fixed
 // size whatever it says:

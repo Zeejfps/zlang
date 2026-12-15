@@ -1,4 +1,4 @@
-// Checkpoints and revert (PLAN.md §4.8), and the diffs clients ask for (§6.5). What is done in git
+// Checkpoints and revert (DESIGN.md §4.8), and the diffs clients ask for (§6.5). What is done in git
 // uses slot.ctx's: git run with its settings, plumbing on a temporary index (slot::make_index), so
 // the slot's own index, its HEAD and the repo's stash are never touched by a checkpoint.
 //

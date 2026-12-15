@@ -1,10 +1,10 @@
-// Devices and pairing (PLAN.md §5.2). A client on this machine says hello with the token in the
+// Devices and pairing (DESIGN.md §5.2). A client on this machine says hello with the token in the
 // data folder's `token` file. Another device pairs first: `zultree-server pair` asks the running
 // server for a code (new_pair_code), and shows it, as a link and a QR code. The device's first
 // message is a pair with that code and its name; the server answers with a token of the
 // device's own, which its hellos give from then on. The code itself never goes over the
 // connection: the device sends its proof of it, and the server answers with its own (protocols
-// 20 and 21, proto/proof.ctx, PLAN.md §5.4), each made over the fingerprint of the server's
+// 20 and 21, proto/proof.ctx, DESIGN.md §5.4), each made over the fingerprint of the server's
 // certificate where the connection is encrypted (over none where it is plain) and the nonce the
 // device sent. A device is named by what
 // it sent ("device N" where it sent nothing), and its last hello is kept. `zultree-server devices` lists the devices

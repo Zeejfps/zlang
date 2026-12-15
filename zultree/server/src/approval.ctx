@@ -1,4 +1,4 @@
-// Approvals (PLAN.md §4.9): what an agent asks before it runs a tool, held until someone answers.
+// Approvals (DESIGN.md §4.9): what an agent asks before it runs a tool, held until someone answers.
 //
 // A conversion (claude.ctx, codex.ctx) tells an agent's request as an Ask (agent::Said's
 // `approval`): Claude's control request can_use_tool, Codex's item/commandExecution/

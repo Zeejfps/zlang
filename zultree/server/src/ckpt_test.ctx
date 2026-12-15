@@ -575,7 +575,7 @@ namespace ckpt_tests {
         return list::items{ list = t.reverts }[t.reverts.len - 1].n
     }
 
-    // Live (PLAN.md §8, test 5): the real Claude, its program given after `--` (and a file for the
+    // Live (DESIGN.md §8, test 5): the real Claude, its program given after `--` (and a file for the
     // log), on haiku, in a slot the pool made. It writes a file: its turn's checkpoint lists it, and
     // the turn's changes give its diff; the thread is reverted to its start, the file goes, and
     // Claude, told so with the next message, finds it gone.

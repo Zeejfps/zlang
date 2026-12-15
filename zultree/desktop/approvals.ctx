@@ -1,4 +1,4 @@
-// Approval cards (PLAN.md §4.9, §6.2): what an agent asks before it acts, in its thread's
+// Approval cards (DESIGN.md §4.9, §6.2): what an agent asks before it acts, in its thread's
 // transcript, and what answers it.
 //
 //  - The card: who asks (the agent, or its sub-agent) and for what (a command, an edit, an MCP

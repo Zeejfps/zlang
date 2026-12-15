@@ -1,4 +1,4 @@
-// A file's diff as the Changes panel shows it (PLAN.md §6.5), made of the client's text of it
+// A file's diff as the Changes panel shows it (DESIGN.md §6.5), made of the client's text of it
 // (client::Diff: git's unified diff, its pages one after another) as its pages come, each line
 // read once: the text the view draws (`code`: each line's code without its `+`, `-` or space,
 // tabs as spaces to the next stop of four, carriage returns at line ends left out; a hunk's

@@ -1,4 +1,4 @@
-// The composer (composer.ctx, PLAN.md §6.3, ui/PLAN.md §12.13): a multi-line editor of each
+// The composer (composer.ctx, DESIGN.md §6.3, ui/PLAN.md §12.13): a multi-line editor of each
 // thread's own draft; Shift+Enter starts a new line, Enter sends the message (its lines and all)
 // and empties the draft, which Ctrl+Z brings back; each thread keeps its own. The full composer's
 // tests are composer_more_test.ctx.

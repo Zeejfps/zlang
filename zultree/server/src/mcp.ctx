@@ -1,4 +1,4 @@
-// The zultree tools over MCP (PLAN.md §4.5): the server's MCP server, on the port its WebSocket
+// The zultree tools over MCP (DESIGN.md §4.5): the server's MCP server, on the port its WebSocket
 // connections use (conn.ctx), at PATH, on its plain connections only: those to a loopback
 // address, which agents and commands use (an encrypted one is refused). It speaks MCP's Streamable HTTP transport: JSON-RPC 2.0,
 // one message a POST, answered with plain JSON (never an event stream, which the transport

@@ -1,4 +1,4 @@
-// A link's encryption (link.ctx, PLAN.md §5.4), with a fake server over TLS on loopback (the
+// A link's encryption (link.ctx, DESIGN.md §5.4), with a fake server over TLS on loopback (the
 // jobs' `encrypt_loopback`, as tests never listen beyond loopback) of a made certificate: a link
 // pinning its certificate connects; one pinning another is refused before anything is sent and
 // isn't tried again until it is given its job again; a server with no pin where connections are

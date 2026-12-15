@@ -1,11 +1,11 @@
-// A thread's composer (PLAN.md §6.3), at the bottom of its tab: a frame of three rows, as high
+// A thread's composer (DESIGN.md §6.3), at the bottom of its tab: a frame of three rows, as high
 // in every state, as wide as the transcript's reading column at most (READING_MOST), under it in
 // the middle.
 //
 //  - The top row: the agent the message goes to ("To: ● Builder ▾", its dot and name as the
 //    transcript shows them; a menu of the thread's agents not taken out, and Add agent…), + Agent
 //    (add_agent.ctx), and on the right the picked agent's model, effort and mode (each a menu; a
-//    model may be one of the program's, PLAN.md §10, or any other the server takes: Other model…).
+//    model may be one of the program's, DESIGN.md §10, or any other the server takes: Other model…).
 //    While the picked agent's turn runs, "● running turn 10" and Stop before them. A change of
 //    model, effort or mode applies from the agent's next turn.
 //  - The middle: a multi-line editor of the thread's own draft (ui/PLAN.md §12.13), four lines,
@@ -32,7 +32,7 @@
 use std::{Mem, heap, list, sync}
 
 namespace desk {
-    // The models and efforts the pickers offer Claude (PLAN.md §10: its `initialize` lists these
+    // The models and efforts the pickers offer Claude (DESIGN.md §10: its `initialize` lists these
     // aliases, each with these efforts); Codex's are its own list (client.models), which the
     // server sends once a Codex process has started, and CODEX_EFFORTS before it.
     const CLAUDE_MODELS: [5][]u8 = ["default", "opus", "fable", "sonnet", "haiku"]
@@ -805,7 +805,7 @@ namespace desk {
         }
     }
 
-    // The picker of the picked agent's mode (PLAN.md §4.9): the mode as the server lists it; one
+    // The picker of the picked agent's mode (DESIGN.md §4.9): the mode as the server lists it; one
     // picked is asked for, and applies from the agent's next turn (`running`: its turn runs now).
     fn show_mode_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, number: u32, mode: proto::Mode, known: bool, running: bool } {
         let lang = ui.lang
@@ -840,7 +840,7 @@ namespace desk {
         d.len = n
     }
 
-    // Whether the server takes `text` as a model or an effort (PLAN.md §4.5): at most 100
+    // Whether the server takes `text` as a model or an effort (DESIGN.md §4.5): at most 100
     // letters, digits and `. _ : / [ ] -`.
     fn is_setting_text { text: []u8 } -> bool {
         if text.len > SETTING_MOST { return false }

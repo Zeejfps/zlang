@@ -1,4 +1,4 @@
-# M8 step 2's pictures of docking (PLAN.md §6.1, ui/PLAN.md §12.4, §12.6), on the demo's default
+# M8 step 2's pictures of docking (DESIGN.md §6.1, ui/PLAN.md §12.4, §12.6), on the demo's default
 # layout with three thread tabs: a drag's split preview (Todos over the thread group's right
 # quarter), an edge preview (Todos along the window's bottom edge), a thread tab's menu, the View
 # menu (the panels' checks, the layouts Default and Review as radio items), the thread group

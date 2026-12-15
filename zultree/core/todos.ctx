@@ -1,4 +1,4 @@
-// A project's todo list (PLAN.md §4.4), as the server keeps it and a client copies it: its
+// A project's todo list (DESIGN.md §4.4), as the server keeps it and a client copies it: its
 // groups and its items, each kind in a list of its own. The groups are in their order; an item is
 // at the top level (group 0) or in a group, and a group's items (the top level's) are those of it
 // in the order they come. `version` counts the changes made (proto::TodoRecord's `n`).

@@ -939,7 +939,7 @@ namespace slot_tests {
     }
 
     // A thread's agent starts with its project's variables and, where the project names one,
-    // its program (PLAN.md §4.1).
+    // its program (DESIGN.md §4.1).
     #test
     fn an_agent_gets_its_projects_variables_and_program { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -966,7 +966,7 @@ namespace slot_tests {
         }
     }
 
-    // Live (PLAN.md §8, test 5): the real Claude, its program given after `--` (and a file for
+    // Live (DESIGN.md §8, test 5): the real Claude, its program given after `--` (and a file for
     // the log, as agent_test's live tests take it), on haiku, in a slot the pool made, with the project's
     // variable: it writes a file, the thread is archived and unarchived, and Claude, resumed in
     // the slot it came back to, reads the file and the variable.

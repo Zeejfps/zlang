@@ -1,4 +1,4 @@
-// Unsent drafts kept on disk (PLAN.md §6.3), so a restarted app has each thread's draft back:
+// Unsent drafts kept on disk (DESIGN.md §6.3), so a restarted app has each thread's draft back:
 // `drafts.json` in the app's folder (beside settings.json), and the drafts' pictures in its
 // `drafts` folder, each a file named by its bytes (proto::make_picture_name), as they are sent.
 //

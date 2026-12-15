@@ -1,4 +1,4 @@
-# M8 step 1's pictures of the main window (PLAN.md §6.1): the default layout, thread 9's tab in
+# M8 step 1's pictures of the main window (DESIGN.md §6.1): the default layout, thread 9's tab in
 # front (two agents, Claude 1 working: Stop, its agents' chips, the reading column), review:
 # conn.ctx's (an approval waiting, amber) and ui: multi-line editor's (idle, grey) beside it in
 # the thread group, whose strip ends with + (a new thread); Threads, Changes and Todos following

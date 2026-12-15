@@ -906,7 +906,7 @@ is broken for signatures) to std.
 
 ### Built
 
-Built (Order of work, 7 and 8) for zultree's M2 (zultree/PLAN.md), in std/sha1.ctx,
+Built (Order of work, 7 and 8) for zultree's M2 (zultree/DESIGN.md), in std/sha1.ctx,
 std/base64.ctx, std/random.ctx and std/websocket/, a module (spec §10, Modules) whose api.ctx is
 what code outside it names and whose websocket.ctx says it in full, with `take_over` in
 std/http.ctx. A socket's receiving and sending sides were split later, by sharing.md's step 4, so

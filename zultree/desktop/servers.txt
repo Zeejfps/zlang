@@ -1,4 +1,4 @@
-# Several servers (M7 step 6, PLAN.md §6.1) on the demo's five: This machine connected, a laptop
+# Several servers (M7 step 6, DESIGN.md §6.1) on the demo's five: This machine connected, a laptop
 # that dropped (reconnecting, its project and threads greyed), a build box not reached since the
 # app started, an old desktop whose token was refused, a VM of the protocol before. The main
 # window at its default size (1440 by 900 units) at scale 1, headless: the Threads tree with each

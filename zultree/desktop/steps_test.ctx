@@ -1,4 +1,4 @@
-// An agent's steps as one foldout (transcript.ctx, PLAN.md §6.2): consecutive thinking, tool calls
+// An agent's steps as one foldout (transcript.ctx, DESIGN.md §6.2): consecutive thinking, tool calls
 // and answered approvals of a turn one foldout, folded at first, its line saying what they did and
 // how many failed and were denied in their colours; the agent's text splitting the runs; a
 // waiting approval and an error in the open, never in a fold; the step in progress said live

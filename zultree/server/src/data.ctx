@@ -1,4 +1,4 @@
-// The server's data folder (PLAN.md §4.7), found as a client on its machine finds it
+// The server's data folder (DESIGN.md §4.7), found as a client on its machine finds it
 // (client::find_data_folder, zultree/core/data.ctx), and its lock: only one server uses a folder
 // at a time.
 

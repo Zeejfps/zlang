@@ -1,4 +1,4 @@
-// Your message's pictures and a slot's files (picture.ctx, PLAN.md §6.3): the pictures a
+// Your message's pictures and a slot's files (picture.ctx, DESIGN.md §6.3): the pictures a
 // connection keeps for a send, checked and written to the thread's folder; the files Claude and
 // Codex are given (fakeagent's echo, in the thread's stderr logs); a picture read back by its
 // name only; a repo's files as git lists them.

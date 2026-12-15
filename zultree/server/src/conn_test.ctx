@@ -1,4 +1,4 @@
-// Connections (PLAN.md §8, connection tests): a client with no window talks to the server's
+// Connections (DESIGN.md §8, connection tests): a client with no window talks to the server's
 // connections over WebSocket, on this machine, with no agent running: a wrong token is refused;
 // with the right one, the client is welcomed and sent the lists, adds a project (a repo made
 // beside this file), starts a thread in it, follows it, and gets back the message it sends
@@ -139,7 +139,7 @@ namespace conn_tests {
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, agent = 1, text = "hello there\nsecond line", pictures = null } }
         @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" } is reply{ error == null })
         try say{ &net, &threads, &socket, &mem, message = proto::ToServer::subscribe{ thread = 1, after = 0 } }
-        // The thread's first event is its agent's mode, the project's default (PLAN.md §4.9);
+        // The thread's first event is its agent's mode, the project's default (DESIGN.md §4.9);
         // the message comes back as its second, and the thread list says its title and that a
         // message waits for its agent, in either order.
         let mut got_mode = false

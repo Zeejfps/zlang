@@ -1,4 +1,4 @@
-// The desktop app's docked tabs (PLAN.md §6.1), as rules over a `ui::DockLayout` with no window,
+// The desktop app's docked tabs (DESIGN.md §6.1), as rules over a `ui::DockLayout` with no window,
 // so the tests (layouts_test.ctx) check them without one; app.ctx draws them.
 //
 // The tabs: Threads, Changes, Todos and Roles (TAB_THREADS to TAB_ROLES), which exist once each

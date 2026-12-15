@@ -1,4 +1,4 @@
-// End to end (PLAN.md §8, M3 step 4, M4 steps 1 to 4): the real zultree-server, as a process,
+// End to end (DESIGN.md §8, M3 step 4, M4 steps 1 to 4): the real zultree-server, as a process,
 // with fakeagent as its Claude replaying fixtures/claude_resume.jsonl, or as its Codex replaying
 // fixtures/codex_main.jsonl, and the desktop's client (zultree/core) in this process, over
 // WebSocket. The client adds a project (a git repo made beside this file), starts a thread with
@@ -7,19 +7,19 @@
 // messages come. Then it archives the thread, with a file of the thread's in its slot, and
 // unarchives it, the file coming back. A recording that edits files (claude_edits.jsonl, beside
 // this file) shows its turns' checkpoints, their changes and diffs, and a revert. Codex's MCP
-// tool asks for an approval (PLAN.md §4.9), which a second client answers first, denied with a
+// tool asks for an approval (DESIGN.md §4.9), which a second client answers first, denied with a
 // message; the first client's answer after it is refused, and both see the answer. A server
 // that dies with a turn running leaves no process behind, and the next one ends the turn
-// interrupted (PLAN.md §4.1, M4 step 5). A thread with a Claude and a Codex agent shows the
-// catch-up Codex was given, and each entry's agent (PLAN.md §4.2, M5 step 1). Two clients edit a
+// interrupted (DESIGN.md §4.1, M4 step 5). A thread with a Claude and a Codex agent shows the
+// catch-up Codex was given, and each entry's agent (DESIGN.md §4.2, M5 step 1). Two clients edit a
 // project's todo lists at once, each seeing the other's changes, and a third finds them as they
-// were after the server starts again (PLAN.md §4.4, M5 step 2). Two clients share a project's
+// were after the server starts again (DESIGN.md §4.4, M5 step 2). Two clients share a project's
 // roles live: saved, versioned, read, restored, copied to another project and deleted, and a
-// thread and an agent started with one (PLAN.md §4.3, M5 step 4). A message with a picture runs,
+// thread and an agent started with one (DESIGN.md §4.3, M5 step 4). A message with a picture runs,
 // and the picture comes back from the server as sent; a message queued behind it is removed
-// before its turn; the slot's files are listed (PLAN.md §6.3, M7 step 2). Live, never by default:
+// before its turn; the slot's files are listed (DESIGN.md §6.3, M7 step 2). Live, never by default:
 // a red picture to the real Claude and Codex, each asked its colour; the real Claude (haiku) in Ask
-// mode asks before a command and a file edit, each allowed once through the client (PLAN.md §4.9,
+// mode asks before a command and a file edit, each allowed once through the client (DESIGN.md §4.9,
 // M7 step 3).
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
@@ -618,7 +618,7 @@ namespace e2e_tests {
         try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
         @expect(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_interrupted_turn })
     }
-    // ---- two agents in a thread (PLAN.md §4.2, M5 step 1)
+    // ---- two agents in a thread (DESIGN.md §4.2, M5 step 1)
 
     const TWO_CLAUDE: []u8 =
         \\{"dir": "in", "line": "{\"type\": \"user\"}"}
@@ -924,7 +924,7 @@ namespace e2e_tests {
         @expect(&t, count_turns{ c } == 2)
     }
 
-    // ---- live: a picture to the real Claude and Codex (PLAN.md §6.3, §8's live tests)
+    // ---- live: a picture to the real Claude and Codex (DESIGN.md §6.3, §8's live tests)
 
     // A 16 by 16 picture of one red.
     const RED_PNG: []u8 = "\x89\x50\x4E\x47\x0D\x0A\x1A\x0A\x00\x00\x00\x0D\x49\x48\x44\x52\x00\x00\x00\x10\x00\x00\x00\x10\x08\x02\x00\x00\x00\x90\x91\x68\x36\x00\x00\x00\x16\x49\x44\x41\x54\x78\xDA\x63\xB8\x2B\x28\x48\x12\x62\x18\xD5\x30\xAA\x61\xF8\x6A\x00\x00\x5D\xF9\xFF\x01\x25\xA3\x87\x44\x00\x00\x00\x00\x49\x45\x4E\x44\xAE\x42\x60\x82"
@@ -1041,7 +1041,7 @@ namespace e2e_tests {
         return false
     }
 
-    // ---- todo lists (PLAN.md §4.4, M5 step 2)
+    // ---- todo lists (DESIGN.md §4.4, M5 step 2)
 
     // The project's todo lists as the client has them, whole.
     fn todos_of { c: client::Client } -> ?*mut client::ProjectTodos from c {
@@ -1217,7 +1217,7 @@ namespace e2e_tests {
         @expect(&t, utf8::view{ b }.bytes == "one, better,")
     }
 
-    // ---- roles (PLAN.md §4.3, M5 step 4)
+    // ---- roles (DESIGN.md §4.3, M5 step 4)
 
     fn has_two_projects { c: client::Client } -> bool { return c.projects.len == 2 }
     fn has_made_role { c: client::Client, request: u32 } -> bool {

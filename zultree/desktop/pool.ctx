@@ -1,4 +1,4 @@
-// The desktop's part of the pool (PLAN.md §4.8, §6.1, M8 step 7): archiving and unarchiving
+// The desktop's part of the pool (DESIGN.md §4.8, §6.1, M8 step 7): archiving and unarchiving
 // threads, the questions a server asks before it goes on, and a project's settings.
 //
 //  - Archive… (a thread's menu in Threads and on its tab) opens a dialog that says what happens:
@@ -702,7 +702,7 @@ namespace desk {
         _ = set_field{ &field, text = text.bytes }
     }
 
-    // A catch-up's size typed into a field (PLAN.md §4.2): digits only, 1 to 999999999 tokens;
+    // A catch-up's size typed into a field (DESIGN.md §4.2): digits only, 1 to 999999999 tokens;
     // null otherwise. The server takes no fewer than 1000.
     fn parse_tokens { text: []u8 } -> ?u32 {
         let s = trim{ text }
@@ -807,7 +807,7 @@ namespace desk {
         return entered
     }
 
-    // The mode a new thread's agent starts in (PLAN.md §4.9): its label above a button whose menu
+    // The mode a new thread's agent starts in (DESIGN.md §4.9): its label above a button whose menu
     // picks it.
     fn add_mode_field { mut ui: ui::Ui, mut fields: ProjectFields, width: ui::Size, enabled: bool } {
         let lang = ui.lang
@@ -845,8 +845,8 @@ namespace desk {
     }
 
     // The settings' area's height, what scrolls (logical units): the least, at which the dialog,
-    // with its title, its line and its buttons, fits the least window the app allows (760 by
-    // 480); the most; and what the rest of the dialog takes, which a taller window gives the
+    // with its title, its line and its buttons, fits a window of 760 by 480 (the size
+    // dialogs are made to fit); the most; and what the rest of the dialog takes, which a taller window gives the
     // area too. One height for a window's size, whatever the dialog says.
     const SETTINGS_AREA: f32 = 248.0
     const SETTINGS_AREA_MOST: f32 = 520.0
@@ -861,7 +861,7 @@ namespace desk {
         return @clamp(room, least, most)
     }
 
-    // The project settings dialog (PLAN.md §4.8, M8 step 7): under the title the project's folder
+    // The project settings dialog (DESIGN.md §4.8, M8 step 7): under the title the project's folder
     // and server; then, in an area that scrolls, its sections, each field's label above it:
     // Slots (the folder, the free slots kept ready, the most slots, then the pool's slots as a
     // table, each its number, state, thread and branch, Remove… for a free or a broken one, which

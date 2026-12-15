@@ -10,7 +10,7 @@ ctxlang checks what a task borrows (spec §15, Tasks, rules 7 to 11): a place a 
 a `mut` field is its alone while it runs, and a local it reads can't be written meanwhile. That
 covers "a task has this alone" and "tasks read this together", not **mutable state that several
 running tasks and their starter use at once, under a lock**: a counter, a queue, a WebSocket's
-sending side, zultree's server state (zultree/PLAN.md §4.10). Today that is written through a
+sending side, zultree's server state (zultree/DESIGN.md §4.10). Today that is written through a
 pointer taken before the start, which nothing checks (spec §15, Tasks, rule 9): a data race
 through it is undefined behaviour that no one operation marks (§13, rule 3).
 

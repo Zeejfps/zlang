@@ -1,4 +1,4 @@
-// `zultree-server service install | uninstall | status` (PLAN.md §5.1): the server started at
+// `zultree-server service install | uninstall | status` (DESIGN.md §5.1): the server started at
 // each login by the system's service manager, as the user, without admin rights.
 //
 // - Windows: a Task Scheduler task named for the user (find_task_name:

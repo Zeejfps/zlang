@@ -1,4 +1,4 @@
-// zultree's protocol (PLAN.md §5.3): the messages a server and its clients send each other, as
+// zultree's protocol (DESIGN.md §5.3): the messages a server and its clients send each other, as
 // JSON, one message a WebSocket text message, and the events of a thread's log (§4.6), one a
 // line of its events.jsonl (§4.7). json_gen writes each marked type's read_X and write_X: a
 // program that adds this directory adds json_gen/codec too and runs json_gen::generate in its
@@ -13,9 +13,9 @@ use std::{alloc, json, sha1, slice}
 
 namespace proto {
     // The protocol's version. A client and a server talk only when theirs are the same. 2: a
-    // thread has an agent, Claude or Codex. 3: the pool (PLAN.md §4.8): projects' settings and
+    // thread has an agent, Claude or Codex. 3: the pool (DESIGN.md §4.8): projects' settings and
     // slots, archive and unarchive, and a reply's question. 4: checkpoints, diffs and revert. 5:
-    // modes and approvals (PLAN.md §4.9). 6: a thread's agent's process, a session that couldn't
+    // modes and approvals (DESIGN.md §4.9). 6: a thread's agent's process, a session that couldn't
     // be resumed, and removing a waiting message (§4.1). 7: the paired devices listed and revoked,
     // a device's connections closed when it is revoked, and stopping the server (§5.1, §5.2). 8:
     // several agents in a thread, each with its model and effort, catching an agent up, and
@@ -24,14 +24,14 @@ namespace proto {
     // roles (§4.3): saved, read, restored, deleted and copied, listed live, and an agent added with
     // one or with a new one to research. 12: an approval names the call it asks about. 13:
     // pictures sent with a message (binary messages), kept and fetched; a thread's slot's files
-    // listed (PLAN.md §6.3). 14: approvals say more (PLAN.md §4.9): a network host's and a running
+    // listed (DESIGN.md §6.3). 14: approvals say more (DESIGN.md §4.9): a network host's and a running
     // command's input are kinds of their own, an approval says why the agent asks and whether a
     // sub-agent asks, and a folder allowing it would let the agent write under; its answer says
     // who gave it, or why it was cancelled; a welcome says which
     // device the connection is; a thread says the number of its latest approval. 15: the diff view
-    // (PLAN.md §6.5): a file's diff in pages, a file's modes, the branch a thread began from, a
+    // (DESIGN.md §6.5): a file's diff in pages, a file's modes, the branch a thread began from, a
     // revert's progress, a revert undone, and a stop that names its turn. 16: a welcome and a
-    // paired name the server's machine (PLAN.md §5.2), so a client names a server it adds. 17: a
+    // paired name the server's machine (DESIGN.md §5.2), so a client names a server it adds. 17: a
     // project has one todo list (§4.4): no lists, an item at the top level or in a group, and a
     // group deleted with its items or without. 18: a role copied to another project may be
     // named there (copy_role's `name`), and a role's save names the version it was made from
@@ -39,12 +39,12 @@ namespace proto {
     // answer says where a device reaches the server (pair_code's `host` and `reach`); the paired
     // devices are sent unasked once a connection is welcomed and when they change (`devices` of
     // request 0), each list numbered by its `version`. 20: a pair carries the device's proof of
-    // the code, not the code, and paired the server's proof (proof.ctx, PLAN.md §5.4); a code's
+    // the code, not the code, and paired the server's proof (proof.ctx, DESIGN.md §5.4); a code's
     // answer carries the server's certificate's fingerprint (pair_code's `pin`). 21: a pair carries
     // the device's nonce, which both proofs cover (proof.ctx).
     const VERSION: u32 = 21
 
-    // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
+    // A message's pictures (DESIGN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
     const PICTURES_MOST: u32 = 20
     const PICTURE_MOST: usize = 5242880
@@ -89,7 +89,7 @@ namespace proto {
     union ToServer {
         // The first message: the protocol version the client speaks and its device's token.
         hello{ version: u32, token: []u8 },
-        // The first message of a device that pairs (PLAN.md §5.2): instead of a token, its proof
+        // The first message of a device that pairs (DESIGN.md §5.2): instead of a token, its proof
         // of a code from `zultree-server pair` (make_device_proof, protocol 20), the nonce it
         // chose for this pairing, which both proofs cover (protocol 21), and the device's name.
         // Answered `paired`, with its token.
@@ -108,7 +108,7 @@ namespace proto {
         // of the project (its id), whose latest version the agent gets, and whose suggestions fill
         // in its program, model, effort and mode where the request leaves them null; or
         // `new_role`: a sentence that describes a new role, which the agent researches and saves
-        // first (PLAN.md §4.3). `agent` may be null only where the role suggests a program.
+        // first (DESIGN.md §4.3). `agent` may be null only where the role suggests a program.
         new_thread{ request: u32, project: u32, agent: ?Agent, base: ?[]u8, more: bool, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 },
         // Archives the thread: its uncommitted work saved, its slot given back to the pool.
         archive{ request: u32, thread: u64 },
@@ -133,13 +133,13 @@ namespace proto {
         // Asks for the files of the thread's slot (git's tracked files and the untracked ones it
         // doesn't ignore): answered `files`, or a reply with an error.
         list_files{ request: u32, thread: u64 },
-        // Adds an agent to the thread (PLAN.md §4.2), of `agent`, its mode, model, effort, name,
+        // Adds an agent to the thread (DESIGN.md §4.2), of `agent`, its mode, model, effort, name,
         // role and new role as new_thread's: answered with its number (the reply's `agent`).
         add_agent{ request: u32, thread: u64, agent: ?Agent, mode: ?Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8, role: ?u64, new_role: ?[]u8 },
         // Takes agent `agent` out of the thread: refused while its turn runs, your messages wait
         // for it or its approvals wait. Its process is closed; its events stay in the log.
         remove_agent{ request: u32, thread: u64, agent: u32 },
-        // Changes agent `agent` of the thread (PLAN.md §4.2): its program `kind`, its model, its
+        // Changes agent `agent` of the thread (DESIGN.md §4.2): its program `kind`, its model, its
         // effort and its name, each kept where null (a model or effort "" is the program's own).
         // Another program ends its session (refused while its turn runs), and its model and
         // effort are then the ones given, else the program's own; its next message starts a new
@@ -147,14 +147,14 @@ namespace proto {
         change_agent{ request: u32, thread: u64, agent: u32, kind: ?Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 },
         // Follows a thread: every event after number `after`, then each new one.
         subscribe{ thread: u64, after: u64 },
-        // Stops agent `agent`'s running turn (PLAN.md §4.1). Messages waiting for it stay. `turn`:
+        // Stops agent `agent`'s running turn (DESIGN.md §4.1). Messages waiting for it stay. `turn`:
         // only if the turn it runs is that one (null: whichever runs).
         stop{ request: u32, thread: u64, agent: u32, turn: ?u32 },
         // Takes your message `message` (its `user_text` event's number) out of those waiting for
         // the thread's agent, before the agent has it: its `message_removed` event says so. One
         // the agent has taken, or that ran, stays.
         remove_message{ request: u32, thread: u64, message: u64 },
-        // Asks what the thread changed (PLAN.md §4.8, §6.5): turn `turn`'s changes, its
+        // Asks what the thread changed (DESIGN.md §4.8, §6.5): turn `turn`'s changes, its
         // checkpoint against the one before, or with turn 0 all of them, the thread's base
         // against its files now (an archived thread's: its last checkpoint). Answered `changes`,
         // with its files from the `first` on, at most FILES_MOST.
@@ -170,7 +170,7 @@ namespace proto {
         // yes to the reply's revert question; without it the server only checks that it can, and
         // asks. Sure, the server sends `progress` as it goes, then the reply.
         revert{ request: u32, thread: u64, turn: u32, sure: bool, undo: ?u64 },
-        // Changes the mode of the thread's agent `agent` (PLAN.md §4.9), from its next turn on.
+        // Changes the mode of the thread's agent `agent` (DESIGN.md §4.9), from its next turn on.
         set_mode{ request: u32, thread: u64, agent: u32, mode: Mode },
         // Answers the thread's waiting approval `approval` (an `approval` event's): allow once,
         // allow for this agent, or deny, with `message` for the agent (a deny's why). A plan's
@@ -178,16 +178,16 @@ namespace proto {
         // name (Ask, Auto-edit or Full), or denied: it keeps planning. Only the first answer counts:
         // the others are answered with an error, that it was already answered.
         answer{ request: u32, thread: u64, approval: u32, answer: Answer, message: ?[]u8, mode: ?Mode },
-        // Asks for the paired devices (PLAN.md §5.2): answered `devices`.
+        // Asks for the paired devices (DESIGN.md §5.2): answered `devices`.
         devices{ request: u32 },
         // Revokes paired device `device`: its token stops working, and its connections are closed
         // at once, each told `refused` with the reason `revoked`. `sure`: the answer yes to the
         // reply's revoke_self question, which a device revoking itself is asked first.
         revoke{ request: u32, device: u32, sure: bool },
-        // Stops the server, as Ctrl-C would (PLAN.md §4.1). Only a client with the local token,
+        // Stops the server, as Ctrl-C would (DESIGN.md §4.1). Only a client with the local token,
         // the server's own machine, may: a paired device is refused.
         stop_server{ request: u32 },
-        // Follows the project's todo list (PLAN.md §4.4): its changes after version `after`, as
+        // Follows the project's todo list (DESIGN.md §4.4): its changes after version `after`, as
         // `todo_changes`, then each new one; with `after` 0, or a version the server can't go on
         // from, first the list whole, as `todos`. A project that isn't there is ignored.
         subscribe_todos{ project: u32, after: u64 },
@@ -196,7 +196,7 @@ namespace proto {
         // (a name or a state as it was) works and makes no record.
         change_todos{ request: u32, project: u32, change: TodoChange },
         // Saves a version of the project's role `role` (null: a new role), its name, brief and
-        // suggestions (null: none; PLAN.md §4.3): answered with a reply, its `made` the role's id. A version
+        // suggestions (null: none; DESIGN.md §4.3): answered with a reply, its `made` the role's id. A version
         // the same as the role's latest makes none. Renaming is saving with another name. `base`:
         // the version the save was made from (null: any); a role whose latest is another is
         // refused, so a save never goes over a version its sender didn't see.
@@ -292,7 +292,7 @@ namespace proto {
         todos{ project: u32, version: u64, groups: []TodoGroup, items: []TodoItem, first: bool, last: bool },
         // Changes to a project's todo list, in order, each numbered by the version it makes.
         todo_changes{ project: u32, records: []TodoRecord },
-        // A project's roles (PLAN.md §4.3), deleted ones too, in the order they were made: on
+        // A project's roles (DESIGN.md §4.3), deleted ones too, in the order they were made: on
         // connecting, and whenever one changes.
         roles{ project: u32, roles: []Role },
         // The answer to read_role: the role's version `version` and its brief, and the details of
@@ -305,7 +305,7 @@ namespace proto {
         unknown,
     }
 
-    // ---- pictures (PLAN.md §6.3)
+    // ---- pictures (DESIGN.md §6.3)
 
     // A picture's kind.
     #json_gen::codec
@@ -381,7 +381,7 @@ namespace proto {
         return into[..PICTURE_HEX + 1 + ext.len]
     }
 
-    // ---- roles (PLAN.md §4.3)
+    // ---- roles (DESIGN.md §4.3)
 
     // A role of a project: its id (numbered in the project from 1, never used again), how many
     // versions it has, and its latest, which is what it is now.
@@ -399,7 +399,7 @@ namespace proto {
     #json_gen::codec
     struct RoleSource { project: u32, role: u64, version: u64 }
 
-    // ---- the todo list (PLAN.md §4.4)
+    // ---- the todo list (DESIGN.md §4.4)
 
     // A project has one todo list: its items (tasks), each at the top level or in a group, and
     // its groups, named sections of it. Ids are numbered in the project from 1, each kind on its
@@ -453,7 +453,7 @@ namespace proto {
     #json_gen::codec
     struct TodoRecord { n: u64, time: u64, by: By, change: TodoChange }
 
-    // A paired device (PLAN.md §5.2): its number, its name (sent when it paired), when it paired
+    // A paired device (DESIGN.md §5.2): its number, its name (sent when it paired), when it paired
     // and when it last said hello (milliseconds since 1970-01-01 UTC; `seen` 0: never since it
     // paired), and whether it is the device asking (`you`).
     #json_gen::codec
@@ -478,7 +478,7 @@ namespace proto {
     #json_gen::codec
     struct Project { id: u32, path: []u8, slots: []Slot = slice::empty(Slot){} }
 
-    // A slot of a project's pool (PLAN.md §4.8): its number, its folder, what it is doing, the
+    // A slot of a project's pool (DESIGN.md §4.8): its number, its folder, what it is doing, the
     // thread it is busy with (0: none), and why it is broken (its setup failed).
     #json_gen::codec
     struct Slot { n: u32, path: []u8, state: SlotState, thread: u64 = 0, why: []u8 = "" }
@@ -486,7 +486,7 @@ namespace proto {
     #json_gen::codec
     enum SlotState: u8 { making, free, busy, broken, removing, unknown }
 
-    // A project's settings (PLAN.md §4.8): its pool's folder ("" for `<repo>-pool`), how many
+    // A project's settings (DESIGN.md §4.8): its pool's folder ("" for `<repo>-pool`), how many
     // free slots to keep ready (at least 1) and the most slots; the scripts run in a slot when it
     // is made, before it is removed, and each time it is handed to a thread ("" for none); the
     // variables its scripts and agents get, each NAME=VALUE; the claude and codex programs its
@@ -521,19 +521,19 @@ namespace proto {
     // whether an agent of it is working, its last event's number and time, whether it is
     // archived, how many of its approvals wait for an answer, whether an agent's process runs,
     // its agents, in the order they were added, those taken out too, the thread whose agent
-    // started it with the zultree tools (`parent`, 0: a person did, PLAN.md §4.5), the thread
+    // started it with the zultree tools (`parent`, 0: a person did, DESIGN.md §4.5), the thread
     // whose slot it works in (`host`, 0: a slot of its own), and the number of its latest
     // approval (`asked`, 0: none yet), by which a client tells a new approval from one answered.
     #json_gen::codec
     struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64, archived: bool = false, approvals: u32 = 0, process: bool = false, agents: []ThreadAgent = slice::empty(ThreadAgent){}, parent: u64 = 0, host: u64 = 0, asked: u32 = 0 }
 
-    // An agent of a thread (PLAN.md §4.2): its number in the thread (what records and requests
+    // An agent of a thread (DESIGN.md §4.2): its number in the thread (what records and requests
     // name it by), its program, model and effort ("": the program's own), its mode, its name
     // ("": none; a client shows its program and number), its role (its name, id and version:
-    // "", 0 and 0 for none; PLAN.md §4.3) and the new role it was added to research ("": none),
+    // "", 0 and 0 for none; DESIGN.md §4.3) and the new role it was added to research ("": none),
     // whether it is working (a turn runs, or your messages wait for it), how many of its
     // approvals wait, whether its process runs (false before its first message, and once it was
-    // closed after the server's idle time, PLAN.md §4.1; the next message starts it, resuming
+    // closed after the server's idle time, DESIGN.md §4.1; the next message starts it, resuming
     // its session; working, it runs), and whether it was taken out of the thread.
     #json_gen::codec
     struct ThreadAgent { number: u32, agent: Agent, model: []u8 = "", effort: []u8 = "", mode: Mode, name: []u8 = "", role: []u8 = "", role_id: u64 = 0, role_version: u64 = 0, new_role: []u8 = "", status: Status, approvals: u32 = 0, process: bool = false, removed: bool = false }
@@ -542,7 +542,7 @@ namespace proto {
     #json_gen::codec
     enum Agent: u8 { claude, codex, unknown }
 
-    // An agent's permission mode (PLAN.md §4.9): what asks before it runs. Ask: every edit and
+    // An agent's permission mode (DESIGN.md §4.9): what asks before it runs. Ask: every edit and
     // command; auto_edit: commands only; full: nothing; plan: it only reads, and writes a plan.
     #json_gen::codec
     enum Mode: u8 { ask, auto_edit, full, plan, unknown }
@@ -607,7 +607,7 @@ namespace proto {
         // An agent's turn ended.
         turn_ended{ turn: u32, end: TurnEnd, usage: Usage },
         // A message to an agent: yours, from a client (`by` null), or one sent with the zultree
-        // tools (PLAN.md §4.5), `by` who sent it: an agent, a device, or you with the local token.
+        // tools (DESIGN.md §4.5), `by` who sent it: an agent, a device, or you with the local token.
         // `pictures`: the pictures sent with it (null: none), kept in the thread's folder.
         user_text{ text: []u8, by: ?By, pictures: ?[]Picture },
         // A piece of an agent's text, as it is written. Its item is numbered in the thread.
@@ -631,13 +631,13 @@ namespace proto {
         session{ id: []u8 },
         // Something went wrong in a turn, in the agent's words.
         error{ text: []u8 },
-        // The thread was archived (PLAN.md §4.8): it gave back its slot, `slot`, `files` changed,
+        // The thread was archived (DESIGN.md §4.8): it gave back its slot, `slot`, `files` changed,
         // new or deleted files were saved to refs/agent-stash/<thread>, and its HEAD was the
         // branch `head`, or the commit `head` where `detached`.
         archived{ slot: []u8, files: u32, head: []u8, detached: bool },
         // The thread was unarchived into the slot `slot`; `restored`: its saved work went back.
         unarchived{ slot: []u8, restored: bool },
-        // A turn's checkpoint (PLAN.md §4.8): the slot's files as turn `turn` left them, saved as
+        // A turn's checkpoint (DESIGN.md §4.8): the slot's files as turn `turn` left them, saved as
         // the commit `commit` at refs/agent-ckpt/<thread>/<turn>, and the files the turn changed
         // since `base`, the checkpoint before it (the first FILES_MOST of them; `count` in all).
         // `error`: why none could be saved (`commit` and `base` empty).
@@ -647,10 +647,10 @@ namespace proto {
         // hidden ref `ref`. `undo`: the `reverted` event this one undid (null: none), its files put
         // back as that one saved them (`commit` its `saved`; `turn` its turn).
         reverted{ turn: u32, commit: []u8, saved: []u8, ref: []u8, undo: ?u64 },
-        // The agent's mode (PLAN.md §4.9), from its next turn on: as the thread starts, and each
+        // The agent's mode (DESIGN.md §4.9), from its next turn on: as the thread starts, and each
         // time it changes.
         mode{ mode: Mode },
-        // The agent asks before it does something (PLAN.md §4.9): its approval `approval`,
+        // The agent asks before it does something (DESIGN.md §4.9): its approval `approval`,
         // numbered in the thread, what it is for, the tool, what it would do in a line or a few (a
         // command, the files' paths, an MCP server's question, a plan's text), the tool's input
         // as the agent gave it, and what allowing it for this agent allows from then on: a
@@ -673,12 +673,12 @@ namespace proto {
         approval_answered{ approval: u32, answer: Answer, message: ?[]u8, told: bool, mode: ?Mode, by: ?By, cancel: ?Cancel },
         // An agent was added to the thread, its number the record's `agent`: its program, model,
         // effort, mode, name and role (its name, id and version: "", null and null for none), or
-        // the new role it researches first (null: none; PLAN.md §4.2, §4.3). A thread's first agent's
+        // the new role it researches first (null: none; DESIGN.md §4.2, §4.3). A thread's first agent's
         // is its first event; a thread from before several agents has none: its agent 1 is the
         // one its meta.json names.
         agent_added{ agent: Agent, model: []u8, effort: []u8, mode: Mode, name: []u8, role: []u8, role_id: ?u64, role_version: ?u64, new_role: ?[]u8 },
         // The record's agent has role `id`'s version `version` (named `role`) from its next
-        // process on: the first role it saved, when it was added with a new role (PLAN.md §4.3).
+        // process on: the first role it saved, when it was added with a new role (DESIGN.md §4.3).
         role_taken{ role: []u8, id: u64, version: u64 },
         // The record's agent changed: its program, model, effort and name now. `fresh`: its
         // session ended (another program): its next message starts a new one, caught up on the
@@ -687,7 +687,7 @@ namespace proto {
         agent_changed{ agent: Agent, model: []u8, effort: []u8, name: []u8, fresh: bool, role: ?[]u8, role_id: ?u64, role_version: ?u64 },
         // The record's agent was taken out of the thread.
         agent_removed,
-        // The record's agent was caught up (PLAN.md §4.2): the message it was given starts with
+        // The record's agent was caught up (DESIGN.md §4.2): the message it was given starts with
         // `text`, what happened in the turns after `after` up to `through` (other agents'; with
         // `fresh`, a new session's, the whole thread's, its own turns too): `turns` turns,
         // holding `messages` messages (yours and the agents' texts) and `tools` tool calls.
@@ -699,7 +699,7 @@ namespace proto {
         message_removed{ message: u64 },
         // The agent's session `session` couldn't be resumed (`why`, in the agent's words: the
         // session is gone, or the agent changed): it starts a new session, and your next message
-        // to it starts with a note that says so, and with the thread so far (a catch-up, PLAN.md
+        // to it starts with a note that says so, and with the thread so far (a catch-up, DESIGN.md
         // §4.1, §4.2).
         session_lost{ session: []u8, why: []u8 },
         // Something from an agent that no other event fits: the line it sent.

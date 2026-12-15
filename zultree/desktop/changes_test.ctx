@@ -122,7 +122,7 @@ fn press_key { mut s: Scene, mut mailbox: sync::Guarded(client::Mailbox), mut me
     step_changes{ &s, &mailbox, &mem, frames = 3 }
 }
 
-// The panel follows thread 9: all its changes asked for by themselves, the head, the pick and the
+// The panel follows thread 9: all its changes asked for by themselves, the pick and the
 // line under it, the files, the first picked and its diff: a hunk's header on its fill, removed
 // and added lines on theirs, the gutter's numbers, the code coloured as ctxlang.
 #test
@@ -132,7 +132,6 @@ fn the_panel_shows_all_changes_and_a_files_diff { mut t: Test, mut threads: Thre
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     step_changes{ &s, &mailbox, &mem, frames = 6 }
     @expect(&t, desk::get_client{ app = s.app, server = 0 }.changes.thread == 9 and desk::get_client{ app = s.app, server = 0 }.changes.turn == 0 and desk::get_client{ app = s.app, server = 0 }.changes.have)
-    @expect(&t, has_drawn{ ui = s.ui, text = "Follows the focused thread tab:" } and has_drawn{ ui = s.ui, text = "std: json reader" })
     @expect(&t, has_drawn{ ui = s.ui, text = "All changes" } and has_drawn{ ui = s.ui, text = "Turn" })
     @expect(&t, has_drawn{ ui = s.ui, text = "Against main at 3f2a1c0, where the thread began" } and has_drawn{ ui = s.ui, text = "· 8 files" })
     @expect(&t, has_drawn{ ui = s.ui, text = "json.ctx" } and has_drawn{ ui = s.ui, text = "ctxlang/std" } and has_drawn{ ui = s.ui, text = "+9" } and has_drawn{ ui = s.ui, text = "−4" })
@@ -216,7 +215,7 @@ fn each_kind_of_file_is_said_plainly { mut t: Test, mut threads: Threads, mut me
 #test
 fn the_keys_go_through_files_and_hunks { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
-    let mut s = try make_scene{ heap = &h, width = 1200, height = 300 }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 262 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     step_changes{ &s, &mailbox, &mem, frames = 6 }
     @require(&t, click_text{ &s, &mailbox, &mem, text = "json.ctx" })

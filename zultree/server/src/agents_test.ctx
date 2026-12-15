@@ -1,8 +1,8 @@
-// Several agents in a thread (PLAN.md §4.2; M5 step 1): turns one at a time and in the order
+// Several agents in a thread (DESIGN.md §4.2; M5 step 1): turns one at a time and in the order
 // sent, items and turns numbered in the thread, catching an agent up (its contents, its size,
 // sent once), each agent's own queue, Stop, approvals, mode and idle time, changing an agent's
 // model and program, and a thread from before several agents loading as one with agent 1. The
-// processes are fakeagent's (PLAN.md §8), replaying recordings written beside this file; other
+// processes are fakeagent's (DESIGN.md §8), replaying recordings written beside this file; other
 // agents' turns are written into the log where no process is needed.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, arena, fs, heap, json, list, mem, slice, sync, task, test, utf8}

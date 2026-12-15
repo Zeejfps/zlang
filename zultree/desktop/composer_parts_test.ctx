@@ -1,4 +1,4 @@
-// The full composer (composer.ctx, add_agent.ctx, drafts.ctx; PLAN.md §6.3): the agent picked
+// The full composer (composer.ctx, add_agent.ctx, drafts.ctx; DESIGN.md §6.3): the agent picked
 // gets the message and is remembered per thread; what waits for an agent's turn shows, and is
 // removed; a message's pictures go with it; `@` completes a path of the slot's; the agent's model
 // and effort are changed (any model the server takes, by its name); Up recalls earlier prompts;

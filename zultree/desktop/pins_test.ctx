@@ -1,4 +1,4 @@
-// A server's pin (PLAN.md §5.4, §6.1): the fingerprint of its certificate, kept in tokens.json
+// A server's pin (DESIGN.md §5.4, §6.1): the fingerprint of its certificate, kept in tokens.json
 // beside its token (owner-only, merged with other runs' writes, a bad pin unpinning its server
 // alone), read back, given to its link; a server's row when its certificate changed
 // or it encrypts with no pin kept, each saying to pair again, with Pair again…; Add a server

@@ -1,16 +1,16 @@
-// Desktop notifications (PLAN.md §2, §11; ui/PLAN.md §12.17): a turn that ended in a thread and
+// Desktop notifications (DESIGN.md §2, §11; ui/PLAN.md §12.17): a turn that ended in a thread and
 // an approval that appeared in one, notified of while no window of the app has the focus (ui/desk's
 // rule, `ui_desk::notify`), unless the settings turned them off.
 //
 //   - A turn's end: the client's turn-done event (`client.finished`), for a thread it follows,
 //     which is every thread whose tab was opened; a thread nobody opened is not followed, so its
 //     events, and its turns' ends, do not come to the client (the server sends a thread's events
-//     to those who follow it, PLAN.md §5.3). The body is the transcript's own line for it ("Turn 3
+//     to those who follow it, DESIGN.md §5.3). The body is the transcript's own line for it ("Turn 3
 //     done: 1200 tokens in, 300 out").
 //   - An approval: a thread whose `approvals` rose since the last thread list, or that asked a
 //     new one (its `asked`, the number of its latest approval, grew while one waits: one answered
 //     and another asked between two lists keeps the count). The server counts a thread's
-//     approvals waiting in the list it sends (PLAN.md §4.9). The approvals that waited before the
+//     approvals waiting in the list it sends (DESIGN.md §4.9). The approvals that waited before the
 //     app looked (`start_notices`, before its first turn) or when the first list came are not
 //     news: Threads shows them.
 //   - An approval's notification shown, and none of the thread's approvals waiting any more

@@ -1,5 +1,5 @@
 // The New thread, Add project and Add agent dialogs (new_thread.ctx, add_project.ctx,
-// add_agent.ctx, form.ctx; PLAN.md §6.1, M8 step 6): a thread started with its agent's settings
+// add_agent.ctx, form.ctx; DESIGN.md §6.1, M8 step 6): a thread started with its agent's settings
 // and its first message, through the pool's question in its status line, on its project's server;
 // a project added, refused, or there already; one size in every state; the keys (the first field
 // focused, Tab in order, Enter the main action, Escape Cancel); every dialog inside the least
@@ -519,7 +519,8 @@ fn takes_the_keys_in_order { mut t: Test, mut mem: Mem, mut threads: Threads } -
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
 
-// The least window the app allows (760 by 480): each dialog whole inside it, at its tallest.
+// A window of 760 by 480, the size dialogs are made to fit (the window may be smaller): each
+// dialog whole inside it, at its tallest.
 #test
 fn every_dialog_fits_the_least_window { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }

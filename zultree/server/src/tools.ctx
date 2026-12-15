@@ -1,4 +1,4 @@
-// The zultree tools (PLAN.md §4.5), which mcp.ctx offers over MCP: what each takes (its JSON
+// The zultree tools (DESIGN.md §4.5), which mcp.ctx offers over MCP: what each takes (its JSON
 // schema, in LIST), what it does, and its answer, text for the agent that called it.
 //
 // Who calls is a proto::By: an agent of a thread (its token, made as its process starts), a
@@ -16,7 +16,7 @@
 //   leaves out, or a new role to research: role::fill), send_message, wait_for_turn,
 //   read_thread (turns as transcript::write_turn writes them, a page at a time) and
 //   list_threads.
-// - Modes (PLAN.md §4.9): the tools never ask the user, in any mode, as they act only through
+// - Modes (DESIGN.md §4.9): the tools never ask the user, in any mode, as they act only through
 //   zultree. So an agent can't use them to do what its own mode would ask about: a thread it
 //   starts runs in a mode no freer than its own (Plan, Ask, Auto-edit, Full, from the strictest),
 //   its own where it names none and the project's or its role's is freer; a role it saves
@@ -258,7 +258,7 @@ namespace tools {
         if rank{ mode } > rank{ mode = most } { return freer_mode{ mode, most } }
     }
 
-    // How freely a mode lets an agent act: Plan, Ask, Auto-edit, Full, from 0 (PLAN.md §4.9).
+    // How freely a mode lets an agent act: Plan, Ask, Auto-edit, Full, from 0 (DESIGN.md §4.9).
     fn rank { mode: proto::Mode } -> u32 {
         return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
     }

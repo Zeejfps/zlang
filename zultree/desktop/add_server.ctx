@@ -1,9 +1,9 @@
-// Add a server (PLAN.md §5.2, §6.1): pairing this app with a server on another machine, from the
+// Add a server (DESIGN.md §5.2, §6.1): pairing this app with a server on another machine, from the
 // Threads panel's Add a server…, the File menu, or a server's Pair again….
 //
 //  - Its fields: the pairing link or code (`zultree-server pair` shows both), the server's address
 //    (HOST:PORT, an IP address), and a name for it. A link pasted fills in the address, and
-//    carries the server's certificate's fingerprint (`pin`, PLAN.md §5.4); a code alone needs the
+//    carries the server's certificate's fingerprint (`pin`, DESIGN.md §5.4); a code alone needs the
 //    address typed. A link to an address that isn't loopback without a pin, or with one that
 //    isn't a fingerprint, is said so before Connect. The name is optional: empty, the server is
 //    named by its machine's name once it says it, else by its address.
@@ -263,7 +263,7 @@ namespace desk {
         let mut text: []u8 = tr::add_server_hint{ lang }
         if let k = d.again {
             // A server whose certificate is pinned: a link is the safer way, and a certificate
-            // that changed can mean something is in between (PLAN.md §5.4).
+            // that changed can mean something is in between (DESIGN.md §5.4).
             let pinned = list::items{ list = app.servers }[k].pin_len > 0
             let server = get_server_name{ app, server = k, lang }
             if pinned { ui::write_fmt{ &ui, text = tr::add_server_again_pinned_hint{ lang, server, _ } } } else { ui::write_fmt{ &ui, text = tr::add_server_again_hint{ lang, server, _ } } }

@@ -1,4 +1,4 @@
-// A client's connections to its servers (PLAN.md §5.3, §6.6), each run by a task of its own, and
+// A client's connections to its servers (DESIGN.md §5.3, §6.6), each run by a task of its own, and
 // the mailbox they share with the window: for each link (a server's connection), the messages it
 // received, for the window to take whole at the start of a frame, and the messages the window
 // wants sent, which a sending task sends as they come. The window's thread is the only one that
@@ -21,7 +21,7 @@
 // welcomed connection (a device revoked) ends it the same way.
 //
 // A connection to a loopback address is plain WebSocket (`ws://`); one to any other address is
-// TLS (`wss://`), PLAN.md §5.4: which, by the address connected to, never by a name. Over TLS the
+// TLS (`wss://`), DESIGN.md §5.4: which, by the address connected to, never by a name. Over TLS the
 // server's certificate must be the one pinned when this device paired (the server's `pin`): the
 // handshake checks it before anything is sent, and any other fails the connection, which isn't
 // tried again until the window asks (`changed`). A server with no pin at an address that
@@ -180,7 +180,7 @@ namespace client {
 
     error refused{ reason: proto::Refusal, version: u32 }
     error not_welcomed
-    // A pairing's `paired` whose proof isn't the server's proof of the code (PLAN.md §5.4).
+    // A pairing's `paired` whose proof isn't the server's proof of the code (DESIGN.md §5.4).
     error unproven
     // A pairing's link names a certificate the server's isn't, or its pin isn't a fingerprint's
     // text.
@@ -192,7 +192,7 @@ namespace client {
     const SAID_UNPINNED: []u8 = "this server now encrypts its connections: pair again"
     const SAID_NOT_LOOPBACK: []u8 = "This machine is reached on a loopback address only: the local token goes nowhere else"
 
-    // Whether a connection to `address` is TLS (PLAN.md §5.4): one to an address that isn't
+    // Whether a connection to `address` is TLS (DESIGN.md §5.4): one to an address that isn't
     // loopback is, and one to loopback only where `encrypt_loopback` (tests) says so.
     fn is_secure { address: net::Address, encrypt_loopback: bool } -> bool {
         return encrypt_loopback or not net::is_loopback{ ip = address.ip }
@@ -542,7 +542,7 @@ namespace client {
     // Whether the window is to be woken.
     // A message's pictures don't outlive the connection they began on: those still in the outbox
     // are dropped, and their `send` is refused for want of them (the composer keeps them until it
-    // hears: PLAN.md §6.3). The requests of the text messages left are noted (`carried`): they go
+    // hears: DESIGN.md §6.3). The requests of the text messages left are noted (`carried`): they go
     // on this connection, and their replies come on it.
     fn welcome { mut value: Mailbox, link: u32, device: u32, machine: []u8 } -> !bool {
         let heap = value.heap
@@ -701,8 +701,8 @@ namespace client {
 
     // ---- pairing
 
-    // A pairing (PLAN.md §5.2), as the Add a server dialog asks for it: connect to the job's
-    // address, send its proof of the code (PLAN.md §5.4, proto/proof.ctx) and this device's name,
+    // A pairing (DESIGN.md §5.2), as the Add a server dialog asks for it: connect to the job's
+    // address, send its proof of the code (DESIGN.md §5.4, proto/proof.ctx) and this device's name,
     // and take this device's token once the server's proof of the code is checked, each step told
     // to the window (Pairing), within the job's time (PAIR_NS unless it says). To a loopback
     // address the connection is plain, and the proofs are made over no fingerprint. To any other
@@ -871,7 +871,7 @@ namespace client {
         return n == 10
     }
 
-    // What a pairing link or code says (PLAN.md §5.2): `zultree://HOST:PORT/pair?code=CODE&pin=PIN`
+    // What a pairing link or code says (DESIGN.md §5.2): `zultree://HOST:PORT/pair?code=CODE&pin=PIN`
     // (or `/pair/CODE?pin=PIN`), as `zultree-server pair` shows it, gives the address, the code,
     // which ends at a `&` or `?`, and the pin, the server's certificate's fingerprint as text,
     // which ends at a `&` (empty: none given); anything else is a code alone, without spaces at
@@ -931,7 +931,7 @@ namespace client {
     }
 
     // Whether a pairing link to `address` (its HOST:PORT) must carry a pin: one to an address that
-    // isn't loopback (PLAN.md §5.4), whose connection is encrypted; a server of protocol 20 always
+    // isn't loopback (DESIGN.md §5.4), whose connection is encrypted; a server of protocol 20 always
     // gives one. An address that isn't an IP address and a port isn't judged here (the dialog
     // says what is wrong with it).
     fn needs_pin { address: []u8 } -> bool {

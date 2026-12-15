@@ -1,4 +1,4 @@
-// fakeagent (zultree/PLAN.md §8): acts as Claude Code or Codex by replaying a recorded session
+// fakeagent (zultree/DESIGN.md §8): acts as Claude Code or Codex by replaying a recorded session
 // from zultree/fixtures/, so the server's tests run real processes with no subscription.
 //
 //   fakeagent RECORDING [THE AGENT'S ARGUMENTS...]

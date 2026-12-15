@@ -1,4 +1,4 @@
-// The server's certificate (PLAN.md §5.4): a P-256 key and a certificate signed by it, valid
+// The server's certificate (DESIGN.md §5.4): a P-256 key and a certificate signed by it, valid
 // for DAYS days, named NAME (it names no host: a device takes it by its fingerprint), in the data
 // folder's DIR as CERTIFICATE and KEY, PEM. The server makes them the first time it starts
 // without them (load_or_make), and serves the certificate on every connection that is

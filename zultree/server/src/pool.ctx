@@ -1,4 +1,4 @@
-// The projects' pools (PLAN.md §4.8), in the hub: which slot a thread gets, the slots made
+// The projects' pools (DESIGN.md §4.8), in the hub: which slot a thread gets, the slots made
 // ahead of need, archive and unarchive, removing a slot, and the projects' settings. What is
 // done in a slot's folder is slot.ctx's, outside the hub's lock: a slot is claimed under the
 // lock (its state `making`, `busy` or `removing`), worked on, then settled under the lock again.
@@ -42,7 +42,7 @@ namespace pool {
     const NONE: usize = 18446744073709551615
     // The highest number a slot may have.
     const SLOT_MOST: u32 = 1000
-    // The least and the most a catch-up may hold, in tokens (PLAN.md §4.2). The most, 4 bytes a
+    // The least and the most a catch-up may hold, in tokens (DESIGN.md §4.2). The most, 4 bytes a
     // token, keeps its `caught_up` event within what a client takes in one message
     // (client::MESSAGE_MOST, 16 MiB) however its text's bytes are escaped as JSON (6 bytes at
     // most for one, `\u0001`).
@@ -397,7 +397,7 @@ namespace pool {
         let d = try slot::write_fmt{ into = dir[..], text = @fmt("{}/{}", all, claim.thread) }
         try client::make_dirs{ &fs, dir = d }
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
-        // event says it too (PLAN.md §4.9), as it is added.
+        // event says it too (DESIGN.md §4.9), as it is added.
         try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode, parent, host = 0, branch = began }
         try sync::with{ guarded = &hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, role, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
         try sync::with{ guarded = &hub, run = set_began{ thread = claim.thread, began, _ } }
@@ -406,7 +406,7 @@ namespace pool {
     // ---- a new thread in another's slot
 
     // Makes a new thread of `host`'s project that works in `host`'s slot, as `host`'s agents do
-    // (PLAN.md §4.5): its agent of `agent` in `mode` (null: the settings'), with `model`, `effort`
+    // (DESIGN.md §4.5): its agent of `agent` in `mode` (null: the settings'), with `model`, `effort`
     // and `name` (empty: none) and role `role`, started by `parent`'s agent, its first event at `time`, its first
     // message `first` from `by` (as start_thread's): its id.
     // No slot is claimed, no branch made and no checkpoint taken: the slot is `host`'s. Refused

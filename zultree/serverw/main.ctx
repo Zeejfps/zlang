@@ -1,4 +1,4 @@
-// zultree-serverw (PLAN.md §5.1): zultree-server without a console window, for the Task Scheduler
+// zultree-serverw (DESIGN.md §5.1): zultree-server without a console window, for the Task Scheduler
 // task that starts it at each login on Windows (server/src/service.ctx). It is built as a
 // GUI-subsystem program (build::hide_console), to which Windows gives no console, and so shows no
 // window. It runs the server's program `--server PATH` names, its first arguments, which the

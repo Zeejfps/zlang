@@ -1,8 +1,8 @@
-// The composer's pictures (PLAN.md §6.3 "Paste or drop images", ui/PLAN.md §12.16): pictures
+// The composer's pictures (DESIGN.md §6.3 "Paste or drop images", ui/PLAN.md §12.16): pictures
 // pasted into a thread's composer or dropped on its tab, kept with the thread's draft (on disk
 // too: drafts.ctx), each shown as a thumbnail above the text and kept in the form it is sent in;
 // sending the message sends them with it, as binary messages just before it (composer.ctx,
-// client::ask_send_pictures, PLAN.md §5.3).
+// client::ask_send_pictures, DESIGN.md §5.3).
 //
 // The form sent is what Claude takes (§10 has nothing on pictures: M0 sent none; these are the
 // Messages API's limits): PNG, JPEG, GIF or WebP, at most MOST_SENT_BYTES (5 MB) a picture, at most

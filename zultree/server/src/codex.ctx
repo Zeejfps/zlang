@@ -1,4 +1,4 @@
-// Codex (PLAN.md §4.1, §10), for agent.ctx: `codex app-server`, which speaks JSON-RPC on its
+// Codex (DESIGN.md §4.1, §10), for agent.ctx: `codex app-server`, which speaks JSON-RPC on its
 // standard input and output, one message a line.
 //
 // What the server writes:
@@ -197,7 +197,7 @@ namespace codex {
     #json_gen::codec
     struct McpServers { zultree: McpServer }
 
-    // The zultree tools (PLAN.md §4.5): approved without asking, and given as long as the longest
+    // The zultree tools (DESIGN.md §4.5): approved without asking, and given as long as the longest
     // wait_for_turn (Codex gives an MCP tool 60 seconds unless told).
     #json_gen::codec
     struct McpServer { url: []u8, http_headers: Headers, default_tools_approval_mode: []u8, tool_timeout_sec: u32 }
@@ -212,7 +212,7 @@ namespace codex {
     #json_gen::codec
     union SandboxPolicy { readOnly, workspaceWrite, dangerFullAccess, unknown }
 
-    // A piece of your message: its text, or a picture (PLAN.md §6.3) by the path of its file,
+    // A piece of your message: its text, or a picture (DESIGN.md §6.3) by the path of its file,
     // which Codex reads (`localImage`).
     #json_gen::codec
     union InputItem { text{ text: []u8 }, localImage{ path: []u8 }, unknown }
@@ -231,7 +231,7 @@ namespace codex {
 
     // ---- the command line and the input
 
-    // Codex's approval policy and sandbox for a mode (PLAN.md §4.9). An unknown mode (none the
+    // Codex's approval policy and sandbox for a mode (DESIGN.md §4.9). An unknown mode (none the
     // server takes) is Ask's, which asks most.
     fn approval_policy { mode: proto::Mode } -> []u8 {
         return match mode { ask => "untrusted", auto_edit => "on-request", full => "never", plan => "never", unknown => "untrusted" }
@@ -752,7 +752,7 @@ namespace codex {
     }
 
     // The answer to Codex's approval request `id`: its decision, accept or decline (never one
-    // "for session", PLAN.md §4.9).
+    // "for session", DESIGN.md §4.9).
     fn write_decision(S) { mut writer: json::Writer(S), id: json::Raw, decision: []u8 } -> ! {
         try begin_answer{ &writer, id }
         try json::write_key{ &writer, key = "result" }

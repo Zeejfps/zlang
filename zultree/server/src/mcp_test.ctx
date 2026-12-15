@@ -1,8 +1,8 @@
-// The zultree tools over MCP (PLAN.md §4.5, M5 step 3): the protocol over HTTP on the server's
+// The zultree tools over MCP (DESIGN.md §4.5, M5 step 3): the protocol over HTTP on the server's
 // own port (initialize, sessions, tools/list, ping, tools/call, the errors), who may call (an
 // agent's token while its process runs, a device's, the local token; never an archived thread's,
 // an agent taken out, a revoked device's or a wrong one), and every tool, as a device and as an
-// agent, with its mode rules. The agents' processes are fakeagent's (PLAN.md §8): Claude is given
+// agent, with its mode rules. The agents' processes are fakeagent's (DESIGN.md §8): Claude is given
 // the tools on its command line and Codex in its thread/start, each with a token of its own that
 // works while the process runs and nowhere else.
 

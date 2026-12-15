@@ -1,4 +1,4 @@
-// Approval cards and the mode picker (panels.ctx, PLAN.md §4.9): a waiting approval's card says who
+// Approval cards and the mode picker (panels.ctx, DESIGN.md §4.9): a waiting approval's card says who
 // wants to do what, with the command, and answers by its buttons, the mouse's or the keys'; Deny…
 // opens a field for the agent's message, which Enter sends; answered, the card says how; a plan's
 // card approves into the mode picked; the composer's picker asks for a mode; the status bar counts

@@ -1,4 +1,4 @@
-// The Roles panel (PLAN.md §4.3, §6.1, M8 step 7): a project's roles, their briefs and their
+// The Roles panel (DESIGN.md §4.3, §6.1, M8 step 7): a project's roles, their briefs and their
 // versions. A panel like Todos, once in the app (Ctrl+4, the View menu, a project's menu in
 // Threads), hidden at first in the thread group, where a brief has the room; it shows the project
 // of the thread tab focused last unless another is picked (a combo, where there are several).
